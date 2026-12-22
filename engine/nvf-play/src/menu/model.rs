@@ -1300,6 +1300,25 @@ pub fn owned_loose(world: &World<'_>, merchant: FormId) -> Vec<FormId> {
 /// answers]. The reach, the merchant's cell, is as for [`owned_loose`] [hypothesis: the
 /// same observer check].
 pub fn owned_stock(world: &World<'_>, merchant: FormId, stock: FormId, factions: &[FormId]) -> Vec<FormId> {
+    owned_stock_with(world, merchant, stock, factions, |_, _| false)
+}
+
+/// [`owned_stock`], with the containers the merchant owns in its
+/// cell that another plugin put there: `added(container, merchant)` tells whether the
+/// container comes from a plugin other than the merchant's own (`another_plugin`).
+///
+/// That is how mods stock a vendor with no script, faction or merchant container of
+/// their own [observed: a scan of a player's 398 plugins, 2026-12-14: Um Mounts III's
+/// sack of mount deeds `UmMountSaleContainerChet`, owned by Chet (`GSChet`) and placed
+/// locked in his store, with nothing else that links it to him; Another Kick in the
+/// Head's, Ammo Crafting Schematics', Cowboy Coffee's, Classic Fallout Weapons
+/// Remastered's, Dragonskin Tactical Outfit's, Cyberware's and AQS Sackful of Hats' vendor
+/// containers, each owned by its vendor and placed in the vendor's cell: 72 containers at
+/// 31 vanilla vendors]. So the original sells from such a container [hypothesis: those
+/// mods' goods are sold nowhere else]. A container the merchant's own plugin placed in its cell
+/// (Blake's stand boxes, Claim the Mojave's shop crates) stays out, as #6193 decided
+/// [design].
+pub fn owned_stock_with(world: &World<'_>, merchant: FormId, stock: FormId, factions: &[FormId], added: impl Fn(FormId, FormId) -> bool) -> Vec<FormId> {
     let placed = world.placed;
     let (cell, base) = match world.peek(merchant) {
         Some(s) => (s.cell, s.base),
@@ -1326,10 +1345,38 @@ pub fn owned_stock(world: &World<'_>, merchant: FormId, stock: FormId, factions:
         };
         // Moved: its cell now is not the one the plugin places it in.
         let moved = placed.get(r).is_some_and(|p| p.cell != Some(cell));
-        let sold = owner.is_some_and(|o| factions.contains(&o) || (moved && (o == base || o == merchant)));
+        let sold = owner.is_some_and(|o| factions.contains(&o) || ((moved || added(r, merchant)) && (o == base || o == merchant)));
         sold && !gone && world.forms.sig(item) == Some(*b"CONT") && world.is_enabled(r).unwrap_or(false)
     });
     here
+}
+
+/// Whether `container` comes from another plugin than `merchant`,
+/// by `origin` (the load position of the plugin a form belongs to); not when either has
+/// none (made in play).
+pub fn another_plugin(origin: impl Fn(FormId) -> Option<usize>, container: FormId, merchant: FormId) -> bool {
+    matches!((origin(container), origin(merchant)), (Some(c), Some(m)) if c != m)
+}
+
+/// Whether `container` is a mod's stash for `merchant`: it comes from another plugin than
+/// the merchant's ([`another_plugin`]), and that plugin is not an official master, by
+/// `official` (of a load position) [design: maintainer decision 2026-12-22 on #9435, "yes
+/// for mods, no for the official DLC"]. A container that an add-on master places in a
+/// base-game vendor's cell, owned by that vendor, stays out.
+pub fn mod_placed(origin: impl Fn(FormId) -> Option<usize>, official: impl Fn(usize) -> bool, container: FormId, merchant: FormId) -> bool {
+    another_plugin(&origin, container, merchant) && origin(container).is_some_and(|c| !official(c))
+}
+
+/// Whether `plugin`, a file name, is an official master: the base game's or one of its
+/// add-ons' (`fnv_vfs::DEFAULT_PLUGINS`), in any case.
+pub fn official_master(plugin: &str) -> bool {
+    fnv_vfs::DEFAULT_PLUGINS.iter().any(|m| m.eq_ignore_ascii_case(plugin))
+}
+
+/// The load positions of the official masters in `load_order` ([`official_master`]): the
+/// plugins whose containers are no mod's stash ([`mod_placed`]).
+pub fn official_positions<S: AsRef<str>>(load_order: &[S]) -> Vec<usize> {
+    load_order.iter().enumerate().filter(|(_, p)| official_master(p.as_ref())).map(|(i, _)| i).collect()
 }
 
 /// Add `container`'s rows ([`listing`]) to the merchant's column: each to a row of the

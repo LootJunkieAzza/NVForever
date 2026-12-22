@@ -112,6 +112,10 @@ pub struct Jip13State {
     pub turns: Vec<(FormId, f32)>,
     /// Travel packages made for TravelToRef and MoveAwayFrom.
     pub made_packages: u32,
+    /// The actor whose node the last tick's SynchronizePosition put the player at, and
+    /// where ([`Game::player_synced_to`]); only a living NPC or creature, decided at the
+    /// tick.
+    pub player_synced: Option<(FormId, [f32; 3])>,
 }
 
 /// The first FormID of the travel packages made for scripts [hypothesis: past any
@@ -285,6 +289,24 @@ impl Game<'_> {
         self.bodies_at(r, node).into_iter().find(|(_, b)| b.dynamic)
     }
 
+    /// The living actor (NPC or creature) whose node the last tick's SynchronizePosition
+    /// kept the player at, and where it put the player's feet: a rider on a mount, for the
+    /// engine to carry (`nvf-play` `ride.rs`). Um Mounts III keeps its rider at a bone of
+    /// the mount's this way, a giant cazador's tail, whose block it is not always over.
+    ///
+    /// Decided in the tick ([`Game::jip13_tick`]), so this reads no world. The engine asks
+    /// after its scripts' frame, with the played world handed back (`nvf-play`
+    /// `script::with_world`), where a reference a script made (each mount Um Mounts III
+    /// sells is one) is not found.
+    pub fn player_synced_to(&self) -> Option<(FormId, [f32; 3])> {
+        self.other.jip13.player_synced
+    }
+
+    /// Whether `r` is a living NPC or creature, in this game's world.
+    fn living_actor(&self, r: FormId) -> bool {
+        crate::functions::base_of(self, r).is_some_and(|b| crate::ai::is_actor_base(self.world.forms, b)) && !self.is_dead(r)
+    }
+
     /// Each frame (`Game::tick`): MoveToFadeDelay's moves come due, SynchronizePosition's
     /// references follow their nodes, the gravity of an interior left goes back.
     pub(crate) fn jip13_tick(&mut self) {
@@ -295,12 +317,21 @@ impl Game<'_> {
             crate::functions::refs::start_fade_move(self, r, marker, [0.0; 3]);
         }
         let syncs: Vec<(FormId, Sync)> = self.other.jip13.syncs.iter().map(|(r, s)| (*r, s.clone())).collect();
+        self.other.jip13.player_synced = None;
         for (r, s) in syncs {
             let Some((pos, rot)) = node_place(self, s.target, &s.node, true) else { continue };
             let cell = self.cell_of(s.target);
             let pos = [pos[0], pos[1], pos[2] + s.z];
             let angles = if s.rotation { Some(angles_of(&rot)) } else { None };
-            crate::functions::refs::put_ref(self, r, cell, pos, angles);
+            // Kept at the node frame after frame, not a MoveTo: the player's teammates are not
+            // brought along each time the player's cell changes (a rider crossing the
+            // exterior cells).
+            crate::functions::refs::put_ref_kept(self, r, cell, pos, angles);
+            // A mount is told here, while this world is the played one
+            // ([`Game::player_synced_to`]).
+            if r == FormId::PLAYER_REF && self.living_actor(s.target) {
+                self.other.jip13.player_synced = Some((s.target, pos));
+            }
         }
         if let Some((_, Some(cell))) = self.other.jip13.gravity {
             if self.cell_of(FormId::PLAYER_REF) != Some(cell) {

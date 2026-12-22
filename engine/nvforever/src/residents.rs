@@ -991,6 +991,41 @@ impl Mover for PhysMover<'_> {
         c.now = true;
         true
     }
+
+    /// A movement group a script plays walks the actor
+    /// (`fnv_ai::Ai::scripted_walk`): the character controller carries it along `way` at
+    /// `speed`, so it collides with walls, actors and the player and follows the ground as
+    /// any walk near the player does; it neither steers round nor jumps what it walks into
+    /// [design, as [`PhysMover::coast`]]. Speed 0: its character stops.
+    fn walk_by(&mut self, actor: FormId, walker: &mut Walker, way: [f32; 2], speed: f32, _dt: f32) -> bool {
+        let id = actor.0;
+        if self.held.contains(&id) || speed <= 0.0 {
+            let _ = stop_body(self.phys.as_deref_mut(), id);
+            return false;
+        }
+        let Some(phys) = self.phys.as_deref_mut() else { return false };
+        if !in_loaded_space(walker, phys) || !phys.ready_at(walker.feet) {
+            phys.remove_npc(id);
+            return false;
+        }
+        if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet) {
+            return false;
+        }
+        let feet = phys.npcs[&id].ch.feet;
+        // Fallen out of the world.
+        if (feet[2] - walker.feet[2]).abs() > 400.0 {
+            phys.remove_npc(id);
+            return false;
+        }
+        if let Some(b) = phys.npcs.get_mut(&id) {
+            b.velocity = [way[0] * speed, way[1] * speed];
+        }
+        walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
+        walker.feet = feet;
+        walker.tri = fnv_nav::graph::NONE;
+        walker.turning = false;
+        true
+    }
 }
 
 /// Where the residents' clock starts and how fast it runs. A game restored from a save
@@ -1468,6 +1503,11 @@ struct Core {
     /// The character controller's stuck detection per actor, and who is left to the
     /// walker until when.
     unstuck: HashMap<u32, Unstuck>,
+    /// The actors a script's SetPos moved a step last frame
+    /// (`take_moved`), so the log tells when such steps begin and end, not each one.
+    /// With how far the steps have moved each since they began,
+    /// and in how many frames.
+    nudging: HashMap<u32, ([f32; 3], u32)>,
     skip_until: HashMap<u32, Skip>,
     hopped: HashMap<u32, (usize, usize)>,
     barred: HashMap<u32, u32>,
@@ -2091,6 +2131,7 @@ impl Residents {
             clock_text: String::new(),
             counts: [0; 4],
             unstuck: HashMap::new(),
+            nudging: HashMap::new(),
             skip_until: HashMap::new(),
             hopped: HashMap::new(),
             barred: HashMap::new(),
@@ -2784,6 +2825,32 @@ impl Core {
                 info!("ai [{}] {label}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
             }
         }
+    }
+
+    /// The actors a script's SetPos moved a step this frame while a
+    /// movement group walks them (`fnv_game::Game::nudged`): each one's character moves as
+    /// far and its walk goes on (`PhysState::nudge_npc`), its AI left as it is, its fall
+    /// measured from there in `falls`. One also put somewhere (MoveTo)
+    /// this frame started again from there in `take_moved`, so its character is gone and
+    /// its step is dropped. Um Mounts III's giant cazador climbs so.
+    fn take_nudged(&mut self, game: &mut Game, phys: Option<&mut PhysState>, mut falls: Option<&mut nvf_play::falls::Falls>) {
+        let nudged = game.take_nudged();
+        let Some(p) = phys else { return };
+        let mut now = HashMap::new();
+        for (id, by) in nudged {
+            let Some(to) = p.nudge_npc(id.0, by, falls.as_deref_mut()) else { continue };
+            let (moved, frames) = self.nudging.get(&id.0).copied().unwrap_or(([0.0; 3], 0));
+            now.insert(id.0, ([moved[0] + by[0], moved[1] + by[1], moved[2] + by[2]], frames + 1));
+            if frames == 0 {
+                let label = self.list.iter().find(|r| r.actor == id).map_or_else(|| id.to_string(), |r| r.label.clone());
+                info!("ai [{}] {label}: moved a step by a script (SetPos) by ({:+.1}, {:+.1}, {:+.1}) to ({:.0}, {:.0}, {:.0}) while a movement group walks it: its character moves as far, its walk goes on, its fall counts from there", self.clock_text, by[0], by[1], by[2], to[0], to[1], to[2]);
+            }
+        }
+        for (id, (moved, frames)) in self.nudging.iter().filter(|(id, _)| !now.contains_key(id)) {
+            let label = self.list.iter().find(|r| r.actor.0 == *id).map_or_else(|| format!("{id:08X}"), |r| r.label.clone());
+            info!("ai [{}] {label}: no more steps by a script: {frames} frame(s) of them moved it ({:+.0}, {:+.0}, {:+.0}) in all", self.clock_text, moved[0], moved[1], moved[2]);
+        }
+        self.nudging = now;
     }
 
     /// Keep the same load-time checks in both drive paths. Script package edits
@@ -3855,7 +3922,10 @@ impl Core {
         // character would go on at the velocity of its last step, the body drawn gliding
         // along with it and its block pushing the player (playtest list 7 item 14).
         if let Some(p) = phys {
-            let held = |id: FormId| game.extra.get(&id).is_some_and(|e| e.dead || e.restrained || e.out_cold());
+            // A movement group a script plays walks its actor,
+            // restrained or not (`fnv_ai::Ai::scripted_walk`): its character is kept.
+            let walks = |id: FormId| self.ai.agents.get(&id).is_some_and(|a| a.scripted.is_some());
+            let held = |id: FormId| game.extra.get(&id).is_some_and(|e| e.dead || e.out_cold() || (e.restrained && !walks(id)));
             for (&id, b) in p.npcs.iter().filter(|(id, _)| held(FormId(**id)) && !self.falling.contains_key(*id)) {
                 let f = b.ch.feet;
                 info!("ai [{}] {} {id:08X}: its character stops (dead, restrained or out cold) at ({:.0}, {:.0}, {:.0}), walking at {:.0} units/s", self.clock_text, game.data.name(FormId(id)), f[0], f[1], f[2], b.velocity[0].hypot(b.velocity[1]));
@@ -3866,7 +3936,7 @@ impl Core {
                 .keys()
                 .copied()
                 .filter(|id| !self.falling.contains_key(id))
-                .filter(|id| held(FormId(*id)) || (!self.carried.contains_key(id) && self.ai.agents.get(&FormId(*id)).is_none_or(|a| a.activity != Activity::Travelling)))
+                .filter(|id| held(FormId(*id)) || (!self.carried.contains_key(id) && self.ai.agents.get(&FormId(*id)).is_none_or(|a| a.activity != Activity::Travelling && a.scripted.is_none())))
                 .collect();
             for id in idle {
                 p.remove_npc(id);
@@ -4675,6 +4745,8 @@ type PlayState<'w> = (
     Option<ResMut<'w, nvf_play::sim::SimState>>,
     Option<ResMut<'w, PhysState>>,
     Option<ResMut<'w, ActorBlocks>>,
+    // A script's step of an actor measures its fall from there.
+    Option<ResMut<'w, nvf_play::falls::Falls>>,
 );
 
 /// A resident's load-door crossing and whether it should play door sounds.
@@ -4779,7 +4851,7 @@ pub fn drive(
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
-    (script, mut sim, mut phys, mut blocks): PlayState,
+    (script, mut sim, mut phys, mut blocks, mut falls): PlayState,
     (seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
     (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked): Moves,
 ) {
@@ -4898,6 +4970,7 @@ pub fn drive(
             }
             res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, &nav.graph, None);
+            res.core.take_nudged(game, None, None);
             if all {
                 res.core.take_other_placements(game);
                 res.core.take_created(game);
@@ -4924,7 +4997,7 @@ pub fn drive(
             }
             let remote = res.remote.as_ref();
             let core = &mut res.core;
-            let (phys, blocks) = (phys.as_deref_mut(), blocks.as_deref_mut());
+            let (phys, blocks, falls) = (phys.as_deref_mut(), blocks.as_deref_mut(), falls.as_deref_mut());
             let (world_ref, streamer_ref) = (&*world, &*streamer);
             let (assets, actors_ref) = (&models.data, actor_world.as_deref());
             nvf_play::script::with_world(rt, sim, |rt| {
@@ -4934,6 +5007,7 @@ pub fn drive(
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
                 core.take_moved(&mut rt.game, all, &nav.graph, phys.as_deref_mut());
+                core.take_nudged(&mut rt.game, phys.as_deref_mut(), falls);
                 drop(span);
                 let follow = follows_host(rt.game.world_logic_off, remote.is_some());
                 if all {
@@ -5128,9 +5202,10 @@ pub fn drive(
             })
         };
         let step = [feet[0] - r.drawn_feet[0], feet[1] - r.drawn_feet[1]];
+        // Walked by a movement group a script plays, it moves too.
         let moving = match host_pose {
             Some(pose) => pose.walks(step[0].hypot(step[1]), dt),
-            None => agent.activity == Activity::Travelling && step[0].hypot(step[1]) > 1e-4,
+            None => (agent.activity == Activity::Travelling || agent.scripted.is_some()) && step[0].hypot(step[1]) > 1e-4,
         };
         if visible && r.spawned && !on && !core.held_now && agent.activity == Activity::Travelling {
             let unmoved = (w.feet[0] - r.last_feet[0]).hypot(w.feet[1] - r.last_feet[1]) <= 1e-4;
@@ -5189,7 +5264,9 @@ pub fn drive(
             carried_off: core.carried_off.contains(&r.actor.0),
             instant: core.instant_speaker == Some(r.actor),
         }, dt);
-        let strafe = r.aim_heading.is_some();
+        // A movement group that does not go ahead (Backward, Left …)
+        // is drawn by the way its step goes in its axes, as a fighter's.
+        let strafe = r.aim_heading.is_some() || agent.scripted.is_some_and(|m| m.bearing.abs() > 1e-3);
         // How a fighter facing its target moves (the fight summary): forward, sideways or
         // back, by the angle between its step and its heading.
         if strafe && moving && visible && core.aims.contains_key(&r.actor) {

@@ -536,8 +536,18 @@ pub(crate) fn open_menus(
             let value_vectors = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.one111_vectors(fnv_game::nvse_one111::vector::VALUE)).unwrap_or_default();
             // Containers in its cell its Allow Sell factions own, or it owns and a script moved
             // there (#6167); not its own still where they were placed.
+            // And its own that a mod put there (a mod's vendor stash,
+            // `model::owned_stock_with`), not the base game or an official add-on
+            // (`model::mod_placed`); a plugin's forms carry its load position in their top
+            // byte, 0xFE and up are made in play.
             let factions = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.allow_sell_factions(merchant)).unwrap_or_default();
-            let also_from = model::owned_stock(&sim.world, merchant, stock, &factions);
+            let official: Vec<usize> = script
+                .as_deref()
+                .and_then(|s| s.rt.as_ref())
+                .map(|rt| model::official_positions(&rt.game.data.load_order))
+                .unwrap_or_default();
+            let origin = |f: FormId| (f.0 >> 24 < 0xFE).then_some((f.0 >> 24) as usize);
+            let also_from = model::owned_stock_with(&sim.world, merchant, stock, &factions, |c, m| model::mod_placed(origin, |i| official.contains(&i), c, m));
             MenuModel::open_barter(&mut sim.world, merchant, stock, model::CAPS, skill, b.discount).and_then(|mut m| {
                 if !barter_hidden.is_empty() {
                     m.set_barter_hidden(&mut sim.world, barter_hidden)?;

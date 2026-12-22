@@ -510,3 +510,88 @@ fn airborne_velocity_echo_callback_emits_actor_velocity_requests_only_in_air() {
     assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_air""#), 2.0);
     assert!((n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_peak""#) - 250.0).abs() < 1e-3);
 }
+
+/// Um Mounts III keeps its rider at a bone of the mount with
+/// SynchronizePosition. The player kept at a living actor's node is told as that actor's
+/// rider, at the place the sync put the player; at a node the actor does not have (its
+/// "Null"), the player stays put and rides nothing; at a dead actor's node, or a thing's,
+/// the player is kept there but rides nothing; let go, nothing is told.
+#[test]
+fn a_player_kept_at_a_living_actors_node_rides_it() {
+    use fnv_game::nif_blocks::SceneNode;
+    let f = fixture();
+    let mut g = game(&f);
+    let (npc, player) = (FormId(NPC_REF), FormId::PLAYER_REF);
+    let node = |name: &str, parent: Option<usize>, translation: [f32; 3]| SceneNode { name: name.into(), parent, translation, rotation: [0.0; 3], scale: 1.0, flags: 0, material: None, info: None };
+    g.scene.set_tree(npc, vec![node("Scene Root", None, [0.0; 3]), node("Bip01 Tail3", Some(0), [0.0, -60.0, 105.0])]);
+    g.scene.set_tree(FormId(BOX_REF), vec![node("Scene Root", None, [0.0; 3]), node("Lid", Some(0), [0.0, 0.0, 40.0])]);
+    assert_eq!(g.player_synced_to(), None);
+    // Kept 10 above the tail: there, riding the NPC; told where the player was put.
+    q(&mut g, "player.SynchronizePosition NpcRef 0 10 \"Bip01 Tail3\"");
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, [0.0, -60.0, 115.0]);
+    assert_eq!(g.player_synced_to(), Some((npc, [0.0, -60.0, 115.0])));
+    let tail = [0.0, -60.0, 105.0];
+    q(&mut g, "player.SynchronizePosition NpcRef 0 0 \"Bip01 Tail3\"");
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, tail);
+    // Its "Null": no such node, so not moved, and riding nothing.
+    q(&mut g, "player.SynchronizePosition NpcRef 0 0 \"Null\"");
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, tail);
+    assert_eq!(g.player_synced_to(), None);
+    // Dead, the NPC is no mount, though the player is kept at its tail.
+    q(&mut g, "player.SynchronizePosition NpcRef 0 0 \"Bip01 Tail3\"");
+    g.extra.entry(npc).or_default().dead = true;
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, tail);
+    assert_eq!(g.player_synced_to(), None);
+    // A thing's node: kept there, riding nothing.
+    q(&mut g, "player.SynchronizePosition BoxRef 0 0 \"Lid\"");
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, [100.0, 0.0, 40.0]);
+    assert_eq!(g.player_synced_to(), None);
+    // Let go: nothing kept, nothing told.
+    q(&mut g, "player.SynchronizePosition");
+    g.tick();
+    assert_eq!(g.player_synced_to(), None);
+}
+
+/// the mounts Um Mounts III sells are made by its scripts
+/// (PlaceAtMe). The engine asks whom the player rides after its scripts' frame, with the
+/// played world handed back to the engine (`nvf-play` `script::with_world`): the game then
+/// holds a stand-in world, where no reference a script made is found. The rider is still
+/// told, as it was decided in the tick; a dead one is still not.
+#[test]
+fn a_rider_kept_at_a_made_mount_is_told_outside_the_played_world() {
+    use fnv_game::nif_blocks::SceneNode;
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let mount = match q(&mut g, "set rItem to NpcRef.PlaceAtMe TestNpc 1\nplayer.SynchronizePosition rItem 0 0 \"Bip01 Tail3\"\nSetFunctionValue rItem") {
+        XVal::Ref(r) => FormId(r),
+        v => panic!("PlaceAtMe gave {v:?}"),
+    };
+    assert!(f.refs.get(mount).is_none(), "made by a script, not placed in a plugin");
+    let node = |name: &str, parent: Option<usize>, translation: [f32; 3]| SceneNode { name: name.into(), parent, translation, rotation: [0.0; 3], scale: 1.0, flags: 0, material: None, info: None };
+    g.scene.set_tree(mount, vec![node("Scene Root", None, [0.0; 3]), node("Bip01 Tail3", Some(0), [0.0, -60.0, 105.0])]);
+    let (p, rot) = g.world.peek(mount).map(|s| (s.pos, s.rot)).expect("in the played world");
+    assert_eq!(rot, [0.0; 3]);
+    let tail = [p[0], p[1] - 60.0, p[2] + 105.0];
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, tail);
+    fn asked_outside<'a>(g: &mut Game<'a>, f: &'a Fixture, mount: FormId) -> Option<(FormId, [f32; 3])> {
+        let mut stand_in = World::new(&f.forms, &f.refs, SimConfig::default());
+        std::mem::swap(&mut g.world, &mut stand_in);
+        assert!(g.world.peek(mount).is_none(), "the stand-in world has no made reference");
+        let told = g.player_synced_to();
+        std::mem::swap(&mut g.world, &mut stand_in);
+        told
+    }
+    assert_eq!(asked_outside(&mut g, &f, mount), Some((mount, tail)));
+    // Dead, it is no mount, asked from anywhere.
+    g.extra.entry(mount).or_default().dead = true;
+    g.tick();
+    assert_eq!(g.world.get(player).unwrap().pos, tail);
+    assert_eq!(asked_outside(&mut g, &f, mount), None);
+}

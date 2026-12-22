@@ -221,6 +221,19 @@ pub(crate) fn start_fade_move(g: &mut Game, r: FormId, marker: FormId, offset: [
 /// Put `r` at `pos` in `cell` (with `angles` in radians, else its own), told as MoveTo
 /// tells a move ([`move_ref`]); JIP's moves and rotations (`crate::nvse_jip13`).
 pub(crate) fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
+    put_ref_with(g, r, cell, pos, angles, true);
+}
+
+/// [`put_ref`] for a reference a script keeps at a place frame
+/// after frame (SynchronizePosition's): the player's teammates are not brought along when
+/// the player's cell changes [hypothesis: the original's MoveTo brings them, as
+/// `Game::bring_teammates` has it; a kept place is not a MoveTo, and Um Mounts III's rider
+/// crosses the exterior cells on its mount while a companion follows on foot].
+pub(crate) fn put_ref_kept(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
+    put_ref_with(g, r, cell, pos, angles, false);
+}
+
+fn put_ref_with(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>, bring: bool) {
     let from = (r == FormId::PLAYER_REF).then(|| g.world.peek(r).map(|p| (p.cell, p.pos))).flatten();
     let cell = cell.map(|c| g.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
     let Ok(s) = g.world.get(r) else { return };
@@ -247,7 +260,9 @@ pub(crate) fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 
     g.emit(EventKind::Moved { reference: r, cell, pos });
     if r == FormId::PLAYER_REF && moved_cell {
         g.player_entered(cell);
-        g.bring_teammates(from);
+        if bring {
+            g.bring_teammates(from);
+        }
     }
 }
 
@@ -455,23 +470,32 @@ pub fn set_pos(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 impl Game<'_> {
     pub fn set_ref_position_by_script(&mut self, r: FormId, pos: [f32; 3]) -> Result<(), String> {
         let s = self.world.get(r).map_err(|e| e.to_string())?;
+        let from = s.pos;
         s.pos = pos;
         let cell = s.cell.map(|c| self.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
         self.world.get(r).map_err(|e| e.to_string())?.cell = cell;
-        placed_by_script(self, r, true);
+        placed_by_script(self, r, Some(from));
         self.projectile_placed_by_script(r, pos);
         Ok(())
     }
 }
 
+/// How far a SetPos may move an actor a movement group walks with
+/// its walk going on ([`Game::nudged`]); farther, it starts again from there, as after
+/// MoveTo [design: a step, not a trip; Um Mounts III's giant cazador climbs 2 units a
+/// frame].
+pub const NUDGE_REACH: f32 = 64.0;
+
 /// A script put `r` somewhere new (SetPos, SetAngle): an actor other than the player
 /// starts again from there, as after MoveTo (`Game::teleported`); another object is
 /// drawn at its new place, as after Rotate (`Game::turned`); the player travels there
 /// when its position changed (the `Moved` event the engine turns into a teleport).
+/// `from`: where a SetPos moved it from; `None` for a SetAngle.
 /// [hypothesis: the original applies SetPos and SetAngle at once, as their pages
 /// describe no delay; the earlier code changed only the stored values, which the AI
 /// and the engine overwrote, docs/design/script-function-audit.md.]
-fn placed_by_script(g: &mut Game, r: FormId, moved: bool) {
+fn placed_by_script(g: &mut Game, r: FormId, from: Option<[f32; 3]>) {
+    let moved = from.is_some();
     if g.ref_script(r).is_some() {
         g.moved.insert(r);
     }
@@ -482,7 +506,42 @@ fn placed_by_script(g: &mut Game, r: FormId, moved: bool) {
             }
         }
     } else if crate::ai::is_actor_base(g.world.forms, base_of(g, r).unwrap_or(FormId(0))) {
-        g.teleported.insert(r);
+        // A SetAngle of an actor a movement group walks
+        // (`crate::anims::ScriptMove`) turns its walk, which reads its heading each update
+        // (`fnv_ai`): not a move that starts its AI afresh and stops the walk. A rider's
+        // turn keys turn mount and rider together every frame [observed: Um Mounts III and
+        // IllyismRideableCreaturesNV turn the mount with SetAngle Z while it walks].
+        // A SetPos of such an actor that moves it a step (within
+        // [`NUDGE_REACH`]) moves its character as far and its walk goes on (`Game::nudged`),
+        // its fall starting again from there. Um Mounts III's giant cazador flies so: while
+        // it runs and B is held, its script raises it 2 units a frame (SetPos Z to its own
+        // Z + 2) under the gravity multiplier it set (SetActorGravityMult 0.2) [observed:
+        // the decompiled script; the play log of 2026-12-14, where each such SetPos started
+        // its AI afresh and it stood shaking where it was; hypothesis: the original's SetPos
+        // moves the actor's character and leaves its movement as it was].
+        // The step is kept as how far it moved the actor, the frame's steps summed, and its
+        // character moves as far from where it is. Put where the SetPos put the actor, the
+        // character went back each frame (the stored position lags the character its walk
+        // carries), and the cazador rose straight up in jerks where it climbed ahead in the
+        // original [observed: the play log of 2026-12-14, the same x and y at each step of
+        // a 4 s climb while it ran at 1909 units/s; a player's report, 2026-12-15: in the
+        // original it took off in an upward arc]. Steps that add up past the reach before
+        // they are taken are a move, as one SetPos that far is.
+        if g.anims.script_move(r).is_none() {
+            g.teleported.insert(r);
+        } else if let Some(from) = from {
+            let before = g.nudged.get(&r).copied().unwrap_or([0.0; 3]);
+            let by = g.world.peek(r).map(|s| [0, 1, 2].map(|i| before[i] + s.pos[i] - from[i]));
+            match by.filter(|by| by.iter().map(|d| d * d).sum::<f32>().sqrt() <= NUDGE_REACH) {
+                Some(by) => {
+                    g.nudged.insert(r, by);
+                }
+                None => {
+                    g.teleported.insert(r);
+                    g.nudged.remove(&r);
+                }
+            }
+        }
     } else {
         g.turned.insert(r);
     }
@@ -515,7 +574,7 @@ pub fn set_angle(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if r == FormId::PLAYER_REF && i == 2 {
         g.player_heading = Some(v);
     }
-    placed_by_script(g, r, false);
+    placed_by_script(g, r, None);
     none()
 }
 

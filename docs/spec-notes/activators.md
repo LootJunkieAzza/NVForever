@@ -526,6 +526,12 @@ controller type, with the models, bases and references whose sequences have one:
   `PlayGroup Idle`, or until the actor walks [design]. A loop asked for again while it
   plays goes on [design, as for objects]. Flag 0 waits for what plays in the slot (a
   loop leaves its loop at the end of its pass); 1 and 2 start at once.
+- A movement group (Forward … FastRight) on an actor whose locomotion set has that clip
+  with root motion does not play in the slot: it walks the actor that way, by its
+  character, until another group, `Idle`, `SkipAnim` or `Reset3DState`; of an actor's
+  requests taken in one frame only the last counts (riding.md §2) [hypothesis: the
+  original moves an actor by a movement group's root motion; the riding mods move their
+  mounts with nothing else].
 - `IsAnimPlaying` sees the group from the call until the clip ends or is replaced, or it
   cannot be played. A group is not an idle for `IsIdlePlaying`, and an actor's idles are
   not groups for `IsAnimPlaying` [hypothesis].

@@ -442,7 +442,27 @@ fn compute_node_bounds(
 /// and the particle systems.
 /// With the simulation: the played world, where the references stand (outside a game turn
 /// the game's own world is a stand-in, `nvf_play::script::with_world`).
-type Extra<'w, 's> = (Query<'w, 's, &'static GlobalTransform>, Query<'w, 's, &'static Aabb>, Option<ResMut<'w, crate::particles::Particles>>, Option<Res<'w, crate::world::WorldData>>, Option<Res<'w, nvf_play::sim::SimState>>);
+type Extra<'w, 's> = (Query<'w, 's, &'static GlobalTransform>, Query<'w, 's, &'static Aabb>, Option<ResMut<'w, crate::particles::Particles>>, Option<Res<'w, crate::world::WorldData>>, Option<Res<'w, nvf_play::sim::SimState>>, PlaceRoots<'w, 's>);
+
+/// The world roots (`World`, `Staged world`), under which the game's
+/// space is.
+type PlaceRoots<'w, 's> = Query<'w, 's, (), With<crate::place_layers::PlaceRoot>>;
+
+/// An entity's place in the game's space from this frame's
+/// transforms: its own and its parents' up to a world root (`crate::world::setup_root`);
+/// `None` when it does not hang under one.
+fn game_space(e: Entity, nodes: &NodeQuery, parents: &Query<&ChildOf>, place_roots: &PlaceRoots) -> Option<bevy::math::Affine3A> {
+    let mut m = bevy::math::Affine3A::IDENTITY;
+    let mut at = e;
+    for _ in 0..256 {
+        if place_roots.contains(at) {
+            return Some(m);
+        }
+        m = nodes.get(at).ok()?.1.compute_affine() * m;
+        at = parents.get(at).ok()?.parent();
+    }
+    None
+}
 
 /// Each named shape's NiMaterialProperty values in a model file (under meshes), in
 /// GetMaterialPropertyValue's order: specular R G B, emissive R G B, glossiness, alpha,
@@ -1489,7 +1509,7 @@ fn mirror_game_impl(
     mem: &mut Memory,
     (data, drawn, mut assets): Materials,
     (shapes, meshes): Shapes,
-    (globals, boxes, mut particles, world, sim): Extra,
+    (globals, boxes, mut particles, world, sim, place_roots): Extra,
     dropped: Dropped,
     visual_cache: Option<&VisualRootCache>,
 ) {
@@ -2015,10 +2035,25 @@ fn mirror_game_impl(
             // first-person node's world position was the player's feet [observed: B42
             // True Leaning's `B42TLCamB` at the feet, its sideways ray along the ground].
             let posed = rigs.1.as_deref().filter(|_| r == FormId::PLAYER_REF).and_then(|p| p.posed_root(view == ModelView::FirstPerson));
-            let placed = sim.as_deref().and_then(|s| s.world.peek(r)).map(|s| (s.pos, s.rot));
-            let root_told = posed.zip(placed).map(|(p, (rp, ra))| root_in_reference(p, rp, ra));
+            // Without the simulation (tests), the game's own world.
+            let placed = match sim.as_deref() {
+                Some(s) => s.world.peek(r).map(|s| (s.pos, s.rot)),
+                None => game.world.peek(r).map(|s| (s.pos, s.rot)),
+            };
             let rig_entry = index.rig_of(r.0, view);
             let is_rig_root = rig_entry.is_some_and(|rig| rig.root == root);
+            // An NPC's or a creature's rig root is told in the
+            // reference's own frame too. Its entity stands in the game's space under a world
+            // root (or a cell's entity under it) at the reference's place, and the node's world
+            // position added that place again: SynchronizePosition put Um Mounts III's rider
+            // at about twice the giant cazador's place, 8,500 units up in the sky
+            // [observed: play log 2026-12-14, the cazador at (-69943, 3469, 8356), the player
+            // put at (-1436, -11008, 16828)].
+            let actor_root = (r != FormId::PLAYER_REF && is_rig_root).then(|| game_space(root, &nodes, &parents, &place_roots)).flatten().map(|g| {
+                let (scale, rotation, translation) = g.to_scale_rotation_translation();
+                Transform { translation, rotation, scale }
+            });
+            let root_told = posed.or(actor_root).zip(placed).map(|(p, (rp, ra))| root_in_reference(p, rp, ra));
             let has_placed_particles = view != ModelView::FirstPerson && placed_particle_refs.contains(&r.0);
             let assets_changed = assets.as_ref().is_some_and(DetectChanges::is_changed);
             let mut resolved_model: Option<Option<String>> = None;

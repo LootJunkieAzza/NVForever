@@ -497,6 +497,44 @@ pub(crate) fn sync_sneak_bounding_box(
     }
 }
 
+/// The layer [`sync_actor_gravity`] keeps on a character
+/// (`fnv_phys::movement_mod`: owner, name), beside the code mods' own.
+pub(crate) const ACTOR_GRAVITY_LAYER: (&str, &str) = ("script", "SetActorGravityMult");
+
+/// Each actor's SetActorGravityMult multiplier (fnv-game
+/// `GapsState::gravity`) scales the gravity its character falls with, the player's too:
+/// a layer of its own on the character ([`ACTOR_GRAVITY_LAYER`]); none, or 1, takes it off
+/// [documented: JIP LN's SetActorGravityMult sets the calling actor's gravity multiplier].
+/// Um Mounts III's giant cazador sets 0.2 while it runs, so it glides, and its script's
+/// small SetPos steps up make it climb (fnv-game `Game::nudged`) [observed: its
+/// decompiled script]. Titans of the New West sets one for its armour while swimming,
+/// which leaves a swimmer as it was: water has no gravity here (physics.md §6.6).
+pub(crate) fn sync_actor_gravity(script: Option<Res<crate::script::ScriptState>>, mut phys: Option<ResMut<PhysState>>) {
+    let Some(p) = phys.as_deref_mut() else { return };
+    let mults = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.gaps.gravity);
+    let of = |id: u32| mults.and_then(|m| m.get(&FormId(id)).copied()).map(|m| m as f32);
+    for (&id, b) in &mut p.npcs {
+        actor_gravity(&mut b.ch, of(id));
+    }
+    if let Some(c) = p.player.as_mut() {
+        actor_gravity(c, of(FormId::PLAYER_REF.0));
+    }
+}
+
+/// Put `mult` on `c` as [`ACTOR_GRAVITY_LAYER`], or take the layer off for none or 1.
+pub(crate) fn actor_gravity(c: &mut fnv_phys::Character, mult: Option<f32>) {
+    let (owner, name) = ACTOR_GRAVITY_LAYER;
+    match mult.filter(|m| m.is_finite() && (m - 1.0).abs() > 1e-6) {
+        Some(m) => {
+            let layer = fnv_phys::ModLayer { priority: 0, load_ordinal: 0, weight: 1.0, mode: fnv_phys::BlendOp::Multiply, value: m };
+            c.modifiers.gravity_scale.set(fnv_phys::ModLayerKey::new(owner, name), layer);
+        }
+        None => {
+            c.modifiers.gravity_scale.clear_layer(owner, name);
+        }
+    }
+}
+
 /// The game setting a jump out of the water multiplies the jump height by
 /// [observed: `fJumpSwimmingMult` reads 2 in FalloutNV.esm, physics.md §6.6].
 pub const SWIM_JUMP_SETTING: &str = "fJumpSwimmingMult";
@@ -564,6 +602,7 @@ impl Plugin for PlayerPlugin {
         #[cfg(target_os = "ios")]
         app.init_resource::<IosMouseCapture>();
         app.init_resource::<MoveIntent>()
+            .init_resource::<crate::ride::RideHold>()
             .init_resource::<SneakBoundingBox>()
             .init_resource::<crate::phys::deferred::PhysStepOffChain>()
             .add_message::<crate::rumble::Landed>()
@@ -613,7 +652,7 @@ impl Plugin for PlayerPlugin {
             .add_message::<crate::seamless::PlaceSwap>()
             .add_systems(
                 Update,
-                (place_initial, interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, step, crate::phys::settle_created, sync_sim, log_status)
+                (place_initial, interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, sync_actor_gravity, step, crate::phys::settle_created, sync_sim, log_status)
                     .chain()
                     .in_set(PlaySet::Physics)
                     .after(crate::phys::PhysSystems),
@@ -1229,6 +1268,8 @@ type StepHooks<'w> = (
     MessageWriter<'w, crate::rumble::Landed>,
     Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
     Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
+    // A mount a script keeps the player on (`crate::ride`).
+    Option<ResMut<'w, crate::ride::RideHold>>,
 );
 
 /// The step's blocks, collision switch and inertia, and what VATS holds (#8919).
@@ -2052,7 +2093,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
+    (mut seat, mut landed, mut p2b_hooks, root_motion, mut ride): StepHooks,
     (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain): StepSettings,
@@ -2130,6 +2171,53 @@ fn step(
         p.prev_feet = at;
         p.player_lift.reset();
         player.feet = at;
+        inertia.reset();
+        return;
+    }
+    // Held on a mount by a script (`crate::ride`): the world steps
+    // on, the rider is carried by the mount's character (where it has none, held where the
+    // script put it), not falling, pushed or moved by the controls. Let go at the first
+    // step after a frame in which no script put the player on the mount.
+    let riding = match ride.as_deref_mut().filter(|_| phys.player.is_some() && !noclip.0).map(crate::ride::RideHold::take_step) {
+        Some(Ok(Some(r))) => Some(*r),
+        Some(Err(r)) => {
+            info!("ride: the player is off {:08X}: no script put them on it since the last step; on their own from ({:.0}, {:.0}, {:.0})", r.mount, r.at[0], r.at[1], r.at[2]);
+            None
+        }
+        _ => None,
+    };
+    if let Some(r) = riding {
+        lunge.knock = None;
+        intent.jump = false;
+        let p = &mut *phys;
+        let n = p.stepper.advance(&p.world.params, time.delta_secs());
+        for _ in 0..n {
+            let _tick = info_span!("phys::tick").entered();
+            let began = meter.now();
+            // The rider's body is no block for the mount walking under it [design].
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+            p.world.step();
+            meter.tick(began, p.npcs.len(), listed);
+        }
+        let (prev, now) = match p.npcs.get(&r.mount) {
+            Some(b) => (crate::ride::carried(b.prev_feet, r.offset), crate::ride::carried(b.ch.feet, r.offset)),
+            None => (r.at, r.at),
+        };
+        if let Some(h) = ride.as_deref_mut().and_then(|h| h.on.as_mut()) {
+            h.at = now;
+        }
+        if let Some(c) = p.player.as_mut() {
+            p.world.place_character(c, now);
+            if let Some(f) = falls.as_deref_mut() {
+                f.forget(c.id);
+            }
+            // Sitting on the mount: not in the air (the body's fall and landing).
+            c.grounded = true;
+            c.ground_gap = Some(0.0);
+        }
+        p.prev_feet = prev;
+        p.player_lift.reset();
+        player.feet = lerp3(prev, now, p.draw_alpha());
         inertia.reset();
         return;
     }
@@ -2545,11 +2633,12 @@ fn step(
         if let Some(speed) = s.landed_speed {
             landed.write(crate::rumble::Landed { speed });
         }
-        // A fall's damage (`crate::falls`).
+        // A fall's damage (`crate::falls`), at the gravity it falls with.
         if let Some(f) = falls.as_deref_mut() {
             f.note_player(c.id);
         }
-        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(c.id, p.prev_feet[2], &s, dt)) {
+        let gravity = c.modifiers.effective_gravity_scale();
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step_under(c.id, p.prev_feet[2], &s, dt, gravity)) {
             fell.write(crate::falls::Fell { actor: FormId::PLAYER_REF, height, air_time, feet: s.feet });
         }
         // Pushed and held by something: the actors walk round the player for a while.
@@ -2688,7 +2777,9 @@ fn move_npcs(
         record_p2b_step(p2b_hooks.as_deref_mut(), FormId(id), dt, &b.ch, &s);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
-        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s, dt)) {
+        // At the gravity it falls with.
+        let gravity = b.ch.modifiers.effective_gravity_scale();
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step_under(id, b.prev_feet[2], &s, dt, gravity)) {
             fell.write(crate::falls::Fell { actor: FormId(id), height, air_time, feet: s.feet });
         }
     }
@@ -4136,5 +4227,114 @@ mod tests {
         app.update();
         let net = app.world().resource::<Net>();
         assert_eq!((net.last_grounded, net.check_arrival), (None, true));
+    }
+
+    /// An actor's SetActorGravityMult multiplier scales its fall
+    /// (Um Mounts III's giant cazador sets 0.2 while it runs); back to 1, or none, takes
+    /// the layer off, and a code mod's own gravity layer stays.
+    #[test]
+    fn an_actors_gravity_multiplier_scales_its_fall() {
+        let mut w = fnv_phys::PhysWorld::new(fnv_phys::PhysParams { dt: 1.0 / 60.0, ..Default::default() });
+        let start = 5000.0;
+        let mut plain = w.add_character(1, fnv_phys::CharacterParams::default(), [0.0, 0.0, start]);
+        let mut light = w.add_character(2, fnv_phys::CharacterParams::default(), [1000.0, 0.0, start]);
+        actor_gravity(&mut light, Some(0.2));
+        for _ in 0..30 {
+            w.move_character(&mut plain, CharacterInput::default());
+            w.move_character(&mut light, CharacterInput::default());
+            w.step();
+        }
+        let (fell, fell_light) = (start - plain.feet[2], start - light.feet[2]);
+        assert!(fell > 20.0, "{fell}");
+        assert!((fell_light / fell - 0.2).abs() < 0.03, "{fell_light} of {fell}");
+        let half = fnv_phys::ModLayer { priority: 0, load_ordinal: 0, weight: 1.0, mode: fnv_phys::BlendOp::Multiply, value: 0.5 };
+        assert!(light.modifiers.gravity_scale.set(fnv_phys::ModLayerKey::new("web_mod", "low_grav"), half));
+        assert!((light.modifiers.effective_gravity_scale() - 0.1).abs() < 1e-6, "the two multiply");
+        actor_gravity(&mut light, Some(1.0));
+        assert_eq!(light.modifiers.gravity_scale.len(), 1, "1 takes its layer off");
+        assert!((light.modifiers.effective_gravity_scale() - 0.5).abs() < 1e-6, "the code mod's stays");
+        actor_gravity(&mut light, Some(0.2));
+        actor_gravity(&mut light, None);
+        assert!((light.modifiers.effective_gravity_scale() - 0.5).abs() < 1e-6, "none takes it off");
+        actor_gravity(&mut light, Some(f32::NAN));
+        assert_eq!(light.modifiers.gravity_scale.len(), 1, "not a number: none");
+    }
+
+    /// The sync puts each actor's multiplier (fnv-game
+    /// `GapsState::gravity`) on its own character, the player's too, and takes it off when
+    /// the script sets 1 again.
+    #[test]
+    fn each_actors_gravity_multiplier_goes_on_its_character() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (cazador, other) = (0xFF00_00BE, 0x0100_0ADD);
+        let mut script = crate::script::ScriptState::over_plugins(&[]);
+        let gravity = &mut script.rt.as_mut().unwrap().game.gaps.gravity;
+        gravity.insert(FormId(cazador), 0.2);
+        gravity.insert(FormId::PLAYER_REF, 0.5);
+        let mut phys = PhysState::default();
+        phys.world = fnv_phys::PhysWorld::new(fnv_phys::PhysParams { dt: 1.0 / 60.0, ..Default::default() }).into();
+        phys.place_player([0.0, 0.0, 100.0], 1.0, 1.0);
+        for (id, x) in [(cazador, 500.0), (other, -500.0)] {
+            let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), [x, 0.0, 100.0]);
+            let body = crate::phys::NpcBody { prev_feet: ch.feet, standing_height: ch.params.height, ch, velocity: [0.0; 2], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false };
+            phys.npcs.insert(id, body);
+        }
+        let mut app = App::new();
+        app.insert_resource(phys).insert_resource(script);
+        app.world_mut().run_system_once(sync_actor_gravity).unwrap();
+        let p = app.world().resource::<PhysState>();
+        assert!((p.npcs[&cazador].ch.modifiers.effective_gravity_scale() - 0.2).abs() < 1e-6);
+        assert!(p.npcs[&other].ch.modifiers.gravity_scale.is_empty(), "no multiplier: no layer");
+        assert!((p.player.as_ref().unwrap().modifiers.effective_gravity_scale() - 0.5).abs() < 1e-6);
+        let mut s = app.world_mut().resource_mut::<crate::script::ScriptState>();
+        s.rt.as_mut().unwrap().game.gaps.gravity.insert(FormId(cazador), 1.0);
+        app.world_mut().run_system_once(sync_actor_gravity).unwrap();
+        assert!(app.world().resource::<PhysState>().npcs[&cazador].ch.modifiers.gravity_scale.is_empty(), "1 again: off");
+    }
+
+    /// An actor that falls at a fifth of the world's gravity lands as
+    /// from a fifth of the height (its character's gravity multiplier reaches the fall
+    /// tracker); one at full gravity as from the whole height, as before.
+    #[test]
+    fn an_actor_falling_at_less_gravity_lands_as_from_less_height() {
+        use bevy::ecs::message::Messages;
+        ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut phys = PhysState::default();
+        phys.world = fnv_phys::PhysWorld::new(fnv_phys::PhysParams { dt: 1.0 / 60.0, ..Default::default() }).into();
+        let side = fnv_world::land::SIDE;
+        phys.world.add_terrain((0, 0), &vec![0.0; side * side]);
+        let (light, plain, start) = (0x8000, 0x8001, 2000.0);
+        for (id, x, mult) in [(light, 256.0, Some(0.2)), (plain, 1024.0, None)] {
+            let mut ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), [x, 256.0, start]);
+            actor_gravity(&mut ch, mult);
+            let body = crate::phys::NpcBody { prev_feet: ch.feet, standing_height: ch.params.height, ch, velocity: [0.0; 2], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false };
+            phys.npcs.insert(id, body);
+        }
+        phys.world.step();
+        let mut app = App::new();
+        app.insert_resource(phys).init_resource::<crate::falls::Falls>().add_message::<crate::falls::Fell>().add_message::<jump_event::JumpStarted>();
+        let movement = app.world_mut().register_system(
+            |mut phys: ResMut<PhysState>, mut falls: ResMut<crate::falls::Falls>, mut fell: MessageWriter<crate::falls::Fell>, mut jump_events: jump_event::JumpEvents| {
+                let dt = phys.world.params.dt;
+                let PhysState { world, npcs, .. } = &mut *phys;
+                let walking = vec![([0.0; 2], [None; 2]); npcs.len()];
+                move_npcs(world, npcs, walking, Some(&mut falls), &mut fell, None, dt, &mut jump_events);
+                world.step();
+            },
+        );
+        let mut landed = std::collections::HashMap::new();
+        for _ in 0..600 {
+            app.world_mut().run_system(movement).unwrap();
+            for e in app.world_mut().resource_mut::<Messages<crate::falls::Fell>>().drain() {
+                landed.insert(e.actor.0, (e.height, e.feet[2]));
+            }
+            if landed.len() == 2 {
+                break;
+            }
+        }
+        let ((h_light, z_light), (h_plain, z_plain)) = (landed[&light], landed[&plain]);
+        assert!(start - z_plain > 1900.0 && (h_plain - (start - z_plain)).abs() < 1e-3, "full gravity, the whole height: {h_plain} from {z_plain}");
+        let drop = start - z_light;
+        assert!(drop > 1900.0 && (h_light - 0.2 * drop).abs() < 0.5, "a fifth of the gravity, a fifth of the height: {h_light} of {drop}");
     }
 }

@@ -2800,6 +2800,42 @@ impl PhysState {
         true
     }
 
+    /// Move actor `id`'s character as a script's SetPos does while a movement group walks
+    /// it (fnv-game `Game::nudged`): its fall starts again from there (vertical speed 0),
+    /// its walk goes on (its last horizontal velocity and air state kept, so in the air it
+    /// keeps its pace). It is moved `by` (x, y, z) from where it is, not to where the
+    /// script put the actor, so the steps add to its walk (a climb ahead, not straight up),
+    /// and drawn on from where it was drawn, as far moved (its feet before the last physics
+    /// step too). Its fall is measured from there in `falls`, as for any character put
+    /// somewhere in the air (`crate::falls`), so a landing is not counted from the top of
+    /// a whole flight. Returns its new feet; none when it has no character.
+    pub fn nudge_npc(&mut self, id: u32, by: [f32; 3], falls: Option<&mut crate::falls::Falls>) -> Option<[f32; 3]> {
+        let b = self.npcs.get_mut(&id)?;
+        let (velocity, air_full) = (b.ch.velocity, b.ch.air_full);
+        let feet = [b.ch.feet[0] + by[0], b.ch.feet[1] + by[1], b.ch.feet[2] + by[2]];
+        self.world.place_character(&mut b.ch, feet);
+        b.ch.velocity = velocity;
+        b.ch.air_full = air_full;
+        for (prev, by) in b.prev_feet.iter_mut().zip(by) {
+            *prev += by;
+        }
+        if let Some(f) = falls {
+            f.forget(id);
+        }
+        Some(feet)
+    }
+
+    /// Put the player's character exactly at `feet`, with no search for a floor, drawn
+    /// there at once (no interpolation from where it was): a rider put onto a mount's back
+    /// by a script (`crate::ride`), which then carries the character with the mount. False
+    /// with no character yet.
+    pub fn nudge_player(&mut self, feet: [f32; 3]) -> bool {
+        let Some(c) = self.player.as_mut() else { return false };
+        self.world.place_character(c, feet);
+        self.prev_feet = feet;
+        true
+    }
+
     /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
     /// under it, and the physics steps drop it (an actor whose floor has gone,
     /// nvforever `residents`: `Core::fall`). False when it has one already or the

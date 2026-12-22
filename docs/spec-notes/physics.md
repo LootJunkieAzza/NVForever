@@ -3800,7 +3800,13 @@ deck.rs`]:
   h runs from the highest point of the fall (the feet's since leaving the ground, so a
   jump's apex counts) to the landing [hypothesis: the capture's falls started at rest].
   A character put somewhere else in mid-air (a teleport, `SetPos`) falls from there
-  [design]. Entering water ends the fall without damage [observed].
+  [design]; so does an actor a script's SetPos steps while a movement group walks it
+  (riding.md §6). Entering water ends the fall without damage [observed].
+  A fall at less than full gravity (SetActorGravityMult, a code mod's gravity layer)
+  counts each step's drop times the multiplier it fell with, so a fall at 0.2 counts a
+  fifth of its height and one at full gravity its height alone (`Falls::step_under`)
+  [hypothesis: the original measures a fall by how fast it lands, or as if; riding.md
+  §7].
 - **Applied** as a hit with no attacker through the combat hit path (god mode spares the
   player; death as from any hit). Armour does not reduce it [hypothesis: unmeasured].
   `fJumpFallVelocityMin` is not used (what it limits is open).

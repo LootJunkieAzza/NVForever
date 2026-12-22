@@ -2903,7 +2903,7 @@ type SeamlessScripts<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<
 
 /// The pause, the co-op hold, the seamless doors' state and the player's view (a move
 /// within the interior turns it to the marker, #9289).
-type HoldAndPlayer<'w> = (Res<'w, crate::pause::Paused>, Option<Res<'w, crate::coop_hold::CoopHold>>, SeamlessScripts<'w>, Option<ResMut<'w, crate::player::Player>>);
+type HoldAndPlayer<'w> = (Res<'w, crate::pause::Paused>, Option<Res<'w, crate::coop_hold::CoopHold>>, SeamlessScripts<'w>, Option<ResMut<'w, crate::player::Player>>, crate::ride::RideScripts<'w>);
 
 type ScreenAndMenus<'w, 's> = (
     Option<Res<'w, crate::loading::StartCover>>,
@@ -3322,7 +3322,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock, code_mods, frame, assets): UsesAndLoads,
-    (paused, hold, (mut seamless, staged_phys, real), mut player): HoldAndPlayer,
+    (paused, hold, (mut seamless, staged_phys, real), mut player, (mut ride, actor_blocks)): HoldAndPlayer,
     (cover, mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, voice, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -3988,6 +3988,40 @@ pub(crate) fn run_scripts(
                 info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
             }
             ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) => {
+                // Onto a mount, held there, or off it just after, at once and with no travel
+                // (`crate::ride`). Kept at a living actor's node by SynchronizePosition, the
+                // player is on that actor, wherever its block is and however far the first
+                // such move takes them (onto a big mount's back). The game tells it without
+                // its world, which is a stand-in here.
+                let synced = rt.game.player_synced_to().filter(|&(_, at)| crate::ride::kept_at(at, t.feet)).map(|(m, _)| m.0);
+                if door.is_none() && t.destination(*location) == *location && phys.ready_at(t.feet) && (synced.is_some() || feet.is_some_and(|f| crate::ride::within_reach(f, t.feet))) {
+                    if let Some(h) = ride.as_deref_mut() {
+                        let now = rt.game.time;
+                        if let Some(m) = synced.or_else(|| actor_blocks.as_deref().and_then(|b| crate::ride::mount_at(&b.list, t.feet))) {
+                            phys.nudge_player(t.feet);
+                            // The ride's offset from the mount's character, not from
+                            // `rt.game.world`, a stand-in out here (`with_world`) without
+                            // the mounts scripts made.
+                            if crate::ride::hold_on(h, &phys.npcs, m, t.feet, now) {
+                                info!(
+                                    "ride: the player is on {} ({m:08X}) at ({:.0}, {:.0}, {:.0}): a script keeps them on it; held there and carried by its character, no travel",
+                                    rt.game.data.name(FormId(m)),
+                                    t.feet[0],
+                                    t.feet[1],
+                                    t.feet[2]
+                                );
+                            }
+                            continue;
+                        }
+                        if h.just_off(now) {
+                            let off = h.release().map_or_else(|| "a mount".to_string(), |r| rt.game.data.name(FormId(r.mount)));
+                            h.last = None;
+                            phys.place_player(t.feet, 64.0, 128.0);
+                            info!("ride: the player is put off {off} by a script, to ({:.0}, {:.0}, {:.0}): on the ground there, no travel", t.feet[0], t.feet[1], t.feet[2]);
+                            continue;
+                        }
+                    }
+                }
                 // A move to where the player already stands (VCG00 stage 0's MoveTo to the
                 // new game's start) needs no loading; one to a spot a step away needs none
                 // either, but the player is put there (#8915: `player.SetPos y` by 13 units
