@@ -109,6 +109,14 @@ impl CoopStory {
         self.hand_outs.push(h);
     }
 
+    /// `count` of a handed-out item was taken back already: its record goes, or the guest's
+    /// save would give up as many of its own of that item.
+    pub fn forget_hand_out(&mut self, item: FormId, count: i32) {
+        if let Some(i) = self.hand_outs.iter().rposition(|h| h.kind == HandOutKind::Item && h.item == item && h.count == count) {
+            self.hand_outs.remove(i);
+        }
+    }
+
     /// This record with the hand-outs `earned` returns true for left out (they stay in
     /// the character), and the items among the rest turned into given items, so
     /// [`CoopStory::undo_on`] takes those back like the story's own. Notes and cards stay

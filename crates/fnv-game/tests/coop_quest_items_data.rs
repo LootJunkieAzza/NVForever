@@ -628,6 +628,43 @@ fn a_guest_wears_the_bunker_stages_gear_until_it_leaves_or_walks_out() {
     assert_eq!((lock(&out, collar), lock(&out, jumpsuit)), (None, None));
 }
 
+/// The run p5990-off (2026-12-22): a guest that shares no quest progress was stripped and
+/// then given nothing. It is lent the bunker stage's items, and they go as it leaves.
+#[test]
+fn an_unsynced_guest_is_lent_the_bunker_stages_gear_until_it_leaves() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let (mq01, collar) = (FormId(0x0100_0FBF), FormId(0x0100_6E8F));
+    let mut host = game(&l);
+    host.coop_rewards.on = true;
+    host.set_stage(mq01, 5);
+    let gifts = std::mem::take(&mut host.coop_rewards.gifts);
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let mut g = game(&l);
+    g.coop_guest = true;
+    g.player.quest_sync.on = Some(false);
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.run_query(BUNKER_STRIP, RunCtx::default()).unwrap();
+    let mut last = None;
+    for gift in &gifts {
+        // The note is no gear: it stays refused.
+        let gear = kind(&g, gift.item) != Some(ItemKind::Note);
+        assert_eq!(g.coop_checkpoint_lends(gift), gear, "{}", l.data.name(gift.item));
+        if gear {
+            assert!(g.take_coop_gift(gift, &mut last).unwrap() > 0, "{} comes", l.data.name(gift.item));
+        }
+    }
+    g.coop_wear_hand_outs(&host.story_gear());
+    assert_eq!(g.world.equip_lock(FormId::PLAYER_REF, collar), Some(EquipLock::NoUnequip));
+    assert_eq!((held(&mut g, collar), held(&mut g, pistol)), (1, 0));
+    assert!(g.player.claims.is_empty());
+    assert!(!g.coop_check_out_on_leave().1);
+    for gift in &gifts {
+        assert_eq!(held(&mut g, gift.item), 0, "{} is gone", l.data.name(gift.item));
+    }
+    assert_eq!((g.world.equip_lock(FormId::PLAYER_REF, collar), held(&mut g, pistol)), (None, 1));
+}
+
 /// Dead Money's gear lives in the Sierra Madre only [design]: the
 /// collar, jumpsuit, holorifle and cells NVDLC01MQ01 stage 5 gives the host reach a
 /// guest only while Dead Money's checkpoint holds that guest's items, as hand-outs and as

@@ -60,8 +60,16 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   Holorifle on the player. The guest was handed them and wore none. [design] The host tells
   its guests what its scripts put on it and it still wears (`SceneView::worn`, a field the
   message already had and sent empty). A guest equips those of them it took as hand-outs in
-  the last 10 game seconds, with the same lock. One it refused, had already or does not share
-  is left alone. A locked one comes off when the host's script takes the host's off.
+  the last 10 game seconds, with the same lock. One it refused or had already is left
+  alone. A locked one comes off when the host's script takes the host's off.
+- [observed: pair run p5990-off, 2026-12-22, build 6456e8f671] A guest that shares no quest
+  progress was stripped too and then refused all six hand-outs, so it stood in the Villa
+  with nothing. [design] While the add-on's checkpoint holds its items, such a guest is lent
+  the items that add-on's quests hand out. That is the set a sharing guest's gear is taken
+  from: every hand-out of the add-on's quests until the way out, not one stage's. Notes,
+  cards and every other quest's hand-outs stay refused, and no stage is claimed or marked as
+  given. The gear goes, off and unlocked, when the checkpoint gives the guest's items back
+  and on a leave, before the save. A sharing guest keeps all but the collar at the way out.
 - [design] The gear below follows the strip's own rules on leave and load. Any other locked
   hand-out is unlocked and taken off in the guest's own save. If the guest claimed the stage,
   the replay equips it again as its own story does.

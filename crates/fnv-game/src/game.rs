@@ -2932,6 +2932,10 @@ pub struct Game<'a> {
     /// A co-op guest's: hand-outs locked on as they are on the host's player, with the game
     /// time the host's word last named each ([`Game::coop_wear_hand_outs`]). Not saved.
     pub coop_hand_outs_locked: BTreeMap<FormId, f64>,
+    /// A co-op guest's: checkpoint gear it was lent though it does not share the quest that
+    /// hands it out ([`Game::coop_checkpoint_lends`]): taken back when the checkpoint gives
+    /// its items back. Not saved: its own save leaves that gear out.
+    pub coop_checkpoint_lent: BTreeSet<FormId>,
     /// A co-op guest's: the gear of an add-on's checkpoint it was handed while that
     /// checkpoint held its items, by the checkpoint's container, taken away again when the
     /// checkpoint gives its items back (`Game::coop_checkpoint_of`). Saved.
@@ -4624,6 +4628,7 @@ impl<'a> Game<'a> {
             coop_story_kept: BTreeSet::new(),
             coop_hand_outs_new: BTreeMap::new(),
             coop_hand_outs_locked: BTreeMap::new(),
+            coop_checkpoint_lent: BTreeSet::new(),
             coop_checkpoint_gear: BTreeMap::new(),
             strip_containers: None,
             coop_session: false,

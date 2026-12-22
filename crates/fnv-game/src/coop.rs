@@ -1461,9 +1461,8 @@ impl Game<'_> {
     /// A co-op guest equips the hand-outs it just took that a script also equipped on the
     /// host's player, locked on where the host's is (Dead Money's collar, QUST 0x01000FBF
     /// stage 5 [observed: DeadMoney.esm]). `host` is the host's [`Game::story_gear`], heard
-    /// again and again. Only a hand-out this guest took counts: what it refused, had already
-    /// or does not share is left alone. A locked one comes off here once the host's script
-    /// has taken it off there, and never stays locked in the guest's own save
+    /// again and again. Only a hand-out this guest took counts: what it refused or had already
+    /// is left alone. A locked one comes off here once the host's script has taken it off there, and never stays locked in the guest's own save
     /// (`crate::coop_story::CoopStory::locked`) [design].
     pub fn coop_wear_hand_outs(&mut self, host: &[(FormId, bool)]) {
         use crate::functions::{items, Args, Ctx};
@@ -1760,14 +1759,11 @@ impl Game<'_> {
         // host gone, nothing takes it off, so it goes before the items come back
         // (what the way out's NVDLC01MQ03 stage 100 and the story gear do for a guest that
         // stays) [design].
-        let me = FormId::PLAYER_REF;
         let mut taken_off: Vec<String> = Vec::new();
+        self.coop_checkpoint_lent.clear();
         for (_, gear) in std::mem::take(&mut self.coop_checkpoint_gear) {
             for (item, n) in gear {
-                self.coop_story_gear.remove(&item);
-                let _ = self.world.lock_equip(me, item, None);
-                let _ = self.world.unequip(me, item);
-                let _ = self.world.remove_item(me, item, n.max(1));
+                self.coop_take_gear_back(item, n.max(1));
                 taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
             }
         }
@@ -1860,6 +1856,19 @@ impl Game<'_> {
         self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
     }
 
+    /// `count` of an add-on checkpoint's gear goes from this player, off and unlocked, before
+    /// the checkpoint gives its own items back.
+    fn coop_take_gear_back(&mut self, item: FormId, count: i32) {
+        let me = FormId::PLAYER_REF;
+        self.coop_story_gear.remove(&item);
+        self.coop_hand_outs_new.remove(&item);
+        self.coop_hand_outs_locked.remove(&item);
+        let _ = self.world.lock_equip(me, item, None);
+        let _ = self.world.unequip(me, item);
+        let _ = self.world.remove_item(me, item, count);
+        self.coop_story.forget_hand_out(item, count);
+    }
+
     /// Give this player back what checkpoint `container` holds of its; how many. The
     /// checkpoint's gear it was handed meanwhile goes first ([`Game::coop_checkpoint_of`]).
     pub fn coop_check_out(&mut self, container: FormId) -> i32 {
@@ -1867,7 +1876,13 @@ impl Game<'_> {
         // What the checkpoint's story handed this player and the host's story did not take
         // back is its own now, as the original leaves it with the host.
         let gear = self.coop_checkpoint_gear.remove(&container).unwrap_or_default();
-        for (item, _) in gear {
+        for &(item, n) in &gear {
+            // Only lent: this player does not share the quest that handed it out.
+            if self.coop_checkpoint_lent.contains(&item) {
+                self.coop_take_gear_back(item, n.max(1));
+                tracing::info!("co-op: the add-on's gear taken back: {} x{}: the checkpoint {container} gives this player's items back", self.data.name(item), n.max(1));
+                continue;
+            }
             // Its own now: on a guest no lock of the host's story stays on it
             // ([`Game::coop_wear_hand_outs`]).
             if self.coop_story_gear.remove(&item).is_some() || self.coop_guest {
@@ -1876,6 +1891,9 @@ impl Game<'_> {
             if self.world.item_count(me, item).unwrap_or(0) > 0 {
                 tracing::info!("co-op: {} is this player's now: the checkpoint {container} gives its items back", self.data.name(item));
             }
+        }
+        for (item, _) in &gear {
+            self.coop_checkpoint_lent.remove(item);
         }
         let Some(held) = self.coop_checked.remove(&container) else { return 0 };
         let mut gave = 0;
@@ -2128,6 +2146,20 @@ impl Game<'_> {
             Some(c) => CheckpointGear::In(*c),
             None => CheckpointGear::Out,
         }
+    }
+
+    /// Whether this guest is lent `gift` though it does not share the quest: an item of an
+    /// add-on's quest while that add-on's checkpoint holds this guest's own, which is the gear
+    /// a guest that shares it is given there ([`Game::coop_checkpoint_of`]). A note or a
+    /// Caravan card is no gear and could not be taken back at the way out [design: a guest
+    /// stripped with the host must not stand in the add-on with nothing].
+    pub fn coop_checkpoint_lends(&mut self, gift: &crate::coop_rewards::Gift) -> bool {
+        use fnv_sim::forms::ItemKind;
+        let Some(quest) = gift.quest else { return false };
+        let kind = self.world.forms.item(gift.item).map(|i| i.kind);
+        !matches!(kind, None | Some(ItemKind::Note | ItemKind::CaravanCard))
+            && !self.data.caravan_cards.contains_key(&gift.item)
+            && matches!(self.coop_checkpoint_of(quest), CheckpointGear::In(_))
     }
 }
 
