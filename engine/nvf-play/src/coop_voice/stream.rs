@@ -33,9 +33,8 @@ pub const RING_MAX: usize = (RATE as usize) * 4 / 10;
 /// How long the gain takes to move a whole unit (samples, 20 ms) [design].
 const GAIN_EASE: f32 = 1.0 / (RATE as f32 * 0.02);
 
-/// Samples queued before a start (40 ms): the game thread keeps the ring this full while the
-/// sound plays (`coop_voice::hear`), so a late frame or a slow game frame does not run it dry
-/// [design].
+/// Samples queued before a start (40 ms). After a slow update the game thread
+/// can keep more in reserve without delaying the next start [design].
 pub const PREROLL: usize = (RATE as usize) * 4 / 100;
 /// The ramp in at a start (samples, 5 ms) [design].
 pub const ATTACK: usize = (RATE as usize) / 200;

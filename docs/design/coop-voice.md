@@ -101,13 +101,22 @@ original has no voice chat, and nothing here is read from it.
   and wrap. [design]
 - **Playback** (`stream.rs`, `mod.rs`): a speaker who is talking, in the same place as the listener and
   within the range, gets a sound at their head: `sfx::Panned` over an endless 48 kHz stream that
-  plays what the tick decoded. While that sound plays, its ring is kept 40 ms full (the ticks
-  follow the audio device's clock, not the game's), and the audio thread never steps the wave
+  plays what the tick decoded. The game thread normally refills the ring to 40 ms,
+  counting samples the device has taken but has yet to play. The audio thread smooths the wave
   (#7470): it takes the ring in blocks of 20 ms (a lock about every 15 ms), so the game thread filling it never puts a zero in; it
   starts once 40 ms are queued, checking the sample count without locking while waiting and ramping
   in over 5 ms; and it ramps out over the last 5 ms it holds
   when nothing follows, then waits for 40 ms again. The ring's 40 ms come out of the jitter
-  buffer's 80, which leaves it the slack it had before. The ticks that fill it are paced: time is owed only while the ring is below its 40 ms, a missing frame (conceal or recover) costs only time that has really passed, and a frame already in hand may refill a low ring at most once per game frame, so a hitch cannot burn the jitter buffer's conceal budget in one frame. So it goes through `audio_out` like any world sound: panned for the
+  buffer's 80. During playback a game frame of at least 35 ms can reach the release ramp.
+  It raises that speaker's refill target to 100 ms so the next 50–75 ms frame has room.
+  Whole 20 ms packets can take the ring just under 120 ms. Each five seconds of shorter
+  frames lowers the target by 20 ms until it reaches 40 ms. The ring drains at normal
+  speed while refills wait. Extra packets stay in the jitter buffer until needed.
+  Only packets already in hand can fill the extra space. Below 40 ms, a missing packet
+  costs a real tick and cancels older whole ticks, so a hitch spends at most one loss
+  tick. An empty ring can take up to five ready packets immediately. Otherwise at most
+  one ready packet per update can be taken early. Retiring the sound resets the target.
+  The voice goes through `audio_out` like any world sound: panned for the
   listener (`sfx::pan_gains`, the second listener of split screen too), through the room's reverb
   (`reverb::for_voice`, the listener's environment at the voice send; the sound starts again when
   the room changes), in the Voice volume category, not slowed by slow motion. Its loudness is the

@@ -185,6 +185,40 @@ const TICK_SECS: f32 = codec::FRAME as f32 / codec::RATE as f32;
 /// Release a short run after one jitter target's worth of quiet [design].
 const SHORT_RUN_WAIT: f32 = jitter::TARGET as f32 * TICK_SECS;
 
+/// Keep enough decoded audio for another slow update. Only borrow packets already
+/// in hand above the normal preroll, never predict a loss to build the cushion.
+struct Cushion {
+    target: usize,
+    steady: f32,
+}
+
+impl Default for Cushion {
+    fn default() -> Self {
+        Self { target: stream::PREROLL, steady: 0.0 }
+    }
+}
+
+impl Cushion {
+    fn refill_to(&self, ready: bool) -> usize {
+        if ready { self.target } else { stream::PREROLL }
+    }
+
+    fn observe(&mut self, dt: f32) {
+        // Leave room for the release ramp. A 100 ms target plus less than one
+        // frame of rounding keeps the line below 120 ms.
+        if dt * codec::RATE as f32 >= (stream::PREROLL - stream::RELEASE) as f32 {
+            self.target = 5 * codec::FRAME;
+            self.steady = 0.0;
+        } else if self.target > stream::PREROLL {
+            self.steady += dt;
+            if self.steady >= 5.0 {
+                self.target -= codec::FRAME;
+                self.steady = 0.0;
+            }
+        }
+    }
+}
+
 /// What the next 20 ms playout tick may do.
 #[derive(Debug, PartialEq, Eq)]
 enum Tick {
@@ -199,8 +233,8 @@ enum Tick {
 /// Decides the next playout tick and spends its time. Ready frames can use time from a hitch
 /// to refill the line. On a gap, spend one tick and discard any older whole ticks so late
 /// packets still have a chance to arrive.
-fn next_tick(owed: &mut f32, buffering: bool, queued: usize, frame_ready: bool, can_refill: bool) -> Tick {
-    if buffering && queued >= stream::PREROLL {
+fn next_tick(owed: &mut f32, buffering: bool, full: bool, frame_ready: bool, can_refill: bool) -> Tick {
+    if buffering && full {
         Tick::Stop
     } else if *owed >= TICK_SECS {
         if buffering && !frame_ready {
@@ -421,6 +455,7 @@ struct Remote {
     jitter: JitterBuffer,
     decoder: codec::Decoder,
     line: VoiceLine,
+    cushion: Cushion,
     /// Real seconds not yet played out in 20 ms ticks.
     owed: f32,
     /// When a packet last arrived (real seconds).
@@ -447,6 +482,7 @@ impl Remote {
             info!("co-op voice: player {id} {reason} ({} frames heard in all); its sound ran dry {} times since it started", self.frames, self.line.dry_runs());
             stop_sound(commands, e, StopReason::Voice);
             self.line = VoiceLine::default();
+            self.cushion = Cushion::default();
             self.owed = 0.0;
         }
     }
@@ -497,7 +533,7 @@ fn hear(
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let Ok(decoder) = codec::Decoder::new() else { continue };
-                v.insert(Remote { jitter: JitterBuffer::new(), decoder, line: VoiceLine::default(), owed: 0.0, received_at: now, was_present: false, heard_at: f32::MIN, entity: None, room: None, unwanted_since: None, frames: 0, announced: false })
+                v.insert(Remote { jitter: JitterBuffer::new(), decoder, line: VoiceLine::default(), cushion: Cushion::default(), owed: 0.0, received_at: now, was_present: false, heard_at: f32::MIN, entity: None, room: None, unwanted_since: None, frames: 0, announced: false })
             }
         };
         r.jitter.push(m.seq, m.data.clone());
@@ -545,17 +581,22 @@ fn hear(
         // Queue audible PCM even before the entity exists so its first frame can be heard.
         // An empty line can take a full preroll of ready frames immediately. After that,
         // a low line gets at most one early frame per update to follow the audio device.
+        if buffering && r.entity.is_some() {
+            r.cushion.observe(dt);
+        }
         let queued = r.line.queued();
-        let free_limit = if queued == 0 { stream::PREROLL / codec::FRAME } else { 1 };
+        let free_limit = if queued == 0 { r.cushion.target / codec::FRAME } else { 1 };
         let mut ticks = 0;
         let mut free = 0;
-        if buffering && queued >= stream::PREROLL {
+        if buffering && queued >= r.cushion.refill_to(r.jitter.frame_ready()) {
             r.owed = 0.0;
         } else {
             r.owed += dt;
         }
         while ticks < MAX_TICKS {
-            match next_tick(&mut r.owed, buffering, r.line.queued(), r.jitter.frame_ready(), free < free_limit) {
+            let ready = r.jitter.frame_ready();
+            let target = r.cushion.refill_to(ready);
+            match next_tick(&mut r.owed, buffering, r.line.queued() >= target, ready, free < free_limit) {
                 Tick::Stop => break,
                 Tick::Paced => {}
                 Tick::Free => free += 1,
@@ -656,7 +697,7 @@ mod tests {
         let mut owed = 0.1;
         let mut queued = 0;
         for _ in 0..MAX_TICKS {
-            if next_tick(&mut owed, true, queued, jitter.frame_ready(), true) == Tick::Stop {
+            if next_tick(&mut owed, true, queued >= stream::PREROLL, jitter.frame_ready(), true) == Tick::Stop {
                 break;
             }
             assert_eq!(jitter.pop(), Playout::Conceal);
@@ -671,15 +712,15 @@ mod tests {
 
     #[test]
     fn a_frame_in_hand_refills_a_low_ring_once_without_the_clock() {
-        assert_eq!(next_tick(&mut 0.0, true, 0, true, true), Tick::Free);
-        assert_eq!(next_tick(&mut 0.0, true, 0, true, false), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.0, true, false, true, true), Tick::Free);
+        assert_eq!(next_tick(&mut 0.0, true, false, true, false), Tick::Stop);
     }
 
     #[test]
     fn a_full_ring_takes_nothing_and_a_silent_line_follows_the_game_clock() {
-        assert_eq!(next_tick(&mut 0.1, true, stream::PREROLL, true, true), Tick::Stop);
-        assert_eq!(next_tick(&mut 0.0, false, 0, true, true), Tick::Stop);
-        assert_eq!(next_tick(&mut 0.04, false, 0, true, true), Tick::Paced);
+        assert_eq!(next_tick(&mut 0.1, true, true, true, true), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.0, false, false, true, true), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.04, false, false, true, true), Tick::Paced);
     }
 
     use super::*;
@@ -714,6 +755,129 @@ mod tests {
 
     fn packet(app: &mut App, seq: u16, data: Vec<u8>) {
         app.world_mut().write_message(VoiceIn { player: 1, seq, data });
+    }
+
+    /// The device runs throughout each game frame. Packets due during that time
+    /// arrive together at the next update, independently of the device's reads.
+    struct Listener {
+        app: App,
+        audio: stream::VoiceStreamDecoder,
+        data: Vec<u8>,
+        samples: usize,
+    }
+
+    impl Listener {
+        fn new() -> Self {
+            use bevy::audio::Decodable;
+            let mut app = hear_only();
+            add_listener(&mut app);
+            let data = codec::Encoder::new().unwrap().encode(&codec::tests::tone(0)).unwrap();
+            for seq in 0..jitter::TARGET as u16 {
+                packet(&mut app, seq, data.clone());
+            }
+            app.update();
+            let line = app.world().resource::<Remotes>().by_player[&1].line.clone();
+            Self { app, audio: VoiceStream(line).decoder(), data, samples: 0 }
+        }
+
+        fn remote(&self) -> &Remote {
+            &self.app.world().resource::<Remotes>().by_player[&1]
+        }
+
+        fn advance(&mut self, samples: usize) {
+            for _ in 0..samples {
+                self.audio.next().unwrap();
+            }
+            let first = self.samples / codec::FRAME;
+            self.samples += samples;
+            for i in first..self.samples / codec::FRAME {
+                packet(&mut self.app, (jitter::TARGET + i) as u16, self.data.clone());
+            }
+            let dt = std::time::Duration::from_secs_f64(samples as f64 / codec::RATE as f64);
+            self.app.world_mut().resource_mut::<Time<Real>>().advance_by(dt);
+            self.app.update();
+        }
+    }
+
+    const SIXTIETH: usize = codec::RATE as usize / 60;
+    const HITCH: usize = codec::RATE as usize * 75 / 1000;
+
+    #[test]
+    fn steady_sixty_fps_keeps_a_small_ring_until_a_hitch() {
+        let mut listener = Listener::new();
+        for _ in 0..600 {
+            listener.advance(SIXTIETH);
+            let queued = listener.remote().line.queued();
+            assert!((stream::PREROLL..stream::PREROLL + codec::FRAME).contains(&queued));
+        }
+        assert_eq!(listener.remote().line.dry_runs(), 0);
+        listener.advance(HITCH);
+        assert!(listener.remote().line.queued() > HITCH);
+    }
+
+    #[test]
+    fn repeated_slow_frames_do_not_empty_a_continuous_voice() {
+        let mut listener = Listener::new();
+        for _ in 0..33 {
+            // 2.925 s of ordinary updates, then one 75 ms frame.
+            for _ in 0..175 {
+                listener.advance(SIXTIETH);
+            }
+            listener.advance(SIXTIETH / 2);
+            listener.advance(HITCH);
+        }
+        for _ in 0..60 {
+            listener.advance(SIXTIETH);
+        }
+        let r = listener.remote();
+        assert!(r.line.dry_runs() <= 2);
+        assert_eq!(r.jitter.stats, jitter::JitterStats::default());
+        let played = r.frames as usize * codec::FRAME - r.line.queued();
+        assert!((listener.samples - 2 * HITCH..=listener.samples).contains(&played));
+    }
+
+    #[test]
+    fn steady_updates_let_the_extra_pcm_drain() {
+        let mut listener = Listener::new();
+        listener.advance(HITCH);
+        let high = listener.remote().line.queued();
+        assert!(high > HITCH);
+        for _ in 0..360 {
+            listener.advance(SIXTIETH);
+        }
+        let middle = listener.remote().line.queued();
+        assert!(middle < high && middle > stream::PREROLL);
+        for _ in 0..600 {
+            listener.advance(SIXTIETH);
+        }
+        assert_eq!(listener.remote().line.queued(), stream::PREROLL);
+        assert_eq!(listener.remote().line.dry_runs(), 1);
+    }
+
+    #[test]
+    fn mute_and_departure_discard_even_a_grown_cushion() {
+        for mute in [true, false] {
+            let mut listener = Listener::new();
+            listener.advance(HITCH);
+            let old = listener.remote().line.clone();
+            assert!(old.queued() > HITCH);
+            let app = &mut listener.app;
+            if mute {
+                app.world_mut().resource_mut::<VoiceChat>().muted.insert(1);
+            } else {
+                app.world_mut().resource_mut::<SocialMates>().mates.clear();
+            }
+            app.update();
+            assert!(app.world().resource::<Remotes>().by_player.is_empty());
+            assert_eq!(old.gain(), 0.0);
+            app.world_mut().resource_mut::<VoiceChat>().muted.clear();
+            if !mute {
+                add_listener(app);
+            }
+            packet(app, 0, listener.data.clone());
+            app.update();
+            assert_eq!(listener.remote().line.queued(), 0);
+        }
     }
 
     #[test]
