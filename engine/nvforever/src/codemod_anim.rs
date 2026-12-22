@@ -542,7 +542,8 @@ pub fn drive_codemod_anims(
 }
 
 /// The VFS path of a clip: a `game:/` clip names game data, so its prefix is
-/// stripped for the clip cache (#8192).
+/// stripped for the clip cache (#8192). Its mod's api was checked when the clip
+/// came in ([`sync_phase2b_anim_bridge`]).
 fn clip_vfs_path(path: &str) -> &str {
     nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(path).unwrap_or(path)
 }
@@ -815,9 +816,12 @@ pub struct CodemodAnimBridgeMap {
 }
 
 /// Drain `Phase2bBridge::drain_anim()` into `CodemodAnimState` and report finished
-/// non-looping animation handles back to the host for quota reclamation.
+/// non-looping animation handles back to the host for quota reclamation. A `game:/`
+/// clip of a mod below api 0.4.1 is dropped here, as [`Phase2aBridge::read_mod_asset`]
+/// refuses such a mod's other `game:/` files (#8192).
 pub fn sync_phase2b_anim_bridge(
     bridge: Option<Res<nvf_play::codemod_p2b::Phase2bBridge>>,
+    assets: Option<Res<Phase2aBridge>>,
     mut state: ResMut<CodemodAnimState>,
     mut map: ResMut<CodemodAnimBridgeMap>,
 ) {
@@ -841,6 +845,16 @@ pub fn sync_phase2b_anim_bridge(
                     speed,
                     loop_anim,
                 } => {
+                    if nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(&asset_or_kf).is_some()
+                        && !assets.as_ref().is_some_and(|b| b.is_game_capable(&owner.mod_id))
+                    {
+                        warn!(
+                            "code mod {:?} uses game:/ paths, which need api = \"0.4.1\": clip {asset_or_kf:?} is not played",
+                            owner.mod_id
+                        );
+                        bridge.report_finished_handle(owner, token);
+                        continue;
+                    }
                     let okey = nvf_play::codemod_p2b::owner_scope_key(&owner);
                     if let Ok(h) = state.play_anim(PlayAnimRequest {
                         owner: okey,
@@ -1655,6 +1669,63 @@ pub(crate) mod tests {
             finished,
             vec![(owner.clone(), tok_anim), (owner, tok_prop)],
             "failed PlayAnim and AttachPropToBone must reclaim handles immediately"
+        );
+    }
+
+    /// #8192: a `game:/` clip plays only for a mod the engine holds as game-capable (api
+    /// 0.4.1); the refused one's handle is given back. A package clip needs nothing.
+    #[test]
+    fn a_game_clip_plays_only_for_a_game_capable_mod() {
+        use nvf_play::codemod_p2a::fnv_codemod::modifiers::{
+            InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
+        };
+        use nvf_play::codemod_p2a::fnv_codemod::owned_handles::HandleToken;
+        use nvf_play::codemod_p2a::fnv_codemod::phase2b::{
+            Phase2bAction, Phase2bCommand, Phase2bHost,
+        };
+
+        let assets = Phase2aBridge::default();
+        assets.register_game_capable("capable_mod");
+        let mut app = App::new();
+        app.init_resource::<nvf_play::codemod_p2b::Phase2bBridge>()
+            .insert_resource(assets)
+            .init_resource::<CodemodAnimState>()
+            .init_resource::<CodemodAnimBridgeMap>()
+            .add_systems(Update, sync_phase2b_anim_bridge);
+
+        let owner = |mod_id: &str| {
+            OwnerScope::new(SessionEpoch(1), mod_id, InstanceGeneration(1), TierKind::Visual)
+        };
+        let token = |n: u64| HandleToken::new(n).unwrap();
+        let game_clip = "game:/meshes/characters/_male/idleanims/wave.kf";
+        for (mod_id, n, clip) in [
+            ("capable_mod", 1, game_clip),
+            ("plain_mod", 2, game_clip),
+            ("plain_mod", 3, "assets/anims/wave.kf"),
+        ] {
+            app.world()
+                .resource::<nvf_play::codemod_p2b::Phase2bBridge>()
+                .apply_action(Phase2bAction::Command(Phase2bCommand::PlayAnim {
+                    owner: owner(mod_id),
+                    token: token(n),
+                    target: 0x14,
+                    asset_or_kf: clip.to_string(),
+                    layer: 1,
+                    blend_in: 0.0,
+                    speed: 1.0,
+                    loop_anim: true,
+                }));
+        }
+        app.update();
+
+        let world = app.world();
+        let playing: Vec<_> = world.resource::<CodemodAnimBridgeMap>().anims.keys().cloned().collect();
+        assert_eq!(playing, [(owner("capable_mod"), token(1)), (owner("plain_mod"), token(3))]);
+        assert_eq!(world.resource::<CodemodAnimState>().anims.len(), 2);
+        assert_eq!(
+            world.resource::<nvf_play::codemod_p2b::Phase2bBridge>().drain_finished_handles(),
+            [(owner("plain_mod"), token(2))],
+            "the refused clip's handle is given back"
         );
     }
 
