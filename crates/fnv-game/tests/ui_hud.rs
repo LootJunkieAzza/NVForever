@@ -92,9 +92,10 @@ fn texts() -> Texts {
         xp_label: "XP".into(),
         xp_level_up: "LEVEL UP".into(),
         needs: ["H20", "FOD", "SLP", "RAD", "LMB"].map(String::from),
-        sneak: None,
+        sneak: None, sneak_warning: false,
         prompt_key: None,
         prompt_verb: None,
+        target_crime: false,
         frame: Default::default(),
     }
 }
@@ -352,6 +353,86 @@ fn standing_and_losing_the_prompt_keep_the_last_strings() {
     assert_eq!(ui.get_float("HUDMainMenu/SneakMeter/sneak_nif/alpha"), Some(0.0));
 }
 
+/// #9093: the prompt over something another owns takes the HUD's alternative colour,
+/// `systemcolor` 2, as the hand-built prompt's crime colour does [documented: GECK wiki
+/// IsCrimeOrEnemy, "the red color of the crosshair or the activation prompt"].
+#[test]
+fn a_crime_prompt_takes_the_alternative_system_colour() {
+    let stealing = Texts { prompt_key: Some("E)".into()), prompt_verb: Some("Steal".into()), target_crime: true, ..texts() };
+    let taking = Texts { prompt_key: Some("E)".into()), prompt_verb: Some("Take".into()), ..texts() };
+    // The file's own prompt tiles.
+    let mut ui = fixture();
+    for (current, colour) in [(&taking, 1.0), (&stealing, 2.0), (&taking, 1.0)] {
+        ui_hud::write(&mut ui, all_shown(), current);
+        ui.update();
+        for path in ["Info/justify_center_hotrect", "Info/justify_center_hotrect/button_text", "Info/justify_center_hotrect/PCShortcutLabel"] {
+            assert_eq!(ui.get_float(&format!("HUDMainMenu/{path}/systemcolor")), Some(colour), "{path}");
+        }
+    }
+    // Losing the prompt keeps the last colour, as it keeps the last strings.
+    ui_hud::write(&mut ui, all_shown(), &stealing);
+    ui_hud::write(&mut ui, Shown { root: true, ..Shown::default() }, &texts());
+    ui.update();
+    assert_eq!(ui.get_float("HUDMainMenu/Info/justify_center_hotrect/systemcolor"), Some(2.0));
+    // The name, the figures and the divider are code-made copies and take it too: the
+    // hand-built prompt draws the whole box in one colour.
+    let mut ui = copy_tree(&[]);
+    for (current, colour) in [(&taking, 1.0), (&stealing, 2.0)] {
+        ui_hud::write(&mut ui, all_shown(), current);
+        ui.update();
+        for path in [
+            "info_seperator",
+            "justify_left_text:0",
+            "justify_right_text:0",
+            "justify_left_text:1",
+            "justify_right_text:1",
+            "justify_center_text:0",
+            "justify_center_text:1",
+            "justify_center_text:2",
+        ] {
+            assert_eq!(ui.get_float(&format!("HUDMainMenu/Info/{path}/systemcolor")), Some(colour), "{path}");
+        }
+    }
+}
+
+/// #9093: the crosshair reddens over something another owns as it does over a hostile,
+/// as the hand-built crosshair does (`reticle::draw`, `foe || target.crime`).
+#[test]
+fn a_crime_target_reddens_the_crosshair_copy() {
+    let mut ui = copy_tree(&[]);
+    let path = "HUDMainMenu/ReticleCenter/reticle_center/systemcolor";
+    ui_hud::write(&mut ui, all_shown(), &texts());
+    ui.update();
+    assert_eq!(ui.get_float(path), Some(1.0));
+    let crime = Texts { target_crime: true, ..texts() };
+    ui_hud::write(&mut ui, all_shown(), &crime);
+    ui.update();
+    assert_eq!(ui.get_float(path), Some(2.0));
+    // Aiming down the sights hides the crosshair, so it is not reddened there.
+    ui_hud::write(&mut ui, Shown { aiming: true, ..all_shown() }, &crime);
+    ui.update();
+    assert_eq!(ui.get_float(path), Some(1.0));
+}
+
+#[test]
+fn the_warning_sneak_words_take_the_alternative_system_colour() {
+    // [observed: hud.md §9] `[CAUTION]` and `[DANGER]` in the HUD's alternative red, the
+    // calm words in its own colour; the colour goes with the string (#9054).
+    let mut ui = fixture();
+    let path = "HUDMainMenu/SneakMeter/sneak_nif/systemcolor";
+    for (word, warning, colour) in [("[HIDDEN]", false, 1.0), ("[CAUTION]", true, 2.0), ("[DANGER]", true, 2.0), ("[DETECTED]", false, 1.0)] {
+        let current = Texts { sneak: Some(word.into()), sneak_warning: warning, ..texts() };
+        ui_hud::write(&mut ui, all_shown(), &current);
+        ui.update();
+        assert_eq!(ui.get_float(path), Some(colour), "{word}");
+    }
+    // Standing keeps the last word and its colour, as it keeps the string.
+    ui_hud::write(&mut ui, all_shown(), &Texts { sneak: Some("[DANGER]".into()), sneak_warning: true, ..texts() });
+    ui_hud::write(&mut ui, Shown { root: true, ..Shown::default() }, &texts());
+    ui.update();
+    assert_eq!(ui.get_float(path), Some(2.0));
+}
+
 #[test]
 fn no_radiation_writes_plus_zero_and_needs_accept_plugin_words() {
     let mut ui = fixture();
@@ -576,6 +657,7 @@ fn prompt_and_reticle_copies_change_and_keep_absent_strings() {
     let mut ui = copy_tree(&[]);
     let mut input = Texts {
         prompt_verb: Some("Talk".into()),
+        target_crime: false,
         ..texts()
     };
     input.frame.prompt = Some(prompt(42.0));

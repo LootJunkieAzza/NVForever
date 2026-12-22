@@ -43,7 +43,6 @@ pub mod ui;
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
 pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares, sets_off_mine};
-pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
 pub use refs::{list_members, repair_list};
@@ -396,6 +395,8 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1087, "SameSexAsPC", Impl(actor::same_sex_as_pc)),
             (0x102A, "SameFaction", Impl(actor::same_faction)),
             (0x1085, "SameFactionAsPC", Impl(actor::same_faction_as_pc)),
+            (0x102B, "SameRace", Impl(actor::same_race)),
+            (0x1086, "SameRaceAsPC", Impl(actor::same_race_as_pc)),
             (0x1193, "HasFriendDisposition", Impl(actor::has_friend_disposition)),
             (0x1080, "GetFatiguePercentage", Impl(actor::get_fatigue_percentage)),
             (0x1169, "GetTimeDead", Impl(actor::get_time_dead)),
@@ -407,6 +408,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x11E7, "SexChange", Impl(actor::sex_change)),
             (0x1045, "GetIsRace", Impl(actor::get_is_race)),
             (0x1044, "GetIsClass", Impl(actor::get_is_class)),
+            (0x1081, "GetPCIsClass", Impl(actor::get_pc_is_class)),
             (0x10EC, "SetGhost", Impl(actor::set_ghost)),
             (0x10F3, "SetRestrained", Impl(actor::set_restrained)),
             (0x10F4, "GetRestrained", Impl(actor::get_restrained)),

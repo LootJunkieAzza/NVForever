@@ -164,6 +164,11 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   1-arg `ref.HasKeyword "keyword"`; no DLL or source consulted] and one-argument
   `this.HasKeyWord "..."` strictly inside kNVSE JSON condition evaluation (`AnimFolders::evaluating_condition`; regular scripts still require the 2-arg form) [design: kNVSE JSON condition compatibility extension]; a
   condition that fails to compile or run counts as false and is logged once).
+  - Each drawn actor has a frame of its own among the 15 (`refresh_slot`): the player the
+    first, the others by their reference's form ID. An actor's refreshes stay 15 frames
+    apart; only the frame they fall on differs between actors, and with it the order in
+    which different actors' conditions run [design: all on one frame, the conditions of a
+    crowd took 7 to 8 ms of it, measured on the Strip with 209 animation pack files].
   - Prior recorded [decision: the original checks a condition when the animation starts,
     or continually with `pollCondition` (hypothesis); a quarter second covers both closely
     enough, so `pollCondition` is read but changes nothing.]

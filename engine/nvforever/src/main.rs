@@ -64,6 +64,7 @@ mod codemod_anim_ik;
 mod codemod_motion;
 mod codemod_motion_debug;
 mod codemod_destruct;
+mod codemod_procedural;
 mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;
@@ -188,6 +189,7 @@ mod game_digest;
 mod graphics;
 mod grass;
 mod grass_fire_fx;
+mod ground_dust;
 mod head_look;
 mod rigid_head_probe;
 mod idles;
@@ -203,6 +205,7 @@ mod cloud_archetypes;
 mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
+mod environment_light;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -222,6 +225,7 @@ mod pipeline_gate;
 mod backend_note;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
+mod door_prewarm;
 mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
@@ -563,6 +567,10 @@ struct Args {
     /// LOD chunks (docs/design/generated-lod.md).
     #[arg(long)]
     no_lodgen: bool,
+    /// Generate distant terrain even where a mod ships its own; by default the mod's is
+    /// drawn there (docs/design/generated-lod.md).
+    #[arg(long)]
+    lodgen_over_mods: bool,
     /// Generated terrain replaces the game's level-4 LOD within this many 4-cell chunks.
     #[arg(long, default_value_t = 4)]
     lodgen_radius: i32,
@@ -738,11 +746,11 @@ struct Args {
     #[arg(long)]
     latency_reduction: bool,
     /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
-    /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's Frame
-    /// generation row wins over this flag, as for every row.
+    /// each two real frames from optical flow and the motion the upscaler gets (frame_gen.rs; needs
+    /// --upscaler fsr or dlss, any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation
+    /// through Streamline (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and
+    /// vsync off), or `off`. Turns latency reduction on with it. Once any setting is saved,
+    /// NVForever.ini's Frame generation row wins over this flag, as for every row.
     #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
     frame_generation: Option<frame_gen::FrameGenKind>,
     /// With --play: draw the text overlay (the developer's position, loading counts and
@@ -1419,6 +1427,7 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen:
         params,
         cache,
         mips: Default::default(),
+        over_mods: args.lodgen_over_mods,
     })
 }
 
@@ -1563,6 +1572,12 @@ pub fn built_from(commit: Option<&'static str>) {
     let _ = BUILT_FROM.set(commit);
 }
 
+/// The commit [`built_from`] was told, when the executable's stamp holds one (the
+/// benchmark report's build, #5089).
+pub(crate) fn build_commit() -> Option<&'static str> {
+    BUILT_FROM.get().copied().flatten()
+}
+
 /// The first log line: `nvforever: built from commit <sha>`, which the smoke runner and a
 /// reader of the log match with the checkout (#7894).
 fn built_from_line(commit: Option<Option<&str>>) -> String {
@@ -1704,6 +1719,11 @@ fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDe
     }
 }
 
+// [design, #8317] Metal can create pipelines synchronously on the render thread.
+fn door_prewarm_enabled(apple_metal: bool, value: Option<&str>) -> bool {
+    !apple_metal && value != Some("0")
+}
+
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
     let mut line = with_default_mode(line);
@@ -1805,7 +1825,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("warning: language file skipped: {problem}");
     }
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
-    let install = match setup::game_install(args.data.as_deref(), benchmarking) {
+    // A home Windows refuses writes to is told in a message box, naming the folder (#9225).
+    let handoff_run = args.handoff.is_some();
+    let install = match setup::game_install(args.data.as_deref(), benchmarking, &|text| crash::tell_player_at_start(text, handoff_run)) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1911,7 +1933,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     crash::install(args.data(), args.handoff.is_some());
     let pre_window_start = std::time::Instant::now();
     let mut pre_window = start_times::PreWindowTimes::default();
-    reports::decide(developer_data, args.handoff.is_some());
+    reports::decide(developer_data, args.handoff.is_some(), args.data());
     let fail = |e: String| {
         eprintln!("error: {e}");
         crash::early_exit(&e);
@@ -2655,7 +2677,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("{line}"));
     }
     // Under Physical lighting the line says which of the two has the environment map: the cube
-    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // only once the reflection gate goes in (lights.rs logs it; environment_light.rs logs the
     // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
@@ -2690,6 +2712,19 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The views' environment light (environment_light.rs, #6467 slice 1): the one writer of
+    // Bevy's `EnvironmentMapLight`, in every run (the reflection field's camera A included).
+    // The mount's reflecting sets are asked only under Physical lighting, where `run_switch`
+    // asked them above with both rows on: with the display-value lighting asking here would
+    // build the mount's set index before the log exists and lose its line, and every pair the
+    // table gives there needs the synthetic cube, which reflection_sky.rs makes only where the
+    // mount has a reflecting set (`decide`).
+    app.add_plugins(environment_light::EnvironmentLightPlugin(environment_light::EnvironmentLightRun {
+        lighting: if physical_pbr { environment_light::Lighting::Physical } else { environment_light::Lighting::Display },
+        rows: environment_light::Rows { reflections, authored, scene: scene_mode.is_some() },
+        reflecting_sets: !physical_pbr || reflection_run,
+        gate: nvf_assets::reflection_cube::gate_state,
+    }));
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
     // change of the world camera's environment sources, each source's light up, toward the
     // horizon and down in one unit; only in a build with the aids, and nothing is added without it.
@@ -2725,6 +2760,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if startup.loads_streamline() {
         app.add_plugins(dlss::DlssInitPlugin);
     }
+    // Split screen's games on Linux ask for an X11 window before the window plugin builds
+    // its event loop (split.rs `window_system_at_start`); logged once the log is up.
+    let window_system_note = split::window_system_at_start(args.split || args.split_p2.is_some() || split::is_p1());
     let default_plugins = DefaultPlugins
         .set(task_pools(cpu_placed.pool_threads))
         // Bevy's own renderer plugin, with the GPU the DLSS loader checked asked for by
@@ -2814,6 +2852,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (apple/gamepad.rs).
     #[cfg(uikit)]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
+    // Select the door pipeline path once, before registering systems in either world.
+    let door_prewarm = play.is_some()
+        && door_prewarm_enabled(cfg!(apple_metal), std::env::var("NVF_DOOR_PREWARM").ok().as_deref());
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
@@ -3076,6 +3117,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if let Some(w) = &known_crash_warning {
             warn!("{w}");
         }
+        if let Some(n) = &window_system_note {
+            info!("{n}");
+        }
     })
     .add_plugins(start_times::StartTimesPlugin);
     // Android keeps local crash logs but exposes neither player-report collection nor its form.
@@ -3169,6 +3213,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
             .add_systems(Update, world::loading_gate.after(world::draw_waiting_actors))
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
+        if door_prewarm {
+            app.add_plugins(door_prewarm::DoorPrewarmPlugin);
+        }
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
         // Owned Code Mods 0.2 Phase 2B animation clip layers, bone-attached props, and weather-tick observer.
@@ -4042,6 +4089,16 @@ fn install_code_mods(
         launch.set_phase4b_bridge(bridge4b.clone());
         app.insert_resource(bridge4b);
         app.add_plugins(codemod_destruct::CodemodDestructPlugin);
+        let bridge4c_proc = nvf_play::codemod_p4c_procedural::Phase4cProceduralBridge::new();
+        launch.set_phase4c_procedural_bridge(bridge4c_proc.clone());
+        app.insert_resource(bridge4c_proc);
+        app.add_plugins(codemod_procedural::CodemodProceduralPlugin);
+        let bridge4c_net = nvf_play::codemod_p4c_bridge::Phase4cBridge::new();
+        launch.set_phase4c_bridge(bridge4c_net.clone());
+        app.insert_resource(bridge4c_net);
+        let bridge4c_world = nvf_play::codemod_p4c_world::Phase4cWorldBridge::new();
+        launch.set_phase4c_world_bridge(bridge4c_world.clone());
+        app.insert_resource(bridge4c_world);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }
@@ -4597,6 +4654,16 @@ mod codemod_args_tests;
 mod tests {
     use super::{quality_governor, restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
     use clap::Parser;
+
+    #[test]
+    fn door_prewarm_is_disabled_on_apple_metal_and_for_an_explicit_zero() {
+        for value in [None, Some("0"), Some("1")] {
+            assert!(!super::door_prewarm_enabled(true, value));
+        }
+        assert!(!super::door_prewarm_enabled(false, Some("0")));
+        assert!(super::door_prewarm_enabled(false, None));
+        assert!(super::door_prewarm_enabled(false, Some("1")));
+    }
 
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();

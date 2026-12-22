@@ -21,9 +21,12 @@
 //! - **Actors (phase 3).** The moving actors go on the compact stream, 18 bytes each,
 //!   at 20, 10 or 3 Hz by distance and view, only when their pose changed (and once a
 //!   second while they stand), in place of the old `Npcs` message.
-//! - **Loot stays per-player [design].** Container and corpse contents are not
+//! - **Loot stays per-player [design], unless the host turns Shared loot on** (the Lobby row
+//!   `shared-loot`, [`Repl::shared_items`]). Container and corpse contents are not
 //!   sent, and a loose item one player takes stays for the others (its `deleted` flag is
-//!   not replicated nor compared).
+//!   not replicated nor compared). With Shared loot on, an item of the world is the host's
+//!   one copy like a player's drop: its `deleted` flag goes to everyone, and a guest's pickup
+//!   of it is asked of the host ([`Loose::Took`]); containers and bodies are `super::loot`.
 //! - **Players' drops are shared [design].** An item a player
 //!   drops (`RefState::player_drop`) has one copy, in the host's world: every player sees
 //!   it ([`Value::Item`]) and its `deleted` flag goes to all, so whoever takes it takes it
@@ -156,6 +159,74 @@ impl Repl {
     }
 }
 
+/// One hurt NPC's Health in the host's world, as `share_npcs` reads it: what each guest's
+/// enemy health bar takes (`Value::Health`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Vitals {
+    pub cur: f32,
+    pub full: f32,
+    pub dt: f32,
+    pub dr: f32,
+    /// Whom it is in combat with, if anyone (its combat target).
+    pub target: Option<u32>,
+}
+
+/// The `Value::Health` of an NPC for the guest whose stand-in actor is `stand_in`, if
+/// there is one to send: its Health while it is hurt, and once, with a full value of 0,
+/// when it no longer is (`was`: what that guest was last sent of it), so the guest forgets
+/// it. Nothing for one never hurt: a full-health actor costs no bytes. `resend`: the host
+/// sends this actor to the guest again (a desync, `force_ref`, which drops what the guest
+/// was last sent), so its Health goes again too, or its absence: the forget.
+pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, was: Option<&Value>, resend: bool) -> Option<Value> {
+    match vitals {
+        Some(v) => Some(Value::Health { cur: v.cur, full: v.full, dt: v.dt, dr: v.dr, fighting: stand_in.is_some_and(|s| v.target == Some(s.0)) }),
+        None => match was {
+            Some(Value::Health { full, .. }) if *full > 0.0 => Some(forget_health()),
+            _ if resend => Some(forget_health()),
+            _ => None,
+        },
+    }
+}
+
+/// Whether an actor's Health goes again whatever the guest was last sent: only one the guest
+/// may hold a hurt Health of (`held`: sent hurt, not yet forgotten), and only when it was
+/// forced (`force_ref`) or the host holds nothing of it for this guest (a Sync or a rejoin
+/// wiped the shadow). The guest's own copy may then keep the old Health of an actor that
+/// left the list hurt and came back at full health. An actor never sent hurt costs nothing.
+pub(super) fn health_resend(forced: bool, shadow: &Shadow, reference: u32, held: bool) -> bool {
+    held && (forced || shadow.of(reference).next().is_none())
+}
+
+/// The word that an actor is no longer hurt: a full value of 0.
+fn forget_health() -> Value {
+    Value::Health { cur: 0.0, full: 0.0, dt: 0.0, dr: 0.0, fighting: false }
+}
+
+/// The references a guest holds a hurt Health of that the host no longer draws (`present`:
+/// the actors it sends this round): one left the host's list while hurt (unloaded, away from
+/// every player), and the guest must not keep showing its old health. Each gets the forget.
+pub(super) fn gone_health(shadow: &Shadow, present: &HashSet<u32>) -> Vec<(u32, Value)> {
+    shadow
+        .refs_with(comp::HEALTH)
+        .into_iter()
+        .filter(|r| !present.contains(r))
+        .filter(|r| shadow.of(*r).any(|v| matches!(v, Value::Health { full, .. } if *full > 0.0)))
+        .map(|r| (r, forget_health()))
+        .collect()
+}
+
+/// What the host reads of an actor's Health for the guests: `cur` now, `full` its most,
+/// `dead`, `was_hurt` (it was hurt at the last reading). The Health to send, if any: a hurt
+/// one's own, a dead one's 0 (it was hurt, or its Health is below its full: it was killed,
+/// and the guest must not read it as full), nothing for the unhurt.
+pub(super) fn vitals_reading(dead: bool, was_hurt: bool, cur: f32, full: f32) -> Option<f32> {
+    if dead {
+        (was_hurt || cur < full).then_some(0.0)
+    } else {
+        (cur < full).then_some(cur)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Repl {
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
@@ -163,12 +234,25 @@ pub(super) struct Repl {
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<bool>,
+    /// The host's: the protected companion roster as last sent, and when it was last
+    /// rebuilt (twice a second is soon enough for a companion hired or dismissed).
+    hit_companions_sent: Option<BTreeSet<FormId>>,
+    hit_companions_at: f32,
+    /// A guest's: the roster being received, until its last entry.
+    hit_companions_in: Option<BTreeSet<FormId>>,
     /// The extra games choice last sent to the guests (`games`).
     games_sent: Option<bool>,
     /// The lobby settings last sent to the guests (`games::sync_lobby_settings`).
     lobby_sent: Option<Vec<(String, String)>>,
     /// The shared faction standing last sent to the guests (`fnv_game::coop_standing`).
     standing_sent: Option<Standing>,
+    /// Shared loot is on in this session (`loot::tick`): the items lying in the world are the
+    /// host's one copy ([`world_values`], [`apply`], [`host_loose`]).
+    pub(super) shared_items: bool,
+    /// Shared loot's messages heard this frame (the sender; 0 for the host's), and what the
+    /// host and this guest keep of it.
+    pub(super) loot_in: Vec<(u8, nvf_coop::loot::Loot)>,
+    pub(super) loot: super::loot::State,
     /// The host's: each guest's perks as its game last told them, until the guest's actor
     /// holds them (`fnv_game::Game::set_coop_perks`).
     perks_in: HashMap<u8, Vec<u32>>,
@@ -268,6 +352,13 @@ pub(super) struct Repl {
     last_sweep: f32,
     /// The NPCs `share_npcs` found this frame, for the actor stream.
     pub host_npcs: Vec<NpcState>,
+    /// The host's: its hurt NPCs' Health as `share_npcs` last read it ([`Vitals`]), by
+    /// reference, and when (seconds of `Time`).
+    pub host_vitals: HashMap<u32, Vitals>,
+    /// The host's: per guest, the actors it was sent a hurt Health of and not yet the forget
+    /// (kept through a wiped shadow, which no longer says so).
+    health_held: HashMap<u8, HashSet<u32>>,
+    pub vitals_at: f32,
     /// Each guest's poses as last sent: when, and the pose.
     poses: HashMap<u8, HashMap<u32, SentActor>>,
     /// When the host last traced a sent pose for each reference.
@@ -321,17 +412,17 @@ pub(super) struct Repl {
     drops_sent: BTreeSet<u32>,
     /// A guest's copies of the players' dropped items in the host's world (base, count),
     /// and those the host's world took away (its own pickup or another player's).
-    shared: HashMap<u32, (u32, i32)>,
+    pub(super) shared: HashMap<u32, (u32, i32)>,
     host_took: BTreeSet<u32>,
     /// A guest's pickups the host has not answered: what this game's pickup put in the
     /// inventory, taken out until the host says whose it is (`Loose::Granted`/`Refused`).
-    held: HashMap<u32, Held>,
+    pub(super) held: HashMap<u32, Held>,
     /// A guest's: every reference the host's world sent as a player's dropped item, or
     /// named as its copy of this player's drop (`Loose::Made`), for this session. None of
     /// them is this player's own drop to send ([`own_drops`]), whatever its number (#6098).
     host_items: BTreeSet<u32>,
     /// Players' drops made, taken and refused (both sides).
-    loose: u64,
+    pub(super) loose: u64,
     /// Drop, pickup and answer messages a full stream refused, to go again ([`LooseOut`]).
     loose_out: LooseOut,
     /// The object this guest's physics moves (held, or falling after it let go), the
@@ -427,7 +518,7 @@ fn extra_of(d: &ItemData) -> fnv_sim::inventory::Extra {
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
 /// none. `None` for a reference neither has.
-fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
+fn world_values(world: &fnv_sim::World, r: FormId, shared_items: bool) -> Option<Vec<Value>> {
     let placed = world.placed.get(r);
     let (base, st) = match world.peek(r) {
         Some(st) => (st.base, Some(st)),
@@ -460,8 +551,8 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
         }
     }
     // A loose item one player took is still there for the others (per-player loot), but
-    // not one a player dropped.
-    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared) });
+    // not one a player dropped, nor any while shared loot is on.
+    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared || shared_items) });
     if !actor {
         let (cell, pos, rot, scale) = match st {
             Some(s) => (s.cell, s.pos, s.rot, s.scale),
@@ -850,6 +941,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
+    let shared_items = r.shared_items;
     // Drop and pickup answers a full stream refused go first, in order.
     r.loose_out.flush(|to, item| link.send_reliable(to, item));
     let host_checks = &mut coop.checks;
@@ -960,6 +1052,21 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
         }
+        if !coop.friendly_fire && (r.hit_companions_sent.is_none() || now - r.hit_companions_at >= 0.5 || now < r.hit_companions_at) {
+            r.hit_companions_at = now;
+            let companions: BTreeSet<_> = g.teammates().into_iter()
+                .chain(g.coop_party.links().map(|(a, _)| a))
+                .chain(g.extra.keys().copied())
+                .filter(|&a| a.0 != 0 && !g.is_coop_player(a) && g.is_coop_companion(a))
+                .collect();
+            if r.hit_companions_sent.as_ref() != Some(&companions) {
+                effects.push(Effect::HitCompanion { actor: 0, last: companions.is_empty() });
+                effects.extend(companions.iter().map(|a| Effect::HitCompanion { actor: a.0, last: Some(a) == companions.last() }));
+                r.hit_companions_sent = Some(companions);
+            }
+        } else if coop.friendly_fire {
+            r.hit_companions_sent = None;
+        }
         if r.games_sent != Some(coop.extra_games) {
             r.games_sent = Some(coop.extra_games);
             info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
@@ -1020,7 +1127,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for container in containers {
                 // Taken by the party this frame (the check itself, or its greeting's window).
                 let party_took = checkpoint.iter().any(|(to, e)| *to == id && matches!(e, Effect::Checkpoint { container: c, back: false, .. } if *c == container));
-                let call = super::checkpoint::door_call(how, how == super::checkpoint::Door::HostThere && g.coop_host_checked(FormId(container)), party_took);
+                let host_checked = how == super::checkpoint::Door::HostThere && g.coop_host_checked(FormId(container), &sim.world);
+                let call = super::checkpoint::door_call(how, host_checked, party_took);
                 info!("co-op: player {} enters {} with a weapon check ({}): {}", id + 1, FormId(cell), FormId(container), call.says());
                 if call.sends() {
                     r.effects_sent += 1;
@@ -1120,12 +1228,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             None => Place::Interior(c.0),
         }, s.pos))
     });
-    drain_start_backlog(r, host_checks, now, |rf| world_values(&sim.world, rf), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
+    drain_start_backlog(r, host_checks, now, |rf| world_values(&sim.world, rf, shared_items), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
+                r.hit_companions_sent = None;
                 r.games_sent = None;
+                r.loot.stream_restarted(id);
                 r.lobby_sent = None;
                 r.standing_sent = None;
                 if !r.anims_for.contains(&id) {
@@ -1167,7 +1277,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     if c.done {
                         info!("replication: player {} put {} {rf} down at {:?}", id + 1, sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
                     }
-                    if let Some(values) = world_values(&sim.world, rf) {
+                    if let Some(values) = world_values(&sim.world, rf, shared_items) {
                         let shadow = r.shadows.entry(id).or_default();
                         for v in values.iter().filter(|v| v.comp() == comp::PLACE) {
                             shadow.take(rf.0, v);
@@ -1175,6 +1285,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     host_loose(link, r, (host_checks, guest.as_ref(), phys), sim, id, l, now);
+                } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
+                    // Shared loot (`super::loot::tick` decides it after the checks there).
+                    r.loot_in.push((id, l));
                 } else if let Some(t) = repl::unpack_trap(&item) {
                     if let repl::Trap::Disarm { reference, pick_up } = t {
                         // Concurrent requests / repeated input for an already spent mine are benign.
@@ -1230,7 +1343,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         }
                     }
                 } else if let Some(d) = repl::unpack_digest(&item) {
-                    host_digest(r, host_checks, id, &d, now, |rf| world_values(&sim.world, rf), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
+                    host_digest(r, host_checks, id, &d, now, |rf| world_values(&sim.world, rf, shared_items), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
                 }
             }
             _ => {}
@@ -1298,6 +1411,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.refresh_actor_area(id, place, feet);
         let shadow = r.shadows.entry(id).or_default();
         let mut forced = r.forced.remove(&id).unwrap_or_default();
+        let held = r.health_held.entry(id).or_default();
         let sent = r.poses.entry(id).or_default();
         let mut scoped = Vec::new();
         for n in &r.host_npcs {
@@ -1319,12 +1433,22 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         } else {
             r.dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF && in_area_or_enabling(&sim.world, &children, k, place, feet)).collect()
         };
-        let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf), |rf, v| is_authored(&sim.world, rf, v));
+        let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf, shared_items), |rf, v| is_authored(&sim.world, rf, v));
         changes.extend(destroyed_changes(shadow, &destroyed));
         // Life and Anim each tick, Look on a sweep or on entry.
         for &(n, _) in &scoped {
             let rf = FormId(n.reference);
             let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
+            // Its Health, while it is hurt, with whether it fights this guest's player.
+            let stand_in = coop.peers.get(&id).and_then(|p| p.actor);
+            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH), health_resend(forced.contains(&n.reference), shadow, n.reference, held.contains(&n.reference))) {
+                if matches!(h, Value::Health { full, .. } if full > 0.0) {
+                    held.insert(n.reference);
+                } else {
+                    held.remove(&n.reference);
+                }
+                vals.push(h);
+            }
             if sweep || forced.contains(&n.reference) || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
                 let worn = sim.world.equipment(rf).unwrap_or_default().into_iter().map(|w| w.0).collect();
                 let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
@@ -1338,6 +1462,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 if shadow.take(n.reference, &v) || forced.contains(&n.reference) {
                     changes.push(Change { reference: n.reference, value: v });
                 }
+            }
+        }
+        // A hurt actor the host no longer draws: the guest forgets its Health.
+        let drawn: HashSet<u32> = r.host_npcs.iter().map(|n| n.reference).collect();
+        for (reference, v) in gone_health(shadow, &drawn) {
+            if shadow.take(reference, &v) {
+                changes.push(Change { reference, value: v });
             }
         }
         if !changes.is_empty() {
@@ -1437,13 +1568,20 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
+    let shared_items = r.shared_items;
     // Drops and pickups a full stream refused go first, in order.
     r.loose_out.flush(|to, item| link.send_reliable(to, item));
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { .. } => {
                 info!("replication: the host's stream starts again");
+                r.hit_companions_in = None;
+                // What it said of its hurt actors is said again.
+                if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
+                    g.coop_vitals.clear();
+                }
                 r.perks_sent = None;
+                r.loot.host_restarted();
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (124204 ms read after a load's handoff, 2-6 ms
                 // before, otherwise [observed: buckallobill, in game, FNV 1.4.0.525]). Only the perf line reads it.
@@ -1491,7 +1629,17 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if matches!(c.value, Value::Place { .. }) {
                             r.heard_place.insert(c.reference, c.value.clone());
                         }
-                        if apply_heard(sim, r, &c, residents.as_deref_mut(), commands) {
+                        // A look dresses this game's copy of an actor, adding a worn item it
+                        // lacks: not a put into a body the player has open (`loot::flush`).
+                        let dressing = matches!(c.value, Value::Look { .. }) && r.loot.watching(c.reference);
+                        if dressing {
+                            super::loot::flush(link, &mut r.loot, sim, c.reference);
+                        }
+                        let applied = apply_heard(sim, r, &c, residents.as_deref_mut(), commands);
+                        if dressing {
+                            super::loot::resync(&mut r.loot, sim, c.reference);
+                        }
+                        if applied {
                             if !followed {
                                 r.corrections += 1;
                                 *r.corrected.entry((c.reference, c.value.comp())).or_default() += 1;
@@ -1510,6 +1658,11 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             } else {
                                 g.coop_hostile.remove(&rf);
                             }
+                        }
+                        // The host's word on a hurt actor's Health, for this game's enemy
+                        // health bar and the rest that reads it (`Game::coop_vitals`).
+                        if let (Value::Health { cur, full, dt, dr, fighting }, Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
+                            set_vitals(g, FormId(c.reference), (*cur, *full, *dt, *dr, *fighting));
                         }
                         match c.value {
                             Value::Item { base, count, .. } => {
@@ -1544,6 +1697,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
+                } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
+                    r.loot_in.push((0, l));
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     r.blasts_in.push(b);
                 } else if let Some(i) = repl::unpack_impact(&item) {
@@ -1622,6 +1777,15 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         info!("replication: the host's rules: friendly fire {}", if friendly_fire { "on" } else { "off" });
                                     }
                                     coop.friendly_fire = friendly_fire;
+                                    if friendly_fire {
+                                        r.hit_companions_in = None;
+                                        g.coop_hit_companions.clear();
+                                    }
+                                }
+                                Effect::HitCompanion { actor, last } => {
+                                    if let Some(roster) = receive_hit_companion(&mut r.hit_companions_in, actor, last) {
+                                        g.coop_hit_companions = roster;
+                                    }
                                 }
                             }
                         }
@@ -1722,7 +1886,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         let children = super::enable_children(sim.world.placed);
         for rf in refs {
             if in_area_or_enabling(&sim.world, &children, rf, place, feet) {
-                if let Some(v) = world_values(&sim.world, rf) {
+                if let Some(v) = world_values(&sim.world, rf, shared_items) {
                     d.refs.push((rf.0, digest_of_ref(rf, &v)));
                 }
             }
@@ -1759,7 +1923,7 @@ fn apply_heard(sim: &mut nvf_play::sim::SimState, r: &mut Repl, c: &Change, resi
     if r.held.contains_key(&c.reference) && matches!(c.value, Value::Enabled { deleted: false, .. }) {
         return false;
     }
-    if !apply(sim, &mut r.slow, c, residents, commands) {
+    if !apply(sim, &mut r.slow, c, residents, commands, r.shared_items) {
         return false;
     }
     if matches!(c.value, Value::Enabled { .. } | Value::Exists { .. } | Value::Item { .. }) && !sim.is_actor(c.reference) {
@@ -1769,7 +1933,7 @@ fn apply_heard(sim: &mut nvf_play::sim::SimState, r: &mut Repl, c: &Change, resi
 }
 
 /// Apply one of the host's changes here; whether it changed anything.
-fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &Change, residents: Option<&mut Residents>, commands: &mut Commands) -> bool {
+fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &Change, residents: Option<&mut Residents>, commands: &mut Commands, shared_items: bool) -> bool {
     let rf = FormId(c.reference);
     let w = &mut sim.world;
     match &c.value {
@@ -1780,8 +1944,11 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let was = (st.enabled(), st.deleted());
             let _ = w.set_enabled(rf, *enabled);
             // A loose item this player took stays taken here (per-player loot); a player's
-            // dropped item is the host's world's.
-            if !item || shared {
+            // dropped item is the host's world's, and so is every item while shared loot is on
+            // (bidirectional host authority restores a refused guest pickup's world copy and
+            // keeps digests convergent; mid-session toggle duplication is documented in
+            // docs/design/coop-social.md).
+            if !item || shared || shared_items {
                 let _ = w.set_deleted(rf, *deleted);
             }
             w.peek(rf).is_some_and(|s| (s.enabled(), s.deleted()) != was)
@@ -1871,6 +2038,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
         Value::Pose { .. } => false,
         // Taken into the game's own state by [`guest_side`].
         Value::Destroyed(_) => false,
+        // Kept by `guest_side` in `Game::coop_vitals`, not in the world.
+        Value::Health { .. } => false,
         Value::Look { base, level, all_levels, rolls, worn } => {
             let s = slow.entry(c.reference).or_default();
             (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
@@ -1933,11 +2102,11 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
             r.loose += 1;
             // Lying, but not where this guest can take it: given back as a late one is.
             let reach = match guest {
-                Some(g) => checks::took(&checks::SimWorld { sim, combat: None, phys }, g, reference),
+                Some(g) => checks::took(&checks::SimWorld { sim, combat: None, phys }, g, reference, r.shared_items),
                 None => Err(checks::why::TAKE_TARGET),
             };
             let name = sim.ref_name(None, reference).as_deref().unwrap_or("?").to_string();
-            match decide_take(sim, host_checks, reference, reach) {
+            match decide_take(sim, host_checks, r.shared_items, reference, reach) {
                 Take::Grant { count } => {
                     info!("replication: player {} took {name} x{count} {reference:#010X}: gone for every player", id + 1);
                     // Gone here: its collision and drawing go with it.
@@ -1952,13 +2121,23 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                     send_loose(link, &mut r.loose_out, Some(id), &Loose::Refused { reference, base, count, data });
                 }
                 Take::Unknown => {
-                    warn!("replication: player {} took {reference:#010X}, which is no player's dropped item here: refused", id + 1);
+                    warn!("replication: player {} took {reference:#010X}, which is no player's dropped item here{}: refused", id + 1, if r.shared_items { " nor an item of the world" } else { "" });
                     send_loose(link, &mut r.loose_out, Some(id), &Loose::Refused { reference, base: 0, count: 0, data: ItemData::default() });
                 }
             }
         }
         Loose::Made { .. } | Loose::Refused { .. } | Loose::Granted { .. } => {}
     }
+}
+
+/// Commit a complete roster, even when it spans multiple reliable items.
+fn receive_hit_companion(roster: &mut Option<BTreeSet<FormId>>, actor: u32, last: bool) -> Option<BTreeSet<FormId>> {
+    if actor == 0 {
+        *roster = Some(BTreeSet::new());
+    } else {
+        roster.as_mut()?.insert(FormId(actor));
+    }
+    if last { roster.take() } else { None }
 }
 
 /// How many refused loose messages wait at most; past it the oldest goes, with a warning.
@@ -2030,16 +2209,29 @@ enum Take {
     /// Not the guest's (taken first, out of reach): the units it asked for, with `why` the
     /// reach check's reason (none: another player was first).
     Refuse { base: u32, count: i32, data: ItemData, why: Option<&'static str> },
-    /// No player's dropped item is that reference here.
+    /// No player's dropped item is that reference here (nor an item of the world when shared loot is on).
     Unknown,
 }
 
-/// The host's world decides a guest's pickup of `reference`, once: the item is deleted by
+/// The host's world decides a guest's pickup of `reference`, once: a player's dropped
+/// item, and with shared loot on (`shared_items`) any item of the world, is deleted by
 /// the first to take it, so a second player's pickup of the same item (the host's own
 /// included) finds it gone and is refused. `reach` is [`checks::took`]'s verdict.
-fn decide_take(sim: &mut nvf_play::sim::SimState, host_checks: &mut checks::HostChecks, reference: u32, reach: checks::Verdict) -> Take {
+fn decide_take(sim: &mut nvf_play::sim::SimState, host_checks: &mut checks::HostChecks, shared_items: bool, reference: u32, reach: checks::Verdict) -> Take {
     let rf = FormId(reference);
-    let Some((base, count, lying, data)) = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), data_of(&s.extra))) else { return Take::Unknown };
+    // An item the plugins place counts like a player's drop when shared loot is on, whoever
+    // took it first having taken it for everyone. One nobody has touched has no state yet.
+    if shared_items && sim.world.peek(rf).is_none() && sim.world.placed.get(rf).is_some_and(|p| sim.forms.item(p.base).is_some()) {
+        let _ = sim.world.get(rf);
+    }
+    let Some((base, count, lying, data)) = sim
+        .world
+        .peek(rf)
+        .filter(|s| s.player_drop || (shared_items && sim.forms.item(s.base).is_some()))
+        .map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), data_of(&s.extra)))
+    else {
+        return Take::Unknown;
+    };
     match (lying, reach) {
         (true, Ok(())) => {
             let _ = sim.world.set_deleted(rf, true);
@@ -2053,7 +2245,7 @@ fn decide_take(sim: &mut nvf_play::sim::SimState, host_checks: &mut checks::Host
 
 /// What a guest's pickup put in its inventory, taken out until the host answers.
 #[derive(Debug, Clone, PartialEq)]
-struct Held {
+pub(super) struct Held {
     base: FormId,
     extra: fnv_sim::inventory::Extra,
     count: i32,
@@ -2070,7 +2262,7 @@ const HELD_SECONDS: f32 = 30.0;
 /// inventory again, not others of the same row (a unit at the same condition with another
 /// owner or magazine, or the worn one stays). What came out is returned; if the inventory
 /// no longer has them (used, dropped again) less or nothing is.
-fn hold_pickup(sim: &mut nvf_play::sim::SimState, base: FormId, extra: &fnv_sim::inventory::Extra, count: i32, now: f32) -> Option<Held> {
+pub(super) fn hold_pickup(sim: &mut nvf_play::sim::SimState, base: FormId, extra: &fnv_sim::inventory::Extra, count: i32, now: f32) -> Option<Held> {
     if count <= 0 {
         return None;
     }
@@ -2312,7 +2504,8 @@ fn perf_line(coop: &mut Coop, now: f32) {
                 t.resent
             );
         }
-        line += &format!("; desyncs {} (first digests' corrections {}), effects {}, players' drops {}", r.desyncs, r.start_fixes, r.effects_sent, r.loose);
+        let (moves_applied, moves_refused) = super::loot::counts(&r.loot);
+        line += &format!("; desyncs {} (first digests' corrections {}), effects {}, players' drops {}, shared loot moves {moves_applied} applied {moves_refused} refused", r.desyncs, r.start_fixes, r.effects_sent, r.loose);
     } else if let Some(t) = traffic.first() {
         line += &format!(
             "; from host: heard {:.2} KB/s sent {:.2} KB/s, changes {} (corrections {}), poses {:.0}/s, snapshot lag avg {:.0} ms p95 {:.0} ms (over the lowest seen), effects {}, players' drops {}",
@@ -2767,6 +2960,7 @@ fn comp_name(c: u8) -> &'static str {
         comp::ANIM => "anim",
         comp::ITEM => "item",
         comp::DESTROYED => "destroyed",
+        comp::HEALTH => "health",
         _ => "?",
     }
 }
@@ -2896,6 +3090,17 @@ fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Plac
     matches!(graph.find_path(from, to, &params), Err(fnv_nav::PathError::Unreachable { .. }))
 }
 
+/// A guest's game takes the host's word on `actor`'s Health (`Value::Health`: now, full, DT,
+/// DR, whether it fights this guest's player); a full value of 0 is the host's "no longer
+/// hurt": the guest's own reading stands again.
+fn set_vitals(g: &mut fnv_game::Game, actor: FormId, (health, full, dt, dr, fighting): (f32, f32, f32, f32, bool)) {
+    if full > 0.0 {
+        g.coop_vitals.insert(actor, fnv_game::CoopVitals { health, full, dt, dr, fighting });
+    } else {
+        g.coop_vitals.remove(&actor);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2947,7 +3152,7 @@ mod tests {
     fn sweep_to_guest(host: &fnv_sim::World, guest: &mut fnv_sim::World, shadow: &mut Shadow, forced: &BTreeSet<u32>, place: Place) {
         let children = crate::coop::enable_children(host.placed);
         let area: Vec<FormId> = host.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area_or_enabling(host, &children, k, place, [0.0; 3])).collect();
-        for c in guest_changes(shadow, &area, forced, |rf| world_values(host, rf), |rf, v| is_authored(host, rf, v)) {
+        for c in guest_changes(shadow, &area, forced, |rf| world_values(host, rf, false), |rf, v| is_authored(host, rf, v)) {
             if let Value::Enabled { enabled, .. } = c.value {
                 guest.set_enabled(FormId(c.reference), enabled).unwrap();
             }
@@ -3002,14 +3207,110 @@ mod tests {
             .changed()
             .map(|(k, _)| k)
             .filter(|&k| in_area_or_enabling(&guest, &children, k, here, [0.0; 3]))
-            .filter_map(|k| world_values(&guest, k).map(|v| (k.0, repl::digest_of(&v))))
+            .filter_map(|k| world_values(&guest, k, false).map(|v| (k.0, repl::digest_of(&v))))
             .collect();
         assert_eq!(digest.iter().map(|d| d.0).collect::<Vec<_>>(), vec![ENABLER], "the guest's digest names its enabler");
-        let forced: BTreeSet<u32> = out_of_step(&digest, &HashMap::new(), 0.0, |rf| world_values(&host, rf)).into_iter().map(|(r, _)| r).collect();
+        let forced: BTreeSet<u32> = out_of_step(&digest, &HashMap::new(), 0.0, |rf| world_values(&host, rf, false)).into_iter().map(|(r, _)| r).collect();
         assert_eq!(forced, BTreeSet::from([ENABLER]));
         let mut shadow = Shadow::default();
         sweep_to_guest(&host, &mut guest, &mut shadow, &forced, here);
         assert!(!guest.is_enabled(FormId(SKELETON)).unwrap(), "the host's world has no Wild Wasteland item here");
+    }
+
+    fn hurt(target: Option<u32>) -> Vitals {
+        Vitals { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, target }
+    }
+
+    /// A hurt NPC goes with its Health and whether it fights THIS guest's stand-in; one
+    /// never hurt goes with nothing; one healed goes once as "forget it".
+    #[test]
+    fn a_hurt_npcs_health_goes_with_whom_it_fights_and_a_healed_one_is_forgotten() {
+        let (one, two) = (Some(FormId(0xA1)), Some(FormId(0xA2)));
+        let v = hurt(Some(0xA1));
+        assert_eq!(health_value(Some(&v), one, None, false), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: true }), "fights guest one's stand-in");
+        assert_eq!(health_value(Some(&v), two, None, false), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: false }), "...not guest two's");
+        assert!(matches!(health_value(Some(&hurt(None)), one, None, false), Some(Value::Health { fighting: false, .. })), "out of combat");
+        assert!(matches!(health_value(Some(&v), None, None, false), Some(Value::Health { fighting: false, .. })), "a guest with no stand-in yet");
+        assert_eq!(health_value(None, one, None, false), None, "never hurt: nothing is sent");
+        let sent = health_value(Some(&v), one, None, false).unwrap();
+        let forget = health_value(None, one, Some(&sent), false).unwrap();
+        assert!(matches!(forget, Value::Health { full, .. } if full == 0.0), "healed: forget it");
+        assert_eq!(health_value(None, one, Some(&forget), false), None, "...once");
+        // Through the shadow: sent when it changes, not again while it holds.
+        let mut shadow = Shadow::default();
+        assert!(shadow.take(7, &sent) && !shadow.take(7, &sent));
+    }
+
+    /// A desync resend drops what the guest was last sent (`Shadow::forget`), so the
+    /// resend carries the actor's current Health, or the forget when it is healed, as the
+    /// guest's own copy may hold the old one.
+    #[test]
+    fn a_desync_resend_carries_the_current_health_or_its_absence() {
+        let one = Some(FormId(0xA1));
+        let v = hurt(None);
+        let mut shadow = Shadow::default();
+        let sent = health_value(Some(&v), one, None, false).unwrap();
+        assert!(shadow.take(7, &sent));
+        // Healed before the next tick, then the guest desyncs: the shadow is dropped.
+        shadow.forget(7);
+        assert_eq!(shadow.of(7).count(), 0);
+        let resend = health_value(None, one, shadow.of(7).find(|s| s.comp() == comp::HEALTH), true);
+        assert!(matches!(resend, Some(Value::Health { full, .. }) if full == 0.0), "healed: the resend forgets it");
+        // Still hurt: the resend carries it again, as the shadow no longer holds it.
+        assert_eq!(health_value(Some(&v), one, None, true), Some(sent.clone()));
+        assert!(shadow.take(7, &sent), "goes again through the dropped shadow");
+        // No resend, never hurt: nothing.
+        assert_eq!(health_value(None, one, None, false), None);
+    }
+
+    /// A hurt actor that leaves the host's list is forgotten by the guest; one still
+    /// drawn, one never hurt or one already forgotten is not.
+    #[test]
+    fn a_hurt_actor_leaving_the_hosts_list_is_forgotten_by_the_guest() {
+        let mut shadow = Shadow::default();
+        let hurt_v = health_value(Some(&hurt(None)), None, None, false).unwrap();
+        assert!(shadow.take(1, &hurt_v) && shadow.take(2, &hurt_v));
+        assert!(shadow.take(3, &Value::Life { dead: false }));
+        let drawn: HashSet<u32> = [1].into_iter().collect();
+        let gone = gone_health(&shadow, &drawn);
+        assert_eq!(gone.len(), 1, "only the hurt one that is not drawn: {gone:?}");
+        assert_eq!(gone[0].0, 2);
+        assert!(matches!(gone[0].1, Value::Health { full, .. } if full == 0.0));
+        assert!(shadow.take(2, &gone[0].1));
+        assert!(gone_health(&shadow, &drawn).is_empty(), "once");
+    }
+
+    /// After a Sync wipes the shadow, an actor that came back healed is told so: the guest
+    /// still holds its old hurt Health.
+    #[test]
+    fn a_wiped_shadow_resends_the_forget_for_a_healed_actor() {
+        let mut shadow = Shadow::default();
+        let sent = health_value(Some(&hurt(None)), None, None, false).unwrap();
+        assert!(shadow.take(5, &sent));
+        shadow.forget(5);
+        assert!(health_resend(false, &shadow, 5, true), "hurt once, nothing held now: send the current");
+        let again = health_value(None, None, shadow.of(5).find(|s| s.comp() == comp::HEALTH), true);
+        assert!(matches!(again, Some(Value::Health { full, .. }) if full == 0.0));
+        assert!(shadow.take(5, &again.unwrap()));
+        assert!(!health_resend(false, &shadow, 5, false), "forgotten: nothing more");
+        assert!(health_resend(true, &shadow, 5, true), "forced, held");
+        assert!(!health_resend(true, &shadow, 5, false), "forced, never sent hurt: no extra forget");
+        assert!(!health_resend(false, &Shadow::default(), 6, false), "a new, never-hurt actor: nothing");
+    }
+
+    /// A killed actor keeps Health 0 on the guest; the unhurt send nothing.
+    #[test]
+    fn a_killed_actor_goes_with_health_zero() {
+        assert_eq!(vitals_reading(false, false, 40.0, 100.0), Some(40.0), "hurt");
+        assert_eq!(vitals_reading(false, false, 100.0, 100.0), None, "unhurt");
+        assert_eq!(vitals_reading(true, true, 0.0, 100.0), Some(0.0), "hurt, then killed");
+        assert_eq!(vitals_reading(true, false, 30.0, 100.0), Some(0.0), "killed between two readings");
+        assert_eq!(vitals_reading(true, false, 100.0, 100.0), None, "a body never hurt: nothing");
+        // Sent as full > 0 with cur 0, so the guest holds it as 0, not forgets it.
+        let dead = Value::Health { cur: 0.0, full: 100.0, dt: 0.0, dr: 0.0, fighting: false };
+        let mut shadow = Shadow::default();
+        assert!(shadow.take(9, &dead));
+        assert!(gone_health(&shadow, &[9].into_iter().collect()).is_empty());
     }
 
     /// The host's and a guest's worlds over one small set of forms: a mine projectile
@@ -3036,8 +3337,8 @@ mod tests {
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for &r in refs {
-            for value in world_values(&host.world, r).unwrap() {
-                super::apply(guest, &mut slow, &Change { reference: r.0, value }, None, &mut commands);
+            for value in world_values(&host.world, r, false).unwrap() {
+                super::apply(guest, &mut slow, &Change { reference: r.0, value }, None, &mut commands, false);
             }
         }
     }
@@ -3066,7 +3367,7 @@ mod tests {
         let (mut host, mut guest) = two_worlds();
         let mine = host.world.place(FormId(0x4300), Some(FormId(0x200)), [1.0, 2.0, 3.0], [0.0; 3], 1).unwrap();
         host.world.set_deleted(mine, true).unwrap();
-        let values = world_values(&host.world, mine).unwrap();
+        let values = world_values(&host.world, mine, false).unwrap();
         let (made, gone) = (values.iter().position(|v| matches!(v, Value::Exists { .. })), values.iter().position(|v| matches!(v, Value::Enabled { deleted: true, .. })));
         assert!(made.is_some() && made < gone, "{values:?}");
         // A guest that never had it ends with it made and gone, not made and live.
@@ -3197,6 +3498,134 @@ mod tests {
         assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
     }
 
+    const WORLD_CELL: u32 = 0x0010_C000;
+    const PLATE: u32 = 0x0010_0010;
+    const SHELF_BOX: u32 = 0x0010_0011;
+    const CRATE_REF: u32 = 0x0010_0012;
+
+    fn shared_world() -> nvf_play::sim::SimState {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let item = fnv_sim::forms::BaseData::Item(fnv_sim::forms::Item { kind: fnv_sim::forms::ItemKind::Misc, value: Some(1), money: None, auto_worth: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
+        for (id, sig, data) in [(0x30u32, *b"MISC", item), (0x31, *b"ACTI", fnv_sim::forms::BaseData::Activator)] {
+            forms.bases.insert(FormId(id), fnv_sim::forms::BaseForm { id: FormId(id), sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
+            forms.sigs.insert(FormId(id), sig);
+        }
+        let mut refs = fnv_sim::RefTable::default();
+        for (id, base, x) in [(PLATE, 0x30, 100.0), (SHELF_BOX, 0x30, 120.0), (CRATE_REF, 0x31, 100.0)] {
+            refs.refs.insert(
+                FormId(id),
+                fnv_sim::refs::PlacedRef {
+                    id: FormId(id), sig: *b"REFR", edid: None, base: FormId(base), cell: Some(FormId(WORLD_CELL)), stored_in: None, plugin: 0, flags: 0,
+                    in_persistent_group: false, pos: [x, 0.0, 0.0], rot: [0.0; 3], scale: None, count: None, ammo: None,
+                    health: None, owner: None, lock: None, teleport: None, enable_parent: None, linked: None,
+                    patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+                    open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, ignored_by_sandbox: false,
+                    prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+                },
+            );
+        }
+        let (forms, refs) = (Box::leak(Box::new(forms)), Box::leak(Box::new(refs)));
+        nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+    }
+
+    /// What the host sends of an item a player took, as the guest's game applies it.
+    fn taken_there(host: &mut nvf_play::sim::SimState, guest: &mut nvf_play::sim::SimState, reference: u32, shared_items: bool) -> bool {
+        let values = world_values(&host.world, FormId(reference), shared_items).unwrap();
+        let mut bevy_world = bevy::ecs::world::World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        let mut slow = HashMap::new();
+        for value in values {
+            super::apply(guest, &mut slow, &Change { reference, value }, None, &mut commands, shared_items);
+        }
+        queue.apply(&mut bevy_world);
+        guest.world.peek(FormId(reference)).is_some_and(|s| s.deleted())
+    }
+
+    /// Items lying in the world, shared loot on: what one player took is gone for every other
+    /// player; off, it stays for them (per-player loot); a thing that is no item is not affected.
+    #[test]
+    fn an_item_of_the_world_one_player_took_is_gone_for_everyone_only_with_shared_loot() {
+        for shared in [false, true] {
+            let (mut host, mut guest) = (shared_world(), shared_world());
+            host.world.set_deleted(FormId(PLATE), true).unwrap();
+            assert_eq!(taken_there(&mut host, &mut guest, PLATE, shared), shared, "shared loot {shared}: gone for the other player");
+            // The other item is untouched on both.
+            assert!(!guest.world.peek(FormId(SHELF_BOX)).is_some_and(|s| s.deleted()));
+        }
+        // The guest's pickup first (the host decided it: deleted there too) reaches the guest's own
+        // other copy the same way, and a host's disable of a thing that is no item goes either way.
+        for shared in [false, true] {
+            let (mut host, mut guest) = (shared_world(), shared_world());
+            host.world.set_deleted(FormId(CRATE_REF), true).unwrap();
+            assert!(taken_there(&mut host, &mut guest, CRATE_REF, shared), "a thing that is no item: the host's word as before");
+        }
+    }
+
+    /// With shared loot on, the host's `deleted` flag is authoritative in both directions:
+    /// when a guest's pickup is refused (e.g. out of reach) after the guest locally deleted the
+    /// world item, the host's `deleted: false` restores the guest's world copy so the item is
+    /// not lost; with shared loot off, a guest's local deletion stays its own.
+    #[test]
+    fn a_refused_world_pickup_restores_the_hosts_authoritative_world_item() {
+        let (mut host, mut guest) = (shared_world(), shared_world());
+        let mut hc = checks::HostChecks::default();
+        // Guest picks up PLATE locally (deleting its world copy), but is out of reach on the host.
+        guest.world.set_deleted(FormId(PLATE), true).unwrap();
+        let far = checks::Guest { feet: [4000.0, 0.0, 0.0], ..near() };
+        assert_eq!(take_world(&mut host, &mut hc, true, Some(&far), None, PLATE), Take::Refuse { base: 0x30, count: 1, data: ItemData::default(), why: Some(checks::why::TAKE_REACH) });
+        assert!(!host.world.peek(FormId(PLATE)).is_some_and(|s| s.deleted()), "host kept the world item");
+        // Digest sees the divergence under shared loot so the host's authoritative world state
+        // restores the guest's world copy (complementing Loose::Refused dropping held units).
+        let host_d = digest_of_ref(FormId(PLATE), &world_values(&host.world, FormId(PLATE), true).unwrap());
+        let guest_d = digest_of_ref(FormId(PLATE), &world_values(&guest.world, FormId(PLATE), true).unwrap());
+        assert_ne!(host_d, guest_d, "shared loot digest detects deleted mismatch");
+        assert!(!taken_there(&mut host, &mut guest, PLATE, true), "refused pickup restores the world item on the guest");
+        // Control: with shared loot off, per-player loot keeps the guest's local deletion and digests agree.
+        guest.world.set_deleted(FormId(PLATE), true).unwrap();
+        let host_off = digest_of_ref(FormId(PLATE), &world_values(&host.world, FormId(PLATE), false).unwrap());
+        let guest_off = digest_of_ref(FormId(PLATE), &world_values(&guest.world, FormId(PLATE), false).unwrap());
+        assert_eq!(host_off, guest_off, "per-player loot ignores deleted in digest");
+        assert!(taken_there(&mut host, &mut guest, PLATE, false), "shared loot off keeps per-player deletion");
+    }
+
+    fn near() -> checks::Guest {
+        checks::Guest { space: WORLD_CELL, feet: [0.0; 3] }
+    }
+
+    fn take_world(host: &mut nvf_play::sim::SimState, hc: &mut checks::HostChecks, shared_items: bool, guest: Option<&checks::Guest>, phys: Option<&nvf_play::phys::PhysState>, reference: u32) -> Take {
+        let reach = match guest {
+            Some(g) => checks::took(&checks::SimWorld { sim: host, combat: None, phys }, g, reference, shared_items),
+            None => Err(checks::why::TAKE_TARGET),
+        };
+        decide_take(host, hc, shared_items, reference, reach)
+    }
+
+    /// The host's decision on a guest's pickup of an item of the world.
+    #[test]
+    fn the_host_decides_a_guests_pickup_of_a_world_item_first_come_first_served() {
+        let mut host = shared_world();
+        let mut hc = checks::HostChecks::default();
+        // Off: an item of the world is the guest's own business.
+        assert_eq!(take_world(&mut host, &mut hc, false, Some(&near()), None, PLATE), Take::Unknown);
+        assert!(!host.world.peek(FormId(PLATE)).is_some_and(|s| s.deleted()));
+        // On: the first pickup is taken for everyone (host deletes it), the second finds it gone.
+        assert_eq!(take_world(&mut host, &mut hc, true, Some(&near()), None, PLATE), Take::Grant { count: 1 });
+        assert!(host.world.peek(FormId(PLATE)).is_some_and(|s| s.deleted()));
+        assert_eq!(take_world(&mut host, &mut hc, true, Some(&near()), None, PLATE), Take::Refuse { base: 0x30, count: 1, data: ItemData::default(), why: None }, "already taken: given back");
+        // Out of reach, or in another space: given back, and the item stays.
+        let far = checks::Guest { feet: [4000.0, 0.0, 0.0], ..near() };
+        assert_eq!(take_world(&mut host, &mut hc, true, Some(&far), None, SHELF_BOX), Take::Refuse { base: 0x30, count: 1, data: ItemData::default(), why: Some(checks::why::TAKE_REACH) });
+        let elsewhere = checks::Guest { space: WORLD_CELL + 1, ..near() };
+        assert!(matches!(take_world(&mut host, &mut hc, true, Some(&elsewhere), None, SHELF_BOX), Take::Refuse { why: Some(_), .. }));
+        // Not an item, nor a guest the host knows.
+        assert_eq!(take_world(&mut host, &mut hc, true, Some(&near()), None, CRATE_REF), Take::Unknown);
+        assert_eq!(take_world(&mut host, &mut hc, true, None, None, SHELF_BOX), Take::Refuse { base: 0x30, count: 1, data: ItemData::default(), why: Some(checks::why::TAKE_TARGET) });
+        // A player's drop is the guests' own as before, shared loot or not.
+        host.world.get(FormId(SHELF_BOX)).unwrap().player_drop = true;
+        assert_eq!(take_world(&mut host, &mut hc, false, Some(&near()), None, SHELF_BOX), Take::Grant { count: 1 });
+    }
+
     const GUN: u32 = 0x0001_4EA9;
     const GUN_MOD: u32 = 0x0001_4EAA;
     const PLAYER_BASE: u32 = 0x7;
@@ -3252,7 +3681,7 @@ mod tests {
             s.extra = extra_of(&data_of(&worn_gun()));
         }
         // What the host tells the other players, over the wire.
-        let values = world_values(&host.world, made).unwrap();
+        let values = world_values(&host.world, made, false).unwrap();
         let item = values.iter().find(|v| matches!(v, Value::Item { .. })).expect("a player's drop is shared");
         let Value::Item { data, .. } = item else { unreachable!() };
         assert_eq!(*data, data_of(&worn_gun()), "the host's copy carries its data");
@@ -3264,7 +3693,7 @@ mod tests {
         let mut bevy_world = bevy::ecs::world::World::new();
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(super::apply(&mut guest, &mut slow, &heard[0], None, &mut commands), "the copy is made");
+        assert!(super::apply(&mut guest, &mut slow, &heard[0], None, &mut commands, false), "the copy is made");
         assert_eq!(guest.world.peek(made).map(|s| s.extra), Some(extra_of(&data_of(&worn_gun()))), "its copy has the drop's condition and mods");
         // It picks it up, as in single player (`World::activate`): the unit is as dropped.
         guest.world.activate(FormId::PLAYER_REF, made).expect("picked up");
@@ -3369,9 +3798,9 @@ mod tests {
         let mut host = gun_world();
         let made = host.world.place(FormId(GUN), None, [0.0; 3], [0.0; 3], 1).unwrap();
         host.world.get(made).unwrap().player_drop = true;
-        let whole = world_values(&host.world, made).unwrap();
+        let whole = world_values(&host.world, made, false).unwrap();
         host.world.get(made).unwrap().extra = extra_of(&data_of(&worn_gun()));
-        let worn = world_values(&host.world, made).unwrap();
+        let worn = world_values(&host.world, made, false).unwrap();
         assert_ne!(repl::digest_of(&whole), repl::digest_of(&worn));
     }
 
@@ -3416,13 +3845,13 @@ mod tests {
     /// change), as that player's game makes its copy.
     fn host_shows_to(host: &nvf_play::sim::SimState, made: FormId, other: &mut nvf_play::sim::SimState) {
         use bevy::ecs::world::CommandQueue;
-        let values = world_values(&host.world, made).unwrap();
+        let values = world_values(&host.world, made, false).unwrap();
         let item = values.into_iter().find(|v| matches!(v, Value::Item { .. })).expect("a player's drop is shared");
         let wire = repl::pack_changes(&[Change { reference: made.0, value: item }], 1100).remove(0);
         let heard = repl::unpack_changes(&wire).unwrap();
         let (mut slow, bevy_world, mut queue) = (HashMap::new(), bevy::ecs::world::World::new(), CommandQueue::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(super::apply(other, &mut slow, &heard[0], None, &mut commands));
+        assert!(super::apply(other, &mut slow, &heard[0], None, &mut commands, false));
     }
 
     /// The player picks `made` up, as in single player.
@@ -3560,7 +3989,7 @@ mod tests {
     }
 
     fn answer(host: &mut nvf_play::sim::SimState, hc: &mut checks::HostChecks, reference: FormId, reach: checks::Verdict) -> Take {
-        decide_take(host, hc, reference.0, reach)
+        decide_take(host, hc, false, reference.0, reach)
     }
 
     #[test]
@@ -3756,7 +4185,7 @@ mod tests {
         host.world.place_as(lying, base, None, [100.0, 50.0, 12.0], [0.0; 3]).unwrap();
         host.world.get(lying).unwrap().player_drop = true;
         host.world.place_as(ours, base, None, [0.0; 3], [0.0; 3]).unwrap();
-        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf);
+        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf, false);
         assert!(values(&host, ours).unwrap().iter().all(|v| !matches!(v, Value::Item { .. })), "an unshared drop is the game's own: it never goes");
         let mut shadow = Shadow::default();
         let area = [lying, ours];
@@ -3770,7 +4199,7 @@ mod tests {
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for c in &sent {
-            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+            super::apply(&mut guest, &mut slow, c, None, &mut commands, false);
         }
         let there = guest.world.peek(lying).expect("made on the guest as the same reference");
         assert_eq!((there.base, there.pos, there.player_drop, there.deleted()), (base, [100.0, 50.0, 12.0], true, false), "resting at the host's spot, shared");
@@ -3779,7 +4208,7 @@ mod tests {
         host.world.set_deleted(lying, true).unwrap();
         let sent = guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |_, _| false);
         for c in &sent {
-            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+            super::apply(&mut guest, &mut slow, c, None, &mut commands, false);
         }
         assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
     }
@@ -3854,12 +4283,12 @@ mod tests {
         assert_eq!(guest.world.peek(drops[0]).unwrap().base, weapon);
         // Its gone state goes to the other guests (a mine is no per-player loot).
         let mut shadow = Shadow::default();
-        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf), |_, _| false);
+        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf, false), |_, _| false);
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for c in &sent {
-            super::apply(&mut other, &mut slow, c, None, &mut commands);
+            super::apply(&mut other, &mut slow, c, None, &mut commands, false);
         }
         assert!(!live_mine(&other.world, mine), "gone for the other guest too");
     }
@@ -3890,7 +4319,7 @@ mod tests {
         let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3], data: ItemData::default() } };
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands));
+        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands, false));
         let host_items = BTreeSet::from([hosts.0]);
         // The guest's own drop.
         let own = guest.world.place(base, None, [5.0; 3], [0.0; 3], 1).unwrap();
@@ -4302,6 +4731,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_guest_replaces_its_companion_roster_after_the_last_entry() {
+        let mut roster = None;
+        assert_eq!(receive_hit_companion(&mut roster, 0x1234, true), None, "a stream can restart mid-roster");
+        assert_eq!(receive_hit_companion(&mut roster, 0, false), None);
+        assert_eq!(receive_hit_companion(&mut roster, 0x1234, false), None);
+        assert_eq!(receive_hit_companion(&mut roster, 0x1235, true), Some(BTreeSet::from([FormId(0x1234), FormId(0x1235)])));
+        assert_eq!(receive_hit_companion(&mut roster, 0, true), Some(BTreeSet::new()), "all companions dismissed");
+    }
+
     /// The host's destroyed references reach a guest once, and every one of them reaches
     /// a guest that joins (an empty shadow); one made whole goes as not destroyed.
     #[test]
@@ -4381,14 +4820,14 @@ mod tests {
         let mut slow = HashMap::new();
 
         // The actor is dead; this guest loots its armor.
-        assert!(super::apply(&mut guest, &mut slow, &Change { reference: corpse.0, value: Value::Life { dead: true } }, None, &mut commands));
+        assert!(super::apply(&mut guest, &mut slow, &Change { reference: corpse.0, value: Value::Life { dead: true } }, None, &mut commands, false));
         assert_eq!(guest.world.remove_item(corpse, armor, 1).unwrap(), 1);
         assert_eq!(guest.world.item_count(corpse, armor).unwrap(), 0);
 
         // The host's Look still lists the armor (on a rejoin, sweep, or resend): base/level/rolls
         // are recorded, but the corpse's inventory is untouched.
         let look = Change { reference: corpse.0, value: Value::Look { base: npc_base.0, level: 7, all_levels: true, rolls: 3, worn: vec![armor.0] } };
-        assert!(!super::apply(&mut guest, &mut slow, &look, None, &mut commands));
+        assert!(!super::apply(&mut guest, &mut slow, &look, None, &mut commands, false));
         assert_eq!(guest.world.item_count(corpse, armor).unwrap(), 0, "looted armor must not come back");
         let s = &slow[&corpse.0];
         assert_eq!((s.base, s.level, s.all_levels, s.rolls), (npc_base.0, 7, true, 3));
@@ -4396,7 +4835,7 @@ mod tests {
         // A living actor's Look still adds and equips the worn item.
         assert_eq!(guest.world.item_count(alive, armor).unwrap(), 0);
         let live_look = Change { reference: alive.0, value: Value::Look { base: bare_base.0, level: 5, all_levels: false, rolls: 1, worn: vec![armor.0] } };
-        assert!(super::apply(&mut guest, &mut slow, &live_look, None, &mut commands));
+        assert!(super::apply(&mut guest, &mut slow, &live_look, None, &mut commands, false));
         assert_eq!(guest.world.item_count(alive, armor).unwrap(), 1);
         assert_eq!(guest.world.equipment(alive), Some(vec![armor]));
     }

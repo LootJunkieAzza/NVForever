@@ -95,20 +95,27 @@ a guest that wants it host only sits out `main` and the four branches.
 
 ## 3. What a sat-out line (or sync off) means
 
-For a quest whose lines are sat out, or every quest while sync is off, the guest:
+For a quest whose lines are sat out (while sync is on), or every quest while sync is off,
+the guest:
 
 - claims no stage (the host leaves it out of the offer, and the guest turns down any that
-  still comes: `StageResult` not taken), so its own save keeps its own stage;
-- takes no quest XP, caps or hand-outs the host's quest brings (`Progress::Reward`,
-  `Progress::Gift` naming that quest; with sync off, also the host's script XP and
-  hand-outs that name no quest), and no "Quest completed / failed" line;
+  still comes: `StageResult` not taken), so its own save keeps its own stage and objectives,
+  and takes no hand-outs (`Progress::Gift`, including plain hand-outs that name no quest
+  when sync is off);
+- with **sync off**, still takes the host's quest completion XP, caps, loose script XP
+  (`Progress::Reward`), and the "Quest completed" line (`Progress::QuestEnded`, completed
+  only — not "Quest failed"), each exactly once when the host gets them (`Game::coop_takes_quest_reward`);
+  for a **sat-out line** (sync on), takes none of it (no quest XP, caps, hand-outs, or
+  "Quest completed / failed" line);
 - keeps the quest in its Pip-Boy list as the host's world shows it (it plays that world);
   a quest of a sat-out line (sync on) has "Sitting out: not shared with your own save"
   under its objectives instead of the shared line.
 
-**Change from before:** answering No to the join question used to stop only the stage
-claims; the host's quest XP and caps still came. Off now means off for all quest
-progress (the toggle's meaning). Kill XP and hit credit are not quest progress and still
+**Change from before:** turning sync off keeps the guest's own save free of the host's
+stages, objectives and hand-outs while still giving the guest the host's quest completion
+XP, caps, loose script XP and "Quest completed" line, each exactly once as the host gets
+them. Sitting a line out while sync is on still skips all of it (stages, hand-outs, XP,
+caps and completed/failed lines). Kill XP and hit credit are not quest progress and still
 come.
 
 Stages already claimed before the choice stay in the ledger and replay at the next load
@@ -165,10 +172,20 @@ quest. The guest compares each quest entry of the story pages (`StoryEntry::Ques
 had: the first shown objective gives "Quest added" and its objective, later changes give the
 objective lines. Quest completed / failed keep their own message (`Progress::QuestEnded`, sat-out
 lines excepted, §3). The quests heard before the story's first quest entry has come back unchanged twice (from its first return to its second is one full round of the host's pages, however long; the first may be a changed entry the host sent ahead of its round) are the host's old log and say nothing (`Shared::hear`); a host with no quest settles on its first entry coming back twice; the host's active quest keeps its own faster path (`QuestView`) and a memory of the lines shown (`story::untold`) keeps the two paths from
-telling one line twice. No wire change. Code: `engine/nvforever/src/coop/story.rs`.
+telling one line twice. Code: `engine/nvforever/src/coop/story.rs`.
 A quest that ends or starts over (earlier stage, objectives gone) has its told lines forgotten, so
 a restart is told again. When a quest's last objective and its end come in one page, a quest that
 is not the host's active one shows only "Quest completed" [design].
+
+[design] DATA > Quests labels shared host quests as completed or failed. The host's
+active quest still drives tracking. Story pages carry the host's evaluated target
+slots with reference cells and positions, and clear slots that go away. The compass
+and both Pip-Boy maps route from the guest's location. Completed objectives lose
+their markers. Story entry tag 4 is declared as required wire feature 8120 revision 1
+in `engine/nvf-coop/features/quest-log-gaps.wire`, so builds with and without it refuse
+each other cleanly at join. In a two-game check,
+move a target through a load door and complete its objective. Check the compass,
+both maps and journal, including completed and failed quests on a late join.
 
 ## 8. Party mode: everyone is a party, not guests of the host
 
@@ -238,7 +255,12 @@ Off, everything above and the guest's limits are as they were.
    The host's Pip-Boy holds no guest: while one of its pages is open (inventory, stats, data,
    repair, weapon mods) the host's game sets it aside for the length of the guest's request and
    puts it back, sending no menu event, so the guest's lines are said through
-   (`Game::party_held`, `party_swap`). Any other host menu (a container, barter, wait, message
+   (`Game::party_held`, `party_swap`). When the guest's run leaves another menu open on the host
+   (a campfire's recipe menu, #8569), that menu replaces the Pip-Boy as a second menu does and
+   the Pip-Boy is closed for the host with its close event, so the arm lowers and the new menu
+   takes input; a message box, tutorial or book waits over it as it does outside Party mode
+   [design, #9274: closing is simpler than holding the guest's menu until the host leaves the
+   Pip-Boy, and the host can always leave the new menu]. Any other host menu (a container, barter, wait, message
    box) or a loading screen holds the request: the host answers `HostBusy` (refusal code 8,
    declared as the required wire feature 8167 in `engine/nvf-coop/features/party-host-busy.wire`),
    which the guest shows as "The host is busy. Try again in a moment." and may ask again; a pick

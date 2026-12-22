@@ -584,9 +584,12 @@ fn is_flow_statement(lower: &str) -> bool {
 /// while skipping an unbuilt function, so check its events too.
 fn script_runs(g: &mut Game, expression: &str) -> bool {
     let from = g.events.len();
+    // A probe is not the run's own call: the run's count of not-built calls stays as it was.
+    let counted = g.not_built.clone();
     let r = g.run_query(&format!("Begin Function {{}}\nSetFunctionValue ({expression})\nEnd"), RunCtx { self_ref: Some(FormId::PLAYER_REF), ..RunCtx::default() });
     let not_built = g.events[from..].iter().any(|e| matches!(&e.kind, crate::trace::EventKind::Skipped { what, .. } if what.starts_with("not built yet")));
     g.events.truncate(from);
+    g.not_built = counted;
     r.is_ok() && !not_built
 }
 

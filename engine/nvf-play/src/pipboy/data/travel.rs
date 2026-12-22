@@ -23,7 +23,7 @@ use crate::music::MusicCues;
 use crate::phys::PhysState;
 use crate::script::ScriptState;
 use crate::sim::SimState;
-use crate::wait::{HourPassed, HOSTILE_DISTANCE};
+use crate::wait::HourPassed;
 use crate::{Location, PlayState, PlayWorld, Travel};
 use bevy::prelude::*;
 use fnv_sim::settings::Setting;
@@ -131,14 +131,13 @@ pub struct Checks {
     pub no_bottle: bool,
 }
 
-/// The player's fast-travel tweaks [design: docs/design/tweaks.md]: No Fast Travel
+/// The player's fast-travel tweaks [design: docs/design/tweaks.md], by the rule
+/// GetPCCanFastTravel shares (`fnv_game::fast_travel::Tweakable::apply`): No Fast Travel
 /// refuses as a script's block does; the others drop their refusal.
 pub fn tweak_checks(c: &mut Checks, t: &crate::tweaks::TweakSettings) {
-    c.script_block |= t.disable_fast_travel;
-    c.in_air &= !t.midair_fast_travel;
-    c.hostiles_near &= !t.fast_travel_enemies_nearby;
-    c.encumbered &= !t.fast_travel_overencumbered;
-    c.place &= !t.game.unsafe_fast_travel;
+    let mut k = fnv_game::fast_travel::Tweakable { script_block: c.script_block, place: c.place, in_air: c.in_air, hostiles_near: c.hostiles_near, encumbered: c.encumbered };
+    k.apply(&t.game);
+    (c.script_block, c.place, c.in_air, c.hostiles_near, c.encumbered) = (k.script_block, k.place, k.in_air, k.hostiles_near, k.encumbered);
 }
 
 /// The first refusal that applies, if any.
@@ -159,9 +158,12 @@ pub fn refusal(c: &Checks) -> Option<Refusal> {
     Refusal::ALL.into_iter().find(|&r| applies(r))
 }
 
-/// The bottles the Fast Travel Costs a Nuka-Cola tweak takes, by editor ID [observed:
-/// FalloutNV.esm] [design: docs/design/tweaks.md].
-const TRAVEL_BOTTLES: [&str; 3] = ["NukaColaQuantum", "NukaColaQuartz", "NukaColaVictory"];
+/// The bottles the Fast Travel Costs a Nuka-Cola tweak takes, by editor ID: Nuka-Cola
+/// Quantum (`ALCH 000284F9`), Quartz (`000E2F6D`) and Victory (`000E2F6C`) [observed:
+/// FalloutNV.esm, read from its ALCH records' EDID by the scan of every official master
+/// reported in #9264; no DLC master adds another]
+/// [design: docs/design/tweaks.md].
+const TRAVEL_BOTTLES: [&str; 3] = ["MS05NukaColaQtm", "NVNukaColaQuartz", "NVNukaColaVictory"];
 
 /// One of [`TRAVEL_BOTTLES`] the player carries.
 fn travel_bottle(sim: &mut SimState) -> Option<FormId> {
@@ -265,13 +267,6 @@ fn setting_str(sim: &SimState, name: &str) -> Option<String> {
     }
 }
 
-fn setting_f32(sim: &SimState, name: &str) -> Option<f32> {
-    match sim.forms.settings.get(&name.to_ascii_lowercase()) {
-        Some(Setting::Float(v)) => Some(*v),
-        _ => None,
-    }
-}
-
 /// Whether the player may travel to `m` by the scripts' and the markers' word: found,
 /// flagged Can Travel To, or made a target by ShowMap or ShowAllMapMarkers.
 fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
@@ -339,11 +334,11 @@ pub fn answer(
             outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
         ),
     };
-    let distance = setting_f32(&sim, ["fHostileActorExteriorDistance", "fHostileActorInteriorDistance"][usize::from(indoors)]).unwrap_or(HOSTILE_DISTANCE[usize::from(indoors)]);
+    let distance = fnv_game::rest::hostile_distance(&sim.world, indoors);
     let script_block = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.fast_travel.travel_disabled);
     let mut hostile = None;
     if let (Some(rt), Some(feet)) = (script.as_mut().and_then(|s| s.rt.as_mut()), feet) {
-        let near: Vec<u32> = actors.living.iter().filter(|(_, p)| (0..3).map(|k| (p[k] - feet[k]).powi(2)).sum::<f32>() <= distance * distance).map(|(id, _)| *id).collect();
+        let near = crate::wait::actors_within(&actors.living, feet, distance);
         hostile = crate::script::with_world(rt, &mut sim, |rt| {
             near.iter().copied().find(|&a| fnv_game::rest::hostile_to_player(&mut rt.game, FormId(a))).map(|a| rt.game.data.name(FormId(a)))
         });
@@ -753,7 +748,8 @@ end)"#,
         let mut c = all;
         tweak_checks(&mut c, &crate::tweaks::TweakSettings::default());
         assert_eq!(c, all, "no tweak changes nothing");
-        let t = crate::tweaks::TweakSettings { midair_fast_travel: true, fast_travel_enemies_nearby: true, fast_travel_overencumbered: true, ..Default::default() };
+        let lifts = fnv_game::tweaks::Tweaks { midair_fast_travel: true, fast_travel_enemies_nearby: true, fast_travel_overencumbered: true, ..Default::default() };
+        let t = crate::tweaks::TweakSettings { game: lifts, ..Default::default() };
         tweak_checks(&mut c, &t);
         assert_eq!(refusal(&c), Some(Refusal::Combat), "combat itself still refuses");
         let mut indoors = Checks { target: true, place: true, ..Checks::default() };
@@ -763,7 +759,8 @@ end)"#,
         tweak_checks(&mut indoors, &crate::tweaks::TweakSettings { game: anywhere, ..Default::default() });
         assert_eq!(refusal(&indoors), None, "Fast Travel From Anywhere");
         let mut open = Checks { target: true, ..Checks::default() };
-        tweak_checks(&mut open, &crate::tweaks::TweakSettings { disable_fast_travel: true, ..Default::default() });
+        let none = fnv_game::tweaks::Tweaks { disable_fast_travel: true, ..Default::default() };
+        tweak_checks(&mut open, &crate::tweaks::TweakSettings { game: none, ..Default::default() });
         assert_eq!(refusal(&open), Some(Refusal::Script));
     }
 
@@ -816,5 +813,34 @@ end)"#,
         assert_eq!(p.take(p.selected), None);
         let r = Popup::refused("No.".into());
         assert_eq!((r.buttons.len(), r.take(0)), (1, None));
+    }
+
+    /// A game whose one item, `BOTTLE`, has `edid` for its editor ID.
+    fn bottle_game(edid: &str) -> SimState {
+        let mut forms = fnv_sim::FormStore::default();
+        let base_sim = crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(BOTTLE)], Vec::new());
+        forms.bases.clone_from(&base_sim.forms.bases);
+        forms.edids.insert(edid.to_ascii_lowercase(), FormId(BOTTLE));
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) }
+    }
+
+    const BOTTLE: u32 = 0xB07;
+
+    /// #9264: each of the three bottles, under the editor ID FalloutNV.esm gives it, is one
+    /// the tweak finds on the player; the IDs once used here (`NukaColaQuantum`, ...) name no
+    /// record and found nothing.
+    #[test]
+    fn each_travel_bottle_is_found_by_its_esm_editor_id() {
+        for edid in ["MS05NukaColaQtm", "NVNukaColaQuartz", "NVNukaColaVictory"] {
+            let mut sim = bottle_game(edid);
+            assert_eq!(travel_bottle(&mut sim), None, "{edid}: none carried");
+            sim.world.add_item(FormId::PLAYER_REF, FormId(BOTTLE), 1).unwrap();
+            assert_eq!(travel_bottle(&mut sim), Some(FormId(BOTTLE)), "{edid}");
+        }
+        let mut sim = bottle_game("NukaColaQuantum");
+        sim.world.add_item(FormId::PLAYER_REF, FormId(BOTTLE), 1).unwrap();
+        assert_eq!(travel_bottle(&mut sim), None, "an editor ID no record has");
     }
 }
