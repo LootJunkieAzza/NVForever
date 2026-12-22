@@ -92,53 +92,19 @@ fn space_form(space: Space) -> FormId {
     }
 }
 
-/// `pos` (in `from`'s frame) brought into `to`'s frame across a seam gate (#8713):
-/// the translation [`fnv_sim::seam::Seams::joined`] gives the pair, or failing that
-/// the pair's seam nearest `near` when `near` alone is within reach of its door
-/// (a planning conversion needs only the anchor side near a door). Identity in one
-/// space; `pos` unchanged when no seam of the pair is within reach. `near` is a
-/// position in `to`'s frame, for the reach test.
+/// `pos` (in `from`'s frame) brought into `to`'s frame across a seam gate (#8713,
+/// [`fnv_sim::seam::Seams::into_frame`]). `near` is a position in `to`'s frame, for
+/// the reach test.
 pub(crate) fn into_space(game: &Game, to: Space, near: [f32; 3], from: Space, pos: [f32; 3]) -> [f32; 3] {
-    into_seam_space(&game.seams, space_form(to), near, space_form(from), pos)
+    game.seams.into_frame(space_form(to), near, space_form(from), pos)
 }
 
-/// [`into_space`] over a bare seam table (its tests).
-fn into_seam_space(seams: &fnv_sim::seam::Seams, to: FormId, near: [f32; 3], from: FormId, pos: [f32; 3]) -> [f32; 3] {
-    let into = seams.joined((to, near), (from, pos)).or_else(|| seam_into_offset(seams, to, near, from));
-    match into {
-        Some(into) => [pos[0] + into[0], pos[1] + into[1], pos[2] + into[2]],
-        None => pos,
-    }
-}
-
-/// The offset bringing a `from`-frame position into `to`'s frame across the seam
-/// of the pair nearest `near` (a position in `to`'s frame), when `near` is within
-/// [`fnv_sim::seam::SEAM_REACH`] of that seam's `to`-side door opening: a stored
-/// spot far past its own door (a stale detection measure, past where a view-only
-/// actor is still measured) still converts while the anchor side stands near a
-/// door. `None` in one space, while the table is inactive, or beyond reach of
-/// every seam of the pair.
-fn seam_into_offset(seams: &fnv_sim::seam::Seams, to: FormId, near: [f32; 3], from: FormId) -> Option<[f32; 3]> {
-    if to == from || !seams.active {
-        return None;
-    }
-    let reach2 = fnv_sim::seam::SEAM_REACH * fnv_sim::seam::SEAM_REACH;
-    let mut best: Option<(f32, [f32; 3])> = None;
-    for s in seams.open() {
-        let (door_pos, into) = if s.world == to && s.partner_world == from {
-            (s.door_pos, [-s.offset[0], -s.offset[1], -s.offset[2]])
-        } else if s.partner_world == to && s.world == from {
-            (s.partner_pos, s.offset)
-        } else {
-            continue;
-        };
-        let d = [near[0] - door_pos[0], near[1] - door_pos[1], near[2] - door_pos[2]];
-        let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if best.as_ref().is_none_or(|(b, _)| dist2 < *b) {
-            best = Some((dist2, into));
-        }
-    }
-    best.filter(|(dist2, _)| *dist2 <= reach2).map(|(_, into)| into)
+/// `p` as measured from `from`, in `from`'s frame: as it is in one space, through the
+/// opening across a seam gate joining the two (#8713), `None` when nothing joins them.
+/// For distances and directions only: the point is not on `from`'s navmesh.
+pub(crate) fn place_from(game: &Game, from: Place, p: Place) -> Option<Place> {
+    let pos = game.seams.try_into_frame(space_form(from.space), from.pos, space_form(p.space), p.pos)?;
+    Some(Place { space: from.space, pos })
 }
 
 /// The space whose frame drawn positions (detection's measured targets, combat
@@ -164,12 +130,12 @@ fn chase_frame(game: &Game, space: Space, feet: [f32; 3], target: FormId, at: [f
     // The actor-side offset, to add to a `p.space`-frame position to express it
     // in `space`'s frame: the gate (`None` beyond every door's reach, where the
     // ordinary same-space planning stands) and the fallback below.
-    let off = seam_into_offset(&game.seams, space_form(space), feet, space_form(p.space))?;
+    let off = game.seams.offset_near(space_form(space), feet, space_form(p.space))?;
     // The joined conversion (or the target-place-anchored one [`into_space`]
     // falls back to) when it succeeds, as before.
     let into = game.seams
         .joined((space_form(p.space), p.pos), (space_form(space), feet))
-        .or_else(|| seam_into_offset(&game.seams, space_form(p.space), p.pos, space_form(space)));
+        .or_else(|| game.seams.offset_near(space_form(p.space), p.pos, space_form(space)));
     match into {
         Some(into) => Some((
             p.space,
@@ -594,7 +560,7 @@ impl Ai {
         let Some(post) = post else { return false };
         let Some(target) = game.combat_target_of(actor).or_else(|| game.awareness.get(actor).and_then(|aw| aw.combat_target().map(|(t, _)| t))) else { return false };
         let Some(at) = goal::place_of_ref(game, target) else { return false };
-        at.space == post.space && flat(post.pos, at.pos) > game.guard_combat_radius(def)
+        place_from(game, post, at).is_some_and(|at| flat(post.pos, at.pos) > game.guard_combat_radius(def))
     }
 
     /// Track awareness transitions into and out of combat (`was_in_combat`) and clear
@@ -1450,38 +1416,6 @@ mod search_centre_tests {
 #[cfg(test)]
 mod seam_space_tests {
     use super::*;
-
-    /// #8713: a position in the other worldspace comes into this one's frame by the
-    /// seam offset (a mole rat at Wasteland (-9500, 102700) reads 74 units from a
-    /// player just inside at Freeside (9450, -7250), not ~111735 across the pair);
-    /// in one space it is identity, beyond reach or inactive it is unchanged;
-    /// an anchor near its door alone converts a spot far past its own door.
-    #[test]
-    fn into_seam_space_translates_across_the_seam_only() {
-        let (w, f) = (FormId(0x000DA726), FormId(0x0012D94D));
-        let off = [19082.7, -110106.8, -3327.5];
-        let mut seams = fnv_sim::seam::Seams::default();
-        seams.active = true;
-        seams.push(fnv_sim::seam::Seam { door: FormId(0x0011641F), partner: FormId(0x00116423), world: w, partner_world: f, offset: off, door_pos: [-9722.0, 102905.0, 4352.0], partner_pos: [9360.7, -7201.8, 1024.5] });
-        let rat = [-9500.0, 102700.0, 4335.0];
-        let player = [9450.0, -7250.0, 1020.0];
-        let in_rat = into_seam_space(&seams, w, rat, f, player);
-        assert!((in_rat[0] - rat[0]).hypot(in_rat[1] - rat[1]) < 400.0, "the player reads near the rat in its frame: {in_rat:?}");
-        assert_eq!(into_seam_space(&seams, f, player, f, player), player, "one space is identity");
-        assert_eq!(into_seam_space(&seams, w, rat, w, rat), rat);
-        // Anchor beyond SEAM_REACH of every door of the pair (the Wasteland door
-        // at [-9722, 102905, 4352] and the Freeside door at [9360.7, -7201.8,
-        // 1024.5] alike): unchanged, whichever side anchors.
-        let far = [0.0, 0.0, 0.0];
-        assert_eq!(into_seam_space(&seams, w, far, f, player), player, "beyond reach: unchanged");
-        assert_eq!(into_seam_space(&seams, f, far, w, rat), rat, "beyond reach the other way: unchanged");
-        // Anchor near its door, pos far past its own door (a stale detection
-        // measure): converts by the anchor side alone.
-        let deep = [29360.7, -7201.8, 1024.5];
-        assert_eq!(into_seam_space(&seams, w, rat, f, deep), [deep[0] - off[0], deep[1] - off[1], deep[2] - off[2]], "anchor-side reach converts a stale spot");
-        seams.active = false;
-        assert_eq!(into_seam_space(&seams, w, rat, f, player), player, "inactive seam: unchanged");
-    }
 
     /// The chase frame when the actor's feet stand near its door but the target's
     /// place is past its own door's reach: neither the joined conversion nor the

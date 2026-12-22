@@ -146,7 +146,8 @@ impl Game<'_> {
         // after a grace of two warning timers (module notes).
         let mut inside = Vec::new();
         let mut turned = 0;
-        let at = |g: &Game, r: FormId| g.world.peek(r).map(|p| p.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
+        // In the current world's frame, the player's, so that the radius holds across a
+        // seam gate (#8713).
         let gap = |a: [f32; 3]| (0..3).map(|i| (a[i] - player[i]).powi(2)).sum::<f32>().sqrt() as f64;
         for w in watchers {
             let out = |g: &Game, r: FormId| {
@@ -156,7 +157,7 @@ impl Game<'_> {
                 continue;
             }
             let Some(radius) = self.aggro_radius(w) else { continue };
-            let Some(distance) = at(self, w).map(gap) else { continue };
+            let Some(distance) = self.drawn_position(w).map(gap) else { continue };
             if distance > radius || matches!(self.reaction_to(w, FormId::PLAYER_REF), ALLY | FRIEND) || !self.package_allows_aggro(w) {
                 continue;
             }

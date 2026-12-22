@@ -884,7 +884,11 @@ clears the one Enable queued, so OnLoad never runs twice; and setting `frame_sec
 to 0 in menus still stops game time, but also stops MenuMode's quest delay counter, so
 quest MenuMode blocks with a delay never run (keeping `dt` and setting `menu` avoids
 that). The frames right after a door's cell load are the engine's to mark with
-`loading` (the captures saw about 22 frames without script runs after a `coc`).
+`loading` (the captures saw about 22 frames without script runs after a `coc`). A walk
+through a seamless location's gate (#8713) is no such load: the place entered was loaded
+and drawn before the crossing and no loading screen is shown, so nothing is marked
+`loading` and the clock, the scripts and the AI go on through it [design: the original
+has no seamless crossing; nvf-play `Runtime::crossed_seam_into`].
 
 Disabled references run their per-frame blocks [documented: GECK wiki Object scripts,
 owner export 2026-10-09; observed for GameMode: capture job `od_09a_disabled_ref_script`,

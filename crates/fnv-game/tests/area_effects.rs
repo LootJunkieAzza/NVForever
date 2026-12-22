@@ -12,6 +12,7 @@ use fnv_game::trace::EventKind;
 use fnv_game::GameData;
 use fnv_script::vm::{ArgValue, Value};
 use fnv_script::FunctionTable;
+use fnv_sim::seam::Seam;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 
@@ -172,4 +173,24 @@ fn targets_and_sight() {
     // From the person 500 units out, the player is reached (the caster need not be the centre).
     let around: Vec<FormId> = g.area_targets(FormId(NEAR), FormId(AURA)).into_iter().map(|(r, _)| r).collect();
     assert_eq!(around, vec![P]);
+}
+
+#[test]
+fn a_blast_at_a_seam_gate_reaches_the_actors_on_both_sides() {
+    // #8713: one person stands in a space the north gate's offset joins to the
+    // player's, 500 units from the player through the opening.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let f = fixture();
+    let mut g = game(&f);
+    let s = g.world.get(FormId(NEAR)).unwrap();
+    (s.cell, s.pos) = (Some(FormId(BEYOND)), [off[0] + 500.0, off[1], off[2]]);
+    g.loaded_cells.insert(FormId(BEYOND));
+    let reached = |g: &Game, center: FormId| -> Vec<FormId> { g.area_targets(center, FormId(AURA)).into_iter().map(|(r, _)| r).collect() };
+    assert_eq!(reached(&g, P), Vec::<FormId>::new(), "nothing joins the spaces yet");
+    g.seams.push(Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(CELL), partner_world: FormId(BEYOND), offset: off, door_pos: [0.0; 3], partner_pos: off });
+    g.seams.active = true;
+    // Exactly once each, nobody else: the whole lists, not mere containment.
+    assert_eq!(reached(&g, P), vec![FormId(NEAR)], "from the near side into the far one");
+    assert_eq!(reached(&g, FormId(NEAR)), vec![P], "and back");
 }

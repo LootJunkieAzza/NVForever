@@ -49,7 +49,8 @@ impl Game<'_> {
     }
 
     /// The actors item `item`'s area effects reach around `center`: loaded, present and
-    /// alive, in the same cell or worldspace, within the largest area's radius, in sight
+    /// alive, in the same cell or worldspace or across an open seam gate from it (#8713,
+    /// measured through the opening), within the largest area's radius, in sight
     /// unless the spell ignores sight; `center` itself left out. With each, the effect
     /// indices whose own radius reaches it.
     pub fn area_targets(&self, center: FormId, item: FormId) -> Vec<(FormId, Vec<usize>)> {
@@ -70,9 +71,7 @@ impl Game<'_> {
                 continue;
             }
             let Some((c, p)) = self.area_place(a) else { continue };
-            if space(c) != space(cell) {
-                continue;
-            }
+            let Some(p) = self.seams.try_into_frame(space(cell), at, space(c), p) else { continue };
             let d = (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f32>().sqrt();
             let reached: Vec<usize> = radii.iter().filter(|(_, r)| d <= *r).map(|(i, _)| *i).collect();
             if reached.is_empty() {

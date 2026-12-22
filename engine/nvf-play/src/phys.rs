@@ -3272,6 +3272,16 @@ impl PhysState {
     /// down at all, and goes on in the air as it was with its speed, its air time and the
     /// heights it keeps moved with it. The arrival rule's landing there stopped a jump at
     /// the opening [owner's playtest 2026-12-19: no air momentum through the portal].
+    ///
+    /// A carried arrival also owes the character one fixed step ([`Stepper`]'s remainder
+    /// is a whole step, alpha 1): the character stands at the feet that were drawn, with
+    /// no step behind it to blend from (`prev_feet` is the arrival), so the first frames
+    /// after the crossing could draw nothing until a step runs, and the remainder it had
+    /// would drop the share of a step not drawn yet for good. Owing the step makes the
+    /// first frame after run it, and the drawn feet go on at the pace of the frames'
+    /// time as they did before [observed: `flip-after-*_on.jsonl`, 2026-12-21, schema 3
+    /// state stream: in six of six runs the frame after the walk-through drew none, or a
+    /// fraction, of its movement, and the next drew the rest less up to one step].
     pub fn swap_place(&mut self, staged: &mut PhysState, a: SwapArrival) -> [f32; 3] {
         std::mem::swap(self, staged);
         std::mem::swap(&mut self.stepper, &mut staged.stepper);
@@ -3295,7 +3305,8 @@ impl PhysState {
             self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, velocity));
         }
         staged.player_script_vel.clear();
-        // The arrival rule starts the step clock again, as door travel does; this one stays.
+        // The arrival rule starts the step clock again, as door travel does; this one stays,
+        // but for a seam walk-through, which owes a step (below).
         let clock = self.stepper;
         let airborne = a.carried && self.player.as_ref().is_some_and(|c| !c.grounded);
         let how = if airborne {
@@ -3314,7 +3325,7 @@ impl PhysState {
             }
             how
         };
-        self.stepper = clock;
+        self.stepper = if a.carried { Stepper { accumulated: f64::from(self.world.params.dt) } } else { clock };
         self.placed_at = self.player.as_ref().map(|c| c.feet);
         let _span = info_span!("phys::swap_clear").entered();
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {

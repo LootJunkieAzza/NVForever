@@ -49,15 +49,13 @@
 //! never added to the portal camera: the quad's pixels go through the main
 //! camera's post chain once (bloom, shafts, auto exposure, tonemapping,
 //! image-space grade), so they must not be applied twice. What the portal
-//! view still lacks [design: known gaps]: the volumetric clouds and medium
-//! air (main view passes), TAA/upscaling history (the quad's motion vectors
-//! are the quad's, not the far scene's), the scope lens views, far-world
-//! distant lights, distant objects, imposters and distant trees
-//! (current-world systems under `WorldRoot`; the far world's staged LOD is
-//! its own, so the far street has distant chunks but none of those layers),
-//! far water's mirror reflection (the mirror camera follows the near slot), and a
-//! reflection cube while the reflection-sky row has one (its producer is
-//! a one-camera state machine; the portal would mirror the finished cube).
+//! What the portal view still lacks [design: known gaps]: the volumetric clouds and medium
+//! air (main view passes); far water's mirror reflection (the mirror camera follows the
+//! near slot); and a captured reflection cube while the reflection-sky row has one (its
+//! producer is a one-camera state machine; the portal gets the analytic cube, as the main
+//! view does without that row). The staged seam's far world has its own distant trees,
+//! imposters, distant objects and distant lights, drawn under the staged root; the
+//! view-only seam has none of those layers.
 //!
 //! With no ready seam the camera stays inactive and the quad hidden, and
 //! every layer and pipeline is as before.
@@ -67,21 +65,36 @@
 //! frame compares the portal path against the direct path on the same
 //! ground in the same instant (any difference across the quad's border is
 //! a parity bug in the portal view). Measurement only; never set in play.
+//!
+//! Full-view aid `NVF_PORTAL_FULL_VIEW=1` [design]: the portal cameras draw
+//! over their whole targets (no viewport, no sub-view) instead of only the
+//! opening's screen rect, so the two can be compared in picture and frame
+//! time. Measurement only; never set in play.
+//!
+//! Far-depth aid `NVF_PORTAL_FAR_DEPTH=0` [design]: the pass that puts the far world's
+//! depth, normals and motion into the main view's prepass at the opening's pixels does not
+//! run, leaving the gate plane's flat depth there. Measurement only; never set in play.
 
 use crate::place_layers::{Opening, PlaceSlots, SeamSides, SeamView, SeamViewSet, Slot};
+mod far;
+pub(crate) use far::{far_depth_aid, PortalFarFrame, PortalFarOn};
 use bevy::asset::{embedded_asset, RenderAssetUsages};
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{NotShadowCaster, NotShadowReceiver, SimulationLightSystems};
 use bevy::math::Vec3;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::pbr::{DistanceFog, Material, MaterialPlugin, MeshMaterial3d, MaterialPipeline, MaterialPipelineKey};
-use bevy::camera::{CameraProjection, Hdr, RenderTarget, SubCameraView, Viewport};
+use bevy::camera::{CameraProjection, CameraUpdateSystems, Hdr, RenderTarget, SubCameraView, Viewport};
+use bevy::render::camera::{MipBias, TemporalJitter};
+use bevy::core_pipeline::prepass::{MotionVectorPrepass, NormalPrepass};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages, AsBindGroup};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::render::render_resource::{RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
+use bevy::shape::ViewFrustum;
 use bevy::transform::TransformSystems;
 use bevy::window::{PrimaryWindow, WindowResized};
 use bevy::image::ImageSampler;
@@ -128,13 +141,6 @@ const TUNNEL_BEHIND: f32 = 1024.0;
 const QUAD_MARGIN: f32 = 24.0;
 /// The quad reaches this far below the opening's bottom [design].
 const QUAD_BELOW: f32 = 64.0;
-/// `rect_mesh`'s UV y is the quad-local y (0 at the opening's bottom, up
-/// positive) shifted by [`QUAD_BELOW`] and divided by this, so the shader can
-/// fade screen-door style across the opening's bottom line — where the far
-/// texture meets the near terrain — in pixels, whatever the opening's size
-/// (`portal.wesl`/`portal_prepass.wesl`: the bottom line sits at uv.y =
-/// QUAD_BELOW / QUAD_UV_SCALE = 0.125; both shaders carry that value).
-const QUAD_UV_SCALE: f32 = 512.0;
 /// The quad lies this far to the far side of the opening plane: the gate's
 /// own geometry in the plane stays in front of it, and nothing z-fights
 /// [design].
@@ -145,12 +151,26 @@ const QUAD_BEHIND: f32 = 8.0;
 #[derive(Component)]
 pub(crate) struct PortalCamera(pub u8);
 
-/// Per portal slot (index: 0 staged seam, 1 view-only seam): `(on, door)` as
-/// [`view`] last decided it — `on` the portal camera's active state, `door` the
-/// seam door it draws through (`None` with no job). Written by [`view`] each
-/// frame it runs; read by `state_json.rs` diagnostics.
-#[derive(Resource, Default, Clone, Copy)]
-pub(crate) struct PortalStates(pub [(bool, Option<u32>); 2]);
+/// One portal slot as [`view`] last decided it: `on` the portal camera's
+/// active state, `door` the seam door it draws through (`None` with no job),
+/// `rect` the screen rect it draws into (x, y, width, height in target
+/// pixels; `None` the whole target).
+#[derive(Default, Clone, Copy)]
+pub(crate) struct PortalState {
+    pub on: bool,
+    pub door: Option<u32>,
+    pub rect: Option<[u32; 4]>,
+}
+
+/// Both portal slots (index: 0 staged seam, 1 view-only seam) and the test
+/// aids in effect. Written by [`view`] each frame it runs; read by
+/// `state_json.rs` diagnostics.
+#[derive(Resource, Default)]
+pub(crate) struct PortalStates {
+    pub slots: [PortalState; 2],
+    pub parity: bool,
+    pub full_view: bool,
+}
 
 /// Marks the quad that shows its portal camera's texture in the opening (same index).
 #[derive(Component)]
@@ -188,16 +208,10 @@ impl Material for PortalMaterial {
 
     // Drawn in the main view's depth prepass with its depth: a mesh missing
     // from the prepass may fail the depth-equal opaque test and show grey
-    // (the main camera has a `DepthPrepass`). The prepass fragment is ours
-    // (`portal_prepass.wesl`, the default prepass fragment plus the same
-    // bottom-line discard as `portal.wesl`), so the near terrain behind the
-    // quad shows through both passes in the fade band.
+    // (the main camera has a `DepthPrepass`). The default prepass shaders
+    // do this; only the main fragment is ours.
     fn enable_prepass() -> bool {
         true
-    }
-
-    fn prepass_fragment_shader() -> ShaderRef {
-        "embedded://nvforever/portal_prepass.wesl".into()
     }
 
     fn specialize(
@@ -217,8 +231,10 @@ pub struct PortalPlugin;
 impl Plugin for PortalPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "portal.wesl");
-        embedded_asset!(app, "portal_prepass.wesl");
+        embedded_asset!(app, "portal_far.wesl");
         app.add_plugins(MaterialPlugin::<PortalMaterial>::default())
+            .add_plugins(far::PortalFarPlugin)
+            .init_resource::<PortalFarFrame>()
             .init_resource::<SeamView>()
             .init_resource::<PortalStates>()
             .add_systems(Startup, setup_portal)
@@ -231,7 +247,19 @@ impl Plugin for PortalPlugin {
                     // Cascades are built only for active cameras: switch on
                     // before that, or the renderer finds an active view
                     // without sun shadow cascades (reflection.rs).
-                    .before(SimulationLightSystems::UpdateDirectionalLightCascades),
+                    .before(SimulationLightSystems::UpdateDirectionalLightCascades)
+                    // `camera_system` builds the matrix the portal camera draws with
+                    // from the rect and oblique projection written here: after it, this
+                    // frame's; before it, a frame old under this frame's viewport.
+                    .before(CameraUpdateSystems),
+            )
+            .add_systems(
+                PostUpdate,
+                // After Bevy's own, inside its set: whatever waits for the frusta gets these.
+                portal_frusta
+                    .in_set(VisibilitySystems::UpdateFrusta)
+                    .after(bevy::camera::visibility::update_frusta)
+                    .after(CameraUpdateSystems),
             );
     }
 }
@@ -266,10 +294,7 @@ fn rect_mesh(half_width: f32, height: f32) -> Mesh {
         vec![[-hw, -QUAD_BELOW, 0.0], [hw, -QUAD_BELOW, 0.0], [hw, top, 0.0], [-hw, top, 0.0]],
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    // UV y encodes the local y ([`QUAD_UV_SCALE`]): 0 at the quad's bottom
-    // edge, QUAD_BELOW / QUAD_UV_SCALE at the opening's bottom.
-    let top_uv = (top + QUAD_BELOW) / QUAD_UV_SCALE;
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, top_uv], [0.0, top_uv]]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
     mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
     mesh
 }
@@ -489,6 +514,18 @@ fn parity_aid() -> bool {
     *ON
 }
 
+/// Test aid `NVF_PORTAL_FULL_VIEW=1`: the portal cameras draw their whole
+/// targets, not only the opening's screen rect (module notes).
+fn full_view_aid() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PORTAL_FULL_VIEW").is_ok_and(|v| v == "1"));
+    *ON
+}
+
+/// Test aid `NVF_PORTAL_FAR_DEPTH=0`: no far depth in the main view's prepass (module notes).
+fn far_depth_on() -> bool {
+    far_depth_aid()
+}
+
 /// The portal camera's layers under the parity aid: the main camera's, less
 /// the quad's own layer (the texture must not draw the quad that samples
 /// it) and the volumetric clouds' layer (that volume is the main view's
@@ -514,29 +551,35 @@ fn view(
     slots: Res<PlaceSlots>,
     mut seam_view: ResMut<SeamView>,
     mut portal_states: ResMut<PortalStates>,
+    mut far_frame: ResMut<PortalFarFrame>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     staged_view: Option<Res<crate::world::StagedView>>,
     (view_streamer, staged_streamer): (Option<Res<crate::world::ViewStreamer>>, Option<Res<crate::world::StagedStreamer>>),
-    main: Query<(&Camera, &GlobalTransform, &Projection, &DistanceFog, &Msaa, Option<&RenderLayers>, Option<&crate::ssao::AmbientOcclusion>), (crate::fly::WorldCamera, Without<PortalCamera>, Without<PortalQuad>)>,
+    main: Query<(Entity, &Camera, &GlobalTransform, &Projection, &DistanceFog, &Msaa, Option<&RenderLayers>, Option<&crate::ssao::AmbientOcclusion>, Option<&TemporalJitter>, Option<&MipBias>, Has<NormalPrepass>, Has<MotionVectorPrepass>), (crate::fly::WorldCamera, Without<PortalCamera>, Without<PortalQuad>)>,
     mut portal: Query<
-        (Entity, &PortalCamera, &mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection, &mut DistanceFog, &mut RenderLayers, &mut Msaa, Option<&mut crate::ssao::AmbientOcclusion>),
+        (Entity, &PortalCamera, &mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection, &mut DistanceFog, &mut RenderLayers, &mut Msaa, Option<&mut crate::ssao::AmbientOcclusion>, Option<&mut TemporalJitter>, Option<&mut MipBias>, Has<NormalPrepass>, Has<MotionVectorPrepass>),
         (With<PortalCamera>, Without<PortalQuad>),
     >,
     mut quad: Query<(&PortalQuad, &mut Visibility, &mut Transform, &mut GlobalTransform, &mut Mesh3d), (With<PortalQuad>, Without<PortalCamera>)>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mesh_keys: Local<[Option<(u32, u32, u32)>; 2]>,
-    mut parity_logged: Local<bool>,
+    (mut mesh_keys, mut parity_logged, mut full_view_logged, mut far_logged): (Local<[Option<(u32, u32, u32)>; 2]>, Local<bool>, Local<bool>, Local<bool>),
 ) {
     let _span = info_span!("portal::view").entered();
-    let main = main.single().ok().map(|(c, gt, p, fog, msaa, layers, ao)| {
+    let main_entity = main.iter().next().map(|(e, ..)| e);
+    let main = main.single().ok().map(|(e, c, gt, p, fog, msaa, layers, ao, jitter, bias, normal, motion)| {
+        let _ = e;
         let persp = match p {
             Projection::Perspective(p) => Some(p.clone()),
             _ => None,
         };
         let clip_from_world = persp.as_ref().map(|p| p.get_clip_from_view() * gt.to_matrix().inverse());
-        (c.is_active, *gt, persp, fog.clone(), *msaa, clip_from_world, layers.cloned(), ao.copied())
+        (c.is_active, *gt, persp, fog.clone(), *msaa, clip_from_world, layers.cloned(), ao.copied(), jitter.is_some(), bias.is_some(), normal, motion)
     });
+    far_frame.main = if far_depth_on() { main_entity } else { None };
+    far_frame.quads = [None, None];
+    far_frame.normals = main.as_ref().is_some_and(|m| m.10);
+    far_frame.motion = main.as_ref().is_some_and(|m| m.11);
     let cam_pos = main.as_ref().map_or(Vec3::ZERO, |m| m.1.translation());
     // The portal target's physical size (`texture_size`, as at setup/resize):
     // the space the quad's screen rect is computed in.
@@ -599,10 +642,13 @@ fn view(
             }
         }
     }
-    portal_states.0 = [0, 1].map(|idx| {
+    portal_states.parity = parity_aid();
+    portal_states.full_view = full_view_aid();
+    // `rect` is filled by the camera loop below, which decides it.
+    portal_states.slots = [0, 1].map(|idx| {
         jobs.iter()
             .find(|(i, _, _, _, _)| *i == idx)
-            .map_or((false, None), |(_, door, _, active, _)| (*active, Some(*door)))
+            .map_or_else(PortalState::default, |(_, door, _, active, _)| PortalState { on: *active, door: Some(*door), rect: None })
     });
 
     for (qidx, mut vis, mut qt, mut qgt, mut qmesh) in &mut quad {
@@ -624,8 +670,12 @@ fn view(
         }
     }
 
-    for (pentity, pidx, mut pcamera, mut ptransform, mut pgt, mut pproj, mut pfog, mut players, mut pmsaa, mut pao) in &mut portal {
+    for (pentity, pidx, mut pcamera, mut ptransform, mut pgt, mut pproj, mut pfog, mut players, mut pmsaa, mut pao, mut pjitter, mut pbias, pnormal, pmotion) in &mut portal {
         let job = jobs.iter().find(|(i, _, _, _, _)| *i == pidx.0).copied();
+        if job.is_some() && full_view_aid() && !*full_view_logged {
+            *full_view_logged = true;
+            info!("portal: full-view aid on (NVF_PORTAL_FULL_VIEW=1): drawing the whole target, not the opening's screen rect");
+        }
         if let Some((_, _, s, _, _)) = job {
             let want = if pidx.0 == 0 && parity_aid() {
                 if !*parity_logged {
@@ -644,6 +694,28 @@ fn view(
             if *pmsaa != m.4 {
                 *pmsaa = m.4;
             }
+        }
+        // The main view's temporal jitter and mip bias, as with its ambient occlusion:
+        // the render world scales them to the portal target each frame (far.rs).
+        match (main.as_ref().is_some_and(|m| m.8), pjitter.as_deref_mut()) {
+            (true, None) => { commands.entity(pentity).insert(TemporalJitter::default()); }
+            (false, Some(_)) => { commands.entity(pentity).remove::<TemporalJitter>(); }
+            _ => {}
+        }
+        match (main.as_ref().is_some_and(|m| m.9), pbias.as_deref_mut()) {
+            (true, None) => { commands.entity(pentity).insert(MipBias(0.0)); }
+            (false, Some(_)) => { commands.entity(pentity).remove::<MipBias>(); }
+            _ => {}
+        }
+        match (main.as_ref().is_some_and(|m| m.10), pnormal) {
+            (true, false) => { commands.entity(pentity).insert(NormalPrepass); }
+            (false, true) => { commands.entity(pentity).remove::<NormalPrepass>(); }
+            _ => {}
+        }
+        match (main.as_ref().is_some_and(|m| m.11), pmotion) {
+            (true, false) => { commands.entity(pentity).insert(MotionVectorPrepass); }
+            (false, true) => { commands.entity(pentity).remove::<MotionVectorPrepass>(); }
+            _ => {}
         }
         // The main view's ambient occlusion (see the module notes): each portal
         // camera carries the same component while the main camera does.
@@ -678,9 +750,10 @@ fn view(
         // the sub-view's clip (from the full size, oblique plane included)
         // keeps each pixel holding the far world the main camera sees at that
         // screen position, so `portal.wesl`'s sampling is unchanged. Inactive,
-        // or a corner behind the camera (`quad_screen_rect`'s guard): both stay
-        // `None` and the camera renders the full target.
-        let rect = if active {
+        // under the full-view aid, or a corner behind the camera
+        // (`quad_screen_rect`'s guard): both stay `None` and the camera
+        // renders the full target.
+        let rect = if active && !full_view_aid() {
             match (job, &main, target_size) {
                 (Some((_, _, s, _, _)), Some(m), Some(size)) => m.5.and_then(|clip| {
                     let corners = quad_corners(&s.opening, s.near == slots.current);
@@ -691,6 +764,18 @@ fn view(
         } else {
             None
         };
+        portal_states.slots[usize::from(pidx.0)].rect = rect.map(|(pos, size)| [pos.x, pos.y, size.x, size.y]);
+        if active && rect.is_some() && far_depth_on() {
+            if !*far_logged {
+                *far_logged = true;
+                info!("portal: far depth on (NVF_PORTAL_FAR_DEPTH=1): the near road's prepass carries the far world's depth at the opening");
+            }
+            if let (Some((_, _, s, _, _)), Some(m)) = (job, &main) {
+                let rot_inv = m.1.compute_transform().rotation.inverse();
+                let corners = quad_corners(&s.opening, s.near == slots.current).map(|c| rot_inv * (c - m.1.translation()));
+                far_frame.quads[usize::from(pidx.0)] = Some((pentity, corners));
+            }
+        }
         match (rect, target_size) {
             (Some((pos, size)), Some(target)) => {
                 let same_viewport = pcamera.viewport.as_ref().is_some_and(|v| v.physical_position == pos && v.physical_size == size && v.depth.start == 0.0 && v.depth.end == 1.0);
@@ -725,6 +810,31 @@ fn view(
             ..p.clone()
         });
         *pfog = m.3.clone();
+    }
+}
+
+/// The frustum of what `clip_from_view` draws from `camera`, built as Bevy's
+/// `compute_frustum` builds one from a projection.
+fn drawn_frustum(clip_from_view: Mat4, camera: &GlobalTransform, far: f32) -> Frustum {
+    Frustum(ViewFrustum::from_clip_from_world_custom_far(
+        &(clip_from_view * camera.affine().inverse()),
+        &camera.translation(),
+        &camera.back(),
+        far,
+    ))
+}
+
+/// Bevy's `update_frusta` builds a camera's [`Frustum`] from the centred
+/// `get_clip_from_view` at the viewport's aspect, not from the sub-view: under
+/// an off-centre screen rect it culls the wrong volume (what is seen only
+/// through the rect dropped, its lights left out of the clusters). Rebuild each
+/// portal camera's from the sub-view matrix it draws with; without a sub-view
+/// Bevy's is already right.
+fn portal_frusta(mut cameras: Query<(&Camera, &GlobalTransform, &Projection, &mut Frustum), With<PortalCamera>>) {
+    for (camera, transform, projection, mut frustum) in &mut cameras {
+        if camera.sub_camera_view.is_some() {
+            *frustum = drawn_frustum(camera.clip_from_view(), transform, projection.far());
+        }
     }
 }
 
@@ -826,5 +936,58 @@ mod tests {
         let corners = quad_corners(&o, false);
         assert!(corners.iter().all(|c| (c.z - QUAD_BEHIND).abs() < 1e-6));
         assert!(corners.iter().all(|c| c.x.abs() == hw));
+    }
+
+    #[test]
+    fn what_shows_only_through_an_off_centre_rect_is_in_the_frustum() {
+        use bevy::camera::primitives::Sphere;
+        // A 200 x 400 rect right of centre in a 1600 x 900 target, under the
+        // portal's oblique clip 300 units ahead.
+        let projection = PerspectiveProjection {
+            fov: 75f32.to_radians(),
+            // What `camera_system` leaves on a camera with that viewport.
+            aspect_ratio: 200.0 / 400.0,
+            near: 5.0,
+            far: 10_000.0,
+            near_clip_plane: clip_plane(Vec3::new(0.0, 0.0, -300.0), Vec3::NEG_Z, Vec3::ZERO, Quat::IDENTITY, 5.0),
+        };
+        let sub = SubCameraView { full_size: UVec2::new(1600, 900), offset: Vec2::new(1200.0, 200.0), size: UVec2::new(200, 400) };
+        let camera = GlobalTransform::from(Transform::from_xyz(10.0, 20.0, 30.0).looking_to(Vec3::X, Vec3::Y));
+        // The world point 500 ahead that the whole target shows at these NDC.
+        let at = |x: f32, y: f32| {
+            let (depth, t) = (500.0, (projection.fov * 0.5).tan());
+            camera.transform_point(Vec3::new(x * depth * t * 1600.0 / 900.0, y * depth * t, -depth))
+        };
+        let ball = |p: Vec3| Sphere { center: p.into(), radius: 1.0 };
+        // The rect's middle: x = 1300 of 1600, y = 400 of 900.
+        let through_rect = ball(at(0.625, 1.0 - 2.0 * 400.0 / 900.0));
+        let rebuilt = drawn_frustum(projection.get_clip_from_view_for_sub(&sub), &camera, projection.far);
+        assert!(rebuilt.intersects_sphere(&through_rect, true));
+        assert!(!rebuilt.intersects_sphere(&ball(at(0.0, 0.0)), true), "the screen's middle is outside the rect");
+        // Bevy's own, centred at the rect's aspect, misses what the rect shows.
+        assert!(!projection.compute_frustum(&camera).intersects_sphere(&through_rect, true));
+    }
+
+    #[test]
+    fn far_depth_rebuilt_in_the_main_view_equals_projecting_the_point() {
+        // The shader's chain (portal_far.wesl): a far point's depth in the portal camera's
+        // oblique sub-view, back through its view-from-clip, then the main camera's clip.
+        let rotation = Quat::from_axis_angle(Vec3::Z, 0.4) * Quat::from_axis_angle(Vec3::X, -0.3);
+        let point = Vec3::new(180.0, -40.0, -900.0);
+        let main_lens = PerspectiveProjection { fov: 75f32.to_radians(), aspect_ratio: 16.0 / 9.0, near: 5.0, far: 10_000.0, ..default() };
+        let mut portal_lens = main_lens.clone();
+        portal_lens.aspect_ratio = 200.0 / 400.0;
+        portal_lens.near_clip_plane = clip_plane(rotation * Vec3::new(0.0, 0.0, -300.0), rotation * Vec3::NEG_Z, Vec3::ZERO, rotation, 5.0);
+        let sub = SubCameraView { full_size: UVec2::new(1600, 900), offset: Vec2::new(1200.0, 200.0), size: UVec2::new(200, 400) };
+        let portal_clip = portal_lens.get_clip_from_view_for_sub(&sub);
+        let sampled = portal_clip * point.extend(1.0);
+        let sampled_depth = sampled.z / sampled.w;
+        let back = portal_clip.inverse() * Vec4::new(sampled.x / sampled.w, sampled.y / sampled.w, sampled_depth, 1.0);
+        let rebuilt_point = back.truncate() / back.w;
+        assert!(rebuilt_point.abs_diff_eq(point, 1.0), "{rebuilt_point} {point}");
+        let main_clip = main_lens.get_clip_from_view();
+        let from_sample = main_clip * rebuilt_point.extend(1.0);
+        let direct = main_clip * point.extend(1.0);
+        assert!((from_sample.z / from_sample.w - direct.z / direct.w).abs() < 1e-5);
     }
 }

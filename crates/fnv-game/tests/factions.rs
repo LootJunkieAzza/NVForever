@@ -18,6 +18,7 @@ use fnv_game::templates::Picks;
 use fnv_game::GameData;
 use fnv_script::vm::{ArgValue, Value};
 use fnv_script::FunctionTable;
+use fnv_sim::seam::Seam;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 
@@ -852,6 +853,106 @@ fn an_actor_that_sees_a_danger_to_itself_fight_joins_against_it() {
     assert!(g.would_attack(loafer, wolf));
     assert!(g.awareness.get(loafer).is_some_and(|a| a.alarms.iter().any(|x| x.owner == wolf && x.cause == Cause::Noticed)));
     assert_eq!(g.call_allies(), 0, "once");
+}
+
+#[test]
+fn an_alarm_across_a_seam_gate_is_as_far_as_the_two_stand_through_it() {
+    // #8713 smoke logs: the alarm kept the attacker's own-space coordinates while the
+    // onlooker's were the current world's, so a fight a few hundred units off read
+    // about 106,000 units away. The player stands in another space, joined to the
+    // actors' cell by the north gate's offset.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let near_gate = |x: f32| [off[0] + x, off[1], off[2]];
+    let f = fixture();
+    // The onlooker behind the opening with the wolf, then on the player's side of it at
+    // the spot the wolf stands through it.
+    for (onlooker_space, onlooker_at, apart) in [(CELL, near_gate(600.0), 300.0), (BEYOND, [300.0, 0.0, 0.0], 0.0)] {
+        let mut g = game(&f);
+        let (wolf, loafer) = (FormId(LIST_REF), FormId(HELPER_REF));
+        g.seams.push(Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(BEYOND), partner_world: FormId(CELL), offset: off, door_pos: [0.0; 3], partner_pos: off });
+        g.seams.active = true;
+        g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(BEYOND));
+        g.world.get(FormId::PLAYER_REF).unwrap().pos = [0.0; 3];
+        g.world.get(wolf).unwrap().pos = near_gate(300.0);
+        let s = g.world.get(loafer).unwrap();
+        (s.cell, s.pos) = (Some(FormId(onlooker_space)), onlooker_at);
+        fighting(&mut g, LIST_REF, 0x14);
+        g.detection.pairs.insert((loafer, wolf), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+        assert_eq!(g.call_allies(), 1, "onlooker in {onlooker_space:X}");
+        let alarm = g.awareness.get(loafer).and_then(|a| a.alarms.iter().find(|x| x.owner == wolf)).expect("alarmed").at;
+        let me = g.drawn_position(loafer).expect("placed");
+        let d = (0..3).map(|k| (alarm[k] - me[k]).powi(2)).sum::<f32>().sqrt();
+        assert!((d - apart).abs() < 1.0, "onlooker in {onlooker_space:X}: {d} units, {apart} apart");
+    }
+}
+
+#[test]
+fn an_alert_does_not_fall_back_to_normal_while_the_fight_goes_on() {
+    // #8713 smoke logs: a ghost (the scenarios' SetGhost) that would attack an onlooker
+    // was recruited against, then forgotten as nobody attacks a ghost: the onlooker
+    // turned Alert and Normal every other measurement.
+    let f = fixture();
+    for ghost in [false, true] {
+        let mut g = game(&f);
+        let (wolf, loafer) = (FormId(LIST_REF), FormId(HELPER_REF));
+        g.extra.entry(wolf).or_default().ghost = ghost;
+        fighting(&mut g, LIST_REF, 0x14);
+        let det = Detection { value: 5.0, band: Band::Detected, ..Default::default() };
+        g.detection.pairs.insert((loafer, wolf), (det, g.time));
+        for pass in 0..4 {
+            g.observe_threat(loafer, wolf, &det, [0.0; 3]);
+            g.call_allies();
+            g.settle_awareness();
+            assert_eq!(g.awareness.state(loafer) == State::Normal, ghost, "ghost {ghost}, pass {pass}");
+            g.time += 0.25;
+        }
+    }
+}
+
+#[test]
+fn a_ghost_is_not_alarmed_about_by_a_comrades_alarm() {
+    // `raise_alarms` recruiting, as `call_allies` above: Own fighting the wolf alarms
+    // Helper, its fellow rat, unless the wolf is a ghost.
+    use fnv_game::awareness::Change;
+    let f = fixture();
+    for ghost in [false, true] {
+        let mut g = game(&f);
+        let (own, helper, foe) = (FormId(OWN_REF), FormId(HELPER_REF), FormId(LIST_REF));
+        g.extra.entry(foe).or_default().ghost = ghost;
+        fighting(&mut g, OWN_REF, LIST_REF);
+        g.awareness.changes.push(Change { actor: own, from: State::Normal, to: State::Combat, time: g.time, about: Some(foe), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
+        let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(own, [0.0, 0.0, 0.0]), (helper, [100.0, 0.0, 0.0]), (foe, [500.0, 0.0, 0.0])].into_iter().collect();
+        // The fixture's other comrades in the loaded cells hear it too: count only "none".
+        let alarmed = g.raise_alarms(&near);
+        assert_eq!(alarmed == 0, ghost, "ghost {ghost}: {alarmed} alarmed");
+        assert_eq!(g.awareness.get(helper).is_some_and(|a| a.alarms.iter().any(|x| x.owner == foe)), !ghost, "ghost {ghost}");
+    }
+}
+
+#[test]
+fn a_fighter_past_seam_reach_does_not_recruit_across_the_gate() {
+    // #8713, item 22's reach: the foe stands in the player's space, past the gate
+    // door's reach on its own side; the onlooker across the gate does not join.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let f = fixture();
+    for (foe_beyond, joins) in [(300.0_f32, true), (20000.0_f32, false)] {
+        let mut g = game(&f);
+        let (wolf, loafer) = (FormId(LIST_REF), FormId(HELPER_REF));
+        g.seams.push(Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(BEYOND), partner_world: FormId(CELL), offset: off, door_pos: [0.0; 3], partner_pos: off });
+        g.seams.active = true;
+        g.loaded_cells.insert(FormId(BEYOND));
+        let p = g.world.get(FormId::PLAYER_REF).unwrap();
+        (p.cell, p.pos) = (Some(FormId(BEYOND)), [0.0; 3]);
+        let s = g.world.get(loafer).unwrap();
+        (s.cell, s.pos) = (Some(FormId(CELL)), [off[0] + 600.0, off[1], off[2]]);
+        let w = g.world.get(wolf).unwrap();
+        (w.cell, w.pos) = (Some(FormId(BEYOND)), [foe_beyond, 0.0, 0.0]);
+        fighting(&mut g, LIST_REF, 0x14);
+        g.detection.pairs.insert((loafer, wolf), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+        assert_eq!(g.call_allies(), usize::from(joins), "foe {foe_beyond} past the door");
+    }
 }
 
 #[test]
@@ -1944,6 +2045,36 @@ fn a_guard_package_alone_warns_nobody() {
     }
     assert!(g.provocations.take_notes().is_empty());
     assert_eq!(g.warning_to(lurker), None);
+}
+
+#[test]
+fn an_aggro_radius_holds_across_a_seam_gate_as_in_one_world() {
+    // #8713: the player and the hostile stand in spaces the north gate's offset joins,
+    // either of them on the far side. Inside half the radius it attacks at once; outside
+    // the radius nothing happens.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let beyond_at = |x: f32| [x, 0.0, 0.0];
+    let cell_at = |x: f32| [off[0] + x, off[1], off[2]];
+    let f = fixture();
+    for (player_beyond, apart, turned) in [(true, 300.0, 1), (true, 700.0, 0), (false, 300.0, 1), (false, 700.0, 0)] {
+        let mut g = game(&f);
+        let (lurker, player) = (FormId(LURKER_REF), FormId::PLAYER_REF);
+        g.seams.push(Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(BEYOND), partner_world: FormId(CELL), offset: off, door_pos: [0.0; 3], partner_pos: off });
+        g.seams.active = true;
+        let (player_place, lurker_place) = if player_beyond {
+            ((BEYOND, beyond_at(0.0)), (CELL, cell_at(apart)))
+        } else {
+            ((CELL, cell_at(0.0)), (BEYOND, beyond_at(apart)))
+        };
+        for (who, (cell, pos)) in [(player, player_place), (lurker, lurker_place)] {
+            let s = g.world.get(who).unwrap();
+            (s.cell, s.pos) = (Some(FormId(cell)), pos);
+        }
+        let now = g.time;
+        g.detection.pairs.insert((lurker, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+        assert_eq!(g.aggro_tick(), turned, "player beyond {player_beyond}, {apart} apart");
+    }
 }
 
 #[test]

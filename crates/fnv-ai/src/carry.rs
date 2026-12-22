@@ -2922,10 +2922,10 @@ impl Ai {
         };
         // How far the leader is beyond where this one's place in the line would be.
         let place = ahead.map_or(0, |(_, _, i)| i) as f32;
-        let lead_away = match leader {
-            Some(l) if l.space == feet.space => hdist(feet.pos, l.pos) - place * (COLUMN_GAP + FOLLOW_SLACK),
-            // In another space: the way to the one ahead decides alone.
-            _ => 0.0,
+        let lead_away = match leader.and_then(|l| crate::alert::place_from(game, feet, l)) {
+            Some(l) => hdist(feet.pos, l.pos) - place * (COLUMN_GAP + FOLLOW_SLACK),
+            // In a space no seam joins: the way to the one ahead decides alone.
+            None => 0.0,
         };
         let Some(target) = target else {
             if travelling {
@@ -2937,7 +2937,10 @@ impl Ai {
         if self.agents[&actor].follow_no_way.is_some_and(|r| r.package != package || r.target != f.target) {
             self.agents.get_mut(&actor).expect("listed").follow_no_way = None;
         }
-        let away = if feet.space == target.space { hdist(feet.pos, target.pos) } else { f32::INFINITY };
+        // Across an open seam gate the gap is measured through the opening (#8713).
+        let seen = crate::alert::place_from(game, feet, target);
+        let away = seen.map_or(f32::INFINITY, |t| hdist(feet.pos, t.pos));
+        let level = seen.is_some_and(|t| (feet.pos[2] - t.pos[2]).abs() <= 256.0);
         let keep = f.distance.max(self.cfg.arrive);
         if travelling {
             let following = self.agents[&actor].following;
@@ -2946,7 +2949,7 @@ impl Ai {
             // has not stood about since (a second more without the way planned again).
             let in_step = following.is_some_and(|(_, replan, pace)| pace.is_some_and(|v| v >= FOLLOW_MOVING) && (moved || game.time < replan + 1.0));
             let stop_at = follow_stop_at(keep, self.cfg.arrive, in_step, ahead.is_some());
-            if away <= stop_at && (feet.pos[2] - target.pos[2]).abs() <= 256.0 {
+            if away <= stop_at && level {
                 let a = self.agents.get_mut(&actor).expect("listed");
                 (a.walker.follower, a.activity, a.following, a.follow_no_way) = (None, Activity::There, None, None);
                 self.log(game, actor, AiEvent::CaughtUp { package, target: f.target, away, stop_at });
@@ -2972,7 +2975,7 @@ impl Ai {
         // [design].
         if self.agents[&actor].activity == Activity::There
             && away <= keep + FOLLOW_SLACK
-            && (feet.pos[2] - target.pos[2]).abs() <= 256.0
+            && level
         {
             self.agents.get_mut(&actor).expect("listed").follow_no_way = None;
             return;

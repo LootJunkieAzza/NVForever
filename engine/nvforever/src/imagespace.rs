@@ -1203,16 +1203,24 @@ pub(crate) fn blur_pass(
     mut depth_shown: Local<Option<bool>>,
     mut expansion_shown: Local<bool>,
     mut ctx: RenderContext,
+    far_on: Option<Res<crate::portal::PortalFarOn>>,
 ) {
     let (target, index, grade, ids, prepass, main_depth, upscaled) = view.into_inner();
     let (smear, bokeh, blur) = blur_passes_wanted(grade);
     if !(smear || bokeh || blur) || crate::ssao::depth_multisampled(prepass) != Some(ids.1) || !crate::ssao::format_matches(target, ids.2) {
         return;
     }
-    // The main passes' depth where it can be read (`readable_scene_depth`), else the prepass's.
-    let main_depth = main_depth
-        .filter(|d| reads_main_depth(d.texture().usage(), d.texture().sample_count(), ids.1))
-        .and_then(|d| d.attachment.depth_stencil_views().depth_only_view());
+    // The main passes' depth where it can be read (`readable_scene_depth`), else the
+    // prepass's; while the portal far-depth pass writes that, the prepass's is the one
+    // with the far world's depth at the opening, so it wins.
+    let far_on = far_on.is_some_and(|f| f.0);
+    let main_depth = if far_on {
+        None
+    } else {
+        main_depth
+            .filter(|d| reads_main_depth(d.texture().usage(), d.texture().sample_count(), ids.1))
+            .and_then(|d| d.attachment.depth_stencil_views().depth_only_view())
+    };
     if *depth_shown != Some(main_depth.is_some()) {
         info!("image space blur depth: {}", if main_depth.is_some() { "the main passes' (blended shapes that write depth included)" } else { "the depth prepass's" });
         *depth_shown = Some(main_depth.is_some());

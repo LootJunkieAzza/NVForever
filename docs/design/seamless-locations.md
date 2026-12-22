@@ -208,6 +208,21 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
   snapshot stalled the frame at the opening (115 ms measured at the east
   gate) [design]. Travel behind a loading screen or a seamless door still
   autosaves.
+- The clock goes on through a walk-through. A change of place the script runtime was not
+  told of is a loading screen's: for the two frames after it `run_scripts` holds
+  `Game::loading`, so no game time passes, no GameMode, quest or OnLoad block runs, the
+  residents stand still (`residents.rs`), nobody fires (`npc_combat::fight`,
+  `use_weapon::shoot`), the AP does not regenerate and `Begin MenuMode 1007` blocks run
+  [observed: the state streams of six walk-throughs, 2026-12-21: `time_s` stood still in the
+  frame of the crossing and the next]. A walk-through has no loading screen, so `apply_swap`
+  hands the runtime the place with the cell (`Runtime::crossed_seam_into`) and no frames are
+  frozen [design]. The cell entered, the near gate's script, `GetInCell` and
+  `GetInWorldspace` (the simulation's player cell) and the music, region and acoustic
+  changes (read from `Location` each frame) are what they were and do not wait for it.
+  The original has no seamless crossing; at a load door it shows a loading screen and its
+  time does not count [observed: layer5-captures.md §8.3 e]. That a walk-through runs the
+  blocks of a cell entered in play, with no `MenuMode 1007` frames, is an assumption
+  [hypothesis]. Door travel and every other change of place keep the freeze.
 - The player keeps their speed through a walk-through: it is a translation of
   the world they are in, not a door. The character is handed over with its
   speed, and put down by the arrival rule only while it stands on the ground
@@ -290,7 +305,11 @@ camera is active, no quad is drawn, and every layer is as before [design].
   opening plane's far reaches elsewhere decide nothing (`place_layers::SeamView`).
 - The portal camera has the main camera's place, lens and fog, and an
   oblique near plane on the opening, so the far world's parts on this side
-  of it are not drawn. It renders only while the opening is in view.
+  of it are not drawn. It renders only while the opening is in view, and only
+  into the opening's rectangle on screen (its viewport and an off-centre
+  sub-view of the main camera's lens); its culling frustum is rebuilt from
+  that sub-view, so what is seen only through an off-centre opening is not
+  culled. `NVF_PORTAL_FULL_VIEW=1` draws the whole screen instead, to compare.
 - A quad in the opening, 8 units behind its plane from the camera, spanning
   the whole passage (jamb to jamb, the arch's underside over the middle)
   plus a 24-unit margin, shows that texture where it lies on screen and
@@ -298,14 +317,31 @@ camera is active, no quad is drawn, and every layer is as before [design].
   its top behind the arch, where the near gate's own solid parts hide them;
   the near world in front of it (the gate's posts, its open leaves, the
   chain-link) covers it, and the near world behind it is hidden. Only the
-  main camera draws the quad (its own layer).
+  main camera draws the quad (its own layer). In the depth prepass the quad
+  writes the far world's depth, normals and motion at the opening instead of
+  its own plane, so ambient occlusion, light shafts, the air, depth of field
+  and temporal anti-aliasing see the street beyond it, not a wall 8 units
+  away; the main pass keeps the quad's own depth for hiding (`portal/far.rs`;
+  `NVF_PORTAL_FAR_DEPTH=0` writes the plane's, to compare).
 - Layers in a seam: the cameras that go with the player draw the near slot
   only; the sun and the other lights that go with the player light both
-  places, so light and shadows run on across the boundary [owner
-  decision]. The sky dome, its clouds, the stars and the moon are seen
-  from both slots (`SeamSky`). An NPC or creature within the band of the
-  opening (`SeamStraddle`) is on both slots, so each view draws its part on
-  its own side of the plane.
+  places, so light runs on across the boundary [owner decision]. Sun
+  shadows: each view takes only the casters of the world it draws, every
+  cascade, the portal with the main camera's cascade matrices and maps of
+  its own; the player's body and anyone straddling the opening cast in both.
+  So the street seen through a gate has the shadows it has after walking in,
+  and the place left keeps its own when looked back at. A walk-through
+  moves every cascade's anchor with the offset, so the texel grid stays on
+  the ground. With the casters of every loaded world in every view, the
+  displaced copies of the other worlds cast across the street and the
+  entered world's own shadows appeared only at the crossing [observed: frame
+  pairs at all three gates both ways, 2026-12-21: shadow appearing or
+  vanishing at the crossing 2.6–31 % of the view before, at or below a
+  walking frame pair's after]. `NVF_SEAM_SHADOWS=shared` gives every view
+  every world's casters again, to compare. The sky dome, its clouds, the
+  stars and the moon are seen from both slots (`SeamSky`). An NPC or
+  creature within the band of the opening (`SeamStraddle`) is on both
+  slots, so each view draws its part on its own side of the plane.
 - The sky parts (clouds, stars, moon) carry a large sort bias so they draw
   first; their pipelines take no depth bias from it (`sky.rs`
   `SkyDisplay::specialize`). Under the portal camera's oblique near plane the
@@ -326,18 +362,24 @@ camera is active, no quad is drawn, and every layer is as before [design].
   both worlds' collision while the row is in effect and built again when it
   is switched off (`seam::forcefield_skipped`).
 - The portal view has the main view's in-material lighting: image-based
-  light, sun visibility, the shared sun cascades, fog, and with the
-  Enhanced/Physical rows ambient occlusion, the aerial LUT, the GI volume
-  and skin scattering. Measured at the same pose against the main view
+  light, sun visibility, the sun cascades' matrices, fog, and with the
+  Enhanced/Physical rows ambient occlusion (reconstructed through the
+  sub-view's off-centre projection), the aerial LUT, the GI volume and skin
+  scattering. Under temporal anti-aliasing or an upscaler it takes the main
+  camera's jitter and mip bias, and samples by the ray, so the opening
+  shows its part of the image at the upscaler's render size. Measured at
+  the same pose against the main view
   (`NVF_PORTAL_PARITY=1` draws the near world through the portal): within
-  0.5 % in the default preset [observed]. The far world's grass, imposters,
-  distant objects, distant trees and distant lights are drawn too, under
-  the staged root, and traded at the walk-through, so nothing is built
-  again there.
+  0.5 % in the default preset [observed]. The staged seam's far world has its
+  grass, imposters, distant objects, distant trees and distant lights too,
+  under the staged root, traded at the walk-through, so nothing is built
+  again there; the view-only seam through the other gate draws its cells
+  only.
 - Known gaps [design]: post effects (bloom, light shafts, auto exposure,
   the grade, heat haze) are the main camera's and apply once to the whole
-  frame, the opening included; temporal anti-aliasing and upscalers see
-  the quad's motion, not the far scene's; volumetric clouds and the
+  frame, the opening included; far actors moving in the opening carry the
+  camera's motion only, not their own, for temporal anti-aliasing and
+  upscalers; volumetric clouds and the
   medium's air are drawn in the main view only (the portal draws the flat
   clouds and the distance fog); SSGI and SSR run on the main view only;
   far water through the opening reflects only the sky (the mirror camera

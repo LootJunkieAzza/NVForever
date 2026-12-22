@@ -777,6 +777,24 @@ impl Awarenesses {
         std::mem::take(&mut self.changes)
     }
 
+    /// The current world's frame moved by `by` (the player walked through a seam gate,
+    /// #8713): every kept position in it moves with it, or a fight's alarms and last
+    /// sightings would stand a worldspace away. A flight's spot is in the fleeing
+    /// actor's own space and stays.
+    pub(crate) fn shift_frame(&mut self, by: [f32; 3]) {
+        let shift = |p: &mut [f32; 3]| *p = [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
+        for a in self.actors.values_mut() {
+            a.at.iter_mut().for_each(shift);
+            a.targets.values_mut().for_each(|t| shift(&mut t.at));
+            a.alarms.iter_mut().for_each(|x| shift(&mut x.at));
+        }
+        self.events.iter_mut().for_each(|e| shift(&mut e.at));
+        self.changes.iter_mut().for_each(|c| c.at.iter_mut().for_each(shift));
+        self.said.iter_mut().for_each(|s| shift(&mut s.at));
+        self.tactics.posts.values_mut().for_each(|p| shift(&mut p.at));
+        self.tactics.flights.values_mut().for_each(|f| shift(&mut f.from_at));
+    }
+
     /// A number in [0, 1) from the module's own sequence (the bark timer), so that the
     /// game's random numbers stay as they were.
     pub(crate) fn unit(&mut self) -> f64 {
@@ -785,9 +803,50 @@ impl Awarenesses {
     }
 }
 
-/// Where a reference is now, game space.
+/// Where a reference is now, in its own space's coordinates.
 pub(crate) fn position(g: &Game, r: FormId) -> Option<[f32; 3]> {
     g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos))
+}
+
+impl Game<'_> {
+    /// Where `r` is in the current world's frame, that of the player's space: the frame
+    /// of every position detection measures and awareness keeps ([`Target::at`],
+    /// [`Alarm::at`], [`Awareness::at`]). The world holds each reference in its own
+    /// space's coordinates, so one on the other side of a seam gate (#8713) comes
+    /// through the opening's offset ([`fnv_sim::seam::Seams::into_frame`]).
+    pub fn drawn_position(&self, r: FormId) -> Option<[f32; 3]> {
+        let pos = position(self, r)?;
+        Some(match self.space_of(r) {
+            Some(there) => self.drawn_at(there, pos),
+            None => pos,
+        })
+    }
+
+    /// `pos`, in `space`'s coordinates, in the current world's frame
+    /// ([`Game::drawn_position`]).
+    pub(crate) fn drawn_at(&self, space: FormId, pos: [f32; 3]) -> [f32; 3] {
+        if !self.seams.active {
+            return pos;
+        }
+        let player = FormId::PLAYER_REF;
+        match (self.space_of(player), position(self, player)) {
+            (Some(here), Some(near)) => self.seams.into_frame(here, near, space, pos),
+            _ => pos,
+        }
+    }
+
+    /// The inverse of [`Game::drawn_position`] for a measured point: `drawn`, a point of
+    /// the current world's frame where `r` was seen, in the coordinates of `r`'s own
+    /// space, for checks against that space's triggers and references.
+    fn own_frame(&self, r: FormId, drawn: [f32; 3]) -> [f32; 3] {
+        if !self.seams.active {
+            return drawn;
+        }
+        match (self.space_of(FormId::PLAYER_REF), self.space_of(r), position(self, r)) {
+            (Some(here), Some(there), Some(near)) => self.seams.into_frame(there, near, here, drawn),
+            _ => drawn,
+        }
+    }
 }
 
 /// What [`Game::would_attack`]'s rule decided for a pair, and by which of its rules: the
@@ -1343,7 +1402,9 @@ impl Game<'_> {
             Some(LocationKind::NearCurrent) | None => Some(self.ambush_anchor(actor)?),
             _ => None,
         };
-        Some(crate::detection::AmbushSighting { package, cell: self.cell_of(target)?, at, anchor })
+        // `at` is in the current world's frame; the trigger and `cell` are the target's
+        // space's (#8713).
+        Some(crate::detection::AmbushSighting { package, cell: self.cell_of(target)?, at: self.own_frame(target, at), anchor })
     }
 
     /// The engine measured `target` from `detector` at `at` (game space): when the
@@ -1404,7 +1465,7 @@ impl Game<'_> {
         if det.band == Band::Hidden && !self.awareness.actors.contains_key(&detector) {
             return;
         }
-        let me = position(self, detector);
+        let me = self.drawn_position(detector);
         let a = self.awareness.actors.entry(detector).or_default();
         a.at = me.or(a.at);
         a.observe(target, det, at, now, &t);
@@ -1483,7 +1544,7 @@ impl Game<'_> {
         if !self.package_allows_aggro(detector) {
             return false;
         }
-        let Some(me) = position(self, detector) else { return false };
+        let Some(me) = self.drawn_position(detector) else { return false };
         let d = ((me[0] - at[0]).powi(2) + (me[1] - at[1]).powi(2) + (me[2] - at[2]).powi(2)).sqrt() as f64;
         d > radius
     }
@@ -1824,7 +1885,7 @@ impl Game<'_> {
         let cooldown = self.awareness_timers().bark_cooldown;
         let now = self.time;
         let kind = bark_kind(topic);
-        let at = position(self, actor);
+        let at = self.drawn_position(actor);
         self.awareness.said.retain(|s| now - s.time < cooldown);
         let said = self.awareness.said.clone();
         if let Some(by) = held_back_by(&said, kind, at, |other| self.bark_mates(actor, other)).filter(|_| !warning) {
@@ -2197,7 +2258,7 @@ impl Game<'_> {
         }
         let t = self.awareness_timers();
         let now = self.time;
-        let at = position(self, target).unwrap_or_default();
+        let at = self.drawn_position(target).unwrap_or_default();
         if ambush.is_some() && !self.would_attack(actor, target) {
             self.provocations.grudges.entry((actor, target)).or_insert(crate::provocation::Grudge { why: crate::provocation::Why::Ambush, since: now });
         }
@@ -2533,7 +2594,7 @@ pub fn create_detection_event(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let owner = a.form(0)?;
     let level = a.num_or(1, 0.0).max(0.0);
     let kind = EventType::from_code(a.num_or(2, 3.0) as i64);
-    let at = if at_ref == FormId::PLAYER_REF { g.player_pos() } else { position(g, at_ref) };
+    let at = if at_ref == FormId::PLAYER_REF { g.player_pos() } else { g.drawn_position(at_ref) };
     if let Some(at) = at {
         g.queue_detection_event(DetectionEvent { owner, at, level, kind });
     }

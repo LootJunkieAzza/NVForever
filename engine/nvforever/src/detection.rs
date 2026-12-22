@@ -242,8 +242,13 @@ pub struct DetectionState {
     /// Whether the player's noise was under the sound cover at the last measurement
     /// (#2688): told in the log when it changes.
     covered: bool,
-    /// Where each actor was at the last measurement, and when (elapsed seconds).
-    last: HashMap<u32, ([f32; 3], f32)>,
+    /// Where each actor was at the last measurement, and when (elapsed seconds), and
+    /// the space it was in: a walk-through changes the space, and the drawn position
+    /// jumps with the frame, which is no speed.
+    last: HashMap<u32, ([f32; 3], f32, Option<FormId>)>,
+    /// Seamless crossings (`SwapCount`) seen at the last measurement: a change moves
+    /// every drawn position, the player's space included.
+    swaps_seen: u32,
     /// Each actor's compass heading at the last measurement, and when.
     headings: HashMap<u32, (f32, f32)>,
     /// The loudest shot each shooter fired since the last measurement.
@@ -333,6 +338,20 @@ impl Person {
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The speed over the ground from `was` to `now`, `dt` seconds apart.
+fn ground_speed(was: [f32; 3], now: [f32; 3], dt: f32) -> f32 {
+    distance([was[0], was[1], 0.0], [now[0], now[1], 0.0]) / dt
+}
+
+/// The speed from a kept sample: none across a space change (the actor walked through
+/// a seam, or was moved to another space), and none without a sample.
+fn sample_speed(last: Option<([f32; 3], f32, Option<FormId>)>, feet: [f32; 3], space: Option<FormId>, now: f32) -> f32 {
+    match last {
+        Some((p, t, sp)) if sp == space && now > t => ground_speed(p, feet, now - t),
+        _ => 0.0,
+    }
 }
 
 /// A light's strength for the light level: its brightest channel, 0–1 (the original's
@@ -1020,6 +1039,7 @@ fn measure(
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     (slots, frames, mut staged_phys, seam_staged): SeamSightInputs,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
 ) {
     let state = &mut *state;
     // Shots, heard at the next measurement.
@@ -1076,12 +1096,19 @@ fn measure(
 
     // Who takes part: the player and the living actors of the loaded area (drawn), not the
     // staged place's (`world::in_staged_place`).
-    let motion = |id: u32, feet: [f32; 3], last: &mut HashMap<u32, ([f32; 3], f32)>| -> f32 {
-        let speed = match last.get(&id) {
-            Some(&(p, t)) if now > t => distance([p[0], p[1], 0.0], [feet[0], feet[1], 0.0]) / (now - t),
-            _ => 0.0,
-        };
-        last.insert(id, (feet, now));
+    // A crossing since the last measurement (the player's walk-through, a door):
+    // every drawn position jumped, so no sample carries a speed.
+    if let Some(count) = swaps.as_deref().map(|s| s.0) {
+        if count != state.swaps_seen {
+            state.swaps_seen = count;
+            state.last.clear();
+        }
+    }
+    let space_of = |id: u32| sim.world.peek(FormId(id)).and_then(|s| s.cell).map(|c| sim.world.placed.world_of(c).unwrap_or(c));
+    let motion = |id: u32, feet: [f32; 3], last: &mut HashMap<u32, ([f32; 3], f32, Option<FormId>)>| -> f32 {
+        let space = space_of(id);
+        let speed = sample_speed(last.get(&id).copied(), feet, space, now);
+        last.insert(id, (feet, now, space));
         speed
     };
     // Compass heading (0 north, rising clockwise): rising is turning right.
@@ -1210,7 +1237,7 @@ fn measure(
             far_points.extend([p.eyes, p.chest()].map(|q| q.map(f32::to_bits)));
         }
     }
-    state.last.retain(|_, (_, t)| now - *t < 5.0);
+    state.last.retain(|_, (_, t, _)| now - *t < 5.0);
     state.headings.retain(|_, (_, t)| now - *t < 5.0);
 
     // The light sources that are on: game-space centre, radius, strength.
@@ -1731,6 +1758,7 @@ fn log_alerts(st: &mut Stats, people: &[Person], changes: &[(Change, Option<Stri
         };
         let value = c.value.map_or(String::new(), |v| format!(", value {v:.1}"));
         info!("alert: {} {} → {}{what}{value}{away}", label(c.actor), c.from.name(), c.to.name());
+        crate::state_json::note(crate::state_json::StateEvent::band_change(c));
         if let (Some(why), Some(o)) = (why, c.about) {
             info!("hostility: {} against {}: {why}", label(c.actor), label(o));
         }
@@ -1923,6 +1951,21 @@ mod tests {
         assert!(!in_combat_with_someone_else(Some(&aware), foe));
         aware.targets.remove(&foe);
         assert!(in_combat_with_someone_else(Some(&aware), foe));
+    }
+
+    /// #8713: a walk-through changes the actor's space, and its sample carries no
+    /// speed however long the hitch; a teleport within the space is read at its full
+    /// speed, never as the walk its landing resembles.
+    #[test]
+    fn a_walk_through_is_not_read_as_running() {
+        let off = [18279.6, -104535.5, -3327.7];
+        let was = ([100.0, 200.0, 0.0], 0.0, Some(FormId(1)));
+        let crossed = [100.0 + off[0] + 30.0, 200.0 + off[1] + 40.0, 0.0];
+        assert_eq!(sample_speed(Some(was), crossed, Some(FormId(2)), 2.0), 0.0, "a crossing on a hitch frame");
+        assert_eq!(sample_speed(Some(was), crossed, Some(FormId(1)), 2.0), ground_speed(was.0, crossed, 2.0), "no signal, no excuse");
+        assert!(ground_speed([0.0; 3], [52000.0, 0.0, 0.0], 0.25) > 100_000.0, "a teleport is not a walk");
+        assert!((sample_speed(Some(was), [130.0, 240.0, 0.0], Some(FormId(1)), 0.25) - 200.0).abs() < 0.1, "an ordinary step");
+        assert_eq!(sample_speed(None, crossed, Some(FormId(1)), 0.25), 0.0, "no sample");
     }
 
     /// A player drifting while its capsule settles makes no footsteps; one walking does,

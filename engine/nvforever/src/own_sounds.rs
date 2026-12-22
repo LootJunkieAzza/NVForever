@@ -194,6 +194,9 @@ fn idles(mut st: ResMut<OwnSounds>, sfx: Option<Res<Sfx>>, script: Option<Res<Sc
     let (Some(sfx), Some(rt)) = (sfx, script.as_deref().and_then(|s| s.rt.as_ref())) else { return };
     // Kept across frames for its memory; this frame's actors only.
     done.clear();
+    // An actor beyond a seam gate (#8713) is drawn, and heard, through the opening.
+    let space = |c: FormId| sim.world.placed.world_of(c).unwrap_or(c);
+    let player = sim.world.peek(FormId::PLAYER_REF).and_then(|s| Some((space(s.cell?), s.pos)));
     for h in &held {
         if h.reference == FormId::PLAYER_REF.0 || !done.insert(h.reference) {
             continue;
@@ -203,7 +206,10 @@ fn idles(mut st: ResMut<OwnSounds>, sfx: Option<Res<Sfx>>, script: Option<Res<Sc
         if !rt.game.extra.get(&me).is_some_and(|e| e.weapon_out) || rt.game.is_dead(me) {
             continue;
         }
-        let Some(at) = sim.world.peek(me).map(|s| s.pos) else { continue };
+        let Some((cell, mut at)) = sim.world.peek(me).map(|s| (s.cell, s.pos)) else { continue };
+        if let (Some((here, near)), Some(cell)) = (player, cell) {
+            at = rt.game.seams.into_frame(here, near, space(cell), at);
+        }
         st.idles.insert(h.reference);
         out.write(SoundSource { key: SoundSource::key(IDLE_KIND, h.reference), sound, at, looping: true });
     }

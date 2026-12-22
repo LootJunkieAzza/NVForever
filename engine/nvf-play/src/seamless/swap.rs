@@ -14,7 +14,11 @@
 //!    entered, the teammates and followers brought along, and pursuing fighters noted) unless
 //!    it did already (a door a
 //!    script activated, `Crossing::completed`), and the script runtime takes the cell as
-//!    entered (`Runtime::crossed_into`), so it is not entered twice; a conversation whose
+//!    entered (`Runtime::crossed_into`), so it is not entered twice, and through a seam the
+//!    place entered too (`Runtime::crossed_seam_into`), so the scripts' next frame sees no
+//!    change of place and freezes nothing: the clock, the scripts and the AI go on through
+//!    the walk-through, which has no loading screen (a door crossing's frames after the cut
+//!    are still the loading screen's, `script::run_scripts`); a conversation whose
 //!    speaker stays in the place left ends ([`speaker_left_behind`]), as nobody there can be
 //!    talked to [owner 2026-12-06, #5771: the view zoomed 52,000 units to a speaker left in
 //!    the other place];
@@ -149,7 +153,11 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
             } else if !completed {
                 rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from);
             }
-            rt.crossed_into(FormId(swap.cell));
+            if seam {
+                rt.crossed_seam_into(FormId(swap.cell), swap.to);
+            } else {
+                rt.crossed_into(FormId(swap.cell));
+            }
             if let Some(speaker) = rt.game.dialogue.as_ref().map(|c| c.through.unwrap_or(c.actor)).filter(|&s| speaker_left_behind(&rt.game.world, s, swap.to)) {
                 info!("seamless: the conversation with {} ends: its speaker stays in the place left", rt.game.data.name(speaker));
                 rt.game.end_dialogue();
@@ -454,5 +462,28 @@ mod tests {
         app.update();
         let after_back = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.door_pursuit(pursuer);
         assert_eq!(after_back, None, "stepping back into the staged place cancels the pending pursuit immediately");
+    }
+
+    /// #8713: a seam walk-through tells the script runtime the place entered, so the frames
+    /// after it are no loading screen's (the clock, the scripts and the AI go on); a door
+    /// crossing's are, as before (`Runtime::frozen_this_frame`).
+    #[test]
+    fn a_seam_walk_through_starts_no_loading_frames_and_a_door_crossing_does() {
+        const FAR: Location = Location { world: 0xB, interior: None };
+        for seam in [true, false] {
+            let link = saloon();
+            let mut script = ScriptState::over_no_plugins();
+            assert!(!script.rt.as_mut().unwrap().frozen_this_frame(OUTSIDE), "a frame in the place left");
+            let mut app = app(link);
+            app.insert_resource(script);
+            let swap = if seam { PlaceSwap { to: FAR, offset: Some([0.0; 3]), ..crossing(&link) } } else { crossing(&link) };
+            app.world_mut().write_message(swap);
+            app.update();
+            assert_eq!(*app.world().resource::<Location>(), swap.to);
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let rt = script.rt.as_mut().expect("the runtime");
+            let frames: Vec<bool> = (0..3).map(|_| rt.frozen_this_frame(swap.to)).collect();
+            assert_eq!(frames, if seam { [false; 3] } else { [true, true, false] }, "seam: {seam}");
+        }
     }
 }

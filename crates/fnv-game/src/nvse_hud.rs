@@ -172,14 +172,14 @@ impl Game<'_> {
     /// distance [documented: GetCompassHostiles; hypothesis: every loaded, enabled, living
     /// actor whose combat targets hold the player, at any range].
     pub(crate) fn compass_hostiles(&self) -> Vec<(FormId, f32)> {
-        let Some(me) = crate::awareness::position(self, FormId::PLAYER_REF) else { return Vec::new() };
+        let Some(me) = self.drawn_position(FormId::PLAYER_REF) else { return Vec::new() };
         let mut out: Vec<(FormId, f32)> = self
             .awareness
             .actors
             .iter()
             .filter(|(&a, w)| w.state.in_combat() && w.targets.contains_key(&FormId::PLAYER_REF) && !self.is_dead(a) && self.world.is_enabled(a).unwrap_or(false))
             .filter_map(|(&a, _)| {
-                let p = crate::awareness::position(self, a)?;
+                let p = self.drawn_position(a)?;
                 Some((a, ((p[0] - me[0]).powi(2) + (p[1] - me[1]).powi(2) + (p[2] - me[2]).powi(2)).sqrt()))
             })
             .collect();

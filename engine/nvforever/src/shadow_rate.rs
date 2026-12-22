@@ -42,24 +42,40 @@
 //! The frame of a seamless crossing (`nvf_play::seamless::SwapCount`) draws every cascade:
 //! the camera and the places move into other coordinates there, which a held cascade's
 //! matrices do not follow, so it would leave its part of the view unshadowed (a seam
-//! walk-through's far cascades for a frame, #8713).
+//! walk-through's far cascades for a frame, #8713). So does any change of the places a
+//! view draws (the seam's slots, [`SeamView`]'s near side).
 //!
 //! While multiple active 3D views consume directional shadows, all cascades draw
 //! every frame: the renderer reuses view-local shadow array layers between cameras.
 //! Holding the last camera's maps would pair them with another camera's matrices.
-//! The water mirror (reflection.rs) is the exception: on a schedule it is given the
-//! main camera's cascades every frame, so both views draw the same maps into the same
-//! layers and a held layer is right for either (#2674). Its reflected shadows then
-//! cover what the main camera's cascades cover; past that the reflection is sunlit.
-//! The seamless locations' portal camera (portal.rs) is given the main camera's
-//! cascades whenever it is active, schedule or not: its transform and projection
-//! parameters are the main camera's, so its cascades are the main's either way.
+//! The water mirror (reflection.rs) and the extra cameras are the exception: on a schedule
+//! they are given the main camera's cascades every frame, so those views draw the same maps
+//! into the same layers and a held layer is right for each (#2674). Their shadows then
+//! cover what the main camera's cascades cover; past that they are sunlit.
+//!
+//! **Seams** (#8713) [owner 2026-12-21: standing outside, the city's shadows show through
+//! the gate; lighting and shadows seamless]: every surface takes sun shadows only from
+//! casters of the world it belongs to, in every view ([`share_mirror_casters`]): the main
+//! camera from the world it draws, portal camera N from the world it draws, and the
+//! player's body and actors straddling the opening from both. The portal camera (portal.rs)
+//! is given the main camera's cascades whenever it is active (its own would be fitted to
+//! the opening's screen rectangle), but draws maps of its own. Its casters are cut from the
+//! main camera's lists, which hold every live world's (the sun draws from both worlds'
+//! layers) from the same eye, so a world has the same casters seen through the gate as
+//! after walking in. Two sets of casters in the same layers means nothing is held while a
+//! gate is in view: every cascade of the main camera and of each open portal is drawn each
+//! frame (Quality with one gate: 4 + 4 maps, against the schedule's 2). The crossing moves
+//! the anchored grid with the world (shadow_anchor.rs), so no shadow edge shifts. Debug
+//! switch `NVF_SEAM_SHADOWS=shared` ([`SeamShadows`]): one set of maps with both worlds'
+//! casters, the portals reusing it as the mirror does.
 //!
 //! What it costs and saves: docs/design/frame-rate-audit.md §9 and §10.
 
 use crate::fly::FlyCam;
+use crate::place_layers::{PlaceSlots, SeamView, Slot};
+use crate::portal::PortalCamera;
 use crate::sky::{CascadeLayout, SkyState};
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::light::{CascadeShadowConfig, Cascades, DirectionalLight, DirectionalLightShadowMap, NotShadowCaster};
 use bevy::pbr::HoldDirectionalShadowMaps;
@@ -224,6 +240,7 @@ pub fn tree_casts(distance: f32, casting_now: bool) -> bool {
 
 /// With the switch on, trees far from the camera cast no shadow (module notes); with it
 /// off every tree casts again.
+#[allow(clippy::too_many_arguments)]
 fn far_trees_cast_no_shadow(
     mut commands: Commands,
     on: Res<PerformanceShadows>,
@@ -231,12 +248,22 @@ fn far_trees_cast_no_shadow(
     cams: Query<&GlobalTransform, With<FlyCam>>,
     trees: Query<(Entity, &GlobalTransform, Has<FarTreeNoShadow>), With<TreePart>>,
     ours: Query<Entity, With<FarTreeNoShadow>>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
+    mut swaps_seen: Local<u32>,
     mut since: Local<f32>,
 ) {
     if !on.0 {
         for e in &ours {
             commands.entity(e).try_remove::<(NotShadowCaster, FarTreeNoShadow)>();
         }
+        return;
+    }
+    // A seamless crossing moves the camera before the trees' transforms are propagated:
+    // measured now, each tree would be judged from the other place. The distances are the
+    // same after it, so the marks stand.
+    let swaps = swaps.map_or(0, |s| s.0);
+    if std::mem::replace(&mut *swaps_seen, swaps) != swaps {
+        *since = 0.0;
         return;
     }
     *since += time.delta_secs();
@@ -334,28 +361,16 @@ fn staggered() -> bool {
     *ON.get_or_init(|| std::env::var("NVF_PLAY_TEST_SHADOW_STAGGER").map_or(true, |v| v != "0"))
 }
 
-/// The cascades not drawn this frame ([`PERFORMANCE_SCHEDULE`], [`STAGGERED_SCHEDULE`]): give
-/// the directional lights back those cascades as the frame that drew them had them, and
-/// have the renderer keep their maps (module notes). Runs after Bevy has built this
-/// frame's cascades, after they are anchored and stretched toward the sun, and before Bevy
-/// fits the lights' frusta to them (shadow_anchor.rs `cascade_edits` schedules it).
-///
-/// Only lights casting shadows count. Bevy does not rebuild the cascades of a light casting
-/// none, and draws no maps for it: nothing of it is kept or given back, so the first frame
-/// it casts again (Sun shadows switched back on, the sun or moon past the horizon's fade)
-/// finds nothing kept for it and draws every cascade. (Before, a light casting no shadows
-/// was kept and given back like the others; when it cast again with the same layout a held
-/// frame gave it the cascades of the frame its shadows went off, read against maps drawn
-/// before then, or, with a new shadow texture, drawn with those stale matrices.)
 /// The main camera and the water mirror while the mirror shares the main camera's shadow
 /// maps this frame ([`hold_cascades`]), for `sky::sun_casters_over_slice` and
 /// [`share_mirror_casters`].
 #[derive(Resource, Default)]
 pub(crate) struct MirrorShadowShare(pub Option<(Entity, Entity)>);
 
-/// The main camera and all secondary cameras (water mirror and B42 Optics extra cameras)
-/// sharing the main camera's directional shadow maps this frame ([`hold_cascades`]), for
-/// [`share_mirror_casters`].
+/// The main camera and the secondary cameras given its cascades and casters this frame (the
+/// water mirror, the extra cameras and the portals; [`hold_cascades`]), for
+/// [`share_mirror_casters`]. The portals draw maps of their own unless
+/// [`SeamShadows::Shared`].
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SharedShadowTargets {
     pub donor: Option<Entity>,
@@ -384,159 +399,246 @@ impl SharedShadowTargets {
             *slot = Some(view);
         }
     }
+}
 
-    pub(crate) fn targets_iter(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.targets.iter().flatten().copied()
+/// How sun shadows are cast across a seamless seam (#8713): the debug switch
+/// `NVF_SEAM_SHADOWS=own|shared`, read once.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SeamShadows {
+    /// Each view's casters are those of the world it draws, in its own maps (module notes).
+    #[default]
+    Own,
+    /// Both worlds' casters in one set of maps the portals reuse.
+    Shared,
+}
+
+impl SeamShadows {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Shared => "shared",
+        }
+    }
+
+    /// `NVF_SEAM_SHADOWS`, logged (the plugin reads it once).
+    fn from_env() -> Self {
+        let value = std::env::var("NVF_SEAM_SHADOWS").unwrap_or_default();
+        let mode = if value == "shared" { Self::Shared } else { Self::Own };
+        if !matches!(value.as_str(), "" | "own" | "shared") {
+            warn!("sun shadows: NVF_SEAM_SHADOWS={value} is neither own nor shared");
+        }
+        info!("sun shadows: seam casters {} (NVF_SEAM_SHADOWS=own|shared)", mode.name());
+        mode
     }
 }
 
-/// How far (game units, render space) past a portal target's opening plane a donor
-/// caster may stand and still be unioned into the portal's draw ([`share_mirror_casters`]):
-/// none beyond the plane itself. The plane is the quad's oblique clip plane
-/// (`portal.rs`); its own placement tolerance there is the quad's 8-unit push
-/// past it — a caster centred past the plane belongs to the far side's space,
-/// where the near world's copy does not stand once the player has crossed
-/// (and after a swap the near copy is the far world, at the staged offset, not
-/// here), so its far-receiver shadows would vanish at the seam. Casters on the
-/// camera side (the gate's own posts and fences, buildings the opening's frame
-/// straddles) stay, as they stand in both worlds' views of the gate.
-/// Measured at the north and Strip gates (through-portal vs matched-direct
-/// shadow masks): cutting at the plane is shadow-neutral there — the donor
-/// casters past it were already slice-culled for the portal's receivers, and
-/// the residual through-portal excess comes from camera-side donor casters,
-/// which this cut keeps. Margin 0 stays as the plane-faithful choice.
-const PORTAL_DONOR_PLANE_MARGIN: f32 = 0.0;
+/// A place's bit in [`world_bits`].
+fn slot_bit(slot: Slot) -> u8 {
+    1 << slot as u8
+}
 
-/// The opening plane a portal [`crate::portal::PortalCamera`] clips at, as
-/// `(origin, far_dir)` in render space: `far_dir` points from the opening into
-/// the world the portal draws (portal.rs's `far_dir`, the side its oblique
-/// plane keeps), so `(pos - origin) · far_dir > 0` is past the plane into the
-/// far world. The staged portal (0) takes the plane from `SeamView`, the
-/// resource portal.rs writes for its quad each frame; the view-only portal (1)
-/// has no such resource (portal.rs keeps its sides frame-local), so its plane
-/// is the same conversion of its link's `near` frame (`StagedView`), with the
-/// far side opposite the donor (main) camera — the side portal.rs draws when
-/// the camera stands on the current place's side, and the tunnel state keeps
-/// too. `None` (no ready seam, a test world) leaves the union unfiltered.
-fn portal_far_plane(
-    index: u8,
-    seam_view: Option<&crate::place_layers::SeamView>,
-    slots: Option<&crate::place_layers::PlaceSlots>,
-    staged_view: Option<&crate::world::StagedView>,
-    donor_pos: Option<Vec3>,
-) -> Option<(Vec3, Vec3)> {
-    match index {
-        0 => {
-            let sides = seam_view?.0.as_ref()?;
-            let near_is_current = slots.is_none_or(|s| sides.near == s.current);
-            let far_dir = if near_is_current { -sides.opening.normal } else { sides.opening.normal };
-            Some((sides.opening.origin, far_dir))
+/// The places whose layer `layers` (none: the world's layer 0, slot A) holds, a bit each.
+fn world_bits(layers: Option<&RenderLayers>) -> u8 {
+    let Some(layers) = layers else { return slot_bit(Slot::A) };
+    Slot::ALL.into_iter().filter(|s| layers.intersects(&RenderLayers::layer(s.place()))).fold(0, |bits, s| bits | slot_bit(s))
+}
+
+/// Whether a caster of places `caster` casts into a view drawing places `view`
+/// ([`world_bits`]): one of its own world; one standing in two (a body straddling a seam's
+/// opening, `place_layers::straddle`) into either; one of none (the player's body, on the
+/// sky's shadow and body layers) into every view.
+fn casts_into(caster: u8, view: u8) -> bool {
+    caster == 0 || caster & view != 0
+}
+
+/// `view`'s caster lists become `from`'s, in `view`'s own buffers; without lists of its own
+/// or of `from`'s it is left as it is.
+fn copy_casters(visible: &mut CascadesVisibleEntities, from: Entity, view: Entity) {
+    let Some(mut lists) = visible.entities.remove(&view) else { return };
+    if let Some(source) = visible.entities.get(&from) {
+        lists.resize_with(source.len(), Default::default);
+        for (to, from) in lists.iter_mut().zip(source) {
+            to.entities.clear();
+            to.entities.extend_from_slice(&from.entities);
         }
-        1 => {
-            let link = staged_view?.link.as_ref()?;
-            let t = crate::world::game_to_bevy();
-            let origin = t.transform_point(Vec3::new(link.near.origin[0], link.near.origin[1], link.near.origin[2]));
-            let normal = t.transform_vector(Vec3::new(link.near.n[0], link.near.n[1], 0.0));
-            let cam = donor_pos?;
-            let far_dir = if (cam - origin).dot(normal) < 0.0 { normal } else { -normal };
-            Some((origin, far_dir))
-        }
-        _ => None,
     }
+    visible.entities.insert(view, lists);
 }
 
-/// Whether a donor caster at render-space `pos` stands past its portal target's
-/// opening plane by more than [`PORTAL_DONOR_PLANE_MARGIN`] into the far world.
-fn donor_past_opening(pos: Vec3, origin: Vec3, far_dir: Vec3) -> bool {
-    (pos - origin).dot(far_dir) > PORTAL_DONOR_PLANE_MARGIN
-}
-
-/// Secondary cameras sharing the main camera's directional shadow maps draw the main
-/// camera's casters too. The same matrices are not enough for the same maps: after the
-/// light's visibility pass each view's caster lists are cut down by that view's own outline
-/// (`sky::sun_casters_over_slice`) and eye (`player_body::near_shade_casters`), so a
-/// secondary camera would draw other casters into the shared layers than the main camera
-/// expects. Runs after both cuts.
-/// Portal cameras are the exception: they draw the far slot through the gate while the
-/// donor holds the near-slot casters, so a portal target unions its own already-sliced
-/// casters with the donor's per cascade (deduped by entity) instead of being replaced by
-/// them; replacing would leave far buildings casting nothing through the gate.
-/// The unioned donor casters are cut at the opening plane ([`portal_far_plane`]):
-/// a near-world caster centred in the far half-space casts on far receivers
-/// through the gate, but after a crossing it stands in the other world at the
-/// seam offset, so its shadows would vanish at the seam (the measured
-/// through-portal excess over the matched direct view). The portal's own
-/// casters are untouched, and a caster with no transform (none in play) is kept.
+/// The caster lists of every directional shadow view, after Bevy's visibility pass and the
+/// per-view cuts (`sky::sun_casters_over_slice`, `player_body::near_shade_casters`): runs
+/// after both.
+///
+/// Views given the main camera's cascades ([`hold_cascades`]) get its casters. The same
+/// matrices are not enough for the same maps: a view cut by its own outline and eye would
+/// draw other casters into the shared layers than the main camera reads.
+///
+/// Across a seam (two places live, [`SeamShadows::Own`]) every view's list, the main
+/// camera's included, holds only the casters of the world its camera draws ([`casts_into`]):
+/// the sun draws from every live world's layers, so the visibility pass lists every world's
+/// casters for each view. The portals are cut from the main camera's list before it is cut
+/// itself: that list is culled to one frustum, the eye's, so a world's casters are the same
+/// through the gate as after walking in.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn share_mirror_casters(
+    mode: Option<Res<SeamShadows>>,
     share: Res<MirrorShadowShare>,
     extra_shares: Option<Res<SharedShadowTargets>>,
-    seam_view: Option<Res<crate::place_layers::SeamView>>,
-    slots: Option<Res<crate::place_layers::PlaceSlots>>,
-    staged_view: Option<Res<crate::world::StagedView>>,
-    mut lights: Query<&mut bevy::camera::visibility::CascadesVisibleEntities, With<DirectionalLight>>,
-    portal_cameras: Query<&crate::portal::PortalCamera>,
-    caster_pos: Query<&GlobalTransform>,
+    slots: Option<Res<PlaceSlots>>,
+    mut lights: Query<&mut CascadesVisibleEntities, With<DirectionalLight>>,
+    portals: Query<(), With<PortalCamera>>,
+    cameras: Query<Option<&RenderLayers>, With<Camera>>,
+    casters: Query<Option<&RenderLayers>>,
 ) {
-    let extra = extra_shares.as_deref().filter(|s| !s.is_empty());
-    if share.0.is_none() && extra.is_none() {
+    let (main, targets) = match extra_shares.as_deref().filter(|s| !s.is_empty()) {
+        Some(extra) => (extra.donor, extra.targets),
+        None => match share.0 {
+            Some((main, mirror)) => (Some(main), [Some(mirror), None, None, None]),
+            None => (None, [None; 4]),
+        },
+    };
+    let cut = mode.is_none_or(|m| *m == SeamShadows::Own) && slots.is_some_and(|s| s.seam && (s.staged.is_some() || s.view.is_some()));
+    if main.is_none() && !cut {
         return;
     }
-    // Donor casters already found past a target's opening plane this run: the
-    // same caster recurs per cascade and per light, its verdict is per target.
-    let mut past_plane: std::collections::HashSet<(Entity, Entity)> = std::collections::HashSet::new();
     for mut visible in &mut lights {
-        if let Some(extra) = extra {
-            let Some(main) = extra.donor else { continue };
-            let Some(lists) = visible.entities.get(&main).cloned() else { continue };
-            for target in extra.targets_iter() {
-                if !visible.entities.contains_key(&target) {
+        if let Some(main) = main {
+            // The portals first: the main camera's list still holds every world's casters.
+            for view in targets.into_iter().flatten().filter(|&v| portals.contains(v)) {
+                copy_casters(&mut visible, main, view);
+            }
+        }
+        if cut {
+            for (&view, lists) in visible.entities.iter_mut() {
+                // The mirror and the extra cameras are given the main camera's list below.
+                if targets.contains(&Some(view)) && !portals.contains(view) {
                     continue;
                 }
-                let Ok(portal) = portal_cameras.get(target) else {
-                    visible.entities.insert(target, lists.clone());
-                    continue;
-                };
-                let Some(own) = visible.entities.get(&target).cloned() else { continue };
-                let mut merged = lists.clone();
-                let donor_pos = caster_pos.get(main).ok().map(|g| g.translation());
-                if let Some((origin, far_dir)) = portal_far_plane(portal.0, seam_view.as_deref(), slots.as_deref(), staged_view.as_deref(), donor_pos) {
-                    for cascade in &mut merged {
-                        cascade.entities.retain(|&entity| {
-                            if past_plane.contains(&(target, entity)) {
-                                return false;
-                            }
-                            let past = caster_pos.get(entity).is_ok_and(|g| donor_past_opening(g.translation(), origin, far_dir));
-                            if past {
-                                past_plane.insert((target, entity));
-                            }
-                            !past
-                        });
-                    }
+                let Ok(layers) = cameras.get(view) else { continue };
+                let world = world_bits(layers);
+                for cascade in lists {
+                    cascade.entities.retain(|&e| casts_into(world_bits(casters.get(e).ok().flatten()), world));
                 }
-                for (merged_cascade, own_cascade) in merged.iter_mut().zip(own.iter()) {
-                    for &entity in &own_cascade.entities {
-                        if !merged_cascade.entities.contains(&entity) {
-                            merged_cascade.entities.push(entity);
-                        }
-                    }
-                }
-                visible.entities.insert(target, merged);
             }
-        } else if let Some((main, mirror)) = share.0 {
-            if !visible.entities.contains_key(&mirror) {
-                continue;
-            }
-            if let Some(lists) = visible.entities.get(&main).cloned() {
-                visible.entities.insert(mirror, lists);
+        }
+        if let Some(main) = main {
+            for view in targets.into_iter().flatten().filter(|&v| !portals.contains(v)) {
+                copy_casters(&mut visible, main, view);
             }
         }
     }
 }
 
+/// What one view's sun shadow maps are drawn from this frame, for the JSON state stream.
+#[derive(Default, Clone)]
+pub(crate) struct ShadowViewDebug {
+    /// The view's camera (`Entity::to_bits`).
+    pub view: u64,
+    /// The portal camera's index; `None` for any other view.
+    pub portal: Option<u8>,
+    /// The view draws its maps itself, not reusing another view's.
+    pub own_maps: bool,
+    /// Casters per cascade by the world they belong to: the current place's,
+    pub casters_current: [u32; 4],
+    /// the staged place's,
+    pub casters_staged: [u32; 4],
+    /// the view-only seam copy's,
+    pub casters_view: [u32; 4],
+    /// and the player's body and actors straddling a seam's opening.
+    pub casters_shared: [u32; 4],
+    /// A bit per cascade whose map is drawn this frame.
+    pub redrawn: u8,
+}
+
+/// [`ShadowViewDebug`] per sun shadow view, filled each frame while `on`.
+#[derive(Resource, Default)]
+pub(crate) struct ShadowDebug {
+    pub on: bool,
+    /// `NVF_SEAM_SHADOWS` in force: `own` or `shared`.
+    pub mode: &'static str,
+    pub views: Vec<ShadowViewDebug>,
+}
+
+/// Fill [`ShadowDebug`] from the sun's final caster lists, after [`share_mirror_casters`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shadow_debug(
+    mode: Option<Res<SeamShadows>>,
+    slots: Option<Res<PlaceSlots>>,
+    hold: Option<Res<HoldDirectionalShadowMaps>>,
+    reuse: Option<Res<bevy::pbr::NvfReuseDirectionalShadowMaps>>,
+    sun: Query<&CascadesVisibleEntities, With<crate::sky::Sun>>,
+    portals: Query<&PortalCamera>,
+    casters: Query<Option<&RenderLayers>>,
+    mut debug: ResMut<ShadowDebug>,
+) {
+    if !debug.on {
+        return;
+    }
+    debug.mode = mode.map_or(SeamShadows::Own, |m| *m).name();
+    debug.views.clear();
+    let slots = slots.map_or_else(PlaceSlots::default, |s| *s);
+    let (current, staged, view_only) = (slot_bit(slots.current), slots.staged.map(slot_bit), slots.view.map(slot_bit));
+    let held = hold.map_or(0, |h| h.0);
+    for visible in &sun {
+        for (&view, lists) in &visible.entities {
+            let mut out = ShadowViewDebug {
+                view: view.to_bits(),
+                portal: portals.get(view).ok().map(|p| p.0),
+                own_maps: !reuse.as_ref().is_some_and(|r| r.skips(view)),
+                ..default()
+            };
+            for (i, cascade) in lists.iter().enumerate().take(4) {
+                if held & (1 << i) == 0 {
+                    out.redrawn |= 1 << i;
+                }
+                for &e in &cascade.entities {
+                    let world = world_bits(casters.get(e).ok().flatten());
+                    let count = if world.count_ones() != 1 {
+                        &mut out.casters_shared
+                    } else if world == current {
+                        &mut out.casters_current
+                    } else if Some(world) == staged {
+                        &mut out.casters_staged
+                    } else if Some(world) == view_only {
+                        &mut out.casters_view
+                    } else {
+                        continue;
+                    };
+                    count[i] += 1;
+                }
+            }
+            debug.views.push(out);
+        }
+    }
+    debug.views.sort_unstable_by_key(|v| (v.portal, v.view));
+}
+
+/// A secondary view given the main camera's cascades this frame.
+struct Target {
+    view: Entity,
+    order: isize,
+    mirror: bool,
+    portal: bool,
+}
+
+/// The cascades not drawn this frame ([`PERFORMANCE_SCHEDULE`], [`STAGGERED_SCHEDULE`]): give
+/// the directional lights back those cascades as the frame that drew them had them, and
+/// have the renderer keep their maps (module notes). Runs after Bevy has built this
+/// frame's cascades, after they are anchored and stretched toward the sun, and before Bevy
+/// fits the lights' frusta to them (shadow_anchor.rs `cascade_edits` schedules it). Also
+/// gives the secondary views the main camera's cascades ([`SharedShadowTargets`]).
+///
+/// Only lights casting shadows count. Bevy does not rebuild the cascades of a light casting
+/// none, and draws no maps for it: nothing of it is kept or given back, so the first frame
+/// it casts again (Sun shadows switched back on, the sun or moon past the horizon's fade)
+/// finds nothing kept for it and draws every cascade. (Before, a light casting no shadows
+/// was kept and given back like the others; when it cast again with the same layout a held
+/// frame gave it the cascades of the frame its shadows went off, read against maps drawn
+/// before then, or, with a new shadow texture, drawn with those stale matrices.)
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn hold_cascades(
     on: Res<PerformanceShadows>,
+    mode: Option<Res<SeamShadows>>,
     map: Option<Res<DirectionalLightShadowMap>>,
     mut hold: ResMut<HoldDirectionalShadowMaps>,
     mut reuse: Option<ResMut<bevy::pbr::NvfReuseDirectionalShadowMaps>>,
@@ -552,14 +654,15 @@ pub(crate) fn hold_cascades(
             Has<FlyCam>,
             Has<crate::reflection::ReflectionCamera>,
             Has<crate::extra_camera::ExtraCameraTag>,
-            Has<crate::portal::PortalCamera>,
+            Has<PortalCamera>,
         ),
         With<Camera3d>,
     >,
-    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
+    (swaps, slots, seam_view): (Option<Res<nvf_play::seamless::SwapCount>>, Option<Res<PlaceSlots>>, Option<Res<SeamView>>),
     mut kept: Local<EntityHashMap<Kept>>,
     mut frame: Local<u64>,
     mut swaps_seen: Local<u32>,
+    mut places_seen: Local<(Option<PlaceSlots>, Option<(Slot, Slot)>)>,
     mut said: Local<Option<bool>>,
 ) {
     let _span = bevy::log::info_span!("shadow_rate::hold_cascades").entered();
@@ -588,21 +691,20 @@ pub(crate) fn hold_cascades(
     // directional shadow maps when their directional lights match. An unmatched
     // light can shift or overwrite the shared texture layers [design].
     //
-    // The seamless locations' portal camera (portal.rs) shares whenever it is
-    // active, schedule or not: it has the main camera's transform and
-    // projection parameters, so its cascades equal the main's (the oblique
-    // near plane changes only its projection matrix, not the frustum corners
-    // Bevy fits cascades to), and with no schedule there is no hold to keep
-    // a second view's maps right in the shared layers. The mirror and the
-    // extra cameras keep sharing only on a schedule, as before.
+    // The seamless locations' portal camera (portal.rs) is given the main camera's cascades
+    // whenever it is active, schedule or not: it has the main camera's eye, and its own
+    // cascades would be fitted to the opening's screen rectangle. It draws maps of its own
+    // ([`SeamShadows::Own`], module notes) or reuses these ([`SeamShadows::Shared`]). The
+    // mirror and the extra cameras keep sharing only on a schedule.
+    let own = mode.is_none_or(|m| *m == SeamShadows::Own);
     let mut world_views = views.iter().filter(|(_, c, _, fly, mirror, extra, portal)| c.is_active && *fly && !*mirror && !*extra && !*portal);
     let main = world_views.next().filter(|_| world_views.next().is_none());
-    let mut shared_targets: Vec<(Entity, isize, bool)> = Vec::new();
+    let mut shared_targets: Vec<Target> = Vec::new();
     if let Some((main_e, _, main_layers, _, _, _, _)) = main {
         let main_layers = main_layers.unwrap_or_default();
         for (entity, cam, sec_layers, _, is_mirror, is_extra, is_portal) in &views {
             let candidate = is_portal || (!schedule.is_empty() && (is_mirror || is_extra));
-            if !cam.is_active || !candidate || shared_targets.len() >= 4 {
+            if !cam.is_active || !candidate {
                 continue;
             }
             let sec_layers = sec_layers.unwrap_or_default();
@@ -620,33 +722,37 @@ pub(crate) fn hold_cascades(
                 }
                 true
             });
-            let eligible = compatible && has_shared_shadows;
-            if eligible {
-                shared_targets.push((entity, cam.order, is_mirror));
+            if compatible && has_shared_shadows {
+                shared_targets.push(Target { view: entity, order: cam.order, mirror: is_mirror, portal: is_portal });
             }
         }
+        // The shared-view resources hold four; a portal must never be the one left out.
+        shared_targets.sort_by_key(|t| !t.portal);
+        shared_targets.truncate(4);
     }
     // Directional shadow array layers are view-local: each camera redraws the
     // same layers before consuming them. With multiple non-shared shadowed views, the last
     // camera's maps cannot stand in for another camera next frame. Count the
     // union across lights, excluding inactive/disjoint cameras, empty lists and secondary
     // cameras that share the main camera's maps.
-    let mut shadowed_views = views.iter().filter(|(entity, camera, layers, _, _, _, _)| {
-        camera.is_active
-            && !shared_targets.iter().any(|&(t, _, _)| t == *entity)
-            && all_lights.iter().any(|(_, light, cascades, _, light_layers)| {
-                light.shadow_maps_enabled
-                    && light_layers.unwrap_or_default().intersects(layers.unwrap_or_default())
-                    && cascades.cascades.get(entity).is_some_and(|c| !c.is_empty())
-            })
-    });
-    if shadowed_views.nth(1).is_some() {
-        // Forget matrices as well as the hold mask. On return to one view, draw
-        // fresh maps first, even if its layout still matches the old cache.
-        kept.clear();
-        if hold.0 != 0 { hold.0 = 0; }
-        return;
+    let other_view = views
+        .iter()
+        .filter(|(entity, camera, layers, _, _, _, _)| {
+            camera.is_active
+                && !shared_targets.iter().any(|t| t.view == *entity)
+                && all_lights.iter().any(|(_, light, cascades, _, light_layers)| {
+                    light.shadow_maps_enabled
+                        && light_layers.unwrap_or_default().intersects(layers.unwrap_or_default())
+                        && cascades.cascades.get(entity).is_some_and(|c| !c.is_empty())
+                })
+        })
+        .nth(1)
+        .is_some();
+    if other_view {
+        // Nothing to share then but the portals' cascades.
+        shared_targets.retain(|t| t.portal);
     }
+    let holding = !other_view && !(own && shared_targets.iter().any(|t| t.portal));
     let lights: Vec<Lit> = all_lights.iter().filter(|(_, l, _, _, _)| l.shadow_maps_enabled).map(|(e, _, c, config, _)| (e, c, config)).collect();
     let count = lights.iter().flat_map(|(_, c, _)| c.cascades.values().map(Vec::len)).max().unwrap_or(0);
     // A new map size makes new maps: nothing to keep.
@@ -656,16 +762,22 @@ pub(crate) fn hold_cascades(
     // matrices are the old coordinates', which put every receiver outside it, so every
     // cascade is drawn afresh that frame. A seam walk-through showed the far cascades
     // unshadowed for a frame without it [observed: smoke frames at Freeside's east gate,
-    // 2026-12-19, #8713].
+    // 2026-12-19, #8713]. So is every cascade when a view draws another place (`follow`
+    // puts the main camera on the seam's near slot, the portals draw the far ones): its
+    // held maps and lists hold the other place's casters.
     let swaps = swaps.map_or(0, |s| s.0);
     let crossed = std::mem::replace(&mut *swaps_seen, swaps) != swaps;
-    let mut mask = held_mask(schedule, *frame, count);
-    if mask != 0 && (crossed || !(same_maps && same_layout(&kept, &lights))) {
+    let places = (slots.map(|s| *s), seam_view.and_then(|v| v.0).map(|s| (s.near, s.far)));
+    let replaced = std::mem::replace(&mut *places_seen, places) != places;
+    let mut mask = if holding { held_mask(schedule, *frame, count) } else { 0 };
+    if mask != 0 && (crossed || replaced || !(same_maps && same_layout(&kept, &lights))) {
         mask = 0;
     }
     if mask == 0 {
+        // Forget matrices as well as the hold mask. While not holding, nothing is kept: on
+        // return to one view fresh maps are drawn first, even if the layout still matches.
         kept.clear();
-        if !schedule.is_empty() {
+        if holding && !schedule.is_empty() {
             kept.extend(lights.iter().map(|(e, c, config)| (*e, Kept::new(c, *config))));
         }
     } else {
@@ -695,31 +807,34 @@ pub(crate) fn hold_cascades(
     // other sharing views (including main) reuse its maps.
     if let (Some((main_e, main_cam, _, _, _, _, _)), false) = (main, shared_targets.is_empty()) {
         if let Some(share) = share.as_mut() {
-            share.0 = shared_targets
-                .iter()
-                .find(|&&(_, _, is_mirror)| is_mirror)
-                .map(|&(mirror, _, _)| (main_e, mirror));
+            share.0 = shared_targets.iter().find(|t| t.mirror).map(|t| (main_e, t.view));
         }
         if let Some(extra) = extra_shares.as_mut() {
             extra.donor = Some(main_e);
-            for &(t, _, _) in &shared_targets {
-                extra.push_target(t);
+            for t in &shared_targets {
+                extra.push_target(t.view);
             }
         }
+        // Bevy's pass skips them: `share_mirror_casters` writes their lists.
         if let Some(skip) = skip_view.as_mut() {
-            for &(t, _, _) in &shared_targets {
-                skip.push_view(t);
+            for t in &shared_targets {
+                skip.push_view(t.view);
             }
         }
         if let Some(reuse) = reuse.as_mut() {
-            let mut participants: Vec<(Entity, isize)> = Vec::with_capacity(shared_targets.len() + 1);
-            participants.push((main_e, main_cam.order));
-            participants.extend(shared_targets.iter().map(|&(e, order, _)| (e, order)));
+            // One set of maps for the main camera and the views reading it, drawn by the
+            // earliest of them. A portal drawing its own casters overwrites the layers, so
+            // the set starts after the last portal; views drawn before it draw their own.
+            let overwritten = shared_targets.iter().filter(|t| own && t.portal).map(|t| t.order).max();
+            let mut participants: Vec<(Entity, isize)> = std::iter::once((main_e, main_cam.order))
+                .chain(shared_targets.iter().filter(|t| !(own && t.portal)).map(|t| (t.view, t.order)))
+                .filter(|&(_, order)| overwritten.is_none_or(|last| order > last))
+                .collect();
             participants.sort_by_key(|&(e, order)| (order, e));
-            if let Some(&(earliest, _)) = participants.first() {
+            if let Some((&(earliest, _), readers)) = participants.split_first() {
                 reuse.donor_view = Some(earliest);
-                for &(other, _) in &participants[1..] {
-                    reuse.push_skip(other);
+                for &(reader, _) in readers {
+                    reuse.push_skip(reader);
                 }
             }
         }
@@ -728,9 +843,9 @@ pub(crate) fn hold_cascades(
                 continue;
             }
             let Some(list) = cascades.cascades.get(&main_e).cloned() else { continue };
-            for &(t, _, _) in &shared_targets {
-                if cascades.cascades.contains_key(&t) {
-                    cascades.cascades.insert(t, list.clone());
+            for t in &shared_targets {
+                if cascades.cascades.contains_key(&t.view) {
+                    cascades.cascades.insert(t.view, list.clone());
                 }
             }
         }
@@ -768,6 +883,8 @@ impl Plugin for ShadowRatePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PerformanceShadows(self.performance))
             .insert_resource(CascadesBeforePerformance(self.performance.then_some(CascadeLayout::Quality)))
+            .insert_resource(SeamShadows::from_env())
+            .init_resource::<ShadowDebug>()
             .init_resource::<GovernedShadows>()
             .init_resource::<HoldDirectionalShadowMaps>()
             .init_resource::<bevy::pbr::NvfReuseDirectionalShadowMaps>()
@@ -780,7 +897,8 @@ impl Plugin for ShadowRatePlugin {
             ))
             // `hold_cascades` runs with the other edits of the cascades, in their order
             // (shadow_anchor.rs `cascade_edits`).
-            .add_systems(Update, far_trees_cast_no_shadow);
+            .add_systems(Update, far_trees_cast_no_shadow)
+            .add_systems(PostUpdate, shadow_debug.after(share_mirror_casters));
     }
 }
 
@@ -1011,6 +1129,54 @@ mod tests {
         assert_eq!(run(&mut world, 7), (0b11, vec![6.0; 2]), "then the new cascades are held");
     }
 
+    /// A view's world changing (the seam's slots) draws every cascade: a held one has the
+    /// other world's casters in it.
+    #[test]
+    fn another_world_in_a_view_draws_every_cascade_afresh() {
+        let mut world = World::new();
+        world.insert_resource(PerformanceShadows(true));
+        world.init_resource::<HoldDirectionalShadowMaps>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_cascades);
+        let main = world.spawn((Camera3d::default(), Camera::default())).id();
+        world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades(main, 2)));
+        let mut run = |world: &mut World| {
+            schedule.run(world);
+            world.resource::<HoldDirectionalShadowMaps>().0
+        };
+        assert_eq!((run(&mut world), run(&mut world), run(&mut world), run(&mut world)), (0, 0, 0b11, 0));
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None });
+        assert_eq!((run(&mut world), run(&mut world), run(&mut world)), (0, 0, 0b11));
+    }
+
+    /// The seam's near side flipping with `PlaceSlots` unchanged (the camera crossing the
+    /// opening into the tunnel, or back) also draws every cascade: the main camera's slots
+    /// and the portals' far slots have traded, so held maps and lists hold the other place.
+    #[test]
+    fn flipping_the_seams_near_side_draws_every_cascade_afresh() {
+        use crate::place_layers::{Opening, SeamSides};
+        let mut world = World::new();
+        world.insert_resource(PerformanceShadows(true));
+        world.init_resource::<HoldDirectionalShadowMaps>();
+        let slots = PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None };
+        world.insert_resource(slots);
+        let opening = Opening { origin: Vec3::ZERO, normal: Vec3::Z, right: Vec3::X, half_width: 100.0, height: 200.0 };
+        world.insert_resource(SeamView(Some(SeamSides { opening, near: Slot::A, far: Slot::B })));
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_cascades);
+        let main = world.spawn((Camera3d::default(), Camera::default())).id();
+        world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades(main, 2)));
+        let mut run = |world: &mut World| {
+            schedule.run(world);
+            world.resource::<HoldDirectionalShadowMaps>().0
+        };
+        assert_eq!((run(&mut world), run(&mut world), run(&mut world), run(&mut world)), (0, 0, 0b11, 0));
+        // The next frame would hold; the flip (slots untouched) draws it afresh instead.
+        world.insert_resource(SeamView(Some(SeamSides { opening, near: Slot::B, far: Slot::A })));
+        assert_eq!(*world.resource::<PlaceSlots>(), slots);
+        assert_eq!((run(&mut world), run(&mut world), run(&mut world)), (0, 0, 0b11));
+    }
+
     #[test]
     fn shadowed_view_count_is_union_across_directional_lights() {
         let mut world = World::new();
@@ -1059,72 +1225,188 @@ mod tests {
         assert_eq!((lists(&world, mirror), lists(&world, main), lists(&world, other)), (vec![a], vec![a], vec![b]));
     }
 
-    /// A portal target unions its own far-slot casters with the donor's near-slot ones
-    /// (donor first, deduped by entity) instead of being replaced by them; a non-portal
-    /// sharing target still takes the donor list unchanged.
-    #[test]
-    fn a_portal_target_unions_its_far_slot_casters_with_the_donors() {
-        use bevy::camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities};
-        let mut world = World::new();
-        let main = world.spawn_empty().id();
-        let portal = world.spawn(crate::portal::PortalCamera(0)).id();
-        let extra = world.spawn_empty().id();
-        let (a, b, far0, far1) = (world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id());
-        let list = |lists: &[&[Entity]]| lists.iter().map(|e| VisibleMeshEntities { entities: e.to_vec() }).collect::<Vec<_>>();
-        let mut visible = CascadesVisibleEntities::default();
-        visible.entities.insert(main, list(&[&[a, b], &[a]]));
-        visible.entities.insert(portal, list(&[&[b, far0], &[far1]]));
-        visible.entities.insert(extra, list(&[&[b], &[b]]));
-        let light = world.spawn((DirectionalLight::default(), visible)).id();
-        world.insert_resource(MirrorShadowShare(None));
-        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(extra), None, None] });
-        let mut schedule = Schedule::default();
-        schedule.add_systems(share_mirror_casters);
-        schedule.run(&mut world);
-        let lists = |world: &World, view: Entity| world.get::<CascadesVisibleEntities>(light).unwrap().entities[&view].iter().map(|c| c.entities.clone()).collect::<Vec<Vec<Entity>>>();
-        assert_eq!(lists(&world, portal), vec![vec![a, b, far0], vec![a, far1]], "portal keeps its far-slot casters, donor's first, deduped by entity");
-        assert_eq!(lists(&world, extra), vec![vec![a, b], vec![a]], "non-portal target takes the donor list unchanged");
-        assert_eq!(lists(&world, main), vec![vec![a, b], vec![a]]);
+    fn layers(l: &[usize]) -> RenderLayers {
+        RenderLayers::from_layers(l)
     }
 
-    /// A portal target's unioned donor casters are cut at the opening plane: a
-    /// donor caster centred in the far half-space is dropped (its far-receiver
-    /// shadows would vanish at a crossing), a camera-side donor caster and a
-    /// transform-less one are kept, and the portal's own casters are untouched
-    /// even past the plane. The non-portal target takes the donor list unchanged.
+    fn lists(cascades: &[&[Entity]]) -> Vec<bevy::camera::visibility::VisibleMeshEntities> {
+        cascades.iter().map(|e| bevy::camera::visibility::VisibleMeshEntities { entities: e.to_vec() }).collect()
+    }
+
+    fn casters_of(world: &World, light: Entity, view: Entity) -> Vec<Entity> {
+        world.get::<CascadesVisibleEntities>(light).unwrap().entities[&view][0].entities.clone()
+    }
+
+    /// Across a seam each view's casters are those of the world it draws, though the sun's
+    /// visibility pass lists both worlds' for every view; the player's body and a body
+    /// straddling the opening cast in both (#8713). The debug counts say so.
     #[test]
-    fn a_portal_target_drops_donor_casters_past_its_opening_plane() {
-        use bevy::camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities};
-        use crate::place_layers::{Opening, PlaceSlots, SeamSides, SeamView, Slot};
+    fn across_a_seam_each_view_takes_only_its_worlds_casters() {
         let mut world = World::new();
-        let main = world.spawn_empty().id();
-        let portal = world.spawn(crate::portal::PortalCamera(0)).id();
-        let extra = world.spawn_empty().id();
-        let at = |world: &mut World, z: f32| world.spawn(GlobalTransform::from_translation(Vec3::new(0.0, 0.0, z))).id();
-        let near_side = at(&mut world, 100.0);
-        let far_side = at(&mut world, -100.0);
-        let far_own = at(&mut world, -50.0);
-        let no_transform = world.spawn_empty().id();
-        let list = |lists: &[&[Entity]]| lists.iter().map(|e| VisibleMeshEntities { entities: e.to_vec() }).collect::<Vec<_>>();
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None });
+        world.insert_resource(ShadowDebug { on: true, ..default() });
+        let body = crate::sky::BODY_LAYER;
+        let main = world.spawn((Camera::default(), layers(&[0, body]))).id();
+        let mirror = world.spawn((Camera::default(), layers(&[0]))).id();
+        let portal = world.spawn((Camera::default(), layers(&[5, body]), PortalCamera(0))).id();
+        // A view of its own on the far slot: cut like the others.
+        let other = world.spawn((Camera::default(), layers(&[5]))).id();
+        let here = world.spawn_empty().id();
+        let there = world.spawn(layers(&[5])).id();
+        let player = world.spawn(layers(&[crate::sky::SHADOW_LAYER])).id();
+        let straddler = world.spawn(layers(&[0, 5])).id();
+        let all: &[Entity] = &[here, there, player, straddler];
         let mut visible = CascadesVisibleEntities::default();
-        visible.entities.insert(main, list(&[&[near_side, far_side, no_transform]]));
-        visible.entities.insert(portal, list(&[&[far_own, far_side]]));
-        visible.entities.insert(extra, list(&[&[no_transform]]));
+        visible.entities.insert(main, lists(&[all]));
+        visible.entities.insert(mirror, lists(&[&[]]));
+        // Skipped by Bevy's pass: last frame's list.
+        visible.entities.insert(portal, lists(&[&[here]]));
+        visible.entities.insert(other, lists(&[all]));
+        let light = world.spawn((DirectionalLight::default(), crate::sky::Sun, visible)).id();
+        world.insert_resource(MirrorShadowShare(Some((main, mirror))));
+        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(mirror), None, None] });
+        let mut schedule = Schedule::default();
+        schedule.add_systems((share_mirror_casters, shadow_debug).chain());
+        schedule.run(&mut world);
+        assert_eq!(casters_of(&world, light, main), vec![here, player, straddler]);
+        assert_eq!(casters_of(&world, light, mirror), vec![here, player, straddler]);
+        assert_eq!(casters_of(&world, light, portal), vec![there, player, straddler]);
+        assert_eq!(casters_of(&world, light, other), vec![there, player, straddler]);
+        let debug = world.resource::<ShadowDebug>();
+        let of = |view: Entity| debug.views.iter().find(|v| v.view == view.to_bits()).unwrap();
+        let counts = |v: &ShadowViewDebug| (v.casters_current[0], v.casters_staged[0], v.casters_view[0], v.casters_shared[0]);
+        assert_eq!((debug.mode, of(main).portal, counts(of(main))), ("own", None, (1, 0, 0, 2)));
+        assert_eq!((of(portal).portal, counts(of(portal))), (Some(0), (0, 1, 0, 2)));
+    }
+
+    /// What a portal draws of the far world is what the main camera draws of it after the
+    /// crossing, and the place left keeps its own when looked back at.
+    #[test]
+    fn a_world_keeps_its_casters_across_the_crossing() {
+        let mut world = World::new();
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None });
+        let main = world.spawn((Camera::default(), layers(&[0]))).id();
+        let portal = world.spawn((Camera::default(), layers(&[5]), PortalCamera(0))).id();
+        let a = world.spawn_empty().id();
+        let b = world.spawn(layers(&[5])).id();
+        let player = world.spawn(layers(&[crate::sky::SHADOW_LAYER])).id();
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(main, lists(&[&[a, b, player]]));
+        visible.entities.insert(portal, lists(&[&[]]));
         let light = world.spawn((DirectionalLight::default(), visible)).id();
         world.insert_resource(MirrorShadowShare(None));
-        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(extra), None, None] });
-        // Opening at the origin, its normal (+Z) towards the current place's
-        // side and the current slot near: the far half-space is -Z.
-        let opening = Opening { origin: Vec3::ZERO, normal: Vec3::Z, right: Vec3::X, half_width: 100.0, height: 200.0 };
-        world.insert_resource(SeamView(Some(SeamSides { opening, near: Slot::A, far: Slot::B })));
-        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None });
+        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), None, None, None] });
         let mut schedule = Schedule::default();
         schedule.add_systems(share_mirror_casters);
         schedule.run(&mut world);
-        let lists = |world: &World, view: Entity| world.get::<CascadesVisibleEntities>(light).unwrap().entities[&view][0].entities.clone();
-        assert_eq!(lists(&world, portal), vec![near_side, no_transform, far_own, far_side], "donor past the plane dropped; own casters kept");
-        assert_eq!(lists(&world, extra), vec![near_side, far_side, no_transform], "non-portal target takes the donor list unchanged");
-        assert_eq!(lists(&world, main), vec![near_side, far_side, no_transform], "the donor's own list is untouched");
+        let through_the_gate = casters_of(&world, light, portal);
+        assert_eq!(through_the_gate, vec![b, player]);
+        // The crossing: B current, the main camera on it, the portal looking back at A;
+        // Bevy's pass lists both worlds for the main camera again.
+        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A), seam: true, view: None });
+        world.entity_mut(main).insert(layers(&[5]));
+        world.entity_mut(portal).insert(layers(&[0]));
+        world.get_mut::<CascadesVisibleEntities>(light).unwrap().entities.insert(main, lists(&[&[a, b, player]]));
+        schedule.run(&mut world);
+        assert_eq!(casters_of(&world, light, main), through_the_gate);
+        assert_eq!(casters_of(&world, light, portal), vec![a, player]);
+    }
+
+    /// Both portals open at once (the staged seam and the view-only copy in slot C,
+    /// layer 27): each takes only its own world's casters, and a body standing on two
+    /// places' layers casts into those two views but not the third.
+    #[test]
+    fn two_portals_at_once_take_only_their_own_worlds_casters() {
+        let mut world = World::new();
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: Some(Slot::C) });
+        world.insert_resource(ShadowDebug { on: true, ..default() });
+        let main = world.spawn((Camera::default(), layers(&[0]))).id();
+        let portal = world.spawn((Camera::default(), layers(&[5]), PortalCamera(0))).id();
+        let view_portal = world.spawn((Camera::default(), layers(&[27]), PortalCamera(1))).id();
+        let a = world.spawn_empty().id();
+        let b = world.spawn(layers(&[5])).id();
+        let c = world.spawn(layers(&[27])).id();
+        let player = world.spawn(layers(&[crate::sky::SHADOW_LAYER])).id();
+        let ab = world.spawn(layers(&[0, 5])).id();
+        let bc = world.spawn(layers(&[5, 27])).id();
+        let all: &[Entity] = &[a, b, c, player, ab, bc];
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(main, lists(&[all]));
+        // Skipped by Bevy's pass: last frame's lists.
+        visible.entities.insert(portal, lists(&[&[a]]));
+        visible.entities.insert(view_portal, lists(&[&[c]]));
+        let light = world.spawn((DirectionalLight::default(), crate::sky::Sun, visible)).id();
+        world.insert_resource(MirrorShadowShare(None));
+        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(view_portal), None, None] });
+        let mut schedule = Schedule::default();
+        schedule.add_systems((share_mirror_casters, shadow_debug).chain());
+        schedule.run(&mut world);
+        assert_eq!(casters_of(&world, light, main), vec![a, player, ab]);
+        assert_eq!(casters_of(&world, light, portal), vec![b, player, ab, bc]);
+        assert_eq!(casters_of(&world, light, view_portal), vec![c, player, bc]);
+        let debug = world.resource::<ShadowDebug>();
+        let counts = |view: Entity| {
+            let v = debug.views.iter().find(|v| v.view == view.to_bits()).unwrap();
+            (v.casters_current[0], v.casters_staged[0], v.casters_view[0], v.casters_shared[0])
+        };
+        assert_eq!(counts(main), (1, 0, 0, 2));
+        assert_eq!(counts(portal), (0, 1, 0, 3));
+        assert_eq!(counts(view_portal), (0, 0, 1, 2));
+        assert_eq!(debug.views.iter().find(|v| v.view == view_portal.to_bits()).unwrap().portal, Some(1));
+    }
+
+    /// A portal is given the main camera's cascades, whatever its own were fitted to (its
+    /// screen rectangle), and draws its own maps: nothing is held, and the views reading
+    /// the main camera's maps start after it. In shared mode it draws them for all.
+    #[test]
+    fn a_portal_takes_the_main_cameras_cascades_and_draws_its_own_maps() {
+        let mut world = World::new();
+        world.insert_resource(PerformanceShadows(true));
+        world.init_resource::<HoldDirectionalShadowMaps>();
+        world.init_resource::<bevy::pbr::NvfReuseDirectionalShadowMaps>();
+        world.init_resource::<SharedShadowTargets>();
+        world.init_resource::<bevy::light::NvfSkipDirLightShadowView>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_cascades);
+        let body = crate::sky::BODY_LAYER;
+        let fly = FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 };
+        let main = world.spawn((Camera3d::default(), Camera { order: 0, ..default() }, fly, layers(&[0, body]))).id();
+        let mirror = world.spawn((Camera3d::default(), Camera { order: -1, ..default() }, crate::reflection::ReflectionCamera, layers(&[0, body]))).id();
+        let extra = world.spawn((Camera3d::default(), Camera { order: -10, ..default() }, crate::extra_camera::ExtraCameraTag, layers(&[0, body]))).id();
+        let portal = world.spawn((Camera3d::default(), Camera { order: -7, ..default() }, PortalCamera(0), layers(&[5, body]))).id();
+        let sun = world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, layers(&[0, 5, body]))).id();
+        let mut run = |world: &mut World, k: u32| {
+            let mut built = Cascades::default();
+            for (view, base) in [(main, 0), (mirror, 100), (extra, 200), (portal, 300)] {
+                built.cascades.insert(view, vec![Cascade { texel_size: (base + k * k) as f32, ..default() }; 2]);
+            }
+            world.entity_mut(sun).insert(built);
+            schedule.run(world);
+            if world.get::<Camera>(portal).unwrap().is_active {
+                let c = world.get::<Cascades>(sun).unwrap();
+                let texels = |view: Entity| c.cascades[&view].iter().map(|c| c.texel_size).collect::<Vec<f32>>();
+                assert_eq!(texels(portal), texels(main), "frame {k}: the main camera's cascades");
+            }
+            (world.resource::<HoldDirectionalShadowMaps>().0, *world.resource::<bevy::pbr::NvfReuseDirectionalShadowMaps>())
+        };
+        for k in 1..=4 {
+            let (held, reuse) = run(&mut world, k);
+            assert_eq!(held, 0, "frame {k}: nothing held with a portal's own casters in the layers");
+            assert_eq!(reuse.donor_view, Some(mirror), "the first drawn after the portal");
+            assert!(reuse.skips(main) && !reuse.skips(portal) && !reuse.skips(extra), "{reuse:?}");
+            assert!(world.resource::<bevy::light::NvfSkipDirLightShadowView>().skips(portal), "its list is written, not culled");
+        }
+        // The gate out of view: one set of maps again, held after a fresh frame.
+        world.get_mut::<Camera>(portal).unwrap().is_active = false;
+        let held: Vec<u32> = (5..=7).map(|k| run(&mut world, k).0).collect();
+        assert_eq!(held, [0, 0, 0b11]);
+        // Shared mode: one set of maps for every view, the portal in it, held as ever.
+        world.insert_resource(SeamShadows::Shared);
+        world.get_mut::<Camera>(portal).unwrap().is_active = true;
+        let (_, reuse) = run(&mut world, 8);
+        assert_eq!(reuse.donor_view, Some(extra));
+        assert!(reuse.skips(portal) && reuse.skips(main), "{reuse:?}");
+        assert_eq!(run(&mut world, 9).0, 0b11);
     }
 
     /// Compatible extra cameras share the main camera's sun cascades. A light visible

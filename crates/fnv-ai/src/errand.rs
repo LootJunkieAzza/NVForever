@@ -877,7 +877,8 @@ impl Ai {
     /// packages.md §4; hypothesis: that an enemy makes it run].
     fn threat(&self, game: &mut Game, actor: FormId, f: &Flee) -> Option<(FormId, Place)> {
         let feet = self.feet(actor);
-        let near = |game: &Game, r: FormId| goal::place_of_ref(game, r).filter(|p| p.space == feet.space && hdist(p.pos, feet.pos) <= f.distance && Self::alive(game, r));
+        // A threat across an open seam gate is measured, and fled from, through the opening.
+        let near = |game: &Game, r: FormId| goal::place_of_ref(game, r).and_then(|p| crate::alert::place_from(game, feet, p)).filter(|p| hdist(p.pos, feet.pos) <= f.distance && Self::alive(game, r));
         let enemy = |game: &mut Game, r: FormId| game.would_attack(r, actor) || game.would_attack(actor, r);
         if let Some(t) = f.from {
             return near(game, t).map(|p| (t, p));

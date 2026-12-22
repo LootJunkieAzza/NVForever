@@ -241,6 +241,24 @@ not built, failed calls); the summariser adds every plugin's scripts up. Own tim
 out the runs and functions underneath. Off, it costs one test a run and a call
 (`crates/fnv-game/src/script_profile.rs`).
 
+### The game-state stream
+
+For bugs a screenshot misses (seamless gates, crossings): set `NVF_STATE_JSON` to a file
+before a `--play` run and the game appends one JSON object per line to it, with the latest
+normal line also in `<file>.last.json`. `engine/nvforever/src/state_json.rs` describes the
+fields.
+
+- `NVF_STATE_JSON_EVERY=<n>`: a normal line every `n` played frames (default 30; 1 is every
+  frame).
+- F11 (or the key named by `NVF_STATE_JSON_MARK_KEY`) marks the moment something looks
+  wrong: a `mark` event, the 15 frames before and after written one by one, a
+  `state_json: mark <n> at frame <f>` log line and a picture, `<file>.mark-<n>.png`.
+
+```powershell
+$env:NVF_STATE_JSON = "$PWD\state.jsonl"
+cargo run --release --bin nvforever -- --data $D --play --load "Save 3"
+```
+
 The asset viewer:
 
 ```powershell

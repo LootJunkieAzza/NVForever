@@ -346,6 +346,35 @@ impl Game<'_> {
             && self.present(r)
     }
 
+    /// Whether `foe` is present in the loaded area in `space`, or in the worldspace a
+    /// seam gate joins to it (#8713): the two sides of an open gate are one place to a
+    /// fight, as they are to sight. Across a gate `foe` must stand within
+    /// [`fnv_sim::seam::SEAM_REACH`] of that gate's door on its own side: beyond every
+    /// gate's reach it does not join.
+    pub(crate) fn foe_present_in(&self, foe: FormId, space: Option<FormId>) -> bool {
+        self.present_in_loaded_space(foe, space)
+            || space.is_some_and(|s| {
+                let reach2 = fnv_sim::seam::SEAM_REACH * fnv_sim::seam::SEAM_REACH;
+                self.seams.active
+                    && self.space_of(foe).is_some_and(|f| {
+                        let pos = self.world.peek(foe).map(|x| x.pos).or_else(|| self.world.placed.get(foe).map(|p| p.pos));
+                        pos.is_some_and(|pos| {
+                            self.seams.open().any(|x| {
+                                let (door, pair) = if x.world == s && x.partner_world == f {
+                                    (x.partner_pos, true)
+                                } else if x.world == f && x.partner_world == s {
+                                    (x.door_pos, true)
+                                } else {
+                                    ([0.0; 3], false)
+                                };
+                                pair && (0..3).map(|k| (pos[k] - door[k]).powi(2)).sum::<f32>() <= reach2
+                            })
+                        })
+                    })
+                    && self.present_in_loaded_space(foe, None)
+            })
+    }
+
     /// Whether `r` stands where the player was before a move: in the same cell, or in the
     /// same worldspace within [`FOLLOW_REACH`].
     fn was_near(&self, r: FormId, from_cell: Option<FormId>, from_pos: [f32; 3]) -> bool {
@@ -404,27 +433,20 @@ impl Game<'_> {
                     && self.present(**id)
                     && !self.is_teammate(**id)
             })
-            .filter_map(|(id, _)| {
-                self.world
-                    .peek(*id)
-                    .map(|s| s.pos)
-                    .or_else(|| self.world.placed.get(*id).map(|p| p.pos))
-                    .map(|p| (*id, p))
-            })
+            .filter_map(|(id, _)| self.drawn_position(*id).map(|p| (*id, p)))
             .collect();
-        let pos = |g: &Self, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let within = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= ALARM_RADIUS;
-        let player_at = self.space_of(FormId::PLAYER_REF).zip(pos(self, FormId::PLAYER_REF));
+        let player_at = self.space_of(FormId::PLAYER_REF).zip(self.drawn_position(FormId::PLAYER_REF));
         let mut given = 0;
         for t in mates {
-            let (Some(here), Some(t_at)) = (self.space_of(t), pos(self, t)) else { continue };
+            let (Some(here), Some(t_at)) = (self.space_of(t), self.drawn_position(t)) else { continue };
             for (&foe, &at) in &foes {
                 if foe == t || self.is_dead(foe) {
                     continue;
                 }
                 // Out of its reach: in another space, or far from it and from the player.
                 let near_player = player_at.is_some_and(|(s, p)| s == here && within(at, p));
-                if !self.present_in_loaded_space(foe, Some(here)) || !(within(at, t_at) || near_player) {
+                if !self.foe_present_in(foe, Some(here)) || !(within(at, t_at) || near_player) {
                     continue;
                 }
                 let knows = self.awareness.get(t).is_some_and(|a| a.targets.contains_key(&foe) || a.alarms.iter().any(|x| x.owner == foe));

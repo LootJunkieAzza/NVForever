@@ -1373,7 +1373,7 @@ fn goodbye_at_player(g: &Game) -> bool {
 /// instead, which only the engine's line of sight can tell].
 fn provoked(g: &mut Game, actor: FormId, by: FormId) {
     g.attacked_by(actor, by);
-    let at = crate::awareness::position(g, by).unwrap_or_default();
+    let at = g.drawn_position(by).unwrap_or_default();
     if g.hurt_by(actor, by, at) {
         let seen = crate::detection::Detection { value: 100.0, band: crate::detection::Band::Detected, seen: true, ..Default::default() };
         g.observe_threat(actor, by, &seen, at);

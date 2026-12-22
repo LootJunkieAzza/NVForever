@@ -2010,6 +2010,13 @@ impl Residents {
         Some((a.activity == fnv_ai::Activity::Travelling, a.walker.speed, self.core.ai.calm_speeds(actor).run))
     }
 
+    /// For `state_json.rs`: `actor`'s activity towards its package, and whether its stuck
+    /// rule holds it stuck ([`Unstuck::is_stuck`]); `None` when the AI does not run it.
+    pub(crate) fn motion_state(&self, actor: u32) -> Option<(fnv_ai::Activity, bool)> {
+        let a = self.core.ai.agents.get(&FormId(actor))?;
+        Some((a.activity, self.core.unstuck.get(&actor).is_some_and(Unstuck::is_stuck)))
+    }
+
     /// The share of its speed `actor` moves at (crippled legs, `limping.rs`).
     pub fn set_pace(&mut self, actor: FormId, pace: f32) {
         self.core.ai.set_pace(actor, pace);

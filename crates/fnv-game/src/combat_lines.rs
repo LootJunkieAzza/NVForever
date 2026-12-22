@@ -267,13 +267,13 @@ impl Game<'_> {
     /// The nearest living member of `speaker`'s group within [`RESPONSE_RADIUS`] says
     /// `answer` about it when its line is over.
     fn queue_answer(&mut self, speaker: FormId, answer: &'static str) {
-        let Some(at) = crate::awareness::position(self, speaker) else { return };
+        let Some(at) = self.drawn_position(speaker) else { return };
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().filter(|&o| o != speaker && o != FormId::PLAYER_REF).collect();
         let near = ids
             .into_iter()
             .filter(|&o| !self.is_dead(o) && self.bark_mates(speaker, o))
             .filter_map(|o| {
-                let p = crate::awareness::position(self, o)?;
+                let p = self.drawn_position(o)?;
                 let d = (p[0] - at[0]).hypot(p[1] - at[1]).hypot(p[2] - at[2]);
                 (d <= RESPONSE_RADIUS).then_some((d, o))
             })

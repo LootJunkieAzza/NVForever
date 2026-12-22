@@ -1702,14 +1702,13 @@ fn place_of(g: &Game, r: FormId) -> Option<(Option<FormId>, [f32; 3])> {
     g.world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| g.world.placed.get(r).map(|p| (p.cell, p.pos)))
 }
 
-/// Whether `r` is in the same space as the player (`player`, [`place_of`]) and within
-/// [`ASSAULT_ALARM_REACH`] of it (straight-line distance, as GetDistance measures).
+/// Whether `r` is in the same space as the player (`player`, [`place_of`]), or across an
+/// open seam gate from it (#8713), and within [`ASSAULT_ALARM_REACH`] of it
+/// (straight-line distance, as GetDistance measures).
 fn within_reach(g: &Game, player: Option<(Option<FormId>, [f32; 3])>, r: FormId) -> bool {
-    let (Some((c1, p1)), Some((c2, p2))) = (player, place_of(g, r)) else { return false };
-    let space = |c: Option<FormId>| c.map(|c| g.world.placed.world_of(c).unwrap_or(c));
-    if c1.is_none() || space(c1) != space(c2) {
-        return false;
-    }
+    let (Some((Some(c1), p1)), Some((c2, p2))) = (player, place_of(g, r)) else { return false };
+    let space = |c: FormId| g.world.placed.world_of(c).unwrap_or(c);
+    let Some(p2) = c2.and_then(|c2| g.seams.try_into_frame(space(c1), p1, space(c2), p2)) else { return false };
     (0..3).map(|i| (p1[i] - p2[i]).powi(2)).sum::<f32>().sqrt() <= ASSAULT_ALARM_REACH
 }
 

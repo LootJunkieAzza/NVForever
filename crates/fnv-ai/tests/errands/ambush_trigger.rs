@@ -89,6 +89,38 @@ fn ambush_requires_an_inside_sighting_with_player_detection_enabled() {
 }
 
 #[test]
+fn an_ambush_beyond_a_seam_gate_is_sprung_by_a_target_in_its_trigger() {
+    // #8713: detection measures in the current world's frame, the trigger is in the
+    // ambusher's: a staged ambusher's sighting must be brought back before the check.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let f = fixture();
+    let mut s = sim(&f, &[R_AMBUSHER]);
+    let (actor, guest) = (FormId(R_AMBUSHER), FormId(R_GUEST));
+    s.run(10.0);
+    assert!(s.game.attacked_by(actor, guest));
+    s.put(R_GUEST, [1000.0, 1550.0, 0.0]);
+    // The gate stands by the guest; the player is at its opening on the near side.
+    let partner_pos = [1000.0, 1500.0, 0.0];
+    let door_pos = [partner_pos[0] - off[0], partner_pos[1] - off[1], partner_pos[2] - off[2]];
+    s.game.seams.push(fnv_sim::seam::Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(BEYOND), partner_world: FormId(CELL), offset: off, door_pos, partner_pos });
+    s.game.seams.active = true;
+    let p = s.game.world.get(FormId::PLAYER_REF).unwrap();
+    (p.cell, p.pos) = (Some(FormId(BEYOND)), door_pos);
+    let drawn = s.game.drawn_position(guest).unwrap();
+    assert!((drawn[0] - (1000.0 - off[0])).abs() < 1.0, "drawn in the player's frame: {drawn:?}");
+    let det = Detection { band: Band::Detected, value: 40.0, ..Detection::default() };
+    s.game.detection.record(actor, guest, det, s.game.time);
+    s.game.observe_threat(actor, guest, &det, drawn);
+    s.game.settle_awareness();
+    // The measurement was the player's frame's only; the run needs no player.
+    s.game.world.get(FormId::PLAYER_REF).unwrap().cell = None;
+    s.run(0.5);
+    assert_eq!(s.game.combat_target_of(actor), Some(guest));
+    assert!(s.goal_met(R_AMBUSHER));
+}
+
+#[test]
 fn hearing_a_hostile_outside_the_trigger_does_not_interrupt_an_ambush() {
     let f = fixture();
     let mut s = sim(&f, &[R_AMBUSHER]);

@@ -1817,6 +1817,57 @@ fn a_seam_crossing_carries_the_players_speed_and_jump() {
     assert_eq!(c.velocity, [150.0, 20.0], "at the speed it walked");
 }
 
+/// A walk through a seam (#8713) draws the feet on at the pace of the frames' time, whatever
+/// share of a step the clock stood at and however uneven the frames: the character is put
+/// down at the feet that were drawn, with no step behind it to blend from, so a clock that
+/// kept its remainder drew nothing on a frame without a step and lost the share of a step
+/// not drawn yet for good [observed: `flip-after-*_on.jsonl`, 2026-12-21: after the
+/// walk-through a frame of no movement, then a long one, six of six runs]. The controller
+/// here is the player's: one fixed step moves the feet by the speed's share; the drawn feet
+/// are `prev_feet` to the feet by `alpha` (`player::step`).
+#[test]
+fn a_seam_crossing_draws_the_feet_on_at_the_frames_pace() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut here = state(true);
+    let start = centre(0, 0);
+    here.load(&ctx, PhysCell::Exterior(0, 0));
+    here.place_player(start, 200.0, 1000.0).expect("ground under the start");
+    let mut there = here.staged_like(&d, here.location());
+    there.loader = loader::Loader::manual();
+    let far = centre(5, 5);
+    there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    there.loader.run_manual(false);
+    for _ in 0..9 {
+        there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    }
+    let mut staged = Box::new(there);
+    let dt = here.world.params.dt;
+    let speed = 87.0;
+    // Frames of the measured runs: short, long, and ordinary ones, in seconds.
+    let frames = [0.0102_f32, 0.0487, 0.0360, 0.0200, 0.0065, 0.0271];
+    // Each crossing the other way, from every share of a step the clock can stand at.
+    for (i, share) in [0.0, 0.07, 0.5, 0.93, 0.0, 0.5].into_iter().enumerate() {
+        let to = if i % 2 == 0 { far } else { start };
+        let ground = staged.terrain_z(to[0], to[1]).expect("terrain at the arrival");
+        here.stepper.accumulated = f64::from(dt) * share;
+        let arrival = here.swap_place(&mut staged, SwapArrival { feet: [to[0], to[1], ground + 5.0], heading_deg: 0.0, carried: true });
+        let mut time = 0.0;
+        for seconds in frames {
+            let n = here.stepper.advance(&here.world.params, seconds);
+            for _ in 0..n {
+                here.prev_feet = here.player.as_ref().expect("the player's character").feet;
+                here.player.as_mut().expect("the player's character").feet[0] += speed * dt;
+            }
+            let feet = here.player.as_ref().expect("the player's character").feet;
+            let alpha = here.draw_alpha();
+            let drawn = here.prev_feet[0] + (feet[0] - here.prev_feet[0]) * alpha;
+            time += seconds;
+            assert!((drawn - arrival[0] - speed * time).abs() < 0.05, "crossing {i}, clock at {share}: after {time:.4} s the feet are drawn {:.3} on, the pace asks {:.3}", drawn - arrival[0], speed * time);
+        }
+    }
+}
+
 /// #6805: a character at the world origin under the terrain before the game has placed
 /// the player is left to the placement (the fall-through rule waits); once the game has
 /// put the player elsewhere, it goes back there instead of onto the origin's terrain.

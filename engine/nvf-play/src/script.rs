@@ -494,7 +494,8 @@ pub struct Runtime {
     /// order (#3229), taken by `crate::game_start::notice`.
     pub opening_notice: Option<String>,
     /// Where the player was last frame, and frames left whose time does not count (a
-    /// door's loading screen).
+    /// door's loading screen). A seam walk-through sets `location` itself when it moves
+    /// the player ([`Runtime::crossed_seam_into`]) and so starts none.
     location: Option<Location>,
     frozen_frames: u32,
     /// The start menu's MenuMode 1013 frames have run before the first GameMode frame
@@ -1394,6 +1395,31 @@ impl Runtime {
         self.player_cell = Some(cell);
         self.triggers.prune_unloaded_projectile_zones(&self.game);
         self.log_level_news();
+    }
+
+    /// The player walked through a seam gate into `to`, `cell` its cell (`apply_swap` in
+    /// `seamless::swap`, #8713): [`Runtime::crossed_into`], and the place is noted as the one
+    /// the player is in, so the next [`Runtime::frozen_this_frame`] sees no change of place
+    /// and starts no loading screen's frames. The cells were loaded and drawn ahead and
+    /// nothing is behind a screen; the clock, the scripts and the AI go on through the
+    /// frame of the crossing. A freeze already running (a door's, a load's) is left to end.
+    pub(crate) fn crossed_seam_into(&mut self, cell: FormId, to: Location) {
+        self.crossed_into(cell);
+        self.location = Some(to);
+    }
+
+    /// Whether this frame is a loading screen's for the scripts, the game and the AI
+    /// (`Game::loading`): the two frames after the player's place changed to one this
+    /// runtime was not told of ([`Runtime::crossed_seam_into`]), and the frames a load
+    /// left (`Runtime::frozen_frames`). Called once a frame by [`run_scripts`].
+    pub(crate) fn frozen_this_frame(&mut self, location: Location) -> bool {
+        if self.location.is_some_and(|l| l != location) {
+            self.frozen_frames = 2;
+        }
+        self.location = Some(location);
+        let loading = self.frozen_frames > 0;
+        self.frozen_frames = self.frozen_frames.saturating_sub(1);
+        loading
     }
 
     /// Encounter zones entered and leveled actors fixed by the cell load
@@ -3697,13 +3723,11 @@ pub(crate) fn run_scripts(
     // runtime runs no script under a loading screen (`game.loading`): here, the two
     // frames after the player's place changed (the destination loads on the spot in one
     // of them). docs/spec-notes/scripts.md §7.2. Menus are the runtime's own
-    // (`Game::menu`, opened by scripts and by the engine's menus).
-    if rt.location.is_some_and(|l| l != *location) {
-        rt.frozen_frames = 2;
-    }
-    rt.location = Some(*location);
-    let loading = rt.frozen_frames > 0;
-    rt.frozen_frames = rt.frozen_frames.saturating_sub(1);
+    // (`Game::menu`, opened by scripts and by the engine's menus). A seam walk-through
+    // (#8713) is no such change: it has no loading screen and `apply_swap` already told
+    // the runtime (`Runtime::crossed_seam_into`), so the clock, the scripts and the AI
+    // go on through it [design].
+    let loading = rt.frozen_this_frame(*location);
     // The frame's time; real time while the virtual clock stands still under a menu
     // (`--menu-pause original`), so MenuMode scripts and a conversation's lines go on.
     let dt = time.delta_secs_f64();
@@ -5009,6 +5033,9 @@ mod clearance_tests;
 
 #[cfg(test)]
 mod window_size_restore_tests;
+
+#[cfg(test)]
+mod freeze_tests;
 
 #[cfg(test)]
 mod startup_tests {

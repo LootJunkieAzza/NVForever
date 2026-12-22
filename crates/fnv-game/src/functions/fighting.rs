@@ -108,7 +108,7 @@ pub fn force_flee(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         .and_then(|x| x.combat_target().map(|(t, _)| t))
         .or_else(|| g.foes_of(r).into_iter().next())
         .unwrap_or(FormId::PLAYER_REF);
-    let at = position(g, from).unwrap_or_default();
+    let at = g.drawn_position(from).unwrap_or_default();
     g.start_flight(r, from, at);
     // Marked as a function's flight, so `RemoveScriptPackage` can end it (and only it)
     // [documented: schemas/script/notes.json, RemoveScriptPackage].

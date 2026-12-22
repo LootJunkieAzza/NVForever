@@ -441,8 +441,9 @@ fn prepare(
         skin_albedo.texture = albedo.default_view.clone();
         skin_albedo.spec = spec.default_view.clone();
         // The focal length in pixels of the rectangle drawn (the projection maps y in
-        // [-1, 1] onto its height).
-        let focal_px = proj_y.abs() * render.y as f32 * 0.5;
+        // [-1, 1] onto its height): a portal camera draws only a rect of its target.
+        let drawn = resolution.map_or(view.viewport.w, |_| render.y);
+        let focal_px = proj_y.abs() * drawn as f32 * 0.5;
         let value = SsssUniform {
             params: Vec4::new(focal_px / MM_PER_UNIT, near, MAX_STEP_PX, REACH_MM),
             rect: Vec4::new(0.0, 0.0, render.x as f32, render.y as f32),

@@ -702,7 +702,7 @@ impl Game<'_> {
             if out.contains_key(&r) || !self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) {
                 continue;
             }
-            if let Some(pos) = self.world.peek(r).map(|s| s.pos).or_else(|| self.world.placed.get(r).map(|p| p.pos)) {
+            if let Some(pos) = self.drawn_position(r) {
                 out.insert(r, pos);
             }
         }
@@ -781,8 +781,9 @@ impl Game<'_> {
                 continue;
             }
             // A fight a script gave it against a player who did not provoke it: its allies
-            // stay out (`crate::provocation`, "Assistance").
-            if self.allies_stay_out(c.actor, about) {
+            // stay out (`crate::provocation`, "Assistance"). Nor against a ghost, which
+            // nobody would attack [documented: GECK wiki SetGhost].
+            if self.allies_stay_out(c.actor, about) || self.is_ghost(about) {
                 continue;
             }
             let at = c.at.or_else(|| near.get(&about).copied()).unwrap_or(from);

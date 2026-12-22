@@ -130,9 +130,9 @@ impl Seams {
     /// spaces are one seam's pair, the table is active, and both positions are
     /// within [`SEAM_REACH`] of their own door opening. Same space: identity.
     /// Every seam of the pair is tried (two gates may join one pair [design,
-    /// #8713]): the seam whose openings both positions are nearest wins, so a
-    /// position midway between two gates joins through the nearer one and
-    /// only a position beyond reach of every gate joins through none.
+    /// #8713]): the seam whose conversion puts `b` nearest `a` wins, so a position
+    /// between two gates joins through the gate it stands nearest through, and only
+    /// a position beyond reach of every gate joins through none.
     pub fn joined(&self, a: (FormId, [f32; 3]), b: (FormId, [f32; 3])) -> Option<[f32; 3]> {
         if a.0 == b.0 {
             return Some([0.0; 3]);
@@ -149,18 +149,80 @@ impl Seams {
             } else {
                 continue;
             };
-            let da = dist2(a.1, a_door);
-            let db = dist2(b.1, b_door);
-            if da > SEAM_REACH * SEAM_REACH || db > SEAM_REACH * SEAM_REACH {
+            if dist2(a.1, a_door) > SEAM_REACH * SEAM_REACH || dist2(b.1, b_door) > SEAM_REACH * SEAM_REACH {
                 continue;
             }
-            let near = da + db;
+            // b in a's frame: b_pos - off (off maps a's frame into b's).
+            let into = neg(off);
+            let converted = [b.1[0] + into[0], b.1[1] + into[1], b.1[2] + into[2]];
+            let near = dist2(a.1, converted);
             if best.as_ref().is_none_or(|(d, _)| near < *d) {
-                // b in a's frame: b_pos - off (off maps a's frame into b's).
-                best = Some((near, neg(off)));
+                best = Some((near, into));
             }
         }
         best.map(|(_, into)| into)
+    }
+
+    /// The translation bringing a position of `from`'s frame into `to`'s through the
+    /// seam of the pair nearest `near` (a position in `to`'s frame), when `near` is
+    /// within [`SEAM_REACH`] of that seam's `to`-side door opening: a stored spot far
+    /// past its own door (a stale detection measure, past where a view-only actor is
+    /// still measured) still converts while the anchor side stands near a door. `None`
+    /// in one space, while the table is inactive, or beyond reach of every seam of the
+    /// pair.
+    pub fn offset_near(&self, to: FormId, near: [f32; 3], from: FormId) -> Option<[f32; 3]> {
+        if to == from || !self.active {
+            return None;
+        }
+        let mut best: Option<(f32, [f32; 3])> = None;
+        for s in self.open() {
+            let (door_pos, into) = if s.world == to && s.partner_world == from {
+                (s.door_pos, neg(s.offset))
+            } else if s.partner_world == to && s.world == from {
+                (s.partner_pos, s.offset)
+            } else {
+                continue;
+            };
+            let d = dist2(near, door_pos);
+            if best.as_ref().is_none_or(|(b, _)| d < *b) {
+                best = Some((d, into));
+            }
+        }
+        best.filter(|(d, _)| *d <= SEAM_REACH * SEAM_REACH).map(|(_, into)| into)
+    }
+
+    /// `pos` (in `from`'s frame) brought into `to`'s frame across a seam gate:
+    /// [`Seams::joined`]'s translation, or failing that [`Seams::offset_near`]'s (only
+    /// the anchor side near a door, and `pos` beyond reach of every `from`-side door:
+    /// near one of those, a failed join means the anchor is at another gate of the
+    /// pair, whose offset would misplace `pos` by the gates' own separation). Identity
+    /// in one space, `None` when no seam joins the two within reach. `near` is a
+    /// position in `to`'s frame, for the reach test.
+    pub fn try_into_frame(&self, to: FormId, near: [f32; 3], from: FormId, pos: [f32; 3]) -> Option<[f32; 3]> {
+        if let Some(into) = self.joined((to, near), (from, pos)) {
+            return Some([pos[0] + into[0], pos[1] + into[1], pos[2] + into[2]]);
+        }
+        let reach2 = SEAM_REACH * SEAM_REACH;
+        let near_own_door = self.open().any(|s| {
+            let door = if s.world == to && s.partner_world == from {
+                Some(s.partner_pos)
+            } else if s.partner_world == to && s.world == from {
+                Some(s.door_pos)
+            } else {
+                None
+            };
+            door.is_some_and(|d| dist2(pos, d) <= reach2)
+        });
+        if near_own_door {
+            return None;
+        }
+        let into = self.offset_near(to, near, from)?;
+        Some([pos[0] + into[0], pos[1] + into[1], pos[2] + into[2]])
+    }
+
+    /// [`Seams::try_into_frame`], `pos` unchanged when no seam joins the two.
+    pub fn into_frame(&self, to: FormId, near: [f32; 3], from: FormId, pos: [f32; 3]) -> [f32; 3] {
+        self.try_into_frame(to, near, from, pos).unwrap_or(pos)
     }
 
     /// Every seam (either side), held shut or not, for building engine-side tables that
@@ -298,5 +360,89 @@ mod tests {
         assert!(!s.set_closed(FormId(0x116423), false), "already open");
         assert_eq!(s.joined((w, east_w), (pw, east_pw)), Some([-19082.7, 110106.8, 3327.5]));
         assert!(s.of_door(FormId(0x11641F)).is_some());
+    }
+
+    /// #8713: a position in the other worldspace comes into this one's frame by the
+    /// seam offset (a mole rat at Wasteland (-9500, 102700) reads 74 units from a
+    /// player just inside at Freeside (9450, -7250), not ~111735 across the pair);
+    /// in one space it is identity, beyond reach or inactive it is unchanged;
+    /// an anchor near its door alone converts a spot far past its own door.
+    #[test]
+    fn into_frame_translates_across_the_seam_only() {
+        let (w, f) = (FormId(0x000DA726), FormId(0x0012D94D));
+        let off = [19082.7, -110106.8, -3327.5];
+        let mut seams = Seams { active: true, ..Default::default() };
+        seams.push(Seam { door: FormId(0x0011641F), partner: FormId(0x00116423), world: w, partner_world: f, offset: off, door_pos: [-9722.0, 102905.0, 4352.0], partner_pos: [9360.7, -7201.8, 1024.5] });
+        let rat = [-9500.0, 102700.0, 4335.0];
+        let player = [9450.0, -7250.0, 1020.0];
+        let in_rat = seams.into_frame(w, rat, f, player);
+        assert!((in_rat[0] - rat[0]).hypot(in_rat[1] - rat[1]) < 400.0, "the player reads near the rat in its frame: {in_rat:?}");
+        assert_eq!(seams.into_frame(f, player, f, player), player, "one space is identity");
+        assert_eq!(seams.into_frame(w, rat, w, rat), rat);
+        // Anchor beyond SEAM_REACH of every door of the pair (the Wasteland door
+        // at [-9722, 102905, 4352] and the Freeside door at [9360.7, -7201.8,
+        // 1024.5] alike): unchanged, whichever side anchors.
+        let far = [0.0, 0.0, 0.0];
+        assert_eq!(seams.into_frame(w, far, f, player), player, "beyond reach: unchanged");
+        assert_eq!(seams.into_frame(f, far, w, rat), rat, "beyond reach the other way: unchanged");
+        // Anchor near its door, pos far past its own door (a stale detection
+        // measure): converts by the anchor side alone.
+        let deep = [29360.7, -7201.8, 1024.5];
+        assert_eq!(seams.into_frame(w, rat, f, deep), [deep[0] - off[0], deep[1] - off[1], deep[2] - off[2]], "anchor-side reach converts a stale spot");
+        seams.active = false;
+        assert_eq!(seams.into_frame(w, rat, f, player), player, "inactive seam: unchanged");
+    }
+
+    fn two_gates() -> Seams {
+        // Freeside's east and north gates join the same world pair [observed:
+        // fnvtool over FalloutNV.esm], offsets about 5,600 apart, 9,000 apart in
+        // the world frame here.
+        let (w, pw) = (FormId(0xDA726), FormId(0x12D94D));
+        let east = [19075.6_f32, -110146.6, -3327.5];
+        let north = [18279.6_f32, -104535.5, -3327.7];
+        let mut s = Seams { active: true, ..Default::default() };
+        s.push(Seam { door: FormId(0x11641F), partner: FormId(0x116423), world: w, partner_world: pw, offset: east, door_pos: [0.0; 3], partner_pos: east });
+        s.push(Seam { door: FormId(0x116420), partner: FormId(0x116424), world: w, partner_world: pw, offset: north, door_pos: [9000.0, 0.0, 0.0], partner_pos: [9000.0 + north[0], north[1], north[2]] });
+        s
+    }
+
+    /// #8713: the anchor at the north gate must not convert a spot standing at the
+    /// east gate through the north offset (about 5,600 units of false nearness);
+    /// a spot past every door of its own side still converts by the anchor's gate.
+    #[test]
+    fn try_into_frame_does_not_convert_through_the_wrong_gate() {
+        let s = two_gates();
+        let (w, pw) = (FormId(0xDA726), FormId(0x12D94D));
+        let east = [19075.6_f32, -110146.6, -3327.5];
+        let north = [18279.6_f32, -104535.5, -3327.7];
+        let anchor = [9100.0, 0.0, 0.0];
+        let at_east = [east[0] + 100.0, east[1], east[2]];
+        assert_eq!(s.joined((w, anchor), (pw, at_east)), None, "no one gate has both within reach");
+        assert_eq!(s.try_into_frame(w, anchor, pw, at_east), None, "not through the north gate");
+        assert_eq!(s.into_frame(w, anchor, pw, at_east), at_east, "unchanged");
+        // Past every partner-side door: the anchor's gate still serves.
+        let deep = [9000.0 + north[0] + 20000.0, north[1], north[2]];
+        assert_eq!(s.try_into_frame(w, anchor, pw, deep), Some([deep[0] - north[0], deep[1] - north[1], deep[2] - north[2]]));
+        // The same gate converts, and an unjoined pair does not.
+        assert_eq!(s.try_into_frame(w, anchor, pw, [9000.0 + north[0] + 100.0, north[1], north[2]]), Some(anchor));
+        assert_eq!(s.try_into_frame(FormId(7), anchor, pw, at_east), None, "an unjoined pair");
+        assert_eq!(s.try_into_frame(w, anchor, FormId(7), at_east), None, "an unjoined pair, either way");
+        assert_eq!(s.try_into_frame(w, anchor, w, anchor), Some(anchor), "one space is identity");
+    }
+
+    /// #8713: with both points between the gates (the sums of door distances tie,
+    /// east pushed first), the gate that converts `b` nearest `a` wins.
+    #[test]
+    fn joined_picks_the_gate_b_converts_nearest_through() {
+        let (w, pw) = (FormId(0xDA726), FormId(0x12D94D));
+        let east = [19075.6_f32, -110146.6, -3327.5];
+        let north = [18279.6_f32, -104535.5, -3327.7];
+        let mut s = Seams { active: true, ..Default::default() };
+        s.push(Seam { door: FormId(0x11641F), partner: FormId(0x116423), world: w, partner_world: pw, offset: east, door_pos: [5000.0, 0.0, 0.0], partner_pos: [5000.0 + east[0], east[1], east[2]] });
+        s.push(Seam { door: FormId(0x116420), partner: FormId(0x116424), world: w, partner_world: pw, offset: north, door_pos: [0.0; 3], partner_pos: north });
+        let a = [2500.0, 0.0, 0.0];
+        // Equidistant from both partner doors, nearer `a` converted through north.
+        let b = [22860.9_f32, -105602.3, -3327.6];
+        assert_eq!(s.joined((w, a), (pw, b)), Some([-north[0], -north[1], -north[2]]));
     }
 }

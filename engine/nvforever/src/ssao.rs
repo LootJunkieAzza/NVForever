@@ -26,7 +26,7 @@
 //! That is the picture placement, since #2897 stage two the fallback
 //! (`NVF_PLAY_DEBUG_AO=post`, and what runs while the lighting hook is not in place).
 //!
-//! On the main camera only, while it carries [`AmbientOcclusion`], at the Ambient occlusion
+//! On the main camera and the portal cameras (portal.rs copies the component), while they carry [`AmbientOcclusion`], at the Ambient occlusion
 //! row's level ([`AoLevel`]: Performance marches one slice direction a pixel instead of
 //! Quality's two). Under multisampling the passes read the depth resolved once to one sample
 //! ([`resolve_depth`]), not the multisampled prepass.
@@ -57,6 +57,7 @@ use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::platform::collections::HashMap;
+use bevy::camera::SubCameraView;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
@@ -750,12 +751,19 @@ pub fn frame_code(frame: u32, moving: bool) -> f32 {
     if moving { (frame % 16 + 1) as f32 } else { 0.0 }
 }
 
+/// The whole target's x and y projection scales, from the off-centre `clip_from_view` of a
+/// camera that draws only the rect `sub` of it. The passes work in the target's pixels, where
+/// the rect's offset cancels: these are the scales the main camera has on the same ground.
+fn whole_target_scale(clip_from_view: Mat4, sub: &SubCameraView) -> Vec2 {
+    Vec2::new(clip_from_view.x_axis.x, clip_from_view.y_axis.y) * sub.size.as_vec2() / sub.full_size.as_vec2()
+}
+
 /// The camera's projection into the uniform (the aspect follows the window), and the
 /// strength and remedies of the placement that runs this frame: on the picture until the
 /// lighting hook is in place (or for good if it failed), then the lighting's.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_projection(
-    mut cams: Query<(&Projection, &GlobalTransform, &mut AmbientOcclusion, Has<bevy::render::camera::TemporalJitter>), Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>,
+    mut cams: Query<(&Projection, Option<&Camera>, &GlobalTransform, &mut AmbientOcclusion, Has<bevy::render::camera::TemporalJitter>), Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>,
     frame: Res<bevy::diagnostic::FrameCount>,
     sky: Option<Res<crate::sky::SkyState>>,
     presets: Option<Res<crate::tone_presets::TonePresets>>,
@@ -773,10 +781,21 @@ pub(crate) fn follow_projection(
     let sun_info = suns.iter().next().map(|(light, gt)| {
         (gt.back().as_vec3().normalize_or(Vec3::Y), light.shadow_maps_enabled && light.illuminance > 0.0)
     });
-    for (proj, cam_gt, mut ao, jitters) in &mut cams {
+    for (proj, camera, cam_gt, mut ao, jitters) in &mut cams {
         let Projection::Perspective(p) = proj else { continue };
-        let y = 1.0 / (p.fov * 0.5).tan();
-        let x = y / p.aspect_ratio.max(1e-3);
+        // A camera drawing a rect of its target (a portal camera): its `aspect_ratio` is the
+        // rect's, not that of the pixels the passes work in.
+        let sub = camera.and_then(|c| Some((c.clip_from_view(), c.sub_camera_view?)));
+        let Vec2 { x, y } = sub.map_or_else(
+            || {
+                let y = 1.0 / (p.fov * 0.5).tan();
+                Vec2::new(y / p.aspect_ratio.max(1e-3), y)
+            },
+            |(clip, sub)| whole_target_scale(clip, &sub),
+        );
+        // Tells `prepare` to cover the whole target (ssao.wesl reads no `mode.x`).
+        let mut mode = ao.mode;
+        mode.x = if sub.is_some() { 1.0 } else { 0.0 };
         let params = Vec4::new(RADIUS, strength, p.near, FADE_END);
         let projv = Vec4::new(x, y, max_screen_radius(), FADE_START);
         let mut variant = AO_DEBUG.variant_at(lighting, ao.level()).uniform();
@@ -791,6 +810,7 @@ pub(crate) fn follow_projection(
         };
         if ao.params != params
             || ao.proj != projv
+            || ao.mode != mode
             || ao.variant != variant
             || ao.up_view != up_view
             || ao.sun_view != sun_view
@@ -799,6 +819,7 @@ pub(crate) fn follow_projection(
         {
             ao.params = params;
             ao.proj = projv;
+            ao.mode = mode;
             ao.variant = variant;
             ao.up_view = up_view;
             ao.sun_view = sun_view;
@@ -1437,7 +1458,10 @@ fn prepare(
         };
         // Half resolution, rounded up (texel q stands for the picture's pixel 2q); before FSR
         // (and in the lighting under an upscaler), half its render size.
-        let picture = if before_fsr { settings.area.truncate().truncate().as_uvec2() } else { view.viewport.zw() };
+        // A camera drawing a rect of its target ([`follow_projection`] sets `mode.x`): the
+        // passes read the depth, and the lighting reads the factor, at the target's pixels.
+        let whole = camera.and_then(|c| c.physical_target_size).filter(|_| settings.mode.x > 0.0);
+        let picture = if before_fsr { settings.area.truncate().truncate().as_uvec2() } else { whole.unwrap_or(view.viewport.zw()) };
         let size = ((picture + UVec2::ONE) / 2).max(UVec2::ONE);
         let half = |label: &'static str| TextureDescriptor {
             label: Some(label),
@@ -2240,6 +2264,25 @@ fn clear_open(ctx: &mut RenderContext, texture: &CachedTexture, bent: Option<&Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rect_of_the_target_reconstructs_what_the_whole_view_does() {
+        use bevy::camera::CameraProjection;
+        let sub = SubCameraView { full_size: UVec2::new(1600, 900), offset: Vec2::new(1200.0, 200.0), size: UVec2::new(200, 400) };
+        let lens = PerspectiveProjection { fov: 75f32.to_radians(), aspect_ratio: 16.0 / 9.0, near: 5.0, ..default() };
+        let drawn = lens.get_clip_from_view_for_sub(&sub);
+        // ssao.wesl `view_pos` at a pixel of the target inside the rect, 500 away.
+        let (pixel, z) = (Vec2::new(1300.0, 400.0), 500.0);
+        let ndc = Vec2::new(pixel.x / 1600.0 * 2.0 - 1.0, 1.0 - pixel.y / 900.0 * 2.0);
+        let got = ndc * z / whole_target_scale(drawn, &sub);
+        let whole = lens.get_clip_from_view();
+        let want = ndc * z / Vec2::new(whole.x_axis.x, whole.y_axis.y);
+        assert!(got.abs_diff_eq(want, 1e-2), "{got} {want}");
+        // And it is the point the rect camera draws at that pixel.
+        let clip = drawn * got.extend(-z).extend(1.0);
+        let in_rect = Vec2::new((pixel.x - 1200.0) / 200.0 * 2.0 - 1.0, 1.0 - (pixel.y - 200.0) / 400.0 * 2.0);
+        assert!((clip.xy() / clip.w).abs_diff_eq(in_rect, 1e-4));
+    }
 
     /// ssao.wesl as the game's WESL loader would hand it to naga for one value of the
     /// `MULTISAMPLED` condition: the import replaced by a stand-in of the same signature

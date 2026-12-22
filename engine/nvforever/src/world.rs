@@ -3196,6 +3196,7 @@ pub fn apply_place_swap(
         // reverse offset; `WorldData` becomes the entered world with no sky, LOD
         // or water rebuild (the sky follows its own climate next run), the two
         // LOD states trade, and eye adaptation is rebased without settling.
+        crate::state_json::note(crate::state_json::StateEvent::WalkThrough { door: swap.door, partner: swap.partner, offset: off });
         if let Ok(c) = parents.get(entered) {
             commands.entity(c.parent()).insert(Transform::IDENTITY);
         }
@@ -3517,6 +3518,7 @@ fn promote_view(
             info!("seamless: seam hand-over: door 0x{:08X} now staged (was view-only)", new.door);
         }
     }
+    crate::state_json::note(crate::state_json::StateEvent::HandOver { from_door: old.door, to_door: new.door });
     true
 }
 
@@ -3598,16 +3600,20 @@ pub fn stage_events(
             }
         }
     }
+    // The staged door as of each message, for the state stream (a release names none).
+    let mut staged_door = promoted_to.or_else(|| staged_view.as_deref().and_then(|v| v.primary)).map(|l| l.door);
     for ev in events.read() {
         match *ev {
             StageEvent::Stage(link) if promoted_to.is_some_and(|p| p.door == link.door && p.dest == link.dest) => continue,
             StageEvent::Stage(link) if render.dest == Some(link.dest) => {
+                staged_door = Some(link.door);
                 if link.dest.interior.is_none() {
                     staged.0.settled = false;
                     render.settled = false;
                 }
             }
             StageEvent::Stage(link) => {
+                staged_door = Some(link.door);
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
                 let exterior = link.dest.interior.is_none();
@@ -3622,6 +3628,7 @@ pub fn stage_events(
                             .flatten()
                     })
                 }).flatten();
+                crate::state_json::note(crate::state_json::StateEvent::Stage { door: link.door, seam: seam_off.is_some() });
                 if exterior && link.dest.world != world.world && seam_off.is_none() {
                     info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
                     unstage(&mut commands, staged_root, seam_parent, &mut slots, &mut render);
@@ -3668,7 +3675,10 @@ pub fn stage_events(
                 staged.0.interior = link.dest.interior;
                 *render = StagedRender { dest: Some(link.dest), ..default() };
             }
-            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None },
+            StageEvent::Restaged(link) => {
+                staged_door = Some(link.door);
+                *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None };
+            }
             StageEvent::Release { dest } => {
                 // The hand-over above traded the copies: this release is the door
                 // traded away, whose place lives on (staged or view-only). Skip it.
@@ -3677,6 +3687,7 @@ pub fn stage_events(
                     continue;
                 }
                 let was_seam = slots.seam;
+                crate::state_json::note(crate::state_json::StateEvent::Release { door: staged_door.take(), seam: was_seam });
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
                 if let Some(staged_lod) = staged_lod.as_deref_mut() {

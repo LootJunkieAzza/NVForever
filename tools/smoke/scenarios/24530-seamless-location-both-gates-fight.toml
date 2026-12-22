@@ -13,10 +13,18 @@ expect = [
   { re = '0xFF000000: created by a script \(PlaceAtMe\)', label = "precondition: the gecko is 0xFF000000" },
   { re = 'seamless: seam view staged Location \{ world: 894758.* through door 0x00116424 \(view-only\)', label = "the north seam drawn view-only, the gecko in it" },
   { re = 'seamless: seam hand-over: door 0x00116424 now staged', label = "the hand-over trades the copies mid-fight" },
-  { re = 'detection: .*FF000000.*→ the player: .*→ (detected|noticed)', label = "the view-copy hostile detects the player (no gap at the hand-over)" },
+  { re = 'alert: (\S+ )?FF000000 \w+ → Combat: detects the player', after = '0xFF000000: put at .* by a script \(MoveTo\)', label = "the hostile, moved out past the north gate, fights the player (view copy)" },
   { re = '0xFF000000: walks through the seam at 0x00116420', label = "the hostile walks through the north seam fighting" },
 ]
+order = [[
+  { re = '0xFF000000: put at .* by a script \(MoveTo\)', label = "the gecko is moved out past the north gate" },
+  { re = 'alert: (\S+ )?FF000000 \w+ → Combat: detects the player', label = "the view copy fights the player" },
+  { re = 'seamless: seam hand-over: door 0x00116424 now staged', label = "then the hand-over trades the copies" },
+  { re = 'npc combat: 0xFF000000 .*fights the player', label = "then the staged copy fights the player" },
+  { re = '0xFF000000: walks through the seam at 0x00116420', label = "then it walks through the north seam" },
+]]
 forbid = [
   { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (both gates fight)" },
   { re = 'seamless: behind black', label = "a crossing behind black (both gates fight)" },
+  { re = 'alert: (\S+ )?FF000000 Combat → ', after = 'seamless: seam hand-over: door 0x00116424 now staged', until = '0xFF000000: walks through the seam at 0x00116420', label = "the hostile leaves combat between the hand-over and the walk-through (a gap)" },
 ]

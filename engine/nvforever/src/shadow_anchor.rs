@@ -52,6 +52,11 @@
 //! Anchoring takes about 90 % of the frame-to-frame change away, to below what is left
 //! with the light held still on the origin's grid.
 //!
+//! **Seam crossings** (#8713): the camera and both places move by the seam offset in render
+//! space. The anchors move with them ([`anchor_cascades`]), so each grid keeps its place on
+//! the ground and no shadow edge shifts at the crossing; re-anchored from where it stood,
+//! the grid would slide against the ground by the offset's fraction of a texel.
+//!
 //! **Precision.** The shader still forms `clip_from_world × position` in 32-bit floats with
 //! positions 70,000 units out, as it does with Bevy's own snapping. A float there is good to
 //! 2^-7 ≈ 0.008 units (half that, rounded to nearest): the matrix's rotation entries and its
@@ -72,6 +77,7 @@ use bevy::light::{Cascades, SimulationLightSystems};
 use bevy::math::{DMat3, DVec2, DVec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use nvf_play::seamless::PlaceSwap;
 
 /// How far (in the cascade's texels, on each world axis) the cascade's middle may move from
 /// its anchor before the anchor follows: 512 texels, about 320 units in the nearest cascade
@@ -187,6 +193,7 @@ pub fn snap_to_anchor(c: &Cascade, anchor: DVec3) -> Cascade {
 pub(crate) fn anchor_cascades(
     mut lights: Query<(Entity, &DirectionalLight, &mut Cascades), Or<(With<Sun>, With<ArmsShade>)>>,
     mut anchors: ResMut<CascadeAnchors>,
+    swaps: Option<MessageReader<PlaceSwap>>,
     mut said: Local<bool>,
 ) {
     if !anchored() {
@@ -197,6 +204,14 @@ pub(crate) fn anchor_cascades(
         return;
     }
     let anchors = &mut anchors.0;
+    // A seam walk-through moves the camera and both places in render space: the anchors go
+    // with them, against the translation `seam_parent_transform` draws the far place with.
+    if let Some(mut swaps) = swaps {
+        for offset in swaps.read().filter_map(|s| s.offset) {
+            let by = -crate::world::seam_parent_transform(offset).translation.as_dvec3();
+            anchors.values_mut().for_each(|a| a.at += by);
+        }
+    }
     let mut seen = Vec::with_capacity(anchors.len());
     for (light, directional, mut cascades) in &mut lights {
         if !directional.shadow_maps_enabled {
@@ -558,5 +573,60 @@ mod tests {
         world.entity_mut(next).insert(built(view, vec![bevy_cascade(sun(0.0), FAR), bevy_cascade(sun(0.0), FAR)]));
         schedule.run(&mut world);
         assert_eq!(keys(&world), [(next, view, 0), (next, view, 1)]);
+    }
+
+    /// A seam walk-through moves the camera and both places in render space: a point of
+    /// the ground moves with them and keeps its phase in the map (#8713). The expected move
+    /// is derived from `PlaceSwap::offset`'s meaning, not from the production code's
+    /// transform: the offset carries a point of the place left into the place entered's
+    /// frame (the player's feet are carried by `+ offset` in game space), and after the
+    /// crossing the entered place is the untranslated root while the place left takes the
+    /// reverse offset, so every render position gains `game_to_bevy(offset)` — and loses
+    /// it walking back, whose offset is the negated one.
+    #[test]
+    fn a_seam_crossing_keeps_the_grid_on_the_ground() {
+        let (mut world, mut schedule, view) = edits_world();
+        world.init_resource::<bevy::ecs::message::Messages<PlaceSwap>>();
+        // As in the game: every crossing counts (`seamless::swap`), and that frame draws
+        // every cascade (shadow_rate.rs `hold_cascades`). Without it the third frame of
+        // this Performance schedule is a held one and gives frame two's cascade back.
+        world.init_resource::<nvf_play::seamless::SwapCount>();
+        let light = sun_light(&mut world, true);
+        let ground = FAR + Vec3::new(20.0, 0.0, -30.0);
+        let mut draw = |world: &mut World, camera: Vec3| {
+            world.entity_mut(light).insert(built(view, vec![bevy_cascade(sun(0.0), camera)]));
+            schedule.run(world);
+            world.get::<Cascades>(light).unwrap().cascades[&view][0].clone()
+        };
+        let before = draw(&mut world, FAR);
+        let anchor = world.resource::<CascadeAnchors>().0[&(light, view, 0)];
+        let to_render = |o: [f32; 3]| crate::world::game_to_bevy().transform_vector(Vec3::new(o[0], o[1], o[2]));
+        let here = nvf_play::Location { world: 1, interior: None };
+        let swap = |offset: [f32; 3]| PlaceSwap { from: here, to: here, door: 1, partner: 2, cell: 3, feet: [0.0; 3], heading_deg: 0.0, mode: nvf_play::seamless::SwapMode::Cut, offset: Some(offset) };
+        let phase = |d: Vec2| Vec2::new(wrapped(d.x), wrapped(d.y)).abs().max_element();
+        // Walk in, by an offset of no whole number of texels across the light; the player
+        // is put down on the floor a few units lower.
+        let offset = [12_345.67, -6_789.01, 40.5];
+        let by_in = to_render(offset);
+        world.write_message(swap(offset));
+        world.resource_mut::<nvf_play::seamless::SwapCount>().0 += 1;
+        let camera_in = FAR + by_in - Vec3::Y * 5.0;
+        let after_in = draw(&mut world, camera_in);
+        let at_in = phase(texel_coords(&after_in, ground + by_in) - texel_coords(&before, ground));
+        assert!(at_in < 0.08, "walking in: {at_in}");
+        // From an anchor left where it stood the grid would have slid against the ground.
+        let stayed = snap_to_anchor(&bevy_cascade(sun(0.0), camera_in), anchor.at);
+        let slid = phase(texel_coords(&stayed, ground + by_in) - texel_coords(&before, ground));
+        assert!(slid > 0.25, "{slid}");
+        // Walk back out: the reversed crossing's offset is the negated one, and the render
+        // positions lose what they gained.
+        let back = [-offset[0], -offset[1], -offset[2]];
+        let by_out = to_render(back);
+        assert!((by_out + by_in).length() < 1e-3, "{by_out} against {by_in}");
+        world.write_message(swap(back));
+        world.resource_mut::<nvf_play::seamless::SwapCount>().0 += 1;
+        let after_out = draw(&mut world, camera_in + by_out);
+        let at_out = phase(texel_coords(&after_out, ground + by_in + by_out) - texel_coords(&before, ground));
+        assert!(at_out < 0.08, "walking out: {at_out}");
     }
 }

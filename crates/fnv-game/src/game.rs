@@ -10363,10 +10363,15 @@ impl<'a> Game<'a> {
     /// as the seam's far side ([`Game::seam_cells`]) until staging names the far side
     /// anew ([`Game::set_seam_cell`]), and the area entered was loaded as the far side
     /// already: nothing is unloaded, and no OnLoad runs again, at the walk-through.
+    /// The current world is the other one from here, so what awareness keeps in its
+    /// frame moves through the opening's offset.
     pub fn complete_seam_crossing(&mut self, door: FormId, cell: Option<FormId>) {
         self.arrived_through(door, cell);
         if cell.is_some() {
             self.seam_cells = std::mem::take(&mut self.own_cells);
+            if let Some((_, by)) = self.seams.offset_via(door) {
+                self.awareness.shift_frame(by);
+            }
         }
         self.player_entered(cell);
     }

@@ -1112,6 +1112,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 return Some(Ok(zero));
             }
             let at = [num(args, 0, 0.0) as f32, num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32];
+            // The script's coordinates are those of the space its calling reference is in,
+            // as GetPos reads them [hypothesis: ITR documents no frame]; with no calling
+            // reference, the player's. Heard in the current world's frame (#8713).
+            let at = subject.and_then(|s| g.space_of(s)).map_or(at, |space| g.drawn_at(space, at));
             g.queue_detection_event(crate::awareness::DetectionEvent { owner, at, level: num(args, 3, 0.0).max(0.0), kind: crate::awareness::EventType::Generic });
             one
         }

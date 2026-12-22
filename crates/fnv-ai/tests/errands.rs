@@ -744,6 +744,24 @@ fn a_flee_package_runs_from_its_target_until_it_is_far_enough() {
 }
 
 #[test]
+fn a_flee_package_runs_from_a_threat_across_a_seam_gate() {
+    // #8713: the guest, the package's target, stands 100 units from the coward through
+    // an open gate, in a space the north gate's offset joins to the coward's.
+    const BEYOND: u32 = 0x2FF;
+    let off = [18279.6, -104535.5, -3327.7];
+    let f = fixture();
+    let mut s = sim(&f, &[R_COWARD]);
+    let feet = s.feet(R_COWARD);
+    let beyond = |p: [f32; 3]| [p[0] - off[0], p[1] - off[1], p[2] - off[2]];
+    let guest = s.game.world.get(FormId(R_GUEST)).unwrap();
+    (guest.cell, guest.pos) = (Some(FormId(BEYOND)), beyond([feet[0] - 100.0, feet[1], feet[2]]));
+    s.game.seams.push(fnv_sim::seam::Seam { door: FormId(0x10), partner: FormId(0x11), world: FormId(BEYOND), partner_world: FormId(CELL), offset: off, door_pos: beyond(feet), partner_pos: feet });
+    s.game.seams.active = true;
+    s.run(1.0);
+    assert!(s.events(R_COWARD).iter().any(|e| matches!(e, AiEvent::FleeRuns { from, .. } if from.0 == R_GUEST)), "{:?}", s.events(R_COWARD));
+}
+
+#[test]
 fn a_flee_package_with_a_location_runs_there_and_one_with_no_threat_stands() {
     let f = fixture();
     let mut s = sim(&f, &[R_HOMEBODY, R_CALM]);

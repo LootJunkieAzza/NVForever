@@ -528,7 +528,7 @@ impl Game<'_> {
         let cell = self.cell_of(victim);
         let indoors = cell.is_some_and(|c| !crate::functions::fo3::exterior(self, c));
         let hearers = self.alarm_hearers(&BTreeMap::new());
-        let victim_at = hearers.get(&victim).copied().or_else(|| self.world.peek(victim).map(|s| s.pos)).unwrap_or_default();
+        let victim_at = hearers.get(&victim).copied().or_else(|| self.drawn_position(victim)).unwrap_or_default();
         let player_at = self.world.peek(FormId::PLAYER_REF).map_or(victim_at, |s| s.pos);
         let now = self.time;
         let t = self.awareness.timers.unwrap_or_default();
@@ -638,13 +638,12 @@ impl Game<'_> {
         // The player as the one attacked (module notes, "Assistance", #2794): it has no
         // entry above, so its foes are gathered as `Game::teammates_assist` gathers them,
         // at their positions.
-        let pos = |g: &Game, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let player_foes: Foes = self
             .awareness
             .actors
             .iter()
             .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && self.present(**id) && !self.is_teammate(**id))
-            .filter_map(|(id, _)| pos(self, *id).map(|p| (*id, p)))
+            .filter_map(|(id, _)| self.drawn_position(*id).map(|p| (*id, p)))
             .collect();
         if !player_foes.is_empty() {
             fights.push((FormId::PLAYER_REF, player_foes));
@@ -668,7 +667,10 @@ impl Game<'_> {
         // 2026-11-07, #1799].
         let mut attacks: HashMap<(FormId, FormId), bool> = HashMap::new();
         for (victim, mut foes) in fights {
-            foes.retain(|&(foe, _)| !self.allies_stay_out(victim, foe));
+            // Nobody takes up a fight against a ghost: nobody would attack it, so the
+            // helper would drop it at the next measurement and be recruited again
+            // [documented: GECK wiki SetGhost].
+            foes.retain(|&(foe, _)| !self.is_ghost(foe) && !self.allies_stay_out(victim, foe));
             if foes.is_empty() {
                 continue;
             }
@@ -707,7 +709,7 @@ impl Game<'_> {
                 // the loaded space, as for the player's teammates.
                 let space = self.space_of(helper);
                 for &(attacker, at) in &foes {
-                    if attacker == helper || self.provocations.holds(helper, attacker) || !self.present_in_loaded_space(attacker, space) {
+                    if attacker == helper || self.provocations.holds(helper, attacker) || !self.foe_present_in(attacker, space) {
                         continue;
                     }
                     // Narrowed to the #3459 HELIOS One cross-faction creature bridge:
@@ -779,7 +781,7 @@ impl Game<'_> {
             }
             let space = self.space_of(escort);
             for (attacker, at) in self.attackers_of(charge) {
-                if attacker == escort || !self.present_in_loaded_space(attacker, space) || self.is_dead(attacker) {
+                if attacker == escort || !self.foe_present_in(attacker, space) || self.is_dead(attacker) || self.is_ghost(attacker) {
                     continue;
                 }
                 let knows = self.awareness.get(escort).is_some_and(|a| a.targets.contains_key(&attacker) || a.alarms.iter().any(|x| x.owner == attacker));
@@ -810,13 +812,12 @@ impl Game<'_> {
     /// Who attacks `victim`, with where they are: every actor in a combat state with
     /// `victim` on its target list, and whoever hurt `victim` (its `Hurt` alarms).
     fn attackers_of(&self, victim: FormId) -> Foes {
-        let pos = |g: &Game, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let mut out: Foes = self
             .awareness
             .actors
             .iter()
             .filter(|(id, a)| **id != victim && a.state.in_combat() && a.targets.contains_key(&victim))
-            .filter_map(|(id, _)| pos(self, *id).map(|p| (*id, p)))
+            .filter_map(|(id, _)| self.drawn_position(*id).map(|p| (*id, p)))
             .collect();
         if let Some(a) = self.awareness.get(victim) {
             for al in a.alarms.iter().filter(|x| x.cause == Cause::Hurt) {
@@ -879,7 +880,8 @@ impl Game<'_> {
             }
         }
         for (attacker, victim) in fights {
-            let Some(at) = self.world.peek(attacker).map(|s| s.pos).or_else(|| self.world.placed.get(attacker).map(|p| p.pos)) else { continue };
+            // A ghost is no danger to anyone, as in `call_allies`.
+            let Some(at) = self.drawn_position(attacker).filter(|_| !self.is_ghost(attacker)) else { continue };
             let watchers = watching.get(&attacker).cloned().unwrap_or_default();
             for helper in watchers {
                 // Another actor's fight counts only when it is the watcher's own.
@@ -889,12 +891,12 @@ impl Game<'_> {
                 if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
                     continue;
                 }
-                if !self.present_in_loaded_space(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
+                if !self.foe_present_in(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
                     continue;
                 }
                 // A Very Aggressive attacker whose aggro radius leaves `helper` (a Neutral
                 // bystander) out of reach is not attacking `helper` [design, #3459].
-                if crate::awareness::position(self, helper).is_some_and(|helper_at| self.neutral_out_of_reach(attacker, helper, helper_at)) {
+                if self.drawn_position(helper).is_some_and(|helper_at| self.neutral_out_of_reach(attacker, helper, helper_at)) {
                     continue;
                 }
                 if matches!(self.reaction_to(helper, attacker), ALLY | FRIEND) || self.stays_out(helper, attacker) || self.package_has(helper, crate::package::flags::DEFENSIVE_COMBAT) {

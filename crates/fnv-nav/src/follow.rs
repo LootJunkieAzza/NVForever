@@ -509,6 +509,12 @@ impl Unstuck {
         self.tried = DETOURS.len();
     }
 
+    /// Whether the actor was found stuck and has not yet got half a second's walk past
+    /// where.
+    pub fn is_stuck(&self) -> bool {
+        self.stuck_at.is_some()
+    }
+
     /// Forget the progress history (after a door, a teleport or a new path).
     pub fn reset(&mut self) {
         self.history.clear();
