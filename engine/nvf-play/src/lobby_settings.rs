@@ -40,7 +40,7 @@
 //! One entry in the [`lobby_rows!`] table below, in the section it belongs to:
 //!
 //! ```text
-//! switch "shared-loot" {
+//! switch "my-row" {
 //!     label: "Shared loot",
 //!     note: "On: ...",
 //!     default: false,
@@ -219,12 +219,27 @@ lobby_rows! {
             note: "On: every player has the host's reputations and faction standing, but a disguise fools a faction only for the player wearing it. Each player's own save keeps its own standing.",
             default: false,
             requires: []
+        },
+        switch "shared-loot" {
+            label: "Shared loot",
+            note: "On: items on the ground, on bodies and in containers are the same for every player: what one takes is gone for all, what one puts in is there for all. Off: each player loots their own copy.",
+            default: false,
+            requires: []
+        },
+        number "respawn-wait" {
+            label: "Respawn wait",
+            note: "How many seconds a downed player waits before they can respawn, from 0 to 120. 0 is no wait: they can respawn right away, and a teammate can still revive them first. The host's choice counts for all.",
+            min: 0,
+            max: 120,
+            default: 60,
+            steps: [0, 5, 10, 15, 30, 45, 60, 90, 120],
+            requires: []
         }
     }
     "Progression" {
         own_switch "quest-sync" {
             label: "Share quest progress with the host",
-            note: "On: joining a lobby shares the host's quest progress with your character without asking. Off: it does not. Asked until you answer once.",
+            note: "On: joining a lobby shares the host's quest progress with your character without asking. Off: stages and objectives stay out of your save, but you still get quest rewards. Asked until you answer once.",
             default: false,
             requires: []
         }
@@ -898,7 +913,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range", "shared-faction-standing"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range", "shared-faction-standing", "shared-loot", "respawn-wait"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["extra-coop-games", "party-mode", "listen", "listen-skills", "chat-limit"]);
         for r in ROWS {
@@ -1110,5 +1125,24 @@ mod tests {
         assert_eq!(pressed(&view("256")).as_deref(), Some("512"));
         assert_eq!(pressed(&view("300")).as_deref(), Some("512"), "the next step above");
         assert_eq!(pressed(&view("10000")).as_deref(), Some("10"), "wraps round");
+    }
+
+    #[test]
+    fn the_respawn_wait_defaults_to_sixty_seconds_and_allows_no_wait() {
+        let spec = LobbySettings::spec(ROWS, "respawn-wait").unwrap();
+        assert_eq!(spec.default_text(), "60");
+        assert_eq!(spec.normalize("0").as_deref(), Some("0"), "no wait is a value");
+        assert_eq!(spec.normalize("500").as_deref(), Some("120"), "past the most: the most");
+        let mut s = LobbySettings::default();
+        assert_eq!(s.number("respawn-wait"), 60);
+        assert!(s.set_own("respawn-wait", "0"));
+        assert_eq!(s.number("respawn-wait"), 0);
+        // A guest counts the host's value.
+        s.set_host(Some(vec![("respawn-wait".into(), "15".into())]));
+        assert_eq!(s.number("respawn-wait"), 15);
+        let row = ROWS.iter().position(|r| r.key == "respawn-wait").unwrap();
+        let view = |text: &str| RowView { row, text: text.into(), locked: None };
+        assert_eq!(pressed(&view("60")).as_deref(), Some("90"));
+        assert_eq!(pressed(&view("120")).as_deref(), Some("0"), "wraps round to no wait");
     }
 }

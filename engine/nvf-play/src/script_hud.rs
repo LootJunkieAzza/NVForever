@@ -41,7 +41,7 @@
 //!   each other stay in the log only [owner's playtest list 5, item 74:
 //!   Joe Cobb's line to Trudy over the player's conversation with her].
 
-use crate::interface::{amber, bc_supported, plain_font, set_line, u, Face};
+use crate::interface::{amber, bc_supported, plain_font, u, Face};
 use crate::message_menu::{MessagePanel, PanelView};
 use crate::script::{ScriptState, MENU_MESSAGE};
 use crate::script_events::BoxMessage;
@@ -502,7 +502,7 @@ fn draw(
             for area in &areas {
                 commands.entity(area).despawn_related::<Children>().with_children(|a| {
                     for (line, x, base) in &lines {
-                        set_line(a, face, line, *x - shift, top + *base, amber(255.0));
+                        crate::interface::set_marked_with_fallback_halo(a, face, line, *x - shift, top + *base, amber(255.0), ());
                     }
                 });
             }

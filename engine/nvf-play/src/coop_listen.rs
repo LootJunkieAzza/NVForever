@@ -469,7 +469,15 @@ impl Plugin for CoopListenPlugin {
             .add_systems(Update, show.in_set(PlaySet::Ui).after(crate::dialogue::draw).before(crate::dialogue_menu::DrawMenu))
             .add_systems(Update, place_camera.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::free_cam::fly))
             .add_systems(Update, listen_aid.in_set(PlaySet::Ui).before(speak))
-            .add_systems(Update, gate.in_set(PlaySet::Activation).after(crate::activate::find_target).after(crate::coop_social::target).before(crate::activate::activate))
+            .add_systems(
+                Update,
+                gate.in_set(PlaySet::Activation)
+                    .after(crate::activate::find_target)
+                    .after(crate::coop_social::target)
+                    .before(crate::vehicle_prompt::show_vehicle_prompt)
+                    .before(crate::quick_loot::follow)
+                    .before(crate::activate::activate),
+            )
             .add_systems(Last, report);
     }
 }
@@ -884,10 +892,11 @@ fn show(
     let g = &rt.game;
     let vote = |id: u8| vote_of(id, &mates, tables);
     // The speaker: its own menu, with the heads.
-    if g.dialogue.is_some() {
+    if let Some(conv) = g.dialogue.as_ref() {
         let Some((view, _)) = st.sent.as_ref() else { return };
         let Some(v) = menu.view.as_ref() else { return };
-        if v.choices.len() != view.choices.len() {
+        // Script-added entries follow the conversation's choices in the local menu.
+        if conv.choices.len() != view.choices.len() || v.choices.len() < view.choices.len() {
             return;
         }
         let mut want = v.clone();

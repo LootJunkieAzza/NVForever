@@ -1338,7 +1338,7 @@ mod tests {
         wire.splice(30..30, std::iter::repeat_n(b'x', MOST_TAG + 1));
         assert!(ListenMsg::decode(&wire).is_some(), "a tag one too long reads");
         assert_eq!(send(2, game::LISTEN, 2, wire), bounds, "a longer tag than a game sends");
-        
+
         // A talk over: the views stop being taken.
         assert_eq!(send(2, game::TALK, 0, 0u32.to_le_bytes().to_vec()), Verdict::Accept);
         assert_eq!(listen(2, 2, &view(actor)), bounds, "a view after the talk");
