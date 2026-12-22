@@ -19,7 +19,8 @@
 //!   picks no lines of its own (its scripts' radio conversations are left to the host)
 //!   [design]. The stations a guest hears go to the host every [`HEARD_EVERY`] seconds,
 //!   and the host runs their programmes too, heard by it or not, so a station only a
-//!   guest hears is still the host's.
+//!   guest hears is still the host's. The stations that do not broadcast now and play
+//!   their loop instead go to the guests as they change and every [`LINE_EVERY`] seconds.
 //! - **Another player's Pip-Boy radio** is heard from that player's body, as a radio's
 //!   mono song file panned where they stand ([`pipboy_gain`]): full within
 //!   [`PIPBOY_NEAR`] units, falling to a faint -20 dB at [`PIPBOY_FAINT`] (about 15 m),
@@ -81,6 +82,8 @@ enum Message {
     PipBoy(Option<u32>),
     /// The placed stations the host's world has enabled, by reference.
     Stations(Vec<u32>),
+    /// The host's stations that play their loop, not a programme, by station base.
+    Quiet(Vec<u32>),
 }
 
 impl Message {
@@ -104,6 +107,12 @@ impl Message {
             }
             Message::Stations(list) => {
                 w.u8(4).u16(list.len() as u16);
+                for s in list {
+                    w.u32(*s);
+                }
+            }
+            Message::Quiet(list) => {
+                w.u8(5).u16(list.len() as u16);
                 for s in list {
                     w.u32(*s);
                 }
@@ -135,13 +144,18 @@ impl Message {
                 Message::Heard((0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?)
             }
             3 => Message::PipBoy(Some(r.u32()?).filter(|&s| s != 0)),
-            4 => {
+            kind @ (4 | 5) => {
                 let n = r.u16()?;
                 // The count is the host's to keep short: more than a layout holds is refused.
                 if usize::from(n) > STATIONS_MAX {
                     return None;
                 }
-                Message::Stations((0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?)
+                let list = (0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?;
+                if kind == 4 {
+                    Message::Stations(list)
+                } else {
+                    Message::Quiet(list)
+                }
             }
             _ => return None,
         })
@@ -189,7 +203,8 @@ pub struct SharedAudio {
     offset: Option<f64>,
     /// The session's seed for the music's picks.
     pub seed: Option<u64>,
-    /// Counts the times this game's copy of the clock moved by more than [`RESYNC`]: music
+    /// Counts the times this game's copy of the clock moved by more than [`RESYNC`] since the
+    /// last count, in one step or several: music
     /// started at an older count starts again at the clock's point (`crate::music`).
     pub epoch: u32,
     /// The lines the host's stations are saying, by station base (guests).
@@ -208,6 +223,10 @@ pub struct SharedAudio {
     pub host_stations: Option<BTreeSet<u32>>,
     /// Written by `crate::radio` on the host: the placed stations enabled in its world.
     pub stations_out: Option<Vec<u32>>,
+    /// The host's stations that play their loop now, by station base (guests).
+    pub quiet: BTreeSet<u32>,
+    /// Written by `crate::radio` on the host: the stations that play their loop now.
+    pub quiet_out: Option<BTreeSet<u32>>,
 }
 
 impl HostLine {
@@ -286,8 +305,22 @@ struct Sent {
     last_pipboy: Option<Option<u32>>,
     stations: f64,
     last_stations: Option<Vec<u32>>,
+    quiet: f64,
+    last_quiet: Option<BTreeSet<u32>>,
+    /// The offset at the last [`SharedAudio::epoch`].
+    epoch_offset: Option<f64>,
     /// Clock messages in a row far below the offset kept.
     lower: u32,
+}
+
+/// Whether the clock's copy at `offset` is more than [`RESYNC`] from where it was at the last
+/// epoch, `at`, which then moves there: small corrections one way add up.
+fn new_epoch(at: &mut Option<f64>, offset: f64) -> bool {
+    let moved = at.is_none_or(|o| (o - offset).abs() > RESYNC);
+    if moved {
+        *at = Some(offset);
+    }
+    moved
 }
 
 /// Send this game's side and take the others'.
@@ -331,9 +364,17 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 sent.last_stations = Some(list);
             }
         }
+        if let Some(list) = shared.quiet_out.take() {
+            if sent.last_quiet.as_ref() != Some(&list) || local - sent.quiet >= LINE_EVERY {
+                sent.quiet = local;
+                tables.send(0, game::AUDIO, Message::Quiet(capped(list.iter().copied(), STATIONS_MAX)).encode());
+                sent.last_quiet = Some(list);
+            }
+        }
     } else {
         shared.lines_out.clear();
         shared.stations_out = None;
+        shared.quiet_out = None;
     }
     // The two go on their own timers, so a flapping heard set cannot cost the Pip-Boy
     // change its place in the host's rate limit.
@@ -387,7 +428,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 if take {
                     sent.lower = 0;
                     sent.window_max = None;
-                    if shared.offset.is_none_or(|o| (o - offset).abs() > RESYNC) {
+                    if new_epoch(&mut sent.epoch_offset, offset) {
                         shared.epoch += 1;
                     }
                     info!("co-op audio: the host's clock is {seconds:.2} s ({:+.2} s off)", shared.offset.map_or(0.0, |o| offset - o));
@@ -408,6 +449,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                     shared.host_stations = Some(set);
                 }
             }
+            Message::Quiet(list) if !shared.host && from == 0 => shared.quiet = list.into_iter().collect(),
             Message::Heard(list) if shared.host => {
                 for s in list {
                     shared.asked.insert(s, local + 2.0 * HEARD_EVERY);
@@ -435,10 +477,25 @@ mod tests {
         let m = Message::Stations(vec![0x1000, 0x2000]);
         assert_eq!(Message::decode(&m.encode()), Some(m.clone()));
         assert!(!guest_may_send(&m.encode()), "the host's world is the host's to say");
-        let mut long = vec![4];
-        long.extend((STATIONS_MAX as u16 + 1).to_le_bytes());
-        long.extend(std::iter::repeat_n(1u8, 4 * (STATIONS_MAX + 1)));
-        assert_eq!(Message::decode(&long), None, "a list longer than the layout holds");
+        let q = Message::Quiet(vec![0x1000]);
+        assert_eq!(Message::decode(&q.encode()), Some(q.clone()));
+        assert!(!guest_may_send(&q.encode()), "so are the stations at their loop");
+        for kind in [4, 5] {
+            let mut long = vec![kind];
+            long.extend((STATIONS_MAX as u16 + 1).to_le_bytes());
+            long.extend(std::iter::repeat_n(1u8, 4 * (STATIONS_MAX + 1)));
+            assert_eq!(Message::decode(&long), None, "a list longer than the layout holds");
+        }
+    }
+
+    #[test]
+    fn small_clock_corrections_add_up_to_a_new_epoch() {
+        let mut at = None;
+        assert!(new_epoch(&mut at, 10.0), "the first offset");
+        let moved: Vec<bool> = (1..=5).map(|i| new_epoch(&mut at, 10.0 + 0.06 * f64::from(i))).collect();
+        assert_eq!(moved, [false, false, false, false, true], "0.30 s off the point the music started at");
+        assert!(!new_epoch(&mut at, 10.32));
+        assert!(new_epoch(&mut at, 10.0), "back the other way");
     }
 
     #[test]
@@ -542,6 +599,8 @@ mod tests {
         let b = SharedAudio { on: true, seed: Some(42), ..default() };
         assert_eq!(a.pick(0x0011_2233, None, 4), b.pick(0x0011_2233, None, 4));
         assert!(a.pick(1, None, 3).is_some_and(|i| i < 3));
+        let by_seed: BTreeSet<_> = (1..=16u64).map(|n| SharedAudio { on: true, seed: Some(n * 1_000_000_007), ..default() }.pick(0x0011_2233, None, 4)).collect();
+        assert!(by_seed.len() > 1, "another session's seed picks another set: {by_seed:?}");
         assert_eq!(SharedAudio::default().pick(1, None, 3), None);
     }
 }

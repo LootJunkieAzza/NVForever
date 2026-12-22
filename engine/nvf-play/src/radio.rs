@@ -1249,7 +1249,8 @@ fn play(
                     }
                 }
             }
-            p.quiet = false;
+            // Its loop plays when the host's does.
+            p.quiet = shared.as_deref().is_some_and(|s| s.quiet.contains(&st));
         }
     }
     if !held && !follows {
@@ -1345,6 +1346,7 @@ fn play(
                     sh.lines_out.push((st, line));
                 }
             }
+            sh.quiet_out = Some(radio.programmes.iter().filter(|(_, p)| p.quiet).map(|(&st, _)| st).collect());
         }
     }
 
