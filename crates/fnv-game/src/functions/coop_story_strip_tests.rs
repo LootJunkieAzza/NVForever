@@ -38,6 +38,7 @@ fn fixture() -> Fixture {
     .concat();
     let bytes = [
         tes4(),
+        top(b"NPC_", &record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player"))])),
         top(b"MISC", &[misc(GEAR, "TestGear"), misc(COLLAR, "NVDLC01ExplosiveCollar")].concat()),
         top(b"CONT", &record(b"CONT", 0, BOX, &[sub(b"EDID", z("TestBox"))])),
         top(b"CELL", &cell),
