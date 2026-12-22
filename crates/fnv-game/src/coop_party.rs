@@ -209,7 +209,7 @@ pub struct HostTalk {
     pub speaker: FormId,
     /// The line whose choices are on offer, as (actor, topic, line): `Game::listen_offered`
     /// of this talk, kept apart from the host's own ([`Game::party_swap`]).
-    pub offered: Option<(FormId, FormId, FormId)>,
+    pub listen_offered: Option<(FormId, FormId, FormId)>,
 }
 
 /// A guest's side of a conversation the host runs.
@@ -317,9 +317,9 @@ pub struct PartyState {
     pub stats: Option<BTreeMap<u16, f64>>,
     /// The host: each guest's conversation.
     pub talks: BTreeMap<u8, HostTalk>,
-    /// The host: the line whose choices the last guest run offered ([`HostTalk::offered`]),
+    /// The host: the line whose choices the last guest run offered ([`HostTalk::listen_offered`]),
     /// from [`Game::party_swap`] to [`HostTalk`].
-    pub(crate) offered: Option<(FormId, FormId, FormId)>,
+    pub(crate) listen_offered: Option<(FormId, FormId, FormId)>,
     /// A guest: the conversation the host runs for this game.
     pub guest: Option<GuestTalk>,
     /// A guest: asked to open, with when; waits for the host's answer.
@@ -527,13 +527,13 @@ impl Game<'_> {
         // host's own talk, not to a guest's (a guest's own listeners are in the values it
         // told, [`Game::party_my_traits`]); the line on offer is the guest's talk's.
         let host_boost = std::mem::take(&mut self.coop_listen_boost);
-        let talk_offered = self.party.talks.get(&guest).and_then(|t| t.offered);
+        let talk_offered = self.party.talks.get(&guest).and_then(|t| t.listen_offered);
         let host_offered = std::mem::replace(&mut self.listen_offered, talk_offered);
         self.party.acting = Some(guest);
         let r = f(self);
         self.party.acting = None;
         self.party.stats = None;
-        self.party.offered = std::mem::replace(&mut self.listen_offered, host_offered);
+        self.party.listen_offered = std::mem::replace(&mut self.listen_offered, host_offered);
         self.coop_listen_boost = host_boost;
         if let Some(p) = host_perks {
             self.player.perks = p;
@@ -630,12 +630,12 @@ impl Game<'_> {
         match conv {
             Some(c) if !c.choices.is_empty() => {
                 let then = Then::Choices { choices: c.choices.clone(), topic_list: c.topic_list };
-                let offered = self.party.offered.take();
-                self.party.talks.insert(guest, HostTalk { conv: c, speaker, offered });
+                let listen_offered = self.party.listen_offered.take();
+                self.party.talks.insert(guest, HostTalk { conv: c, speaker, listen_offered });
                 then
             }
             _ => {
-                self.party.offered = None;
+                self.party.listen_offered = None;
                 self.party.talks.remove(&guest);
                 Then::Ended
             }
