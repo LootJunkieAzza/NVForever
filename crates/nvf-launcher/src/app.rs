@@ -17,6 +17,7 @@ use crate::update::{self, Msg, Phase};
 mod mods_warning;
 mod parts;
 mod pictures;
+mod styles;
 pub(crate) mod scan;
 mod themes;
 pub use parts::default_icon;
@@ -246,6 +247,9 @@ pub struct App {
     /// The player's themes, the dropdown's state and the theme editor (src/app/themes.rs).
     themes: themes::Themes,
     pictures: pictures::Pictures,
+    /// The style in use, and whether it was picked just now (src/app/styles.rs).
+    skins: crate::skin::Skins,
+    style_retry: bool,
     words: HashMap<&'static str, &'static [&'static str]>,
     lists: HashMap<&'static str, &'static [&'static str]>,
     stored: BTreeMap<String, String>,
@@ -1028,6 +1032,8 @@ impl App {
             theme_applied: u64::MAX,
             themes: themes::Themes::default(),
             pictures: pictures::Pictures::default(),
+            skins: crate::skin::Skins::new(crate::skin::STYLES),
+            style_retry: false,
             words: catalog::step_words(),
             lists: catalog::list_choices(),
             stored: BTreeMap::new(),
@@ -2281,14 +2287,14 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
-        let loading = self.pictures.loading();
+        let loading = self.pictures.loading() || self.skins.loading();
         let sources = self.page == Page::CodeMods && self.code_mods.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        // A background picture must be drawn before the shot; one that never loads fails it.
+        // A background picture or a style must be drawn before the shot; one that never loads fails it.
         if loading {
             self.shot_wait += 1;
             if self.shot_wait > 1200 {
-                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+                eprintln!("launcher: screenshot {}: the background picture or the style did not load", path.display());
                 std::process::exit(3);
             }
         } else if self.news_rx.is_none() && !sources {

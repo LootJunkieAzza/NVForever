@@ -400,12 +400,19 @@ impl App {
         if !self.pictures.share(&draft) {
             self.pictures.want(Slot::Draft, draft, home.as_deref(), ctx);
         }
+        self.styles(ctx);
         self.paint_background(ctx);
         self.part_pictures(ctx);
     }
 
     /// The frame's picture: the editor's while Show is on, else the theme in use's.
     fn paint_background(&mut self, ctx: &egui::Context) {
+        // A style has bars and frames of its own, so the theme's picture rests under it.
+        if self.styled() {
+            self.pictures.hidden = None;
+            theme::set_panel_alpha(255);
+            return;
+        }
         let palette = theme::shown();
         let showing_draft = self.themes.editor.as_ref().is_some_and(|e| e.show);
         let draft = self.themes.editor.as_ref().and_then(|e| e.draft.picture.as_ref());
@@ -442,6 +449,10 @@ impl App {
 
     /// The dropdown's note on the theme in use's picture: why it is not shown, or hidden.
     pub(super) fn picture_note(&self) -> Option<String> {
+        if self.styled() {
+            let has = self.custom_in_use().is_some_and(|c| c.picture.is_some());
+            return has.then(|| "The background picture rests while a style is on.".to_string());
+        }
         if let Some(r) = self.pictures.in_use.reason() {
             return Some(format!("Background picture not shown. {}", r.text()));
         }

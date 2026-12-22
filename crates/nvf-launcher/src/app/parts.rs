@@ -82,6 +82,10 @@ impl App {
                 disabled: None,
             });
         }
+        // A style dresses the buttons in place of the theme's pictures.
+        if let Some(worn) = self.skins.worn().filter(|_| self.styled()) {
+            looks = worn.looks;
+        }
         button_look::set(looks);
     }
 

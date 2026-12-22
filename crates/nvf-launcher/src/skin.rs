@@ -22,6 +22,8 @@ pub struct BuiltIn {
     /// Its name in `[Launcher] Style=`.
     pub id: &'static str,
     pub name: &'static str,
+    /// The theme (its id) whose colours it was drawn with. Said in the dropdown, never switched to.
+    pub made_for: &'static str,
     /// Its `skin.json`.
     pub json: &'static str,
     /// Its pictures by the names `skin.json` gives them.
@@ -393,13 +395,15 @@ mod tests {
         out
     }
 
+    type Pictures<'a> = &'a [(&'static str, Vec<u8>)];
+
     /// Styles made for one test. They are built into the launcher as `'static`, so these are leaked.
-    fn styles(of: &[(&'static str, &str, &[(&'static str, Vec<u8>)])]) -> &'static [BuiltIn] {
+    fn styles(of: &[(&'static str, &str, Pictures)]) -> &'static [BuiltIn] {
         let all: Vec<BuiltIn> = of
             .iter()
             .map(|(id, json, pictures)| {
                 let pictures: Vec<(&'static str, &'static [u8])> = pictures.iter().map(|(n, b)| (*n, &*b.clone().leak())).collect();
-                BuiltIn { id, name: id, json: json.to_string().leak(), pictures: pictures.leak() }
+                BuiltIn { id, name: id, made_for: "classic", json: json.to_string().leak(), pictures: pictures.leak() }
             })
             .collect();
         all.leak()

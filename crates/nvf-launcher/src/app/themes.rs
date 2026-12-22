@@ -4,15 +4,21 @@
 use super::*;
 use super::parts::PartAct;
 use super::pictures::{PicAct, PicView, Want};
+use super::styles::style_rows;
 use crate::custom_theme::{ICON_PART, PARTS};
 use crate::custom_theme::{self as custom, Custom, Fit};
 use crate::readable;
+use crate::skin::{BuiltIn, Trouble, STYLES};
 use crate::theme::{builtin, Field, Palette, THEMES};
 
 /// `[Launcher] ThemeUpdateSeen`: the update popups already shown ([`custom::seen_with`]).
 const SEEN_KEY: &str = "ThemeUpdateSeen";
 /// The most the dropdown's list of themes takes before it scrolls (points).
 const THEME_LIST_HEIGHT: f32 = 200.0;
+/// The same with the styles under it, so that all of the dropdown fits the smallest window.
+const THEME_LIST_HEIGHT_STYLES: f32 = 160.0;
+/// Why nothing can be switched while the editor is open.
+pub(super) const CLOSE_EDITOR: &str = "Close the theme editor first.";
 /// The editor's standing line.
 const UPDATES_LINE: &str = "Launcher updates can change how custom themes look.";
 
@@ -167,8 +173,8 @@ impl App {
         self.resolve_theme();
     }
 
-    /// The theme dropdown under the title: the built-ins, the player's themes, Customise… and
-    /// Edit…, then the scanlines switch; beside it the way back while a custom theme is in
+    /// The theme dropdown under the title: the built-ins, the player's themes, the styles,
+    /// the scanlines switch, then Customise… and Edit…; beside it the way back while a custom theme is in
     /// use. Drawn in the built-in's colours whenever the colours on screen fail the table: a
     /// saved theme or the editor's Show preview.
     pub(super) fn theme_picker(&mut self, ui: &mut egui::Ui) {
@@ -197,9 +203,6 @@ impl App {
             Some((name, _)) => name.clone(),
             None => builtin(&self.themes.in_use).name.to_string(),
         };
-        let mut pick: Option<String> = None;
-        let mut customise = false;
-        let mut edit = false;
         let mut lines = self.scanlines;
         let in_use = self.themes.in_use.clone();
         let customs: Vec<(String, String, String)> = self
@@ -215,64 +218,30 @@ impl App {
         if let Some(n) = &self.themes.note {
             hover = format!("{hover}\n{n}");
         }
+        if let Some(n) = self.style_note() {
+            hover = format!("{hover}\n{n}");
+        }
         if let Some(n) = self.picture_note() {
             hover = format!("{hover}\n{n}");
         }
+        let view = Dropdown { styles: STYLES, style: self.style_named(), trouble: self.skins.trouble(), editing, in_use: &in_use, customs: &customs, editable: current.as_ref().map(|(name, _)| name.as_str()) };
         let combo = egui::ComboBox::from_id_salt("theme")
             .selected_text(RichText::new(shown).small())
             .width(130.0)
             // Tall enough for the fixed parts: the theme list scrolls on its own, so Scanlines
             // and Customise… always show however many themes there are.
             .height(600.0)
-            .show_ui(ui, |ui| {
-                ui.add_enabled_ui(!editing, |ui| {
-                    egui::ScrollArea::vertical().id_salt("theme-list").max_height(THEME_LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                        for t in THEMES {
-                            if ui.add(theme::selectable(theme::Kind::Regular,t.id == in_use, t.name)).on_hover_text(theme::tooltip(t)).on_disabled_hover_text("Close the theme editor first.").clicked() {
-                                pick = Some(t.id.to_string());
-                            }
-                        }
-                        if !customs.is_empty() {
-                            ui.separator();
-                        }
-                        for (id, name, tip) in &customs {
-                            if ui.add(theme::selectable(theme::Kind::Regular,*id == in_use, name)).on_hover_text(tip).on_disabled_hover_text("Close the theme editor first.").clicked() {
-                                pick = Some(id.clone());
-                            }
-                        }
-                    });
-                });
-                ui.separator();
-                // The theme's own switch, not the fallback colours'.
-                let offered = theme::shown().scanlines;
-                ui.add_enabled_ui(offered, |ui| {
-                    ui.label(RichText::new("Scanlines").small().color(theme::p().weak)).on_disabled_hover_text("This theme has no scanlines.");
-                    ui.horizontal(|ui| {
-                        for l in theme::Scanlines::ALL {
-                            ui.radio_value(&mut lines, l, l.label()).on_hover_text("Lines across the window, like an old monitor. Text stays as readable.");
-                        }
-                    });
-                });
-                ui.separator();
-                ui.add_enabled_ui(!editing, |ui| {
-                    if ui.add(theme::selectable(theme::Kind::Regular,false, "Customise…")).on_hover_text("Make your own theme from this one: your colours, kept across updates.").on_disabled_hover_text("The theme editor is open.").clicked() {
-                        customise = true;
-                    }
-                    if let Some((name, _)) = &current {
-                        if ui.add(theme::selectable(theme::Kind::Regular,false, format!("Edit {name}…"))).on_disabled_hover_text("The theme editor is open.").clicked() {
-                            edit = true;
-                        }
-                    }
-                });
-            });
+            .show_ui(ui, |ui| dropdown(ui, &view, &mut lines));
         let open = combo.inner.is_some();
+        let picked = combo.inner.unwrap_or_default();
+        let mut pick = picked.theme;
         combo.response.on_hover_text(hover);
         if let Some((_, based_on)) = &current {
             let back = builtin(based_on);
             if ui
                 .add_enabled(!editing, theme::button(theme::Kind::Own, RichText::new("Reset").small()).small())
                 .on_hover_text(format!("Back to {}", back.name))
-                .on_disabled_hover_text("Close the theme editor first.")
+                .on_disabled_hover_text(CLOSE_EDITOR)
                 .clicked()
             {
                 pick = Some(back.id.to_string());
@@ -289,9 +258,12 @@ impl App {
         if let Some(id) = pick.filter(|id| *id != in_use) {
             self.use_theme(&id);
         }
-        if customise {
+        if let Some(style) = picked.style {
+            self.use_style(style);
+        }
+        if picked.customise {
             self.open_editor(false);
-        } else if edit {
+        } else if picked.edit {
             self.open_editor(true);
         }
         if lines != self.scanlines {
@@ -731,6 +703,78 @@ fn guard_both(path: &Path, game: Option<&GameInstall>) -> Result<(), String> {
 fn custom_tooltip(c: &Custom) -> String {
     let made = format!("Your theme, made from {}.", builtin(c.based_on).name);
     if c.author.is_empty() { made } else { format!("{made} Theme by {}", c.author) }
+}
+
+/// What the open dropdown shows.
+pub(super) struct Dropdown<'a> {
+    pub(super) styles: &'static [BuiltIn],
+    /// The style the INI names, and why it is not shown.
+    pub(super) style: Option<&'a str>,
+    pub(super) trouble: Option<Trouble>,
+    /// The theme editor is open: nothing is switched meanwhile.
+    pub(super) editing: bool,
+    pub(super) in_use: &'a str,
+    /// The player's themes: id, name and tooltip.
+    pub(super) customs: &'a [(String, String, String)],
+    /// The name of the player's theme in use, which Edit… opens.
+    pub(super) editable: Option<&'a str>,
+}
+
+/// What was clicked in it.
+#[derive(Default)]
+pub(super) struct Picked {
+    theme: Option<String>,
+    /// A style, or none to turn it off.
+    style: Option<Option<&'static str>>,
+    customise: bool,
+    edit: bool,
+}
+
+/// The dropdown's contents: the themes, the styles, the scanlines switch, Customise… and Edit….
+pub(super) fn dropdown(ui: &mut egui::Ui, v: &Dropdown, lines: &mut theme::Scanlines) -> Picked {
+    let mut picked = Picked::default();
+    let list_height = if v.styles.is_empty() { THEME_LIST_HEIGHT } else { THEME_LIST_HEIGHT_STYLES };
+    ui.add_enabled_ui(!v.editing, |ui| {
+        egui::ScrollArea::vertical().id_salt("theme-list").max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
+            for t in THEMES {
+                if ui.add(theme::selectable(theme::Kind::Regular, t.id == v.in_use, t.name)).on_hover_text(theme::tooltip(t)).on_disabled_hover_text(CLOSE_EDITOR).clicked() {
+                    picked.theme = Some(t.id.to_string());
+                }
+            }
+            if !v.customs.is_empty() {
+                ui.separator();
+            }
+            for (id, name, tip) in v.customs {
+                if ui.add(theme::selectable(theme::Kind::Regular, id == v.in_use, name)).on_hover_text(tip).on_disabled_hover_text(CLOSE_EDITOR).clicked() {
+                    picked.theme = Some(id.clone());
+                }
+            }
+        });
+    });
+    picked.style = style_rows(ui, v.styles, v.style, v.editing, v.trouble);
+    ui.separator();
+    // The theme's own switch, not the fallback colours'.
+    let offered = theme::shown().scanlines;
+    ui.add_enabled_ui(offered, |ui| {
+        ui.label(RichText::new("Scanlines").small().color(theme::p().weak)).on_disabled_hover_text("This theme has no scanlines.");
+        ui.horizontal(|ui| {
+            for l in theme::Scanlines::ALL {
+                ui.radio_value(lines, l, l.label()).on_hover_text("Lines across the window, like an old monitor. Text stays as readable.");
+            }
+        });
+    });
+    ui.separator();
+    ui.add_enabled_ui(!v.editing, |ui| {
+        if ui.add(theme::selectable(theme::Kind::Regular, false, "Customise…")).on_hover_text("Make your own theme from this one: your colours, kept across updates.").on_disabled_hover_text("The theme editor is open.").clicked() {
+            picked.customise = true;
+        }
+        if let Some(name) = v.editable {
+            if ui.add(theme::selectable(theme::Kind::Regular, false, format!("Edit {name}…"))).on_disabled_hover_text("The theme editor is open.").clicked() {
+                picked.edit = true;
+            }
+        }
+    });
+    picked
 }
 
 /// What a press in the editor asks of the App.
