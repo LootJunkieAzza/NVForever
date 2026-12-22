@@ -377,7 +377,8 @@ impl Game<'_> {
         let mut out: Vec<(u16, f64)> = Vec::new();
         for (index, e) in items.iter().enumerate() {
             let label = format!("{} effect {index} (preview)", data.name(base));
-            if !self.conditions_pass(&e.conditions, Some(actor), Some(actor), &label) {
+            let conds = self.condition_list(crate::nvse_one111::ListKey::Two(item, index as i32), &e.conditions);
+            if !self.conditions_pass(&conds, Some(actor), Some(actor), &label) {
                 continue;
             }
             let m = self.magic_effect_def(e.effect);
@@ -411,7 +412,8 @@ impl Game<'_> {
                 continue;
             }
             let label = format!("{} effect {index} (preview)", data.name(base));
-            if self.conditions_pass(&e.conditions, Some(actor), Some(actor), &label) {
+            let conds = self.condition_list(crate::nvse_one111::ListKey::Two(item, index as i32), &e.conditions);
+            if self.conditions_pass(&conds, Some(actor), Some(actor), &label) {
                 out.push(e.effect);
             }
         }
