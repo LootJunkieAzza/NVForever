@@ -4714,12 +4714,13 @@ mod tests {
         let end = start + terrain[start..].find("        @if(TERRAIN_ANTI_TILING) {").expect("anti-tiling block");
         let block = &terrain[start..end];
         let shares = block.find("                let w = terrain_ordered_shares(paint, n);").expect("ordered shares");
-        let base = block.find("                if w[0] > 0.0 && (standard.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {\n                    let base_raw = base_diffuse").expect("gated base diffuse");
-        let diffuse = block.find("                    if w[k + 1u] > 0.0 {\n                        let texel = layer_diffuse").expect("gated layer diffuse");
+        let grads = block.find("                let uv_dx = height_dx * bias_scale;").expect("scaled gradients");
+        let base = block.find("                if w[0] > 0.0 && (standard.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {\n                    let base_raw = base_diffuse(in.instance_index, uv, uv_dx, uv_dy)").expect("gated base diffuse");
+        let diffuse = block.find("                    if w[k + 1u] > 0.0 {\n                        let texel = layer_diffuse_grad(k, in.instance_index, uv, uv_dx, uv_dy)").expect("gated layer diffuse");
         let weights = block.find("                let f = terrain_height_weights(w, height, params.x);").expect("height weights");
         let normal = block.find("                    if fk > 0.0 {\n                        colour += fk * (texels[k].rgb * tint * standard.base_color.rgb);").expect("gated colour and normal");
-        let normal_read = block.find("layer_normal(k, in.instance_index, uv)").expect("normal fetch");
-        assert!(shares < base && base < diffuse && diffuse < weights && weights < normal && normal < normal_read);
+        let normal_read = block.find("layer_normal_grad(k, in.instance_index, uv, uv_dx, uv_dy)").expect("normal fetch");
+        assert!(shares < grads && grads < base && base < diffuse && diffuse < weights && weights < normal && normal < normal_read);
     }
 
     /// CPU mirror of terrain.wesl's anti-tiled walk over the layers: the ordered shares
