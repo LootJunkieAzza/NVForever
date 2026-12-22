@@ -1309,6 +1309,83 @@ pub fn tiles(
     quads
 }
 
+/// The longest way over which the end of a run fades in, in points.
+const JOINT: f32 = 64.0;
+
+/// The end of a run of repeats that does not come out even, drawn once more over it. The last repeat is
+/// cut where the corner begins, so the two do not meet; this one is laid from the corner backwards.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    pub quad: SliceQuad,
+    /// How solid it is where it begins and where it ends.
+    pub alpha: [f32; 2],
+    /// It lies at the end of a column, else at that of a row.
+    pub down: bool,
+}
+
+/// The [`Joint`]s of what [`nine_slice`] draws with the same arguments: none along a way where nothing
+/// repeats, the repeats come out even or are so many that they are stretched.
+pub fn joints(dest: Rect, tex_size: [u32; 2], insets: Insets, density: u8, pixels_per_point: f32, edge: EdgeMode) -> Vec<Joint> {
+    let mut out = Vec::new();
+    if edge == EdgeMode::Stretch || !is_valid_dest(dest) || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return out;
+    }
+    let d = if density == 2 { 2.0_f32 } else { 1.0_f32 };
+    for down in [false, true] {
+        let (size, before, after, room) = match down {
+            false => (tex_size[0], insets.left, insets.right, dest.width()),
+            true => (tex_size[1], insets.top, insets.bottom, dest.height()),
+        };
+        // In points: one repeat, and the run between the corners.
+        let tile = (size as f32 - before as f32 - after as f32) / d;
+        let run = room - (before as f32 + after as f32) / d;
+        if tile <= 0.0 || run <= 0.0 || run / tile > MAX_TILES_PER_EDGE as f32 {
+            continue;
+        }
+        let over = run % tile;
+        if over * pixels_per_point < 1.0 || (tile - over) * pixels_per_point < 1.0 {
+            continue;
+        }
+        // Begun this much earlier, the run ends with a whole repeat.
+        let mut shifted = dest;
+        let end = if down { dest.max.y } else { dest.max.x } - after as f32 / d;
+        let end = (end * pixels_per_point).round() / pixels_per_point;
+        let start = end - JOINT.min(run / 2.0).min(tile);
+        if down {
+            shifted.min.y -= tile - over;
+        } else {
+            shifted.min.x -= tile - over;
+        }
+        for q in nine_slice(shifted, tex_size, insets, (1.0, 1.0), density, pixels_per_point, edge) {
+            // Under Tile the middle is one stretched piece, the same in both.
+            let (lo, hi) = if down { (q.uv.min.x, q.uv.max.x) } else { (q.uv.min.y, q.uv.max.y) };
+            if edge == EdgeMode::Tile && lo > 0.0 && hi < 1.0 {
+                continue;
+            }
+            let (r, uv) = (q.rect, q.uv);
+            let (a, b) = if down { (r.min.y, r.max.y) } else { (r.min.x, r.max.x) };
+            let (from, to) = (a.max(start), b.min(end));
+            if to <= from {
+                continue;
+            }
+            let at = |v: f32, lo: f32, hi: f32| lo + (hi - lo) * ((v - a) / (b - a)).clamp(0.0, 1.0);
+            let quad = match down {
+                false => SliceQuad {
+                    rect: Rect::from_min_max(pos2(from, r.min.y), pos2(to, r.max.y)),
+                    uv: Rect::from_min_max(pos2(at(from, uv.min.x, uv.max.x), uv.min.y), pos2(at(to, uv.min.x, uv.max.x), uv.max.y)),
+                },
+                true => SliceQuad {
+                    rect: Rect::from_min_max(pos2(r.min.x, from), pos2(r.max.x, to)),
+                    uv: Rect::from_min_max(pos2(uv.min.x, at(from, uv.min.y, uv.max.y)), pos2(uv.max.x, at(to, uv.min.y, uv.max.y))),
+                },
+            };
+            let alpha = [from, to].map(|v| ((v - start) / (end - start)).clamp(0.0, 1.0));
+            out.push(Joint { quad, alpha, down });
+        }
+    }
+    out
+}
+
 fn is_valid_dest(dest: Rect) -> bool {
     dest.min.x.is_finite()
         && dest.min.y.is_finite()
@@ -1775,6 +1852,67 @@ mod tests {
         assert!(quads.iter().all(|q| q.rect.width() <= 20.7 && q.rect.height() <= 20.7));
         assert_eq!(EdgeMode::from_key("repeat"), Some(EdgeMode::Repeat));
         assert!(EdgeMode::ALL.iter().all(|e| EdgeMode::from_key(e.key()) == Some(*e)));
+    }
+
+    /// What a horizontal or vertical run of `quads` shows at the position `at`, as a place in the
+    /// picture (`down`: along the height).
+    fn shown_at(quads: &[SliceQuad], across: f32, at: f32, down: bool) -> f32 {
+        let p = if down { pos2(across, at) } else { pos2(at, across) };
+        let q = quads.iter().find(|q| q.rect.contains(p)).unwrap_or_else(|| panic!("nothing at {p:?}"));
+        if down {
+            q.uv.min.y + (at - q.rect.min.y) / q.rect.height() * q.uv.height()
+        } else {
+            q.uv.min.x + (at - q.rect.min.x) / q.rect.width() * q.uv.width()
+        }
+    }
+
+    #[test]
+    fn a_cut_repeat_fades_into_one_that_ends_where_the_corner_begins() {
+        // A middle of 100 in a run of 250: two and a half times.
+        for (down, edge) in [(false, EdgeMode::Repeat), (false, EdgeMode::Tile), (true, EdgeMode::Repeat), (true, EdgeMode::Tile)] {
+            let turn = |a: f32, b: f32| if down { vec2(b, a) } else { vec2(a, b) };
+            let dest = Rect::from_min_size(pos2(7.0, 9.0), turn(280.0, 40.0));
+            let size = if down { [40, 130] } else { [130, 40] };
+            let insets = if down { Insets::new(10, 20, 10, 10) } else { Insets::new(20, 10, 10, 10) };
+            let start = if down { dest.min.y } else { dest.min.x };
+            let across = if down { dest.min.x } else { dest.min.y } + 3.0;
+            let end = start + 270.0;
+            let quads = nine_slice(dest, size, insets, (1.0, 1.0), 1, 1.0, edge);
+            assert!((shown_at(&quads, across, end - 0.5, down) - 119.5 / 130.0).abs() > 0.2, "the run is cut in its middle");
+
+            let fades = joints(dest, size, insets, 1, 1.0, edge);
+            assert!(!fades.is_empty() && fades.iter().all(|f| f.down == down), "{fades:?}");
+            let over: Vec<SliceQuad> = fades.iter().map(|f| f.quad).collect();
+            // At its end it shows what stands beside the corner in the picture, and hides the cut run.
+            assert!((shown_at(&over, across, end - 0.5, down) - 119.5 / 130.0).abs() < 2e-3);
+            for f in &fades {
+                let (from, to) = if down { (f.quad.rect.min.y, f.quad.rect.max.y) } else { (f.quad.rect.min.x, f.quad.rect.max.x) };
+                assert_eq!((f.alpha, to), ([0.0, 1.0], end));
+                assert!(to - from >= 24.0 && to - from <= 100.0, "{from} to {to}");
+                assert!(dest.contains_rect(f.quad.rect));
+                assert!(f.quad.uv.min.x >= 0.0 && f.quad.uv.max.x <= 1.0 && f.quad.uv.min.y >= 0.0 && f.quad.uv.max.y <= 1.0);
+            }
+            // Under Tile the middle is one stretched piece: nothing to join there.
+            let middle = if down { 27.0 } else { 29.0 };
+            let inside = over.iter().any(|q| q.rect.contains(if down { pos2(middle, end - 1.0) } else { pos2(end - 1.0, middle) }));
+            assert_eq!(inside, edge == EdgeMode::Repeat);
+        }
+    }
+
+    #[test]
+    fn nothing_to_join_where_the_repeats_fit_or_nothing_repeats() {
+        let run = |width: f32, edge| joints(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 20.0)), [40, 20], Insets::new(10, 0, 10, 0), 1, 1.0, edge);
+        assert!(run(100.0, EdgeMode::Repeat).is_empty(), "four whole ones");
+        assert!(run(95.0, EdgeMode::Stretch).is_empty());
+        assert!(!run(95.0, EdgeMode::Repeat).is_empty());
+        // No room between the corners, and more repeats than are drawn one by one (they are stretched).
+        assert!(run(20.0, EdgeMode::Repeat).is_empty() && run(12.0, EdgeMode::Repeat).is_empty());
+        assert!(run(20.0 + 20.0 * MAX_TILES_PER_EDGE as f32 + 5.0, EdgeMode::Repeat).is_empty());
+        for bad in [0.0, -1.0, f32::NAN] {
+            assert!(joints(Rect::from_min_size(pos2(0.0, 0.0), vec2(95.0, 20.0)), [40, 20], Insets::new(10, 0, 10, 0), 1, bad, EdgeMode::Repeat).is_empty());
+        }
+        assert!(joints(Rect::from_min_size(pos2(f32::NAN, 0.0), vec2(95.0, 20.0)), [40, 20], Insets::ZERO, 1, 1.0, EdgeMode::Repeat).is_empty());
+        assert!(joints(Rect::from_min_size(pos2(0.0, 0.0), vec2(95.0, 20.0)), [0, 20], Insets::ZERO, 1, 1.0, EdgeMode::Repeat).is_empty());
     }
 
     #[test]

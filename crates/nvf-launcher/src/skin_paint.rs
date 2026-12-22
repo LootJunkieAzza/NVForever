@@ -5,7 +5,7 @@
 use crate::button_look::{cut_alpha, CUT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
-use crate::skin_geometry::{nine_slice, Insets, ResolvedMetrics};
+use crate::skin_geometry::{joints, nine_slice, Insets, ResolvedMetrics};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Ui};
 
@@ -45,6 +45,14 @@ fn picture(ui: &Ui, art: &Art, rect: Rect) -> egui::Shape {
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
     for q in nine_slice(rect, art.size, art.insets, (1.0, 1.0), art.density, ui.ctx().pixels_per_point(), art.edge) {
         mesh.add_rect_with_uv(q.rect, q.uv, Color32::WHITE);
+    }
+    for j in joints(rect, art.size, art.insets, art.density, ui.ctx().pixels_per_point(), art.edge) {
+        let first = mesh.vertices.len();
+        mesh.add_rect_with_uv(j.quad.rect, j.quad.uv, Color32::WHITE);
+        for v in &mut mesh.vertices[first..] {
+            let ends = if j.down { v.pos.y >= j.quad.rect.max.y } else { v.pos.x >= j.quad.rect.max.x };
+            v.color = Color32::WHITE.gamma_multiply(j.alpha[usize::from(ends)]);
+        }
     }
     egui::Shape::mesh(mesh)
 }
@@ -358,6 +366,20 @@ mod tests {
         let [Shape::Mesh(mesh), Shape::Text(_)] = &shapes[..] else { panic!("the art, then the words: {shapes:?}") };
         assert_eq!(mesh.texture_id, id);
         assert_eq!(mesh.calc_bounds(), Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 60.0)), "its margins too");
+    }
+
+    #[test]
+    fn the_last_repeat_of_a_bar_fades_into_its_corner() {
+        let json = r#"{"format":1,"author":"A","top_bar":{"file":"b.png","insets":[4,4,4,4],"edge":"repeat"}}"#;
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &[("b.png", skins::framed(304, 60, 4, 20))])]), "s");
+        let shapes = frame(&ctx, s.worn(), |ui| dress(ui, "top_bar"));
+        let [Shape::Mesh(mesh)] = &shapes[..] else { panic!("one mesh: {shapes:?}") };
+        assert_eq!(mesh.calc_bounds(), Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 60.0)));
+        // Drawn last: clear at its left, solid where the corner begins.
+        let clear: Vec<f32> = mesh.vertices.iter().filter(|v| v.color == Color32::TRANSPARENT).map(|v| v.pos.x).collect();
+        assert!(!clear.is_empty() && clear.iter().all(|x| *x > 800.0 && *x < 996.0), "{clear:?}");
+        let last = &mesh.vertices[mesh.vertices.len() - 4..];
+        assert!(last.iter().all(|v| if v.pos.x == 996.0 { v.color == Color32::WHITE } else { v.color == Color32::TRANSPARENT }), "{last:?}");
     }
 
     #[test]
