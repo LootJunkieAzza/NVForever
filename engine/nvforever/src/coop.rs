@@ -1144,6 +1144,7 @@ impl Coop {
                     // The host's place as its new run sends it, not the old run's.
                     self.host = None;
                     self.host_place = None;
+                    self.story.host_run = Default::default();
                     Some(trf("Reconnected to {host}: back in their game", &[("host", &host)]))
                 } else {
                     Some(tr("Reconnected to the host").into())
@@ -5957,6 +5958,7 @@ mod tests {
         let mut g = Coop::new("Guest".into());
         g.peers.entry(0).or_default().name = "Courier".into();
         g.host_place = Some((Place::Exterior(0x3C), 5.0));
+        g.story.host_run.hear_quest(7);
         let told = g.host_event(&Event::HostRestarting).expect("a note");
         assert!(told.contains("Courier") && told.contains("loading a save"), "{told}");
         assert!(g.host_lost && g.host_restarting && !g.ended);
@@ -5965,6 +5967,7 @@ mod tests {
         assert!(back.contains("Reconnected to Courier"), "{back}");
         assert!(!g.host_lost && !g.host_restarting && g.trip_again);
         assert!(g.host_place.is_none() && g.host.is_none(), "the new run's place, not the old one's");
+        assert!(!g.story.host_run.heard(FormId(7)), "the new run's story too");
         assert_eq!(g.host_event(&Event::HostLost).as_deref(), Some("Lost the host: reconnecting"));
         assert_eq!(g.host_event(&Event::HostBack).as_deref(), Some("Reconnected to the host"));
     }

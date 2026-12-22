@@ -39,6 +39,9 @@ const GEAR_LATE: f64 = 5.0;
 /// out (NVDLC01MQ03) [observed: DeadMoney.esm QUST 0x01000FBF and 0x01000FC1].
 const BUNKER_STAGE: i32 = 5;
 const WAY_OUT_STAGE: i32 = 100;
+/// The stage of NVDLC01MQ00 the bunker's trap sets as it springs, seconds before it strips the
+/// player [observed: DeadMoney.esm SCPT 0x0100C59E].
+const TRAP_STAGE: i32 = 100;
 
 /// ShowBarterMenu and ShowCaravanMenu (`crate::functions`).
 const SHOW_BARTER_MENU: u16 = 0x1173;
@@ -1472,7 +1475,8 @@ impl Game<'_> {
     /// host's player, locked on where the host's is (Dead Money's collar, QUST 0x01000FBF
     /// stage 5 [observed: DeadMoney.esm]). `host` is the host's [`Game::story_gear`], heard
     /// again and again. Only a hand-out this guest took counts: what it refused or had already
-    /// is left alone. A locked one comes off here once the host's script has taken it off there, and never stays locked in the guest's own save
+    /// is left alone. A locked one comes off here once the host's script has taken it off
+    /// there, and never stays locked in the guest's own save
     /// (`crate::coop_story::CoopStory::locked`) [design]. A loaded game knows none of its
     /// hand-outs: its checkpoint's gear that is locked on the host counts as just taken, once.
     pub fn coop_wear_hand_outs(&mut self, host: &[(FormId, bool)]) {
@@ -1919,6 +1923,27 @@ impl Game<'_> {
         }
         let now = self.time;
         now - *self.coop_gear_due.get_or_insert(now) >= GEAR_LATE
+    }
+
+    /// The container of Dead Money's strip that still holds this guest's items though the
+    /// host's own strip is over: the host's way out was told while this guest was away, or it
+    /// joined a host that has not been stripped. `host_at` is the host's cell or worldspace. In
+    /// the add-on's own places the strip stands. Outside, it is over with the way out's stage
+    /// done, or with the trap not sprung and the bunker's stage not done. `heard` says whether
+    /// this run of the host's game sent that quest (what an earlier run sent does not count),
+    /// `all_heard` whether its whole story came: until then a missing stage says nothing.
+    /// [design, owner 2026-12-09: no soft locks]
+    pub fn coop_strip_over(&mut self, host_at: FormId, all_heard: bool, heard: impl Fn(FormId) -> bool) -> Option<FormId> {
+        if !self.coop_guest {
+            return None;
+        }
+        let hold = self.coop_dead_money_hold()?;
+        if host_at.0 >> 24 == hold.0 >> 24 {
+            return None;
+        }
+        let done = |edid: &str, stage: i32| self.data.by_edid(edid).is_some_and(&heard) && self.coop_host_stage_done(edid, stage);
+        let over = done("NVDLC01MQ03", WAY_OUT_STAGE) || (all_heard && !done("NVDLC01MQ00", TRAP_STAGE) && !done("NVDLC01MQ01", BUNKER_STAGE));
+        over.then_some(hold)
     }
 
     /// Whether the host's story ([`Game::coop_host_story`]) has `stage` of the quest `edid` done.

@@ -97,6 +97,7 @@ const LENT_COLLAR: FormId = FormId(0x0100_0A01);
 const LENT_CELLS: FormId = FormId(0x0100_0A02);
 const ADD_ON_QUEST: FormId = FormId(0x0100_0900);
 const WAY_OUT_QUEST: FormId = FormId(0x0100_0901);
+const TRAP_QUEST: FormId = FormId(0x0100_0902);
 const STRIP: FormId = FormId(0x0100_0B00);
 
 /// The quest and items in an add-on over an empty master, as Dead Money's bunker has them
@@ -114,6 +115,7 @@ fn add_on() -> Fixture {
             &[
                 quest_giving(ADD_ON_QUEST, "NVDLC01MQ01", LENT_SUIT, LENT_COLLAR, Some(LENT_CELLS)),
                 record(b"QUST", 0, WAY_OUT_QUEST.0, &[sub(b"EDID", z("NVDLC01MQ03")), sub(b"DATA", vec![0; 8])]),
+                record(b"QUST", 0, TRAP_QUEST.0, &[sub(b"EDID", z("NVDLC01MQ00")), sub(b"DATA", vec![0; 8])]),
             ]
             .concat(),
         ),
@@ -477,5 +479,84 @@ fn a_guest_that_is_not_stripped_or_past_the_way_out_is_lent_nothing() {
         g.time += 60.0;
         g.coop_lend_missing_gear();
         assert_eq!(gear_counts(g), (0, 0, 0));
+    }
+}
+
+/// The host's own places: its cell outside the add-on, and one inside.
+const OUTSIDE: FormId = FormId(0x500);
+const INSIDE: FormId = FormId(0x0100_0C00);
+
+/// The way out was told while this guest was away, or it joined a host never stripped: its
+/// own comes back, the lent gear goes and nothing stays locked.
+#[test]
+fn a_guest_still_stripped_beside_a_host_with_no_strip_gets_its_own_back() {
+    let f = add_on();
+    let (gifts, gear) = add_on_stage(&f);
+    let past: &[(FormId, i32)] = &[(TRAP_QUEST, 100), (ADD_ON_QUEST, STAGE), (WAY_OUT_QUEST, 100)];
+    for host in [past, &[]] {
+        for shares in [false, true] {
+            let mut g = stripped_unsynced(&f);
+            if shares {
+                g.player.quest_sync.on = Some(true);
+                g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage: STAGE, line: None });
+                take(&mut g, &gifts);
+                g.coop_wear_hand_outs(&gear);
+            } else {
+                lend(&mut g, &f);
+            }
+            let mut g = reloaded(&f, &g);
+            assert_eq!(g.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
+            hears_done(&mut g, host);
+            assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), Some(STRIP));
+            assert_eq!(g.coop_check_out_at_way_out(STRIP), 1);
+            // Shared, it keeps what the way out leaves it; lent, only its own suit is left.
+            assert_eq!(gear_counts(&mut g), if shares { (2, 1, 25) } else { (1, 0, 0) }, "shares: {shares}");
+            assert!(g.world.equip_lock(ME, LENT_COLLAR).is_none());
+            assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), None, "once");
+        }
+    }
+}
+
+#[test]
+fn a_strip_in_force_or_not_known_yet_stays() {
+    let f = add_on();
+    let mut g = stripped_unsynced(&f);
+    // Nothing heard yet, or not all: a missing stage says nothing.
+    assert_eq!(g.coop_strip_over(OUTSIDE, false, |_| false), None);
+    // In the add-on, whatever its stages.
+    assert_eq!(g.coop_strip_over(INSIDE, true, |_| true), None);
+    // The trap sprung, the bunker's stage still to come: the host is still in the bunker.
+    hears_done(&mut g, &[(TRAP_QUEST, 100)]);
+    assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), None);
+    hears_done(&mut g, &[(ADD_ON_QUEST, STAGE)]);
+    assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), None);
+    // The way out done: known at once, but not in the add-on, nor from the host's run before.
+    hears_done(&mut g, &[(WAY_OUT_QUEST, 100)]);
+    assert_eq!(g.coop_strip_over(INSIDE, true, |_| true), None);
+    assert_eq!(g.coop_strip_over(OUTSIDE, false, |q| q != WAY_OUT_QUEST), None);
+    assert_eq!(g.coop_strip_over(OUTSIDE, false, |_| true), Some(STRIP));
+    // No guest: a solo game has its own rule.
+    g.coop_guest = false;
+    assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), None);
+}
+
+/// The host's game stops while the guest is stripped, nothing shared: the save it makes then,
+/// or its last one loaded alone when it could not save, has its own items and no lock.
+#[test]
+fn a_stripped_guest_whose_host_is_gone_has_its_own_back_in_its_save() {
+    let f = add_on();
+    let mut g = stripped_unsynced(&f);
+    lend(&mut g, &f);
+    // Down as the host went: no save. Its last one, loaded alone.
+    let mut alone = reloaded(&f, &g);
+    alone.coop_guest = false;
+    assert!(!alone.coop_strip_kept_on_solo_load());
+    assert_eq!(alone.coop_check_out_all(), 1);
+    assert_eq!(g.coop_check_out_on_leave(), (1, false));
+    let mut saved = reloaded(&f, &g);
+    for g in [&mut alone, &mut saved] {
+        assert_eq!(gear_counts(g), (1, 0, 0));
+        assert!(!worn(g, LENT_SUIT) && g.world.equip_lock(ME, LENT_COLLAR).is_none());
+        assert!(g.coop_checked.is_empty() && g.coop_checkpoint_gear.is_empty());
     }
 }

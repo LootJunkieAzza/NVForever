@@ -83,6 +83,17 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   stage. Not after NVDLC01MQ03 stage 100. The host's story the guest already hears tells it,
   so there is no new message. A guest that joins past the stage with its own items on it was
   never stripped: it keeps them and is lent nothing.
+- [observed: DeadMoney.esm SCPT 0x0100C59E, 0x01013FB4] The trap sets NVDLC01MQ00 stage 100
+  before it strips the player, and the return is in the bunker, outside the add-on's own
+  cells. [design] A guest that joins or loads still stripped gets its own back, as at the way
+  out, once the host stands outside the add-on's cells and worldspaces and either NVDLC01MQ03
+  stage 100 is done, or neither the trap's stage nor NVDLC01MQ01 stage 5 is. The second needs
+  a full round of the host's story first. Both need the guest's load over, the host heard, and
+  5 seconds without a break. What the host sent before it loaded a save does not count. It
+  reads the story and place the host already sends.
+- [design] A host that ends or crashes: with nothing shared the guest gets its own back before
+  its autosave, with no lent gear and no lock. A guest that was down then is not saved; its
+  last save, loaded alone, gives the same back.
 - [design] The gear below follows the strip's own rules on leave and load. Any other locked
   hand-out is unlocked and taken off in the guest's own save. If the guest claimed the stage,
   the replay equips it again as its own story does.

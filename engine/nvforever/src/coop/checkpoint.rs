@@ -44,6 +44,9 @@
 //! ordered stream as those hand-outs, and a guest's game takes it first in a frame that brings
 //! both. A game that holds its gear already takes nothing more, so the word can come twice. No
 //! door gives it back: the host's way out does, to every guest ([`Parties::told_of_return`]).
+//! A guest that was away then, or that joins a host with no strip in force, still holds: it
+//! gets its own back once the host's story and place say so (`fnv_game::Game::coop_strip_over`,
+//! for [`STRIP_OVER_FOR`]).
 //!
 //! **At the door, the host's verdict.** A guest that comes into a place with a weapon check
 //! without the host is disarmed at the door, as the guard would have it; one that comes in
@@ -74,6 +77,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// How long after the host's check a player coming in still answers with the party
 /// (seconds): the greeting's length [design: the greeter's lines play about this long].
 pub(super) const PARTY_WINDOW: f32 = 20.0;
+
+/// How long the host's state must say its strip is over before a guest that still holds gets
+/// its own back (seconds) [design: a page of the story and the strip's own word can cross].
+const STRIP_OVER_FOR: f32 = 5.0;
 
 /// One check the host's player went through: what was taken, when, and who answered with it.
 #[derive(Debug, Clone, PartialEq)]
@@ -497,6 +504,17 @@ pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Run
     }
 }
 
+/// The container to give back now: `over` (`fnv_game::Game::coop_strip_over`) has said so for
+/// [`STRIP_OVER_FOR`] without a break, `since` when.
+fn strip_over_for(since: &mut Option<f32>, over: Option<FormId>, now: f32) -> Option<FormId> {
+    let Some(container) = over else {
+        *since = None;
+        return None;
+    };
+    let at = *since.get_or_insert(now);
+    (now - at >= STRIP_OVER_FOR).then_some(container)
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
@@ -510,6 +528,8 @@ pub(super) fn guest_checkout(
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     solo: Option<Res<nvf_play::save::SoloBase>>,
     loading: Option<Res<nvf_play::save::PendingEngine>>,
+    time: Res<Time>,
+    mut over_since: Local<Option<f32>>,
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
@@ -549,6 +569,16 @@ pub(super) fn guest_checkout(
             }
         }
         return;
+    }
+    // Dead Money's strip the host's way out can no longer return (module notes). Only in the
+    // host's world, the load over and the host heard.
+    let in_hosts_game = solo.as_deref().is_some_and(|s| s.0.is_some()) && loading.is_none() && !coop.host_lost;
+    let host_at = coop.host_place.filter(|_| in_hosts_game).map(|(Place::Interior(at) | Place::Exterior(at), _)| FormId(at));
+    let run = &coop.story.host_run;
+    let over = host_at.and_then(|at| rt.game.coop_strip_over(at, run.all_heard(), |quest| run.heard(quest)));
+    if let Some(container) = strip_over_for(&mut over_since, over, time.elapsed_secs()) {
+        let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_at_way_out(container));
+        info!("co-op: the host has no strip in force: the checkpoint {container} gives this player's own back: {n} item(s)");
     }
     let agreed = coop.link.as_ref().and_then(|link| link.guest_weapon_checks());
     rt.game.coop_skip_weapon_checks = agreed != Some(true);
@@ -644,6 +674,18 @@ mod tests {
     const CASINO: Place = Place::Interior(0x10);
     const STREET: Place = Place::Exterior(0x20);
     const BOX: u32 = 0x30;
+
+    #[test]
+    fn a_strip_is_given_back_once_it_was_over_for_a_while_without_a_break() {
+        let (mut since, over) = (None, Some(FormId(BOX)));
+        assert_eq!(strip_over_for(&mut since, over, 10.0), None);
+        assert_eq!(strip_over_for(&mut since, over, 14.0), None);
+        // The host lost, loading or stripped again: from the start.
+        assert_eq!(strip_over_for(&mut since, None, 14.5), None);
+        assert_eq!(strip_over_for(&mut since, over, 16.0), None);
+        assert_eq!(strip_over_for(&mut since, over, 20.0), None);
+        assert_eq!(strip_over_for(&mut since, over, 21.0), over);
+    }
 
     #[test]
     fn a_guest_joining_or_behind_a_loading_screen_is_checked_once_it_stands_there() {
