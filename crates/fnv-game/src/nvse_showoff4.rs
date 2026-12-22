@@ -311,7 +311,16 @@ impl Game<'_> {
     /// always "<void>": NVForever's corner messages carry no sound [hypothesis: the page
     /// says it is "usually null"]. Run on the next frame rather than inside the queueing
     /// call [hypothesis: the page says only "whenever a corner message is appended"].
+    ///
+    /// Then `ITR:OnCornerMessage` for the same messages, in their order, with six
+    /// arguments: the text, the type, the icon path, the sound path, the seconds and the
+    /// meta value [observed: ELMO 1.2.0's `ln_ELMO.txt` handler takes `string text, int
+    /// type, string icon, string sound, float seconds, int meta` (#9041)]. The type and the
+    /// meta value are 0, the sound "" and an empty icon "" (not "<void>") [hypothesis:
+    /// no page gives their meaning; ext-itr.md, observer check
+    /// 9041-itr-corner-message-arguments]. Next frame, as ShowOff's [hypothesis].
     pub(crate) fn corner_handlers_run(&mut self) {
+        self.itr_corner_messages_run();
         if self.showoff.corner_pending.is_empty() {
             return;
         }
@@ -322,9 +331,19 @@ impl Game<'_> {
             for f in &handlers {
                 let args = vec![void(&msg), XVal::Num(0.0), void(&icon), void(""), XVal::Num(secs)];
                 if let Err(error) = self.run_function(f, None, args, None, RunCtx::default()) {
-                    self.emit(EventKind::ScriptError { unit: "corner message handler".into(), error });
+                    self.handler_failed("corner message handler".into(), error);
                 }
             }
+        }
+    }
+
+    fn itr_corner_messages_run(&mut self) {
+        if self.other.itr.corner_pending.is_empty() {
+            return;
+        }
+        for (text, icon, seconds) in std::mem::take(&mut self.other.itr.corner_pending) {
+            let args = vec![XVal::Str(text), XVal::Num(0.0), XVal::Str(icon), XVal::Str(String::new()), XVal::Num(seconds), XVal::Num(0.0)];
+            self.dispatch_event("ITR:OnCornerMessage", args, None);
         }
     }
 
@@ -334,6 +353,7 @@ impl Game<'_> {
     fn enable_change(&mut self, r: FormId, change: impl FnOnce(&mut Game) -> Result<(), String>) -> Result<(), String> {
         let before = self.world.is_enabled(r).map_err(|e| e.to_string())?;
         let own_before = self.world.get(r).map_err(|e| e.to_string())?.enabled();
+        let descendants = self.enable_descendants(r);
         change(self)?;
         let after = self.world.is_enabled(r).map_err(|e| e.to_string())?;
         let own_after = self.world.get(r).map_err(|e| e.to_string())?.enabled();
@@ -342,6 +362,7 @@ impl Game<'_> {
             self.emit(if after { EventKind::RefEnabled { reference: r, fade: false } } else { EventKind::RefDisabled { reference: r, fade: false } });
             if after {
                 self.note_enabled(r);
+                self.note_newly_enabled(&descendants);
             }
             self.dispatch_event(event, vec![XVal::Ref(r.0), XVal::Num(0.0)], None);
         }

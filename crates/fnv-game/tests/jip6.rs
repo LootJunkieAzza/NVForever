@@ -249,6 +249,56 @@ fn creature_data_and_models() {
     assert_eq!(n(&mut g, "CreatureHasModel \"eyessetvicious.nif\" TestCreature"), 0.0);
 }
 
+/// The skeleton and model list scripts gave a creature reach the renderer
+/// (`Game::creature_model_changes`, #9134): the drawn body follows them.
+#[test]
+fn script_creature_models_reach_the_renderer() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.creature_model_changes().is_empty(), "nothing changed yet");
+    q(&mut g, "SetCRESkeletonModel TestCreature \"creatures\\smspinebreaker\\skeleton.nif\"");
+    q(&mut g, "ToggleCreatureModel \"nv_sm_v2_N_base.nif\" 1 TestCreature");
+    q(&mut g, "ToggleCreatureModel \"dogbody.nif\" 0 TestCreature");
+    let changes = g.creature_model_changes();
+    let c = &changes[&FormId(CREA)];
+    assert_eq!(c.skeleton.as_deref(), Some("creatures\\smspinebreaker\\skeleton.nif"));
+    assert_eq!(c.models.as_deref(), Some(&["eyessetvicious.nif".to_string(), "nv_sm_v2_N_base.nif".to_string()][..]));
+    assert_eq!(changes.len(), 1);
+    // A skeleton on something that is not a creature is not taken (SetCRESkeletonModel
+    // wants a CREA).
+    q(&mut g, "SetCRESkeletonModel TestBox \"x\\skeleton.nif\"");
+    assert_eq!(g.creature_model_changes().len(), 1);
+}
+
+/// `Game::creature_model_stamp`, which the renderer compares every frame instead of
+/// building `creature_model_changes`: 0 with nothing changed, the same while nothing
+/// changes, a new value on each change of either input, and never a value an earlier game
+/// of the process gave.
+#[test]
+fn creature_model_stamp_moves_with_every_change_and_only_then() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(g.creature_model_stamp(), 0, "nothing changed yet");
+    q(&mut g, "SetCRESkeletonModel TestCreature \"creatures\\smspinebreaker\\skeleton.nif\"");
+    let s1 = g.creature_model_stamp();
+    assert_ne!(s1, 0);
+    assert_eq!(g.creature_model_stamp(), s1, "asked again, nothing changed");
+    q(&mut g, "ToggleCreatureModel \"nv_sm_v2_N_base.nif\" 1 TestCreature");
+    let s2 = g.creature_model_stamp();
+    assert!(s2 > s1, "a model list change moves it");
+    // Turning off a model that is not on changes nothing, and nothing is told.
+    q(&mut g, "ToggleCreatureModel \"not_a_model.nif\" 0 TestCreature");
+    assert_eq!(g.creature_model_stamp(), s2);
+    q(&mut g, "SetCRESkeletonModel TestCreature \"creatures\\other\\skeleton.nif\"");
+    let s3 = g.creature_model_stamp();
+    assert!(s3 > s2, "a skeleton change moves it");
+    // Another game: 0 until it changes something, then a value the first never gave.
+    let mut g2 = game(&f);
+    assert_eq!(g2.creature_model_stamp(), 0);
+    q(&mut g2, "ToggleCreatureModel \"nv_sm_v2_N_base.nif\" 1 TestCreature");
+    assert!(g2.creature_model_stamp() > s3);
+}
+
 #[test]
 fn message_flags_time_and_disabling() {
     let f = fixture();
