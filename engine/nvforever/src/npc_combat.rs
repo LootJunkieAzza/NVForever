@@ -928,6 +928,11 @@ impl Fighters {
         self.poses.get(&actor).or_else(|| self.users.get(&actor)).or_else(|| self.puppets.get(&actor))
     }
 
+    /// Whether `actor` currently fights (has a [`Fighter`] in the fighters map).
+    pub(crate) fn is_fighter(&self, actor: u32) -> bool {
+        self.fighters.contains_key(&actor)
+    }
+
     /// The pitch from a fighting actor's eyes to its target's chest, while it fights.
     pub fn pitch(&self, actor: u32) -> Option<f32> {
         self.pose(actor).map(|p| p.pitch)

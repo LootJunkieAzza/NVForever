@@ -110,6 +110,74 @@ pub const SEAM_GATES: &[SeamGate] = &[
     SeamGate { gate: 0x0016AFD3, door: 0x00116425, partner: 0x0013BB0D, mirrored: true },
 ];
 
+/// The leaf backing shapes of the gates' model: each leaf is double-skinned
+/// [observed: fnvtool nif decode of
+/// `meshes\architecture\freeside\nvfreesidestripdoor.nif`]: under hinge node
+/// `NVFreeGateLFT01` the shape `NVFreeGateLFT01:1` wears
+/// `NV_StripWall01` (a solid wall panel, 392 vertices) beside `:2` in
+/// `chainlinkfencekit01` (1,169 vertices), and under `NVFreeGateRGT01`
+/// `:1` (388 vertices, the same wall) beside `:2` chain-link (1,036).
+/// Vanilla shows the pair closed, chain-link out and solid backs in; with
+/// the row on the leaves stand open beside the player and read as a solid
+/// panel behind the mesh [observed: owner's screenshot; control
+/// 99994-portaltex-east-vanilla, identical sandwich with the row off].
+/// A seam-gate rig therefore hides these two shapes while the row is on
+/// (nvforever `doors::seam_backings`); the static frame's own wall shape
+/// (`NVFreesideStripDoor01:1`) and the latch's chain-link are not leaves
+/// and stay. The base STAT has a few smaller placed refs besides the six
+/// gates [observed: fnvtool world refs]; they are not seam gates, are drawn
+/// flat as before, and keep their backings.
+/// The frame's wall shape ([`GATE_FRAME_SHAPE`]) carries the same panels
+/// behind the fence sections beside the passage [observed: portaltex
+/// frames with only the leaf backings hidden], but in one shape with the
+/// arch band and pillars (8,824 vertices, 3,870 triangles, z to 1,095 over
+/// the passage [observed: fnvtool nif decode]), so it cannot be hidden
+/// whole. While the row is on, a seam-gate rig draws a filtered clone of
+/// it with the fence backing triangles removed by the local rules at
+/// [`GATE_FRAME_PANEL_OUT_X`] and [`GATE_FRAME_SIDE_MIN_X`] (nvforever
+/// `doors::seam_backings`); the model's collision and the row-off picture
+/// are its own.
+pub const GATE_BACKING_SHAPES: &[&str] = &["NVFreeGateLFT01:1", "NVFreeGateRGT01:1"];
+
+/// Whether `shape` (a shape name in the gate model) is one of its leaf
+/// backing shapes ([`GATE_BACKING_SHAPES`]).
+pub fn is_gate_backing_shape(shape: &str) -> bool {
+    GATE_BACKING_SHAPES.iter().any(|n| n.eq_ignore_ascii_case(shape))
+}
+
+/// The gate frame's wall shape: the arch band, the pillars and the fence
+/// wall beside the passage in one shape ([observed: fnvtool nif decode of
+/// `meshes\architecture\freeside\nvfreesidestripdoor.nif`]). Its fence
+/// backing triangles are filtered out on seam gates while the
+/// seamless-locations row is on ([`GATE_FRAME_PANEL_OUT_X`]); the smaller
+/// placed refs of the same base keep the original mesh untouched.
+pub const GATE_FRAME_SHAPE: &str = "NVFreesideStripDoor01:1";
+
+/// The fence regions of [`GATE_FRAME_SHAPE`] in model units, measured on
+/// its decoded triangles [observed: fnvtool nif decode and raycasts of
+/// the portaltex sideways views, 2026-12-21]: the passage centre is
+/// x = 7.5 (as [`PASSAGE_CENTRE_X`]); the jamb inner faces stand at
+/// |x − centre| ≲ 292 and the pillars' outer faces at ≳ 345, with the
+/// solid wall behind the side chain-link (itself at 265–315) on planes
+/// at 295–325 running the passage's depth, and the front/back fence wall
+/// beginning just outside 400 from the centre (nearest vertices
+/// x −397.3/+409.4), running to |x| 780 below z ≈ 400 and rising at the
+/// far ends into pilasters to z ≈ 785. The filter (nvforever
+/// `doors::seam_backings`) drops a triangle with any vertex in the side
+/// band ([`GATE_FRAME_SIDE_MIN_X`]..=[`GATE_FRAME_SIDE_MAX_X`] below
+/// [`GATE_FRAME_SIDE_TOP_Z`]), any vertex outside the pillars below
+/// [`GATE_FRAME_PANEL_TOP_Z`], or every vertex outside the pillars:
+/// 1,655 of the shape's 3,870 triangles go, no kept triangle carries a
+/// fence vertex below the bands, and the side band's extra drops include
+/// no arch triangle (centroid z ≥ 450), so the arch band, the jamb faces
+/// and the pillar outers stand.
+pub const GATE_FRAME_CENTRE_X: f32 = 7.5;
+pub const GATE_FRAME_PANEL_OUT_X: f32 = 400.0;
+pub const GATE_FRAME_PANEL_TOP_Z: f32 = 450.0;
+pub const GATE_FRAME_SIDE_MIN_X: f32 = 292.0;
+pub const GATE_FRAME_SIDE_MAX_X: f32 = 340.0;
+pub const GATE_FRAME_SIDE_TOP_Z: f32 = 420.0;
+
 /// The seam gate whose reference is `form_id`, if any ([`SEAM_GATES`]).
 pub fn seam_gate(form_id: u32) -> Option<&'static SeamGate> {
     SEAM_GATES.iter().find(|g| g.gate == form_id)

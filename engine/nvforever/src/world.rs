@@ -4323,7 +4323,21 @@ pub fn spawn_model(
             }
         }
         if door.is_some() {
-            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, nvf_play::seamless::seam::gate_opens_mirrored(r)));
+            // A seam gate's leaf backing shapes (chain-link's solid panel,
+            // `seam::GATE_BACKING_SHAPES`) and its frame wall shape
+            // (`seam::GATE_FRAME_SHAPE`, arch and pillars in one shape with
+            // the fence panels): their entities, handle and mesh, in `drawn`
+            // order with `rig.shapes`, for `doors::seam_backings` to hide or
+            // filter while the seamless-locations row is on. Empty for
+            // ordinary doors.
+            let (backing, frame) = if nvf_play::seamless::seam::is_seam_gate(r) {
+                let backing = drawn.iter().zip(&rig.shapes).filter(|(_, s)| nvf_play::seamless::seam::is_gate_backing_shape(&s.look.0)).map(|(&e, _)| e).collect();
+                let frame = drawn.iter().zip(&rig.shapes).find(|(_, s)| s.look.0.eq_ignore_ascii_case(nvf_play::seamless::seam::GATE_FRAME_SHAPE)).map(|(&e, s)| crate::doors::FrameMesh::new(e, s.mesh.clone(), path.clone()));
+                (backing, frame)
+            } else {
+                (Vec::new(), None)
+            };
+            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, nvf_play::seamless::seam::gate_opens_mirrored(r), backing, frame));
             stats.refs_doors += 1;
         } else if activator.is_some() {
             commands.entity(root).insert(crate::activators::ActivatorRig::new(r, base.form_id, model.clone(), &path, nodes.clone()));

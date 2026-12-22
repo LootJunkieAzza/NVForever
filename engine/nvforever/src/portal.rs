@@ -128,6 +128,13 @@ const TUNNEL_BEHIND: f32 = 1024.0;
 const QUAD_MARGIN: f32 = 24.0;
 /// The quad reaches this far below the opening's bottom [design].
 const QUAD_BELOW: f32 = 64.0;
+/// `rect_mesh`'s UV y is the quad-local y (0 at the opening's bottom, up
+/// positive) shifted by [`QUAD_BELOW`] and divided by this, so the shader can
+/// fade screen-door style across the opening's bottom line — where the far
+/// texture meets the near terrain — in pixels, whatever the opening's size
+/// (`portal.wesl`/`portal_prepass.wesl`: the bottom line sits at uv.y =
+/// QUAD_BELOW / QUAD_UV_SCALE = 0.125; both shaders carry that value).
+const QUAD_UV_SCALE: f32 = 512.0;
 /// The quad lies this far to the far side of the opening plane: the gate's
 /// own geometry in the plane stays in front of it, and nothing z-fights
 /// [design].
@@ -137,6 +144,13 @@ const QUAD_BEHIND: f32 = 8.0;
 /// seam's, 1 the view-only seam's (#8713 MultiSeam).
 #[derive(Component)]
 pub(crate) struct PortalCamera(pub u8);
+
+/// Per portal slot (index: 0 staged seam, 1 view-only seam): `(on, door)` as
+/// [`view`] last decided it — `on` the portal camera's active state, `door` the
+/// seam door it draws through (`None` with no job). Written by [`view`] each
+/// frame it runs; read by `state_json.rs` diagnostics.
+#[derive(Resource, Default, Clone, Copy)]
+pub(crate) struct PortalStates(pub [(bool, Option<u32>); 2]);
 
 /// Marks the quad that shows its portal camera's texture in the opening (same index).
 #[derive(Component)]
@@ -174,10 +188,16 @@ impl Material for PortalMaterial {
 
     // Drawn in the main view's depth prepass with its depth: a mesh missing
     // from the prepass may fail the depth-equal opaque test and show grey
-    // (the main camera has a `DepthPrepass`). The default prepass shaders
-    // do this; only the main fragment is ours.
+    // (the main camera has a `DepthPrepass`). The prepass fragment is ours
+    // (`portal_prepass.wesl`, the default prepass fragment plus the same
+    // bottom-line discard as `portal.wesl`), so the near terrain behind the
+    // quad shows through both passes in the fade band.
     fn enable_prepass() -> bool {
         true
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://nvforever/portal_prepass.wesl".into()
     }
 
     fn specialize(
@@ -197,8 +217,10 @@ pub struct PortalPlugin;
 impl Plugin for PortalPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "portal.wesl");
+        embedded_asset!(app, "portal_prepass.wesl");
         app.add_plugins(MaterialPlugin::<PortalMaterial>::default())
             .init_resource::<SeamView>()
+            .init_resource::<PortalStates>()
             .add_systems(Startup, setup_portal)
             .add_systems(PostUpdate, resize_portal.before(SeamViewSet))
             .add_systems(
@@ -244,7 +266,10 @@ fn rect_mesh(half_width: f32, height: f32) -> Mesh {
         vec![[-hw, -QUAD_BELOW, 0.0], [hw, -QUAD_BELOW, 0.0], [hw, top, 0.0], [-hw, top, 0.0]],
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+    // UV y encodes the local y ([`QUAD_UV_SCALE`]): 0 at the quad's bottom
+    // edge, QUAD_BELOW / QUAD_UV_SCALE at the opening's bottom.
+    let top_uv = (top + QUAD_BELOW) / QUAD_UV_SCALE;
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, top_uv], [0.0, top_uv]]);
     mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
     mesh
 }
@@ -488,6 +513,7 @@ fn view(
     staged: Option<Res<nvf_play::seamless::Staged>>,
     slots: Res<PlaceSlots>,
     mut seam_view: ResMut<SeamView>,
+    mut portal_states: ResMut<PortalStates>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     staged_view: Option<Res<crate::world::StagedView>>,
     (view_streamer, staged_streamer): (Option<Res<crate::world::ViewStreamer>>, Option<Res<crate::world::StagedStreamer>>),
@@ -573,6 +599,11 @@ fn view(
             }
         }
     }
+    portal_states.0 = [0, 1].map(|idx| {
+        jobs.iter()
+            .find(|(i, _, _, _, _)| *i == idx)
+            .map_or((false, None), |(_, door, _, active, _)| (*active, Some(*door)))
+    });
 
     for (qidx, mut vis, mut qt, mut qgt, mut qmesh) in &mut quad {
         let job = jobs.iter().find(|(i, _, _, _, _)| *i == qidx.0);

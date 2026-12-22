@@ -390,6 +390,67 @@ impl SharedShadowTargets {
     }
 }
 
+/// How far (game units, render space) past a portal target's opening plane a donor
+/// caster may stand and still be unioned into the portal's draw ([`share_mirror_casters`]):
+/// none beyond the plane itself. The plane is the quad's oblique clip plane
+/// (`portal.rs`); its own placement tolerance there is the quad's 8-unit push
+/// past it — a caster centred past the plane belongs to the far side's space,
+/// where the near world's copy does not stand once the player has crossed
+/// (and after a swap the near copy is the far world, at the staged offset, not
+/// here), so its far-receiver shadows would vanish at the seam. Casters on the
+/// camera side (the gate's own posts and fences, buildings the opening's frame
+/// straddles) stay, as they stand in both worlds' views of the gate.
+/// Measured at the north and Strip gates (through-portal vs matched-direct
+/// shadow masks): cutting at the plane is shadow-neutral there — the donor
+/// casters past it were already slice-culled for the portal's receivers, and
+/// the residual through-portal excess comes from camera-side donor casters,
+/// which this cut keeps. Margin 0 stays as the plane-faithful choice.
+const PORTAL_DONOR_PLANE_MARGIN: f32 = 0.0;
+
+/// The opening plane a portal [`crate::portal::PortalCamera`] clips at, as
+/// `(origin, far_dir)` in render space: `far_dir` points from the opening into
+/// the world the portal draws (portal.rs's `far_dir`, the side its oblique
+/// plane keeps), so `(pos - origin) · far_dir > 0` is past the plane into the
+/// far world. The staged portal (0) takes the plane from `SeamView`, the
+/// resource portal.rs writes for its quad each frame; the view-only portal (1)
+/// has no such resource (portal.rs keeps its sides frame-local), so its plane
+/// is the same conversion of its link's `near` frame (`StagedView`), with the
+/// far side opposite the donor (main) camera — the side portal.rs draws when
+/// the camera stands on the current place's side, and the tunnel state keeps
+/// too. `None` (no ready seam, a test world) leaves the union unfiltered.
+fn portal_far_plane(
+    index: u8,
+    seam_view: Option<&crate::place_layers::SeamView>,
+    slots: Option<&crate::place_layers::PlaceSlots>,
+    staged_view: Option<&crate::world::StagedView>,
+    donor_pos: Option<Vec3>,
+) -> Option<(Vec3, Vec3)> {
+    match index {
+        0 => {
+            let sides = seam_view?.0.as_ref()?;
+            let near_is_current = slots.is_none_or(|s| sides.near == s.current);
+            let far_dir = if near_is_current { -sides.opening.normal } else { sides.opening.normal };
+            Some((sides.opening.origin, far_dir))
+        }
+        1 => {
+            let link = staged_view?.link.as_ref()?;
+            let t = crate::world::game_to_bevy();
+            let origin = t.transform_point(Vec3::new(link.near.origin[0], link.near.origin[1], link.near.origin[2]));
+            let normal = t.transform_vector(Vec3::new(link.near.n[0], link.near.n[1], 0.0));
+            let cam = donor_pos?;
+            let far_dir = if (cam - origin).dot(normal) < 0.0 { normal } else { -normal };
+            Some((origin, far_dir))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a donor caster at render-space `pos` stands past its portal target's
+/// opening plane by more than [`PORTAL_DONOR_PLANE_MARGIN`] into the far world.
+fn donor_past_opening(pos: Vec3, origin: Vec3, far_dir: Vec3) -> bool {
+    (pos - origin).dot(far_dir) > PORTAL_DONOR_PLANE_MARGIN
+}
+
 /// Secondary cameras sharing the main camera's directional shadow maps draw the main
 /// camera's casters too. The same matrices are not enough for the same maps: after the
 /// light's visibility pass each view's caster lists are cut down by that view's own outline
@@ -400,16 +461,30 @@ impl SharedShadowTargets {
 /// donor holds the near-slot casters, so a portal target unions its own already-sliced
 /// casters with the donor's per cascade (deduped by entity) instead of being replaced by
 /// them; replacing would leave far buildings casting nothing through the gate.
+/// The unioned donor casters are cut at the opening plane ([`portal_far_plane`]):
+/// a near-world caster centred in the far half-space casts on far receivers
+/// through the gate, but after a crossing it stands in the other world at the
+/// seam offset, so its shadows would vanish at the seam (the measured
+/// through-portal excess over the matched direct view). The portal's own
+/// casters are untouched, and a caster with no transform (none in play) is kept.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn share_mirror_casters(
     share: Res<MirrorShadowShare>,
     extra_shares: Option<Res<SharedShadowTargets>>,
+    seam_view: Option<Res<crate::place_layers::SeamView>>,
+    slots: Option<Res<crate::place_layers::PlaceSlots>>,
+    staged_view: Option<Res<crate::world::StagedView>>,
     mut lights: Query<&mut bevy::camera::visibility::CascadesVisibleEntities, With<DirectionalLight>>,
-    portal_cameras: Query<(), With<crate::portal::PortalCamera>>,
+    portal_cameras: Query<&crate::portal::PortalCamera>,
+    caster_pos: Query<&GlobalTransform>,
 ) {
     let extra = extra_shares.as_deref().filter(|s| !s.is_empty());
     if share.0.is_none() && extra.is_none() {
         return;
     }
+    // Donor casters already found past a target's opening plane this run: the
+    // same caster recurs per cascade and per light, its verdict is per target.
+    let mut past_plane: std::collections::HashSet<(Entity, Entity)> = std::collections::HashSet::new();
     for mut visible in &mut lights {
         if let Some(extra) = extra {
             let Some(main) = extra.donor else { continue };
@@ -418,12 +493,27 @@ pub(crate) fn share_mirror_casters(
                 if !visible.entities.contains_key(&target) {
                     continue;
                 }
-                if portal_cameras.get(target).is_err() {
+                let Ok(portal) = portal_cameras.get(target) else {
                     visible.entities.insert(target, lists.clone());
                     continue;
-                }
+                };
                 let Some(own) = visible.entities.get(&target).cloned() else { continue };
                 let mut merged = lists.clone();
+                let donor_pos = caster_pos.get(main).ok().map(|g| g.translation());
+                if let Some((origin, far_dir)) = portal_far_plane(portal.0, seam_view.as_deref(), slots.as_deref(), staged_view.as_deref(), donor_pos) {
+                    for cascade in &mut merged {
+                        cascade.entities.retain(|&entity| {
+                            if past_plane.contains(&(target, entity)) {
+                                return false;
+                            }
+                            let past = caster_pos.get(entity).is_ok_and(|g| donor_past_opening(g.translation(), origin, far_dir));
+                            if past {
+                                past_plane.insert((target, entity));
+                            }
+                            !past
+                        });
+                    }
+                }
                 for (merged_cascade, own_cascade) in merged.iter_mut().zip(own.iter()) {
                     for &entity in &own_cascade.entities {
                         if !merged_cascade.entities.contains(&entity) {
@@ -995,6 +1085,46 @@ mod tests {
         assert_eq!(lists(&world, portal), vec![vec![a, b, far0], vec![a, far1]], "portal keeps its far-slot casters, donor's first, deduped by entity");
         assert_eq!(lists(&world, extra), vec![vec![a, b], vec![a]], "non-portal target takes the donor list unchanged");
         assert_eq!(lists(&world, main), vec![vec![a, b], vec![a]]);
+    }
+
+    /// A portal target's unioned donor casters are cut at the opening plane: a
+    /// donor caster centred in the far half-space is dropped (its far-receiver
+    /// shadows would vanish at a crossing), a camera-side donor caster and a
+    /// transform-less one are kept, and the portal's own casters are untouched
+    /// even past the plane. The non-portal target takes the donor list unchanged.
+    #[test]
+    fn a_portal_target_drops_donor_casters_past_its_opening_plane() {
+        use bevy::camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities};
+        use crate::place_layers::{Opening, PlaceSlots, SeamSides, SeamView, Slot};
+        let mut world = World::new();
+        let main = world.spawn_empty().id();
+        let portal = world.spawn(crate::portal::PortalCamera(0)).id();
+        let extra = world.spawn_empty().id();
+        let at = |world: &mut World, z: f32| world.spawn(GlobalTransform::from_translation(Vec3::new(0.0, 0.0, z))).id();
+        let near_side = at(&mut world, 100.0);
+        let far_side = at(&mut world, -100.0);
+        let far_own = at(&mut world, -50.0);
+        let no_transform = world.spawn_empty().id();
+        let list = |lists: &[&[Entity]]| lists.iter().map(|e| VisibleMeshEntities { entities: e.to_vec() }).collect::<Vec<_>>();
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(main, list(&[&[near_side, far_side, no_transform]]));
+        visible.entities.insert(portal, list(&[&[far_own, far_side]]));
+        visible.entities.insert(extra, list(&[&[no_transform]]));
+        let light = world.spawn((DirectionalLight::default(), visible)).id();
+        world.insert_resource(MirrorShadowShare(None));
+        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(extra), None, None] });
+        // Opening at the origin, its normal (+Z) towards the current place's
+        // side and the current slot near: the far half-space is -Z.
+        let opening = Opening { origin: Vec3::ZERO, normal: Vec3::Z, right: Vec3::X, half_width: 100.0, height: 200.0 };
+        world.insert_resource(SeamView(Some(SeamSides { opening, near: Slot::A, far: Slot::B })));
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B), seam: true, view: None });
+        let mut schedule = Schedule::default();
+        schedule.add_systems(share_mirror_casters);
+        schedule.run(&mut world);
+        let lists = |world: &World, view: Entity| world.get::<CascadesVisibleEntities>(light).unwrap().entities[&view][0].entities.clone();
+        assert_eq!(lists(&world, portal), vec![near_side, no_transform, far_own, far_side], "donor past the plane dropped; own casters kept");
+        assert_eq!(lists(&world, extra), vec![near_side, far_side, no_transform], "non-portal target takes the donor list unchanged");
+        assert_eq!(lists(&world, main), vec![near_side, far_side, no_transform], "the donor's own list is untouched");
     }
 
     /// Compatible extra cameras share the main camera's sun cascades. A light visible
