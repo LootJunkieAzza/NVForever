@@ -171,8 +171,6 @@ pub fn update(
         let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;
         Some((link.near.origin, joined))
     }).flatten();
-    // TEMP EASTSHARDS PROBE (remove): no suppression, as in the owner's build.
-    let opening = if std::env::var_os("NVF_EASTSHARDS_SHOW_TWINS").is_some() { None } else { opening };
     // A seam starting or ending, or handing over to another door (the seam bool
     // stays set but the primary door changes), re-judges both sets (their `chosen`
     // key does not carry the suppression), so the near-opening imposters go, and come back.

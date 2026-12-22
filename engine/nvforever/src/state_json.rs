@@ -60,8 +60,9 @@
 //! `portal_parity`, `portal_full_view` = `portal::PortalStates`;
 //! `seam.{staged,view}_plane` = that link's `near` `DoorFrame` (origin/normal in
 //! the door's own world game coords, as stored), `WorldGate` links only, else null.
-//! `streamers.*` = each streamer's `loaded`/`spawning` counts and its `loaded`,
-//! `spawning` and `fades` cells. LOD entries = `LodState` / `StagedLod.0` /
+//! `streamers.*` = each streamer's `loaded`/`spawning` counts, its `loaded`,
+//! `spawning` and `fades` cells, and `waiting_actors`: its placed actors parked until
+//! their parts are read (`Streamer::waiting`). LOD entries = `LodState` / `StagedLod.0` /
 //! `ViewLod.0`: centre = `chosen_centre()`, pinned = `centre_override.is_some()`,
 //! rebuilds = `terrain_rebuilds`, `blocks_*` = `block_stats`. `sky` = `SkyState`
 //! (weather/climate FormIDs, hour, seam_hold). `shadow.donor`/`views` =
@@ -564,6 +565,7 @@ struct CountsSnap {
     loaded_cells: Vec<[i32; 2]>,
     spawning_cells: Vec<[i32; 2]>,
     fading_cells: Vec<[i32; 2]>,
+    waiting_actors: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -696,6 +698,7 @@ fn counts_snap(streamer: &Streamer) -> CountsSnap {
         loaded_cells: cell_list(streamer.loaded.keys()),
         spawning_cells: cell_list(streamer.spawning.keys()),
         fading_cells: cell_list(streamer.fades.keys()),
+        waiting_actors: streamer.waiting.len() as u64,
     }
 }
 

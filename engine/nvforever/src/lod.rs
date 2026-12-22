@@ -651,6 +651,14 @@ const BAKES_PER_FRAME: usize = 2;
 /// for them while flying fast (#1058).
 const REBUILD_BUDGET_MS: f32 = 4.0;
 
+/// [`REBUILD_BUDGET_MS`] for the view-only seam copy (the far world through the other
+/// gate, #8713 MultiSeam): staged again after every walk-through at the east and north
+/// gates, it spent the whole 4 ms in each of ~14 frames, a third of those frames' excess
+/// over walking [observed: span profile, `lod::update_lod`, 2026-12-22]. A quarter of it
+/// fills that far land in over about 50 frames instead, behind an opening ~5,600 units
+/// off that is tens of pixels wide [engineering choice].
+const VIEW_REBUILD_BUDGET_MS: f32 = 1.0;
+
 /// Generated terrain chunks: bakes in flight, chunks ready to draw.
 pub struct GenState {
     pub job: GenJob,
@@ -1070,7 +1078,7 @@ pub fn update_lod(
         let full = drawn.full();
         let cells = drawn.cells(true);
         let levels: HashMap<Grid, f32> = cells.iter().map(|&(c, _)| (c, drawn.block_level(c))).collect();
-        update_one(&mut commands, &mut lod, root, cam.translation(), &full, &cells, &levels, &mut models, &pace, Some(&mut contents));
+        update_one(&mut commands, &mut lod, root, cam.translation(), &full, &cells, &levels, &mut models, &pace, REBUILD_BUDGET_MS, Some(&mut contents));
     }
     // The staged seam's far world (#8713): its LOD around the opening, cut out
     // where its streamed cells are drawn; the camera in its frame is the current
@@ -1082,7 +1090,7 @@ pub fn update_lod(
                 let full: HashSet<Grid> = cells.iter().map(|c| c.0).collect();
                 let levels: HashMap<Grid, f32> = full.iter().map(|&c| (c, 1.0)).collect();
                 let sroot = state.root;
-                update_one(&mut commands, state, sroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, None);
+                update_one(&mut commands, state, sroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, REBUILD_BUDGET_MS, None);
             }
         }
     }
@@ -1096,7 +1104,7 @@ pub fn update_lod(
                 let full: HashSet<Grid> = cells.iter().map(|c| c.0).collect();
                 let levels: HashMap<Grid, f32> = full.iter().map(|&c| (c, 1.0)).collect();
                 let vroot = state.root;
-                update_one(&mut commands, state, vroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, None);
+                update_one(&mut commands, state, vroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, VIEW_REBUILD_BUDGET_MS, None);
             }
         }
     }
@@ -1104,7 +1112,8 @@ pub fn update_lod(
 
 /// One place's distant LOD: `cam` the camera's Bevy translation (in this state's
 /// frame plus `lod.offset`), `full`/`cells` the drawn cells cutting it out and
-/// `levels` their fade levels. `contents` only the current place's state fills
+/// `levels` their fade levels, `budget` its rebuilds' main-thread time a frame (ms, at
+/// 60 fps). `contents` only the current place's state fills
 /// (the shared block masks follow one world at a time).
 #[allow(clippy::too_many_arguments)]
 fn update_one(
@@ -1117,6 +1126,7 @@ fn update_one(
     levels: &HashMap<Grid, f32>,
     models: &mut ModelCtx,
     pace: &crate::stream_pace::StreamPace,
+    budget: f32,
     mut contents: Option<&mut BlockContents>,
 ) {
     if let Some(c) = contents.as_deref_mut() {
@@ -1197,7 +1207,7 @@ fn update_one(
     let started = std::time::Instant::now();
     let mut rebuilt = 0usize;
     // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
-    let budget_ms = pace.time(std::time::Duration::from_secs_f32(REBUILD_BUDGET_MS / 1000.0)).as_secs_f32() * 1000.0;
+    let budget_ms = pace.time(std::time::Duration::from_secs_f32(budget / 1000.0)).as_secs_f32() * 1000.0;
     let over_budget = |rebuilt: usize| rebuilt > 0 && started.elapsed().as_secs_f32() * 1000.0 >= budget_ms;
     let chosen = std::mem::take(&mut lod.chosen);
     for &chunk in &chosen {

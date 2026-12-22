@@ -211,9 +211,10 @@ pub struct PhysState {
     /// The worldspace's references placed in one square whose bounds reach into others
     /// (`fnv_world::reach`, #2795): each exterior square loads them too.
     pub(crate) reach: Arc<ReachIndex>,
-    /// [`Self::reach`] of each worldspace played so far, built on the first entry; one
-    /// table for the current place's state and a staged place's ([`PhysState::staged_like`]).
-    reach_by_world: ReachByWorld,
+    /// [`Self::reach`] and [`Self::persistent_by_grid`] of each worldspace played so far,
+    /// built on its first entry; one table for the current place's state and a staged
+    /// place's ([`PhysState::staged_like`]).
+    tables_by_world: TablesByWorld,
     /// How many loaded cells list each placed reference ([`LoadedCell::refs`]): a
     /// reference whose bounds reach over several loaded squares is in the world once, added
     /// with the first of them and removed with the last (#2795).
@@ -269,9 +270,32 @@ fn play_world() -> PhysWorld {
     w
 }
 
-/// The reach index of each worldspace played so far ([`PhysState::set_world`]), shared by
-/// the current place's state and a staged place's (seamless doors, #5771).
-type ReachByWorld = Arc<Mutex<HashMap<u32, Arc<ReachIndex>>>>;
+/// The tables of each worldspace played so far ([`PhysState::set_world`]), shared by the
+/// current place's state and a staged place's (seamless doors, #5771).
+type TablesByWorld = Arc<Mutex<HashMap<u32, WorldTables>>>;
+
+/// What a worldspace's records give its physics, the same for the whole session: its
+/// reach index and its persistent references by grid square.
+#[derive(Clone)]
+struct WorldTables {
+    reach: Arc<ReachIndex>,
+    persistent_by_grid: Arc<HashMap<(i32, i32), Vec<u32>>>,
+}
+
+/// Worldspace `world`'s persistent references by the grid square their placement stands
+/// in (the square containing the placement, as render streaming and `fnvtool phys`
+/// assign them).
+fn persistent_by_grid(d: &PlayData, world: u32) -> HashMap<(i32, i32), Vec<u32>> {
+    let mut by_grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    if let Some(pc) = d.index.worldspaces.get(&world).and_then(|w| w.persistent_cell).and_then(|c| d.index.cells.get(&c)) {
+        for &r in &pc.refs {
+            if let Some(p) = d.index.placement(d.lo, d.schema, r) {
+                by_grid.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
+            }
+        }
+    }
+    by_grid
+}
 
 impl Default for PhysState {
     fn default() -> Self {
@@ -326,7 +350,7 @@ impl PhysState {
             prev_feet: [0.0; 3],
             persistent_by_grid: Arc::default(),
             reach: Arc::default(),
-            reach_by_world: Arc::default(),
+            tables_by_world: Arc::default(),
             held: HashMap::new(),
             models: Arc::default(),
             loader: loader::Loader::default(),
@@ -986,27 +1010,33 @@ impl PhysState {
     ///
     /// The first time a worldspace is played its reach index is built
     /// (`fnv_world::reach::ReachIndex`: every placed reference of its exterior cells read
-    /// once, #2795) and kept for the session, in one table with a staged place's state
-    /// (seamless doors, #5771). What that costs in time and memory is [hypothesis: tens to
+    /// once, #2795) and its persistent references sorted by square, both kept for the
+    /// session in one table with a staged place's state (seamless doors, #5771): staging a
+    /// seam's far side again reads neither. The squares were sorted again at every staging,
+    /// in the frame after a gate hand-over in Freeside whose `phys::stage_events` took
+    /// 11.4-11.8 ms [observed: span profile, 2026-12-22; that the sort was most of it is
+    /// inference]. What the reach index costs in time and memory is [hypothesis: tens to
     /// hundreds of milliseconds for WastelandNV, not measured yet]; the log line below says.
     pub fn set_world(&mut self, d: &PlayData, world: u32) {
         self.worldspace = world;
-        let known = self.reach_by_world.lock().unwrap_or_else(|e| e.into_inner()).get(&world).cloned();
-        self.reach = match known {
-            Some(r) => r,
+        let known = self.tables_by_world.lock().unwrap_or_else(|e| e.into_inner()).get(&world).cloned();
+        let tables = match known {
+            Some(t) => t,
             None => {
                 let t = Instant::now();
-                let r = Arc::new(ReachIndex::build(d.lo, d.schema, d.index, world));
+                let reach = Arc::new(ReachIndex::build(d.lo, d.schema, d.index, world));
                 info!(
                     "physics: worldspace {world:08X}: {} references reach beyond their own square ({} square entries), indexed in {:.0} ms",
-                    r.refs,
-                    r.entries(),
+                    reach.refs,
+                    reach.entries(),
                     ms_since(t)
                 );
-                self.reach_by_world.lock().unwrap_or_else(|e| e.into_inner()).insert(world, r.clone());
-                r
+                let tables = WorldTables { reach, persistent_by_grid: Arc::new(persistent_by_grid(d, world)) };
+                self.tables_by_world.lock().unwrap_or_else(|e| e.into_inner()).insert(world, tables.clone());
+                tables
             }
         };
+        (self.reach, self.persistent_by_grid) = (tables.reach, tables.persistent_by_grid);
         let ws = d.index.worldspaces.get(&world);
         if let Some(w) = ws.filter(|w| w.parent.is_some() && w.parent_flags & !PNAM_USE_MAP_DATA != 0) {
             let cells = w.grid.values().filter_map(|c| d.index.cells.get(c));
@@ -1023,15 +1053,6 @@ impl PhysState {
                 w.default_water_height
             );
         }
-        let mut by_grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        if let Some(pc) = ws.and_then(|w| w.persistent_cell).and_then(|c| d.index.cells.get(&c)) {
-            for &r in &pc.refs {
-                if let Some(p) = d.index.placement(d.lo, d.schema, r) {
-                    by_grid.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
-                }
-            }
-        }
-        self.persistent_by_grid = Arc::new(by_grid);
     }
 
     /// The cell the player stands in at `feet`.
@@ -3220,7 +3241,7 @@ impl PhysState {
         world.set_standalone_hit_volumes(self.world.standalone_hit_volumes());
         let mut s = PhysState {
             models: self.models.clone(),
-            reach_by_world: self.reach_by_world.clone(),
+            tables_by_world: self.tables_by_world.clone(),
             destruction_models: self.destruction_models.clone(),
             sneak_bounding_box_fix: self.sneak_bounding_box_fix,
             #[cfg(test)]

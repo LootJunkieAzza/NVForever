@@ -157,6 +157,25 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
   opening showed sky [observed: static audit, 2026-12-19]. A seam's other gate into
   the same far world is another place (`Staged::stage` releases the one staged), as
   its far side is another part of that world at an offset of its own.
+- What the second gate's copy and the hand-over cost the main thread [observed
+  2026-12-22: span profile, then the state stream's `main_ms` on a normal build, the
+  test home at 1280×800, East and North in and East out, two runs each against the
+  build before]. After a walk-through at the East or North gate the view-only copy
+  through the other gate is staged again: its distant land rebuilds within 1 ms a
+  frame (`lod::VIEW_REBUILD_BUDGET_MS`; with the 4 ms of the others it filled each of
+  ~14 frames), and the NPCs of a copy's cells are drawn once their parts, textures and
+  FaceGen tint are made on worker threads (`world::draw_waiting_actors`,
+  streaming-hitches.md §2); drawn at once, each cost its frame 10–35 ms. A
+  walk-through keeps the twins hidden at the openings (`place_layers::seam_twin_hide`
+  is keyed by the seam and its two worlds in either order; re-judging them all cost
+  3–7 ms in the crossing's frame). The crossing's frame went from 20.7–25.4 ms to
+  17.1–20.5 ms, the worst of the next 40 from 25.8–36.0 to 24.3–27.0, and their time
+  over walking from 156–226 ms to 116–144 ms, against 10.5–14.6 ms a frame walking.
+  The hand-over trades the two copies in one frame (`world::promote_view`), 42–47 ms:
+  both copies' layers re-tagged (`place_layers::tag`, ~11 ms) and the twins judged
+  again at the new openings (~8.5 ms). The next frame's physics no longer sorts the
+  far world's persistent references again (`PhysState::set_world`): 26.4–27.3 ms
+  before, 15.5–17.1 now.
 - Heights: each seam's offset has one height, which the flip (feet + offset) and the
   staged root's parent both read, so the walk and the picture agree. It is the
   forcefields' centre to centre plus a floor trim (`seam::SEAM_FLOOR_TRIM`) measured

@@ -677,7 +677,7 @@ pub fn stream(
             };
             let (entity, origin) = (spawn.entity, spawn.origin);
             spawn_until(&spawn.refs, &mut spawn.next, Some(deadline), |r| {
-                spawn_ref(&mut commands, &world, entity, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s);
+                spawn_ref(&mut commands, &world, entity, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s, false);
             });
             spawn.ms += frame_start.elapsed().as_secs_f64() * 1000.0;
             if spawn.next == spawn.refs.len() {
@@ -833,7 +833,7 @@ fn stream_cells(
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
             spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
-                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s, budgeted)
             });
         }
         // All in but its grass, still on a read thread: the cell waits for it.
@@ -894,7 +894,7 @@ fn stream_cells(
         if started {
             let _span = info_span!("world::cell_refs").entered();
             spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
-                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s, budgeted)
             });
         }
         let done = started && sp.next >= sp.refs.len() && sp.grown(commands, grass, models);
@@ -1046,9 +1046,10 @@ pub fn stream_view(
         // overlap; an actor in an overlap cell is in exactly one of `StagedActors` /
         // `ViewActors` — the staged copy's (the primary wins) [design, #8713 MultiSeam].
         // With residents, `drawn_in` picks staged before view. In cell-spawn mode the
-        // overlap refs are managed here ([`spawn_ref`] skips them; a body this copy
-        // already spawned for one, the cells streaming at different rates, is taken
-        // away), refreshed when the staged copy's loaded grids change.
+        // overlap refs are managed here ([`spawn_ref`] skips them, [`draw_waiting_actors`]
+        // drops one still waiting for its parts; a body this copy already spawned for one,
+        // the cells streaming at different rates, is taken away), refreshed when the
+        // staged copy's loaded grids change.
         let grids: std::collections::HashSet<(i32, i32)> = staged_s.0.loaded.keys().copied().collect();
         if locals.prim_seen.as_ref() != Some(&grids) {
             let view_grids: std::collections::HashSet<(i32, i32)> = s.loaded.keys().copied().chain(s.spawning.keys().copied()).collect();
@@ -1142,7 +1143,7 @@ fn stream_staged_interior(
         }
     };
     let (e, origin) = (sp.entity, sp.origin);
-    spawn_until(&sp.refs, &mut sp.next, Some(deadline), |r| spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s));
+    spawn_until(&sp.refs, &mut sp.next, Some(deadline), |r| spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s, false));
     sp.ms += t0.elapsed().as_secs_f64() * 1000.0;
     sp.frames += 1;
     if sp.next < sp.refs.len() {
@@ -3434,6 +3435,9 @@ fn promote_view(
     if staged_view.link.map(|l| (l.door, l.dest)) != Some((new.door, new.dest)) {
         return false;
     }
+    // Spans for the span profile (`--features profile`): the hand-over frame's
+    // `world::stage_events` self time (8 ms, 2026-12-22) split by part.
+    let _span = info_span!("world::promote_view").entered();
     std::mem::swap(&mut staged.0, &mut view_streamer.0);
     // The roots trade markers and slots; their parents are set to each copy's
     // offset in the match below (the east bodies, now view-only, under the
@@ -3441,8 +3445,10 @@ fn promote_view(
     // whatever the parents carried before.
     commands.entity(staged_root).remove::<StagedRoot>().insert((ViewRoot, PlaceRoot { slot: Slot::C }));
     commands.entity(view_root).remove::<ViewRoot>().insert((StagedRoot, PlaceRoot { slot: Slot::A }));
-    place_layers::retag(commands, view_root, Slot::C, Slot::A, children, layered, |_| false);
-    place_layers::retag(commands, staged_root, Slot::A, Slot::C, children, layered, |_| false);
+    info_span!("world::promote_view_mark_retag").in_scope(|| {
+        place_layers::retag(commands, view_root, Slot::C, Slot::A, children, layered, |_| false);
+        place_layers::retag(commands, staged_root, Slot::A, Slot::C, children, layered, |_| false);
+    });
     // The LOD states trade with their chunks (each state's root follows its chunks'
     // root entity, now traded).
     if let (Some(a), Some(b)) = (staged_lod.as_mut(), view_lod.as_mut()) {
@@ -3456,6 +3462,7 @@ fn promote_view(
     }
     // The far world's distant layers for the new seam, rebuilt as a restaging does
     // ([`drop_staged_layers`] inlined: these are reborrows, taken again below).
+    let layers_span = info_span!("world::promote_view_layers").entered();
     if let Some(r) = s_imposters.as_mut() {
         if let Some(s) = r.0.as_mut() {
             s.clear(commands);
@@ -3483,6 +3490,7 @@ fn promote_view(
     if let Some(r) = s_lights {
         r.0 = Some(crate::distant_lights::DistantLights::for_world(new.dest.world, staged.0.travels, new.offset));
     }
+    drop(layers_span);
     *render = StagedRender { dest: Some(new.dest), settled: staged.0.settled, declined: None };
     slots.staged = Some(Slot::A);
     slots.seam = true;
@@ -4029,7 +4037,9 @@ fn is_actor(sig: &[u8; 4]) -> bool {
     matches!(sig, b"NPC_" | b"CREA")
 }
 
-/// Spawn reference `r` into the cell `cell_e` whose origin is `origin` (game space).
+/// Spawn reference `r` into the cell `cell_e` whose origin is `origin` (game space);
+/// `in_play`: its cell streams in play, a frame at a time within a budget
+/// ([`CellFrame::budgeted`]).
 #[allow(clippy::too_many_arguments)]
 fn spawn_ref(
     commands: &mut Commands,
@@ -4043,11 +4053,16 @@ fn spawn_ref(
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
     streamer: &mut Streamer,
+    in_play: bool,
 ) {
-    // Once the start's cells are in, an actor whose parts are not read yet is drawn when
-    // they are (`draw_waiting_actors`). Covered interiors also queue unfinished actors.
+    // Once the start's cells are in, or with cells streamed in play (a staged copy's or the
+    // view copy's while they load), an actor whose parts are not read yet is drawn when
+    // they are (`draw_waiting_actors`). Drawn at once, such an NPC reads its textures and
+    // makes its FaceGen tint on this thread: 10-35 ms each in the staged and view copies
+    // at the East and North gates [observed: span profile, `actor::part_uses` inside
+    // `world::cell_refs`, 2026-12-22]. Covered interiors also queue unfinished actors.
     streamer.stats.reference_attempts += 1;
-    let waits = streamer.settled || streamer.ahead.interior_deadline.is_some();
+    let waits = in_play || streamer.settled || streamer.ahead.interior_deadline.is_some();
     let override_model = streamer.model_overrides.get(&r).cloned();
     let (hide, light_scale, managed, stats, waiting) = (&streamer.hide, streamer.light_scale, &streamer.managed, &mut streamer.stats, &mut streamer.waiting);
     let manage_actors = streamer.manage_actors;
@@ -4704,7 +4719,10 @@ fn spawn_or_wait(
 }
 
 /// Draw the placed actors waiting for their parts ([`Streamer::waiting`]) whose parts
-/// are in, the staged place's too (#5771); those of cells gone since are dropped.
+/// are in and whose cell is in, the staged place's and the view copy's too (#5771,
+/// #8713): a copy's within the slice [`stream_view`] spawns in, the first ready one
+/// always. One whose cell is still spawning waits for it; those of cells gone since, and
+/// those another system draws now ([`Streamer::managed`]), are dropped.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_waiting_actors(
     mut commands: Commands,
@@ -4716,6 +4734,7 @@ pub fn draw_waiting_actors(
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
+    pace: Res<crate::stream_pace::StreamPace>,
 ) {
     let mut staged = staged.filter(|s| !s.0.waiting.is_empty());
     let mut view = view.filter(|v| !v.0.waiting.is_empty());
@@ -4724,9 +4743,13 @@ pub fn draw_waiting_actors(
     }
     let Some(aw) = actor_world.as_deref() else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+    let copies_until = std::time::Instant::now() + pace.time(SPAWN_BUDGET) / 2;
     for (is_primary, s) in std::iter::once((true, &mut *streamer)).chain(staged.as_deref_mut().map(|s| (false, &mut s.0))).chain(view.as_deref_mut().map(|v| (false, &mut v.0))) {
+        let t0 = std::time::Instant::now();
         let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
-        let deadline = if is_primary && s.interior.is_some() {
+        let deadline = if !is_primary {
+            Some(copies_until)
+        } else if s.interior.is_some() {
             let Some(deadline) = s.ahead.interior_deadline.take() else { continue };
             Some(deadline)
         } else {
@@ -4735,6 +4758,9 @@ pub fn draw_waiting_actors(
         let mut candidates = std::mem::take(&mut s.waiting).into_iter();
         let mut admitted = false;
         while let Some(w) = candidates.next() {
+            if s.managed.contains(&w.reference) {
+                continue;
+            }
             // Even an exhausted reference slice must admit the first ready actor.
             if admitted && deadline.is_some_and(|until| std::time::Instant::now() >= until) {
                 s.waiting.push(w);
@@ -4742,7 +4768,12 @@ pub fn draw_waiting_actors(
                 break;
             }
             if !s.loaded.values().any(|&e| e == w.cell) {
-                if s.interior.is_some() && s.spawning.get(&INTERIOR_KEY).is_some_and(|spawn| spawn.entity == w.cell) {
+                // A cell still spawning (hidden until all its references are in) keeps
+                // its actors. A copy's cells take several frames each and nearly all its
+                // actors wait (`spawn_ref`'s `in_play`): dropped there, 7-16 of the 39-72
+                // actors drawn were missing after a crossing [observed: state stream
+                // `drawn_actors`, 2026-12-22].
+                if s.spawning.values().any(|spawn| spawn.entity == w.cell) {
                     s.waiting.push(w);
                 }
                 continue;
@@ -4755,6 +4786,9 @@ pub fn draw_waiting_actors(
         }
         if is_primary && s.interior.is_some() {
             s.settled = interior_settled(s.loaded.get(&INTERIOR_KEY).copied(), s.waiting.iter().map(|actor| actor.cell));
+        }
+        if !is_primary {
+            pace.spent(t0.elapsed());
         }
         crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
     }
@@ -5009,6 +5043,70 @@ pub(crate) mod tests {
         assert!(streamer.waiting.is_empty() && streamer.settled);
         assert_eq!(streamer.stats.actors.record_spawns, references.len());
         assert!(!w.resource::<Loading>().render_busy);
+    }
+
+    /// #8713: the actors a seam's view copy parked for their parts (it streams in play,
+    /// [`spawn_ref`]'s `in_play`) wait while their cell spawns and are drawn by
+    /// [`draw_waiting_actors`] once it is in; one another system draws by then
+    /// ([`Streamer::managed`]: the staged copy, in a cell both copies hold) is dropped,
+    /// not given a second body.
+    #[test]
+    fn view_copy_draws_its_parked_actors_but_not_managed_ones() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::outfits::tests::{asset_fixture, empty_world_data, OTHER};
+
+        let (mut app, _files) = asset_fixture();
+        app.world_mut().resource_mut::<crate::actors::ActorWorld>().pose = crate::actors::ActorPose::Bind;
+        app.insert_resource(empty_world_data())
+            .insert_resource(nvf_play::loading::Loading::starting_for_test(false))
+            .init_resource::<crate::readahead::ReadAhead>()
+            .init_resource::<crate::stream_pace::StreamPace>()
+            .init_resource::<Time>();
+        let w = app.world_mut();
+        let cell = w.spawn_empty().id();
+        w.insert_resource(crate::sky::cartographer_live_tests::test_streamer(None));
+        let mut view = crate::sky::cartographer_live_tests::test_streamer(None);
+        view.spawning.insert((0, 0), CellSpawn {
+            entity: cell, refs: Vec::new(), next: 0, origin: Vec3::ZERO,
+            ms: 0.0, frames: 1, start: None, grass: None,
+        });
+        let references = [0x101, 0x102, 0x103];
+        view.waiting = references.into_iter().map(|reference| WaitingActor {
+            cell, rt: Affine3A::IDENTITY, at: Vec3::ZERO, reference,
+            base: OTHER.0, creature: false, hidden: false,
+        }).collect();
+        view.managed.insert(0x102);
+        w.insert_resource(ViewStreamer(view));
+        // Their parts read and prepared, as the read-ahead leaves them. Under a cover the
+        // read-ahead counts textures and FaceGen offsets as made where they are drawn
+        // (`ReadAhead::unseen`, set by `read_ahead`): what this test is about is what
+        // `draw_waiting_actors` keeps, drops and draws once actors are ready.
+        w.run_system_once(crate::readahead::read_ahead).unwrap();
+        w.run_system_once(move |aw: Res<crate::actors::ActorWorld>, mut ahead: ResMut<crate::readahead::ReadAhead>, mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+            let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+            for reference in references {
+                let plan = crate::readahead::actor_plan(&aw, None, reference, OTHER.0, false).unwrap();
+                assert!(ctx.skeleton(&plan.skeleton).is_some());
+                for part in &plan.parts {
+                    let _ = ctx.part(part);
+                }
+                assert!(crate::readahead::ready_to_draw(&aw, None, &mut ctx, &mut ahead, reference, OTHER.0, false));
+            }
+        }).unwrap();
+        w.run_system_once(draw_waiting_actors).unwrap();
+        let view = &w.resource::<ViewStreamer>().0;
+        assert_eq!(view.waiting.iter().map(|a| a.reference).collect::<Vec<_>>(), [0x101, 0x103], "kept while their cell spawns");
+        assert_eq!(view.stats.actors.record_spawns, 0);
+        // The cell is in: a copy's slice admits at least one ready actor a frame.
+        let mut view = w.resource_mut::<ViewStreamer>();
+        let spawned = view.0.spawning.remove(&(0, 0)).unwrap();
+        view.0.loaded.insert((0, 0), spawned.entity);
+        for _ in references {
+            w.run_system_once(draw_waiting_actors).unwrap();
+        }
+        let view = &w.resource::<ViewStreamer>().0;
+        assert!(view.waiting.is_empty(), "every parked actor drawn or dropped");
+        assert_eq!(view.stats.actors.record_spawns, 2, "the managed actor is not drawn a second time");
     }
 
     #[test]

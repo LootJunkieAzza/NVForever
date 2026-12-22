@@ -250,6 +250,8 @@ fields.
 
 - `NVF_STATE_JSON_EVERY=<n>`: a normal line every `n` played frames (default 30; 1 is every
   frame).
+- Past 64 MiB the file is renamed to `<file>.1` (replacing an older one) and begins again:
+  a long run's earlier frames are in `.1`.
 - F11 (or the key named by `NVF_STATE_JSON_MARK_KEY`) marks the moment something looks
   wrong: a `mark` event, the 15 frames before and after written one by one, a
   `state_json: mark <n> at frame <f>` log line and a picture, `<file>.mark-<n>.png`.

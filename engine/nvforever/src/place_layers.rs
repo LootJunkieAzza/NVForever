@@ -604,19 +604,23 @@ fn seam_twin_hide(
     mut logged: Local<std::collections::HashSet<u32>>,
     mut hidden: Local<Vec<(Entity, u32, [f32; 3])>>,
 ) {
-    // TEMP EASTSHARDS PROBE (remove): show twins again to repro owner IMG8/9/10.
-    if std::env::var_os("NVF_EASTSHARDS_SHOW_TWINS").is_some() {
-        return;
-    }
     let opening = slots.seam.then(|| {
         let link = staged_place.as_deref()?.place.as_ref()?.link;
         let rt = script.as_deref()?.rt.as_ref()?;
         let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;
+        // The seam's own key (`Seam::door`), the same from either side of the gate.
+        let (seam, _) = rt.game.seams.of_door(fnv_sim::FormId(link.door))?;
         let cur_ws = world_data.as_deref()?.world;
         let st_ws = staged_streamer.as_deref().map(|s| s.0.world)?;
-        Some((link.door, link.near.origin, joined, cur_ws, st_ws))
+        Some((seam.door.0, link.near.origin, joined, cur_ws, st_ws))
     }).flatten();
-    let key = opening.map(|(door, _, _, c, s)| (door, c, s));
+    // The gate and its two worlds in an order a walk-through keeps: the crossing gives the
+    // staged link the other side's door and trades the current and staged worlds, but the
+    // opening pair, its two centres (each in its own world's frame) and so every decision
+    // stay; re-judging them all cost 3-7 ms in the frame of the crossing [observed:
+    // span profile, 2026-12-22, #8713]. Only another gate's seam (a hand-over) or the
+    // seam's end re-judges.
+    let key = opening.map(|(seam, _, _, c, s)| (seam, c.min(s), c.max(s)));
     if *key_seen != key {
         // Restore selectively (module docs): refs near either the old opening pair
         // (in `centres`) or the new pair (from `opening`: `link.near.origin` here,

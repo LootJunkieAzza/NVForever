@@ -74,9 +74,15 @@ uGridsToLoad=5).
   Madre lobby [observed 2026-11-03, #1429]. Residents and travellers
   (`nav::show_actor`) wait so; so do the placed actors of a cell loaded after the start
   (`world::load_cell` puts them in `Streamer::waiting`, `world::draw_waiting_actors`
-  draws them); before the start's cells are in, behind the loading screen, they are drawn
-  at once. A part is prepared whole on that worker thread too (#3072): meshes, tangents,
-  textures decoded, materials and skins, under handles reserved from the asset stores, as
+  draws them), and those of the exterior cells a staged place (a seamless door's or a
+  seam's) or a seam's view copy through a second gate streams in play (#5771, #8713),
+  a copy's drawn within its spawn slice (`world::stream_view`'s). Drawn at once, as they
+  were while their place was not settled yet, a copy's NPCs cost their frame 10-35 ms
+  each, textures read and FaceGen tint made in it, one or two a frame while the copy
+  loaded at the East and North gates [observed 2026-12-22, span profile]. Before the
+  start's cells are in, behind the loading screen, they are drawn at once. A part is
+  prepared whole on that worker thread too (#3072): meshes, tangents, textures decoded,
+  materials and skins, under handles reserved from the asset stores, as
   a cell's models are (below, "Cells"); the main thread only puts its assets in
   (`ActorParts::take_fetched`). A part asked for before its worker is done is prepared
   on the main thread, and the worker's copy dropped. The skeleton makes no assets: it is
