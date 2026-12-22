@@ -671,7 +671,8 @@ fn type_line(
     let covered = taken.as_deref().is_some_and(|t| t.held_for_message())
         || crate::pipboy::box_holds_keys(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), tiles.as_deref());
     let social_tab = pip.as_deref().is_some_and(|p| social_tab_live(p, paused.as_deref().is_some_and(|p| p.0), covered));
-    let asked = std::mem::take(&mut line.ask_open);
+    // Only taken when set: an idle frame must not mark the line changed.
+    let asked = line.ask_open && std::mem::take(&mut line.ask_open);
     if !line.open {
         let free = playing && active.as_deref().is_none_or(|a| a.0.is_none());
         let pressed = crate::bindings::binding_just_pressed(bindings.as_deref(), crate::bindings::Control::Chat, |k| keys.just_pressed(k), |m| mouse.just_pressed(m));
