@@ -695,6 +695,7 @@ fn play(
     sfx: Option<Res<Sfx>>,
     mut world: Option<ResMut<WorldSounds>>,
     (real, mut gap): (Option<Res<Time<Real>>>, Option<ResMut<HoverSoundGap>>),
+    mut music: Option<ResMut<crate::music::MusicCues>>,
     (mut out, mut rated_out): (MessageWriter<PlaySound>, MessageWriter<RatedSound>),
     mut loops: MessageWriter<crate::sfx::LoopSound>,
     mut rated_in: MessageReader<UiSoundRated>,
@@ -725,7 +726,14 @@ fn play(
     let events = events.into_iter().map(|e| (e, 1.0)).chain(rated_in.read().map(|r| (r.sound, r.rate)));
     for (UiSound { menu, event }, rate) in events {
         *ui.stats.by_menu.entry(menu).or_default() += 1;
-        let choice = sound_for(menu, event);
+        let mut choice = sound_for(menu, event);
+        // One fanfare per level: the default objects' Level Up Music already played for
+        // it at the LEVEL UP notice (`crate::music`; a load order whose `DefaultSuccess`
+        // has a file, as Tale of Two Wastelands'), so the menu's `MUSSuccess` is not
+        // played again over it [design, #9075].
+        if (menu, event) == (UiMenu::LevelUp, UiEvent::Opened) && music.as_deref_mut().is_some_and(|m| std::mem::take(&mut m.level_up_heard)) {
+            choice = Choice::Silent("the level-up music played for this level");
+        }
         let sound = match choice {
             Choice::Named(e) | Choice::Loop(e, _) => ui.by_edid.get_or_insert_with(|| by_edid(sfx)).get(e).copied(),
             Choice::Item { item, up } => world.as_deref_mut().and_then(|w| w.item_sound_of(Some(sfx), item, up)),
@@ -987,6 +995,30 @@ mod tests {
         }
         app.update();
         app.world_mut().resource_mut::<bevy::ecs::message::Messages<PlaySound>>().drain().map(|m| m.sound).collect()
+    }
+
+    #[test]
+    fn the_level_up_fanfare_is_suppressed_once_without_suppressing_rated_cards() {
+        use fnv_combat::fx::Sound;
+
+        let mut app = gap_app();
+        let fanfare = FormId(0x20);
+        let card_deal = FormId(0x21);
+        app.init_resource::<crate::music::MusicCues>();
+        let world = app.world_mut();
+        world.resource_mut::<crate::music::MusicCues>().level_up_heard = true;
+        let mut sfx = world.resource_mut::<Sfx>();
+        for (id, edid) in [(fanfare, "MUSSuccess"), (card_deal, "GAMEBlackJackCardDeal")] {
+            sfx.forms.sounds.insert(id, Sound { edid: Some(edid.into()), ..default() });
+        }
+
+        let opened = UiSound { menu: UiMenu::LevelUp, event: UiEvent::Opened };
+        app.world_mut().write_message(crate::casino_speed::CasinoSpeed::X3.ui_sound(UiMenu::Blackjack, UiEvent::CardDealt));
+        assert!(frame(&mut app, Duration::ZERO, &[opened]).is_empty());
+        let mut rated = app.world_mut().resource_mut::<bevy::ecs::message::Messages<RatedSound>>();
+        let got: Vec<_> = rated.drain().map(|s| (s.sound, s.at, s.rate)).collect();
+        assert_eq!(got, vec![(card_deal, None, 3.0)]);
+        assert_eq!(frame(&mut app, Duration::ZERO, &[opened]), vec![fanfare]);
     }
 
     fn focus(menu: UiMenu) -> UiSound {

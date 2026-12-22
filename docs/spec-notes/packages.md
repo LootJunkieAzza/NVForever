@@ -304,6 +304,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
     Brotch at `CG03MrBrotchTeachMarker` (heading 22°, towards the desks) faced the lab
     bench, the heading he walked in with. Whether the original turns for a radius other
     than 0 (his `CG03MrBrotchGiveGOAT` has 20) is not known; ours turns for any.
+    A **Patrol** turns the same way at a heading-marker point where it **ends** (a patrol
+    that goes once) or **waits** out an idle time (`carry::patrol_on`, `arrived`;
+    #9092) [design]: Sierra Petrovita's Nuka-Cola tour (TTW, MS05, GirderShadeSierraHouse)
+    is a chain of one-point patrols to `XMarkerHeading` references 0x0A03A557-0x0A03A55A
+    [observed: `fnvtool world refs`]; she gave each stop's talk with her back to the
+    visitor. At a point it walks on from without waiting it does not stop to turn.
     [design, #2526: `fnv_ai::goal::location_reference`, `carry::marker_heading`]
     Near reference, near linked reference, near object ID and near object type share
     the destination-reference resolver. `Goal::Near` retains the selected reference
@@ -429,7 +435,20 @@ location, in cell (radius ignored), near reference; the radius is editable.
   the package's PSDT duration is 0 and neither point has XPRD [observed: FalloutNV.esm].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
-  food if allowed, else wander there.
+  food if allowed, else wander there. [documented] Any chair inside an authored
+  eat-location radius is valid. The Standard Location controls disable the
+  radius for In Cell. [Eat Package](https://geckwiki.com/index.php/Eat_Package)
+  [Standard Location](https://geckwiki.com/index.php/Category:Packages#Standard_Location)
+- [design, #5546] Sleep and Eat search around the package location centre.
+  Near Current uses the actor's arrival position. An unresolved explicit
+  location gives no furniture. For a radius search, use 256 units when there
+  is no positive authored radius. Measure the radius horizontally and rank
+  eligible furniture by three-dimensional distance from the centre. Retain
+  the 200-unit vertical band about the search centre and consider
+  cells overlapped by the search in the same exterior worldspace.
+  In Cell searches only the named cell, ranking by distance from the actor
+  across the entire cell. A location that directly assigns or links furniture
+  still uses the assignment rules in [furniture.md](furniture.md).
 - **Guard**: stand at the guard location (wander within its radius), warn intruders near
   the guarded reference (topic GuardTrespass, `fAITrespassWarningTimer` 5 s,
   `iGuardWarnings`), then attack. Built 2026-10-24 (`fnv_game::aggro`, "Guard
@@ -1516,7 +1535,11 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
 - **XIBS Ignored By Sandbox**: "Appears not to work in New Vegas" [documented: GECK wiki
   Reference Data Flags]. Honoured all the same since #7351: a sandbox never picks a
   flagged reference [design: owner decision 2026-12-13]; what the original does is
-  observer check 7351-ignored-by-sandbox.
+  observer check 7351-ignored-by-sandbox. In part [observed: capture job
+  o47d_ignored_by_sandbox_7351, 2026-12-20]: with the captive disabled, the Nipton camp's
+  decanus on DefaultSandboxCurrentLocation256 never went to either freed XIBS restraint
+  marker in 1.7 game hours (never nearer than 227 units, never sitting); consistent with
+  the flag working, not a proof.
 - **Header bit 25 No AI Acquire** ("AI will not attempt to pick up containers or objects
   marked with this flag" [documented: Reference Data Flags]): honoured (#962,
   `fnv_sim::refs::FLAG_NO_AI_ACQUIRE`). Re-arming (`fnv_ai::rearm`, combat-ai.md §22)

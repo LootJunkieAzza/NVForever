@@ -966,8 +966,14 @@ with the stepped hour's sun is needed), the moon at and under it where the clima
 illuminance, so the share, is 0 on both sides, and the change of source cannot show (tested). The share is the same `d / (d + a)`, so
 the moon's share of the sun's strength and MoonlightNVSE.ini's factor come with the illuminance, once. The moon's
 constants are its own (`MoonTune`, `AirTune::lit_by`; [design], the contributor's pick from stills, 2026-11-25): the strength's factor
-`MOON_STRENGTH` (1) times the aid's or the slider's strength, rays 8, lift 1.6, shade 0.4, phase g 0.7, cap 3, sky 0.3, sky phase 0.15
-(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
+`MOON_STRENGTH` (0.5) times the aid's or the slider's strength times the moon's lit share (`moon_phase_factor`: the night
+sky's `lit_share`, 1 full, 0.5 half, 0.25 a crescent, 0 new, which closes the gate with "the strength is 0"), rays 8,
+lift 1.4, shade 0.4, phase g 0.7, cap 1.5, sky 0.3, sky phase 0.15
+(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's.
+Until LootJunkieAzza/NVForever#8725 the strength's factor was 1, lift 1.6 and cap 3, with no phase: a rising crescent
+added up to 0.85 x the fog colour, like a dusk [observed: player report, 0.10.0]. Lift and cap are now the sun's, the
+factor half the sun's, so at the same share a full moon lights the air at most half as much as the sun (tested,
+`the_moonlight_follows_its_phase_and_stays_under_the_sun`) [design]. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
 their own clock, the sky's stepped hour (graphics-enhanced.md §3.23, "By moonlight"): the two are not joined.
 
 **The deck's share** D: the weather's lights still name a direct part under a closed deck (an s of
@@ -1470,8 +1476,8 @@ defaults given here. Read once at the start, usable in a played run:
 | `SAMPLES` | 1..8 | 4 | visibility samples a froxel |
 | `FILTER` | 0, 1 | 1 | the 3 x 3 filter pass |
 | `VIEW`, `OCCLUDERS` | as the aids | none, all | |
-| `MOON_STRENGTH` | 0..2 | 1 | by moonlight: the factor on the strength (the product held to 2) |
-| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.6, 0.4, 0.7, 3, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
+| `MOON_STRENGTH` | 0..2 | 0.5 | by moonlight: the factor on the strength (times the moon's lit share; the product held to 2) |
+| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.4, 0.4, 0.7, 1.5, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
 
 The defaults are the Natural look, set by stills [design, 2026-11-24]. The earlier values (G 0.6, CAP 2.5,
 RAYS 6, LIFT 1.5, SKY 0.5, the same SHADE) drew the far plain and the pylons on the horizon of a hazy morning
@@ -1584,3 +1590,36 @@ wind direction that is not leaves the dust the velocity it had.
 (docs/spec-notes/world.md §6): the weather's Rainy flag cuts the dust there; those activators'
 drops are not counted. A fade redirected away from a wet weather that has no model may lower the
 amount within a second with no rain to see.
+
+## Ground dust: the shared density (#7083)
+
+[design] An engineering choice for the enhanced look, like the dust itself: not a fact about the
+original. The ground dust that is drawn (#6130; graphics-enhanced.md §3.25, "Ground dust" and "Both
+hazes") lives in the froxel grid's local pass (`medium_air_local.wesl`, Physical lighting with
+Volumetric light on). Its terms are one WESL module, `engine/nvforever/src/ground_dust.wesl`, that
+the pass imports as `nvforever::ground_dust` (registered by `ground_dust.rs`, as the shared lookups
+of sun_visibility_lookup.wesl are):
+
+- **What it holds.** The haze noise (`hash21`, `haze_lattice`, `value_noise_2d_periodic`, its
+  lattice period of 1,024 cells) and the drifting patches (`haze_wisps`); the dust's height fall-off
+  (`ground_dust_density`); the phase (`haze_phase`); the dust's colour from the sunlit and ambient
+  light (`ground_dust_colour`); the near fade (`ground_dust_grid_weight`: 0 up to the uniform's fade
+  start, `HAZE_NEAR_FADE`, full at 3.4 times it; the pass holds the start to at least 50 units
+  before the call, and a near pass must do the same); and its complement (`ground_dust_near_weight`,
+  1 minus the grid's weight). The mist shares the fade, the patches and the phase; its own density
+  and colour, the dust's height band and the far fade stay in the pass.
+- **Who uses it.** The grid's local pass alone. The code was moved word for word and the pass
+  computes the same expressions in the same order, so the picture should not change [observed:
+  2026-12-17, RTX 5070 Ti, 1280x720, Goodsprings, Physical lighting with Volumetric light on, a
+  build of ef23045876 shot twice and the branch once per scene, four scenes (07:00 looking east,
+  17:30 looking west, noon, 17:30 with desert haze, aerial perspective and volumetric clouds)]: the
+  branch differs from the base in 0.00 to 0.32 % of pixels by more than 2 levels, and the base from
+  itself in 0.00 to 0.34 %; no scene sets the branch apart.
+- **Why the complement.** #7083's near dust is a pass of its own in front of the grid. It is to
+  evaluate this same density weighted by `ground_dust_near_weight`, so across the fade's band (320
+  to 1,088 units today) the grid's share and the near pass's add up to 1 at every distance, and a
+  later change to the dust goes through one module and reaches both. Written as 1 minus the grid's
+  weight, the two sum to exactly 1 in f32 (`ground_dust.rs` mirrors both weights and tests the sum,
+  the fade's ends and the module's constants). It settles the weights only: the grid takes one
+  dithered tap a slice with no filter or history, so in the picture the two would meet only on
+  average [hypothesis: read from the shader, nothing drawn yet].

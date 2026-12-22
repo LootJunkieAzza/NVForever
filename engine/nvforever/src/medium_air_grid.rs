@@ -614,6 +614,10 @@ impl Plugin for MediumAirPlugin {
         bevy::asset::embedded_asset!(app, "medium_air_compose.wesl");
         bevy::asset::embedded_asset!(app, "medium_air_filter.wesl");
         bevy::asset::embedded_asset!(app, "medium_air_local.wesl");
+        // The ground dust's module, which the local pass imports (#7083).
+        if !app.is_plugin_added::<crate::ground_dust::GroundDustPlugin>() {
+            app.add_plugins(crate::ground_dust::GroundDustPlugin);
+        }
         let gate = add_main_world(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
