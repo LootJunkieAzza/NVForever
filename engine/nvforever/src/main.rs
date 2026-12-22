@@ -260,6 +260,7 @@ mod combat_tactics;
 mod console_toggles;
 #[cfg(windows)]
 mod launch_console;
+mod left_out;
 mod npc_combat;
 mod destroyed;
 mod npc_grenades;
@@ -366,6 +367,7 @@ mod env_light_log;
 mod rooms;
 mod terrain;
 mod terrain_surface;
+mod mesh_blend_rule;
 mod mesh_terrain_blend;
 mod terrain_lod;
 mod terrain_parallax_ab;
@@ -567,6 +569,10 @@ struct Args {
     /// LOD chunks (docs/design/generated-lod.md).
     #[arg(long)]
     no_lodgen: bool,
+    /// Generate distant terrain even where a mod ships its own; by default the mod's is
+    /// drawn there (docs/design/generated-lod.md).
+    #[arg(long)]
+    lodgen_over_mods: bool,
     /// Generated terrain replaces the game's level-4 LOD within this many 4-cell chunks.
     #[arg(long, default_value_t = 4)]
     lodgen_radius: i32,
@@ -1423,6 +1429,7 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen:
         params,
         cache,
         mips: Default::default(),
+        over_mods: args.lodgen_over_mods,
     })
 }
 
@@ -1507,8 +1514,8 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     let counts: Vec<String> = fnv_vfs::archive_list().iter().filter_map(|n| Some(format!("{n} {}", data.vfs.archive_file_count(n)?))).collect();
     info!("base archive files: {}", counts.join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
-    for (name, why) in data.vfs.skipped() {
-        warn!("skipped {name}: cannot be read: {why}");
+    for line in data.vfs.skipped_lines() {
+        warn!("{line}");
     }
     for d in &world.dropped_plugins {
         warn!("{d}");
@@ -1820,7 +1827,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("warning: language file skipped: {problem}");
     }
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
-    let install = match setup::game_install(args.data.as_deref(), benchmarking) {
+    // A home Windows refuses writes to is told in a message box, naming the folder (#9225).
+    let handoff_run = args.handoff.is_some();
+    let install = match setup::game_install(args.data.as_deref(), benchmarking, &|text| crash::tell_player_at_start(text, handoff_run)) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1992,6 +2001,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    // The plugins left out, told to the player over the main menu (left_out.rs, #9500).
+    let left_out_notice = left_out::notice(
+        left_out::Run {
+            unattended: std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)),
+            automatic: benchmark.is_some() || !args.pilot.is_empty() || args.pilot_follow || args.pilot_batch.is_some() || args.screenshot.is_some() || args.timelapse.is_some(),
+            player_two: std::env::var_os(split::P2_ENV).is_some(),
+        },
+        std::mem::take(&mut opened.left_out),
+        left_out::record(),
+        crash::run_log_path().map(|p| crash::redact(&p.display().to_string()).into_owned()),
+    );
     if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
         return exit;
     }
@@ -2390,7 +2410,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Err(e) => return fail(e),
         }
     };
-    let lod_origin = lod::grid_origin(&game, &world);
+    let lod_grids = lod::lod_grids(&game, &world);
     pre_window.lod = t0.elapsed().as_secs_f64();
     let actors_t0 = (!args.no_actors).then(std::time::Instant::now);
     let actor_world = (!args.no_actors).then(|| {
@@ -2685,13 +2705,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
-    // scene, fixed at the start with the row; it needs Authored materials too, and under
-    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
-    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // scene, fixed at the start with the row; it needs Authored materials too, and is added
+    // in either lighting (under Physical lighting the bound capture takes the synthetic
+    // cube's specular place beside the sky's diffuse light, #6467 slice 3a,
+    // environment_light.rs). Otherwise nothing of it is added; a start that asked for it says
     // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
-    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
     // Only with the capture installed is the bound capture's room left without a room probe
     // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
@@ -2701,7 +2722,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
         |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
     );
-    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, scene_aid.as_deref()) {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
@@ -2934,7 +2955,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(sky_state)
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
-    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_origin(lod_origin))
+    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_grids(lod_grids))
     // What each object block holds by cell (#3014, the distant objects read it).
     .init_resource::<lod::BlockContents>()
     .insert_resource(TerrainSettings { tile: args.terrain_tile })
@@ -3084,6 +3105,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Test aid NVF_PLAY_TEST_GAME_DIGEST: the game's state at given times (game_digest.rs).
     .add_plugins(game_digest::GameDigestPlugin)
     .add_systems(Update, (doors::script_drawn, doors::register, doors::open_all.run_if(move || open_doors), doors::pose).chain().after(nvf_play::doors::DoorSystems).after(advance_animations))
+    .add_systems(Update, doors::ajar_leaf_pose.after(nvf_play::PlaySet::Physics))
     .init_resource::<locomotion::ActorAnimCost>()
     .add_systems(PreUpdate, actors::take_background_work)
     .init_resource::<world::LateMeshes>()
@@ -3166,6 +3188,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if let Some(p) = pending {
         app.insert_resource(p);
+    }
+    if let Some(notice) = left_out_notice {
+        app.insert_resource(notice);
     }
     if args.menu {
         app.insert_resource(nvf_play::main_menu::MainMenuStart);
@@ -4089,6 +4114,9 @@ fn install_code_mods(
         let bridge4c_net = nvf_play::codemod_p4c_bridge::Phase4cBridge::new();
         launch.set_phase4c_bridge(bridge4c_net.clone());
         app.insert_resource(bridge4c_net);
+        let bridge4c_world = nvf_play::codemod_p4c_world::Phase4cWorldBridge::new();
+        launch.set_phase4c_world_bridge(bridge4c_world.clone());
+        app.insert_resource(bridge4c_world);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

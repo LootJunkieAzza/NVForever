@@ -152,7 +152,7 @@ pub struct MenuSystems;
 pub struct OpenNearestContainer;
 
 #[derive(Component)]
-struct MenuRoot;
+pub(crate) struct MenuRoot;
 
 /// A clickable row.
 #[derive(Component, Clone, Copy)]
@@ -773,13 +773,19 @@ fn command_moves_items(m: &MenuModel, cmd: Command) -> bool {
     }
 }
 
-fn close_menu(
+pub(crate) fn close_menu(
     mut commands: Commands,
     mut active: ResMut<ActiveMenu>,
     roots: Query<Entity, With<MenuRoot>>,
     script: Option<ResMut<crate::script::ScriptState>>,
     sim: Option<ResMut<crate::sim::SimState>>,
+    (over, live): (Option<Res<crate::pause::OverPipBoy>>, Option<Res<LiveMenu>>),
 ) {
+    // The pause menu's Continue back to the live Pip-Boy, which was up under it: it stays up
+    // (`crate::pause::OverPipBoy`, #8986).
+    if over.is_some_and(|o| *o == crate::pause::OverPipBoy::BackToLive) && live.is_some_and(|l| l.0) {
+        return;
+    }
     if let Some(m) = active.0.take() {
         let mut script = script.map(|s| s.into_inner());
         let mut sim = sim.map(|s| s.into_inner());
@@ -1492,6 +1498,24 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     apply_jip_barter_overrides(&mut active, rt, &mut sim);
 }
 
+/// Apply a menu command with the same pre-pickup check as world activation.
+pub(crate) fn apply_in_play(
+    model: &mut MenuModel,
+    sim: &mut SimState,
+    script: Option<&mut crate::script::ScriptState>,
+    cmd: Command,
+) -> model::Applied {
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return model.apply(&mut sim.world, cmd) };
+    // The model owns the live world during the command. Give it to the script
+    // runtime for the callback, then continue with any changes the handler made.
+    model.apply_with_pickup_guard(&mut sim.world, cmd, &mut |world, item, reference| {
+        std::mem::swap(&mut rt.game.world, world);
+        let allowed = rt.game.pre_pickup(FormId::PLAYER_REF, item, reference);
+        std::mem::swap(&mut rt.game.world, world);
+        allowed
+    })
+}
+
 /// Whether this command drops items and the loaded rounds of the weapon in hand go with it:
 /// a drop (or the "How many?" prompt's Ok for one) with another player in the game (`coop`).
 fn drop_takes_rounds(cmd: Command, asked: Option<Command>, coop: bool) -> bool {
@@ -1660,7 +1684,7 @@ fn apply_input(
             // dropped weapon reloads from the carried rounds.
             let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.players.len() > 1));
             let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
-            let a = m.apply(&mut sim.world, cmd);
+            let a = apply_in_play(m, &mut sim, script.as_deref_mut(), cmd);
             if let Some((w, prev)) = stashed {
                 crate::combat::unstash_magazine(&mut sim.world, w, prev);
             }

@@ -304,6 +304,27 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | GetItemModFlags, SetItemModFlags `[flags]` | on an inventory reference: the weapon's mod bits 1, 2, 4; the setter defaults to 1, 0 takes them off [documented]; as GetWeaponRefModFlags; the setter returns 1 when the item was changed, else 0 [hypothesis] |
 | SetWeaponEmissiveColor `r g b mult`, ClearWeaponEmissiveColor | kept for the engine's first-person weapon materials (follow-up); 0 with no weapon in the player's hand [documented: "no first-person weapon node"; hypothesis: the weapon in hand stands for the node], or for a value that is not a finite number [decision]; Clear returns 0 when nothing was set [documented; observed] |
 
+### Pre-pickup
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 1.0.11 introduced `ITR:OnPrePickUp`. It dispatches
+  `(base_item, item_ref)` with the picking actor as the calling reference. Inventory
+  stacks pass zero for `item_ref`. World pickups and container takes can be vetoed
+  with `SetFunctionValue 0`.
+  [GECK Wiki OnPrePickUp](https://geckwiki.com/index.php?title=ITR%3AOnPrePickUp)
+  quotes the dispatched arguments as:
+
+  > 1. Ref: the base item.
+  > 2. Ref: the item reference, or 0 if no reference is available.
+- [design] A later handler cannot undo the veto. Apply the guard to direct pickups,
+  Quick Use, scripted world activation, and individual takes and Take All in both
+  Quick Loot and the full container menu.
+  A dropped weapon listed with a corpse keeps its world reference. Take All leaves
+  vetoed stacks in place and continues with the other rows. After a callback runs,
+  recheck dropped references before taking them from the menu. A pickup attempted
+  inside a callback is refused.
+
 ### ITR weapon slot events
 
 - [documented] The Nexus #96922 v2.1.0 changelog lists the event in “Added ITR:OnPreFastTravel, ITR:OnPreWeaponSwitch, …”.
@@ -343,7 +364,13 @@ Nexus pages could not be reached from the session that built this.
   challenge, a critical hit, a note, a co-op line), the same set ShowOff's
   `SetShowOffOnCornerMessageEventHandler` hears (ext-showoff.md). A line the corner
   leaves out (the same as the last, or more than 64 waiting) is not sent.
-  MessageExAlt's is not sent, as for ShowOff [hypothesis].
+  MessageExAlt's is not sent, as for ShowOff [design]; the original sends it to both
+  [observed: captures o48a and o49e, 2026-12-20/22].
+- [observed: o48a, o49e] In the original the handlers run in the frame the message is
+  queued. A quest's added and failed notices are not sent; a completion sends only the
+  challenge line it brings. The arguments: type 0 and meta 0 every time, seconds 2
+  (MessageExAlt: its own), `""` for no icon or sound, and an item's notice passes its icon
+  path and a sound (15 characters). Observer check 9041-itr-corner-message-arguments.
 - [hypothesis] The arguments: the text; the type 0; the icon path as the message gives it
   (`""` for none, not ShowOff's `"<void>"`); the sound path `""` (NVForever's corner
   messages carry none); the seconds it shows; the meta value 0. No page on hand gives
