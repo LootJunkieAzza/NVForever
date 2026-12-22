@@ -465,6 +465,12 @@ pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::U
     if PANEL_ALPHA.with(Cell::get) == 255 {
         return add(ui);
     }
+    behind(ui, see_through(fill), add)
+}
+
+/// Runs `add` with `fill`, as it is, behind every shape it drew ([`backed`] without the picture).
+#[cfg(feature = "desktop")]
+pub fn behind<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let (layer, clip) = (ui.layer_id(), ui.clip_rect());
     let slot = ui.painter().add(egui::Shape::Noop);
     let r = add(ui);
@@ -477,7 +483,7 @@ pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::U
                 .collect()
         })
     });
-    let (fill, radius) = (see_through(fill), p().radius(4));
+    let radius = p().radius(4);
     let shapes = backings(rects, BACKING_PAD).into_iter().map(|r| egui::Shape::rect_filled(r, radius, fill)).collect();
     ui.ctx().graphics_mut(|g| g.entry(layer).set(slot, clip, egui::Shape::Vec(shapes)));
     r

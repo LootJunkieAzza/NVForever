@@ -9,6 +9,7 @@ use crate::intro;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::path_box::{self, PathBox, PathKind};
+use crate::skin_paint;
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
@@ -2321,14 +2322,24 @@ impl App {
 
 impl App {
     fn top_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::top("top").frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
-            ui.horizontal(|ui| {
+        let sizes = skin_paint::metrics(root);
+        let styled = sizes.is_some();
+        let mut panel = egui::Panel::top("top");
+        if let Some(m) = &sizes {
+            panel = panel.exact_size(m.top_bar_height);
+        }
+        let pad_y = sizes.as_ref().map_or(8, |m| m.top_bar_padding as i8);
+        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, pad_y)).stroke(Stroke::new(1.0, theme::p().line));
+        skin_paint::bar(root, "top_bar", panel, frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+            skin_paint::dress(ui, "top_bar");
+            skin_paint::row(ui, styled, |ui| {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
-                ui.vertical(|ui| {
+                skin_paint::column(ui, styled, |ui| {
+                    let p = theme::p();
                     ui.add_space(2.0);
-                    ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
+                    skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Launcher").small().color(theme::p().weak));
+                        skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
                         self.theme_picker(ui);
                     });
                 });
@@ -2485,7 +2496,10 @@ impl App {
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+        let margin = skin_paint::metrics(root).map_or(12, |m| m.side_bar_margin as i8);
+        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(margin));
+        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(210.0).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+            skin_paint::dress(ui, "side_bar");
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             for (page, name) in nav_pages() {
@@ -2525,28 +2539,34 @@ impl App {
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
-        let pad_y: i8 = 4;
-        let h = self.bar_h.clamp(48.0, 160.0);
-        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+        let sizes = skin_paint::metrics(root);
+        let pad_y = sizes.as_ref().map_or(4, |m| m.bottom_bar_padding as i8);
+        let style_h = sizes.as_ref().map(|m| m.bottom_bar_height);
+        let h = skin_paint::bar_height(self.bar_h, style_h);
+        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line));
+        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+            skin_paint::dress(ui, "bottom_bar");
+            let bar = ui.clip_rect();
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             let _ = grip;
-            if grip_resp.dragged() {
-                self.bar_h = (self.bar_h - grip_resp.drag_delta().y).clamp(48.0, 160.0);
+            if grip_resp.dragged() && grip_resp.drag_delta().y != 0.0 {
+                self.bar_h = skin_paint::dragged(h, -grip_resp.drag_delta().y, style_h);
             }
             if grip_resp.double_clicked() {
-                self.bar_h = 56.0;
+                self.bar_h = skin_paint::BAR_DEFAULT;
                 self.set_launcher_key("BottomBar", "56");
             } else if grip_resp.drag_stopped() {
                 self.set_launcher_key("BottomBar", &format!("{:.0}", self.bar_h));
             }
             let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(theme::p().weak));
+            skin_paint::row(ui, style_h.is_some(), |ui| {
+                let p = theme::p();
+                skin_paint::words(ui, "bottom_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(ink)));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, (bar_h * 0.26).clamp(10.0, 18.0));
                 }
@@ -2578,15 +2598,26 @@ impl App {
                             Some(s) => ("Continue".to_string(), format!("{} · {}", s.name, s.detail), Some(Start::Load(s.path.clone()))),
                             None => ("Play".to_string(), "new game from the main menu".to_string(), Some(Start::MainMenu)),
                         };
+                        let ready = !running && self.install_job.is_none();
+                        let (coop, menu) = (self.exe.is_some() && ready, self.newest.is_some() && ready);
+                        // A style's higher bar would push the buttons out of a narrow window.
+                        let bar_h = if style_h.is_some() {
+                            let shot = self.newest.as_ref().is_some_and(|s| s.shot.is_some());
+                            let widths = [(true, 4.8), (coop, 3.3), (menu, 3.3), (shot, 1.7)];
+                            let (n, ratio) = widths.iter().filter(|w| w.0).fold((0.0, 0.0), |(n, r), w| (n + 1.0, r + w.1));
+                            skin_paint::button_height(bar_h, ui.available_width() - n * ui.spacing().item_spacing.x, ratio)
+                        } else {
+                            bar_h
+                        };
                         if big_button(ui, &title, &sub, true, bar_h).clicked() {
                             if let Some(s) = start {
                                 self.start(ctx, s);
                             }
                         }
-                        if self.exe.is_some() && !running && self.install_job.is_none() && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
+                        if coop && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
                             self.start_coop(ctx);
                         }
-                        if self.newest.is_some() && !running && self.install_job.is_none() && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
+                        if menu && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
                             self.start(ctx, Start::MainMenu);
                         }
                         if let Some(s) = self.newest.clone() {
@@ -2599,12 +2630,21 @@ impl App {
                             }
                         }
                     });
+                    let framed = skin_paint::message_frame(ui, bar);
                     if let Some((m, bad)) = status {
-                        let width = ui.available_width().max(32.0);
                         let color = if bad { theme::p().bad } else { theme::p().good };
-                        ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height().max(18.0)), Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&m).small().color(color)).wrap()).on_hover_text(m);
-                        });
+                        let say = |ui: &mut egui::Ui, color| ui.add(egui::Label::new(RichText::new(&m).small().color(color)).wrap()).on_hover_text(&m);
+                        if let Some(room) = framed {
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(Layout::left_to_right(Align::Center)), |ui| {
+                                ui.shrink_clip_rect(room);
+                                skin_paint::words(ui, "message_frame", p.panel, color, color, say);
+                            });
+                        } else {
+                            let width = ui.available_width().max(32.0);
+                            ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height().max(18.0)), Layout::left_to_right(Align::Center), |ui| {
+                                skin_paint::words(ui, "bottom_bar", p.panel, color, color, say);
+                            });
+                        }
                     }
                 });
             });

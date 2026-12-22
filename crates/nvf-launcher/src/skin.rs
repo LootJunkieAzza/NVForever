@@ -376,7 +376,7 @@ impl Skins {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::skin_geometry::MIN_CONTENT_WIDTH;
     use image::ImageEncoder;
@@ -384,7 +384,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// A picture of `w` x `h` whose outer `frame` pixels are white and whose middle is `grey`.
-    fn framed(w: u32, h: u32, frame: u32, grey: u8) -> Vec<u8> {
+    pub(crate) fn framed(w: u32, h: u32, frame: u32, grey: u8) -> Vec<u8> {
         let img = image::RgbaImage::from_fn(w, h, |x, y| {
             let edge = x < frame || y < frame || x >= w - frame || y >= h - frame;
             let v = if edge { 255 } else { grey };
@@ -395,10 +395,10 @@ mod tests {
         out
     }
 
-    type Pictures<'a> = &'a [(&'static str, Vec<u8>)];
+    pub(crate) type Pictures<'a> = &'a [(&'static str, Vec<u8>)];
 
     /// Styles made for one test. They are built into the launcher as `'static`, so these are leaked.
-    fn styles(of: &[(&'static str, &str, Pictures)]) -> &'static [BuiltIn] {
+    pub(crate) fn styles(of: &[(&'static str, &str, Pictures)]) -> &'static [BuiltIn] {
         let all: Vec<BuiltIn> = of
             .iter()
             .map(|(id, json, pictures)| {
@@ -439,7 +439,7 @@ mod tests {
         }
     }
 
-    fn load(styles: &'static [BuiltIn], id: &str) -> (Skins, Context) {
+    pub(crate) fn load(styles: &'static [BuiltIn], id: &str) -> (Skins, Context) {
         let ctx = Context::default();
         let mut s = Skins::new(styles);
         s.want(Some(id), None, false, &ctx);

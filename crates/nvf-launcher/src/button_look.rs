@@ -106,7 +106,7 @@ pub const PRESSED_GREY: u8 = 255 - PRESSED_TINT.1;
 pub const TEXT_RATIO: f32 = 4.5;
 /// The contrast the plate over a cut picture is made for: [`TEXT_RATIO`] and what rounding to 8 bits,
 /// of the plate's colour and of the screen's, can take from it (one step of a colour, under 0.1).
-const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
+pub const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
 /// How far inside the button the plate starts, in points.
 const LABEL_EDGE: f32 = 3.0;
 
@@ -156,6 +156,11 @@ fn at_strength(range: Range, strength: u32) -> Range {
 /// floats, and egui dithers).
 pub fn plate_alpha(dark: Color32, light: Color32, plate: Color32, ink: Color32) -> u8 {
     plate_alpha_for(TEXT_RATIO, dark, light, plate, ink)
+}
+
+/// [`plate_alpha`] over a picture of a style, for a button's label and for bare words alike.
+pub fn cut_alpha(dark: Color32, light: Color32, plate: Color32, ink: Color32) -> u8 {
+    plate_alpha_for(CUT_RATIO, dark, light, plate, ink)
 }
 
 /// [`plate_alpha`] for another contrast than 4.5:1.
