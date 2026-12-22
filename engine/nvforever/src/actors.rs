@@ -105,6 +105,9 @@ pub struct ActorWorld {
     /// `appearance.rs`): a creature drawn from then on is drawn from them (actors.md
     /// §10.7, #9134).
     pub creature_models: Mutex<fnv_actor::CreatureModelChanges>,
+    /// `fnv_game::Game::creature_model_stamp` when [`Self::creature_models`] was last
+    /// taken from the game; 0 (the stamp of no changes) for the empty list it starts with.
+    pub creature_models_stamp: std::sync::atomic::AtomicU64,
 }
 
 /// A MatchFaceGeometry call as the resolver applies it ([`ActorWorld::faces`]): the
@@ -160,6 +163,7 @@ impl ActorWorld {
             face_bases: Mutex::new(HashMap::new()),
             levels: Mutex::new(HashMap::new()),
             creature_models: Mutex::new(HashMap::new()),
+            creature_models_stamp: Default::default(),
         }
     }
 
@@ -666,7 +670,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         // flashlight.rs), and outfits hold a left sleeve for wearing a Pip-Boy and one for
         // not (actors.md §1.2).
         hidden_shapes.extend(part.shapes.iter().filter_map(|s| s.name.clone().filter(|n| fnv_actor::mesh::hidden_for_pipboy(n, pipboy))));
-        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
+        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
     }
     uses
 }
@@ -883,7 +887,7 @@ pub fn spawn_creature_body(
         }
         let materials = part.shapes.iter().map(|s| s.material.clone()).collect();
         let meshes = vec![None; part.shapes.len()];
-        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: true, no_shadow: false });
+        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
     }
     // The creature's base scale (BNAM) on top of the reference's [hypothesis, §10.1].
     drop(parts_span);

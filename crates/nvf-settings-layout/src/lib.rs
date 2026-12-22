@@ -181,10 +181,10 @@ pub const NVF_FEATURES_KEYS: [&str; 28] = [
 /// Hotkeys, Cheats, Misc.
 pub const SECTIONS: &[Section] = &[
     // #2688's sound cover with the game's own rules (a bigger gameplay change: NVF Features is the
-    // owner's call, recommended to them, not moved there).
+    // owner's call, recommended to them, not moved there). Lie down in beds: #7423.
     // The Pip-Boy glance's two size rows right after Use Pip-Boy, the glance's own switch being the NVF
     // Features tab's (#6621).
-    section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "child-world-door-handoff"]),
+    section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "child-world-door-handoff", "bed-lie-down"]),
     // "V.A.T.S." as the data spells it (MESG `HelpVATS`).
     section("Gameplay", Some("V.A.T.S."), &["vats-style", "vats-slowdown", "kill-camera"]),
     // The detached camera's 360-degree movement rows right after its switch: the list, the

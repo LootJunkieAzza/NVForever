@@ -716,7 +716,10 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     the permanent modifier [observed: [NPC natural Health](npc-natural-health.md),
     #8400]. This is about the computed base, not when current Health refreshes.
   - Creature: its DATA Health; for a creature whose ACBS has "PC Level Mult", its DATA
-    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [hypothesis, #8386: the
+    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [observed: capture jobs
+    o47a_*_8386, 2026-12-20: ED-E, Rex and Lily at player levels 2, 14, 20, 30 and 50 read
+    exactly DATA Health × their level; fixed-level geckos and rats their DATA Health;
+    observer check 8386-creature-level-health. The earlier lead, #8386: the
     45 such creatures in FalloutNV.esm hold about a tenth of the fixed-level ones of their
     kind (the Black Mountain nightkin 18 at levels 14 to 18, the fixed nightkin 175, 250
     and 360 at levels 6, 9 and 12; BMRoadblock1Mutant 20 at 10 to 16), and one companion
@@ -731,10 +734,13 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     Health [hypothesis until captured].
   - The settings' names and values are observed (combat-data.md §3).
   - Level comes from ACBS, or for "PC Level Mult" the player's level × the multiplier
-    within the calculated bounds [documented: Stats Tab pages], rounded to the nearest
-    whole number [hypothesis: one companion guide's levels (ED-E or Lily 22 at player level
-    30, 37 at 50) suggest the fraction is cut off instead; observer check
-    8386-creature-level-health].
+    within the calculated bounds [documented: Stats Tab pages], **the fraction cut off**,
+    not rounded [observed: capture jobs o47a_lv30, o47a_lv14, o47a_lv50 (2026-12-20): 0.75 ×
+    30, 14 and 50 gave levels 22, 10 and 37 for ED-E, Rex and Lily; at player level 2 each
+    read its record's minimum; observer check 8386-creature-level-health]. `Game::actor_level`
+    cuts it off since #9255 (it rounded to the nearest before); every levelled actor's
+    level, and so its Health and XP, uses it. NPCs with "PC Level Mult" were not read
+    [hypothesis: the same rule, the level code being shared].
   - A template with the "Stats" flag supplies the stats.
 - **A hit** (`Game::hit`):
   - Health's damage part grows (as `DamageAV`).
@@ -1829,7 +1835,7 @@ animation.md §9.9.
   §2; the green laser's and pulse gun's alpha fades are shaped as the beam's own short
   life), each material controller on its own cycle (`OwnCycle`), so the beams' looping
   scrolls keep scrolling while the beam shows; a texture offset moves the texture by its
-  value (`uv + offset`, as for placed models, activators.md §2). The game stretches the
+  value, as for placed models (nif.md §6 "Texture scroll direction", #9072). The game stretches the
   beam's model as we do, so the texture and its scroll along the beam stretch with it (a
   500-unit beam shows the same 1.9 repeats as a 2048-unit one, and scrolls 0.24 times as
   fast in units per second); whether the game rescales the UVs to keep the texture's
@@ -1986,10 +1992,11 @@ docs/spec-notes/particles.md.
   own sound (a bullet passing), impact decals (the IPCT's texture set), the animations
   inside impact models (they grow and fade), explosion models, casings hitting the
   ground with a sound.
-- **NPCs' shots** are not built and cannot be on their own: NPCs do not attack yet (no
-  combat packages, detection or combat styles; docs/design/combat.md §8). What a shot
-  shows and sounds like is ready to be used by them: the messages carry places, not
-  the player.
+- **NPCs' shots** are built since: nvforever's `npc_combat` sends `ActorFire`, which
+  `nvf_play::combat::actor_attacks` turns into projectiles by the same rules as the
+  player's, drawn from the weapon's muzzle where it has one
+  (`engine/nvforever/src/npc_combat.rs`, `engine/nvf-play/src/combat.rs`). The messages
+  carry places, not the player.
 
 ## 17. Item condition: wear, armour, broken weapons
 
@@ -2227,7 +2234,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
     12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
     NPCs' armour no longer wears).
-- **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
+- (Repair is built since: [repair](repair.md).) **Not built:** NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's
   lower value; armour worn to zero coming off; the per-class and VATS multipliers.

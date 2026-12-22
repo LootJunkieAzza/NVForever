@@ -227,8 +227,10 @@ actor meshes`]:
   forearm, plus a diamond (`Plane09:0`, `PimpBoyDiamond.dds`) on the case [observed:
   `fnvtool nif decode`]. So the sleeve shows the same way under either.
   The third-person body drawn in first person (`--first-person-body`, off by default)
-  still hides only the shapes the arms rig draws by name, so with such an outfit it keeps
-  its own arm partitions while its arms are hidden [open].
+  splits arm partitions (`ByPartition`, #2457) and arm-weighted triangles (`ByWeights`,
+  #3227) out of mixed upper-body shapes into companion `arm: true` draws so the body's
+  own arms move to `SHADOW_LAYER` while the first-person arms rig is up without hiding
+  the torso [design, #3227].
   A model with `Arms…` shapes can still keep a sleeve in a shape named for something
   else. Leather Armor, Reinforced (`leatherarmor\m\mark2leather.nif`) [observed:
   `fnvtool nif decode`, each partition's heaviest bones and extent]: `Arms01:0` holds a
@@ -254,6 +256,24 @@ actor meshes`]:
   armour (`centbattlearmor.nif` `upperbody:1`), and both sleeves of the four NCR civilian
   shirts (`NCR_Shirt:0`, whose `Arms01:0` is only a collar) and of Dead Money's hologram
   outfit [observed 2026-12-10].
+- Outfits with neither `Arms…` shapes nor arm partitions (#3227). When an upper-body
+  model has no `Arms…` shape and no non-cap arm dismemberment partitions (for example a
+  mod outfit built as a single unnamed skinned shape without dismemberment partitions),
+  NVForever falls back to bone-weight selection (`fnv_actor::first_person::is_arm_bone`,
+  `partition_arm_triangles`): triangles of non-cap, non-sleeve skinned shapes whose
+  combined vertex weight on arm/hand bones (`Bip01 L/R UpperArm`, `UpArmTwistBone`,
+  `Forearm`, `ForeTwist*`, `Hand*`, `Thumb*`, `Finger*`; observed with
+  `fnvtool nif decode --schema schemas/nif` on `Fallout - Meshes.bsa`, following child links in
+  `meshes\characters\_male\skeleton.nif` and `meshes\characters\_1stperson\skeleton.nif`)
+  is positive and at least half their total weight are drawn on the first-person arms rig
+  (with weights on third-person-only bones such as `Bip01 L/RPauldron` or
+  `Bip01 R ForeTwistDriver` zeroed and re-normalised) and split into companion `arm: true`
+  draws on the third-person body [design, #3227]. Each upper-body model logs how its
+  first-person arms were found (`by name`, `by partition`, `by weights`, or `none`).
+  [design, #5354] The upright first-person body stands four skeleton units behind
+  the view. Starting at 0.96 radians below level, it eases up to twelve units farther
+  back at straight down to move the open collar out of view. This moves the visible
+  body rig along the floor while keeping the view, weapon rig and simulation position fixed.
 - Hair-shader shapes (BSShaderFlags bit 18) carry a mask in their vertex colours, not a
   colour: red 0.04–0.39 with green and blue at 1 in `hairbase.nif` and
   `beardmustachecurly.nif` [observed]; multiplied in, hair turns cyan. They are not
@@ -1009,6 +1029,21 @@ substitute an old-head hair, or use the race default. Keep the current model
 provisionally; no hair resolution or morphing change is justified yet.
 Observer check [210](../handoff/observer-checks.md) compares Roy from behind
 and VNovacDoctorMerc2 to distinguish those alternatives [design, #2714].
+
+[hypothesis, #2714: from a one-off look at the model files in `Fallout - Meshes.bsa` on
+2026-12-12 (main 3ccc21dfd) whose tool was not kept, so it is not a repeatable
+measurement] Seating plays no part: the scalp of `headold.nif` that the hair covers is
+skinned almost wholly to Bip01 Head, and the hair hangs rigidly from Bip01 Head, so the
+chair pose moves both alike. The difference is in the shapes: morphed for the same face,
+`hairbase.nif` sits closely on `headhuman.nif` and `hairbaseold.nif` on `headold.nif`,
+while `hairbase.nif` worn on `headold.nif` sinks into the scalp in places and stands
+proud of it in others. So `hairbase.nif` looks fitted to `headhuman.nif` and
+`hairbaseold.nif` to `headold.nif`.
+
+[observed: smoke `roy-hair-seated`, frames `roy_hair_front.png` / `roy_hair_talk.png`,
+with Arcade Gannon, seated in the same fort, as the control] In NVForever this looks
+like a raised cap with scalp showing at its back edge. The engine draws what the records
+name. Whether the original does the same is still observer check 210.
 
 ## 5. CLI contract
 

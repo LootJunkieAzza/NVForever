@@ -210,6 +210,24 @@ pub(crate) fn sync_quantity_select_short_keys(setting: Option<Res<QuantitySelect
     }
 }
 
+/// The Command Extender's menu switches (`fnv_game::nvse_small`'s
+/// ToggleItemQuantitySuffix and ToggleContainerMenuItemTransfer) onto the open menu's
+/// model, every frame: a script may flip them while the menu is open [hypothesis: 1 means
+/// off; docs/spec-notes/ext-small.md, #9207]. Without scripts both stay at their defaults.
+pub(crate) fn sync_ext_switches(script: Option<Res<crate::script::ScriptState>>, mut active: ResMut<ActiveMenu>) {
+    let (suffix, transfer_off) = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map_or((true, false), |rt| (!rt.game.small.quantity_suffix_off, rt.game.small.container_transfer_off));
+    let Some(m) = active.bypass_change_detection().0.as_mut() else { return };
+    m.transfer_off = transfer_off;
+    if m.quantity_suffix != suffix {
+        m.quantity_suffix = suffix;
+        // The rows' words change: the menu is drawn again.
+        active.set_changed();
+    }
+}
+
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
@@ -241,6 +259,7 @@ impl Plugin for MenuPlugin {
                     scripts_open_teammate_containers,
                     open_menus,
                     sync_quantity_select_short_keys,
+                    sync_ext_switches,
                     keep_menu_state,
                     sync_cards,
                     sync_refresh_items_list,
@@ -494,7 +513,7 @@ pub(crate) fn open_menus(
         info!("menu request ignored: a menu is already open");
         if let Some(b) = barter {
             // Not left open for the scripts either.
-            crate::script::engine_menu_closed(script.as_deref_mut(), Mode::Barter(FormId(b.merchant)));
+            crate::script::engine_menu_closed_in_world(script.as_deref_mut(), Some(&mut sim), Mode::Barter(FormId(b.merchant)));
         }
         return;
     }
@@ -513,6 +532,8 @@ pub(crate) fn open_menus(
             info!("menu: barter with {merchant}: stock in {stock}, Barter skill {skill}");
             let sells = vendor_sells(script.as_deref_mut(), &mut sim, merchant);
             let barter_hidden = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.barter_hidden_for(merchant)).unwrap_or_default();
+            // One111's value vectors (ext-one111.md §3.1): the weapons' value at their condition.
+            let value_vectors = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.one111_vectors(fnv_game::nvse_one111::vector::VALUE)).unwrap_or_default();
             // Containers in its cell its Allow Sell factions own, or it owns and a script moved
             // there (#6167); not its own still where they were placed.
             let factions = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.allow_sell_factions(merchant)).unwrap_or_default();
@@ -520,6 +541,10 @@ pub(crate) fn open_menus(
             MenuModel::open_barter(&mut sim.world, merchant, stock, model::CAPS, skill, b.discount).and_then(|mut m| {
                 if !barter_hidden.is_empty() {
                     m.set_barter_hidden(&mut sim.world, barter_hidden)?;
+                }
+                if !value_vectors.is_empty() {
+                    info!("barter: {} weapon(s) priced by One111 value vectors", value_vectors.len());
+                    m.set_value_vectors(&mut sim.world, value_vectors)?;
                 }
                 if !also_from.is_empty() {
                     let list: Vec<String> = also_from.iter().map(|c| c.to_string()).collect();
@@ -599,7 +624,7 @@ pub(crate) fn open_menus(
             // ShowBarterMenu already dispatched its open callback, which can open
             // a tutorial over Barter before this request reaches the engine.
             if !barter.is_some_and(|request| request.opened_in_game) {
-                crate::script::engine_menu_opened(script, m.mode);
+                crate::script::engine_menu_opened_in_world(script, Some(&mut sim), m.mode);
             }
             // The player's tweak: the world (and the player) runs on while the Pip-Boy comes
             // up; `keep_menu_state` stops it once the arm is up [design: docs/design/tweaks.md].
@@ -619,7 +644,7 @@ pub(crate) fn open_menus(
         Err(e) => {
             warn!("menu: cannot open: {e}");
             if let Some(b) = barter {
-                crate::script::engine_menu_closed(script, Mode::Barter(FormId(b.merchant)));
+                crate::script::engine_menu_closed_in_world(script, Some(&mut sim), Mode::Barter(FormId(b.merchant)));
             }
         }
     }
@@ -757,12 +782,13 @@ fn close_menu(
 ) {
     if let Some(m) = active.0.take() {
         let mut script = script.map(|s| s.into_inner());
+        let mut sim = sim.map(|s| s.into_inner());
         // A companion whose outfit was taken or who was given armour puts on the best he
         // carries (#6092).
-        if let (Mode::Container(c), true, Some(rt), Some(mut sim)) = (m.mode, m.moved_items, script.as_mut().and_then(|s| s.rt.as_mut()), sim) {
-            crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::review_after_trade(&mut rt.game, c));
+        if let (Mode::Container(c), true, Some(rt), Some(sim)) = (m.mode, m.moved_items, script.as_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+            crate::script::with_world(rt, sim, |rt| fnv_game::functions::review_after_trade(&mut rt.game, c));
         }
-        crate::script::engine_menu_closed(script, m.mode);
+        crate::script::engine_menu_closed_in_world(script, sim, m.mode);
     }
     for e in &roots {
         commands.entity(e).despawn();
@@ -1466,6 +1492,24 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     apply_jip_barter_overrides(&mut active, rt, &mut sim);
 }
 
+/// Apply a menu command with the same pre-pickup check as world activation.
+pub(crate) fn apply_in_play(
+    model: &mut MenuModel,
+    sim: &mut SimState,
+    script: Option<&mut crate::script::ScriptState>,
+    cmd: Command,
+) -> model::Applied {
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return model.apply(&mut sim.world, cmd) };
+    // The model owns the live world during the command. Give it to the script
+    // runtime for the callback, then continue with any changes the handler made.
+    model.apply_with_pickup_guard(&mut sim.world, cmd, &mut |world, item, reference| {
+        std::mem::swap(&mut rt.game.world, world);
+        let allowed = rt.game.pre_pickup(FormId::PLAYER_REF, item, reference);
+        std::mem::swap(&mut rt.game.world, world);
+        allowed
+    })
+}
+
 /// Whether this command drops items and the loaded rounds of the weapon in hand go with it:
 /// a drop (or the "How many?" prompt's Ok for one) with another player in the game (`coop`).
 fn drop_takes_rounds(cmd: Command, asked: Option<Command>, coop: bool) -> bool {
@@ -1634,7 +1678,7 @@ fn apply_input(
             // dropped weapon reloads from the carried rounds.
             let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.players.len() > 1));
             let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
-            let a = m.apply(&mut sim.world, cmd);
+            let a = apply_in_play(m, &mut sim, script.as_deref_mut(), cmd);
             if let Some((w, prev)) = stashed {
                 crate::combat::unstash_magazine(&mut sim.world, w, prev);
             }
@@ -1704,6 +1748,12 @@ fn apply_input(
                     rt.game.count_stat(fnv_game::misc_stats::BARTER_AMOUNT_TRADED, f64::from(a.traded));
                 }
             }
+            // xNVSE's OnSell, once per line that changed hands (`fnv_game::xnvse_sell_event`).
+            if !a.sold.is_empty() {
+                if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                    crate::script::with_world(rt, &mut sim, |rt| rt.game.sold(&a.sold));
+                }
+            }
             // Picking a pocket: the pickpocket rules judge it (`crate::pickpocket`). A live
             // explosive placed is armed now, and the pocket listed again, before the next
             // command reads its rows (#1640).
@@ -1755,7 +1805,7 @@ fn apply_input(
                     next.set(PlayState::Playing);
                 } else if let Some(m) = active.0.take() {
                     // Over a conversation: it goes on (the drawing goes with the model).
-                    crate::script::engine_menu_closed(script.as_deref_mut(), m.mode);
+                    crate::script::engine_menu_closed_in_world(script.as_deref_mut(), Some(&mut sim), m.mode);
                 }
                 return;
             }

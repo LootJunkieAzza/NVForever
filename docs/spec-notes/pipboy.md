@@ -668,8 +668,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
   Without the scripts' game the figures are "--".
 - **Status** (`stats_status_container`, 50, 110, 855 × 482):
   - CND, RAD, EFF down the left, 84 wide, 51 high (font 2 and 20), boxed when pointed
-    at, boxed and filled when chosen [documented]. The hardcore buttons (H2O, FOD, SLP)
-    under them are not built.
+    at, boxed and filled when chosen [documented]. This hand-built page does not draw the
+    hardcore buttons (H2O, FOD, SLP) under them; the page drawn from its file (on by
+    default) shows them in Hardcore (§5.1.3, `engine/nvf-play/src/tiles/stats_menu.rs`).
   - Hints at the top right, right-aligned at 900, a slot 51 high each: "(9) Stimpak S)",
     the limb-switch hint, "(3) Doctor's Bag E)"; on RAD "RadAway
     A)", "Rad-X X)" [documented: places, `_PCButton_*`; observed: the words; hypothesis:
@@ -1142,6 +1143,13 @@ deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stat
 `menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
 page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
+The file binds the figures `stats_player_rads/string` and `stats_player_h20`, `_hunger`, `_sleep`
+`/string` with a `<copy>` of `StatsMenu/user1` and `user11`..`user13` [observed: the file,
+#9273]. Those traits hold the value as it is, fraction and all, for the arrow's place; the code takes
+the copy off each figure and writes the figure itself, a whole number, half away from zero, none
+below 0.5 (`model::meter_figure`, the hand-built page's RAD figure too) [design: the copy printed
+every tick's decimals, #9273; hypothesis: how the original rounds, and whether its value traits
+hold whole numbers, observer check 9273-meter-figure-rounding].
 
 | Tile and trait | Code writes | From [design] |
 |---|---|---|

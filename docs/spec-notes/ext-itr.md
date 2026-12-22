@@ -304,6 +304,27 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | GetItemModFlags, SetItemModFlags `[flags]` | on an inventory reference: the weapon's mod bits 1, 2, 4; the setter defaults to 1, 0 takes them off [documented]; as GetWeaponRefModFlags; the setter returns 1 when the item was changed, else 0 [hypothesis] |
 | SetWeaponEmissiveColor `r g b mult`, ClearWeaponEmissiveColor | kept for the engine's first-person weapon materials (follow-up); 0 with no weapon in the player's hand [documented: "no first-person weapon node"; hypothesis: the weapon in hand stands for the node], or for a value that is not a finite number [decision]; Clear returns 0 when nothing was set [documented; observed] |
 
+### Pre-pickup
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 1.0.11 introduced `ITR:OnPrePickUp`. It dispatches
+  `(base_item, item_ref)` with the picking actor as the calling reference. Inventory
+  stacks pass zero for `item_ref`. World pickups and container takes can be vetoed
+  with `SetFunctionValue 0`.
+  [GECK Wiki OnPrePickUp](https://geckwiki.com/index.php?title=ITR%3AOnPrePickUp)
+  quotes the dispatched arguments as:
+
+  > 1. Ref: the base item.
+  > 2. Ref: the item reference, or 0 if no reference is available.
+- [design] A later handler cannot undo the veto. Apply the guard to direct pickups,
+  Quick Use, scripted world activation, and individual takes and Take All in both
+  Quick Loot and the full container menu.
+  A dropped weapon listed with a corpse keeps its world reference. Take All leaves
+  vetoed stacks in place and continues with the other rows. After a callback runs,
+  recheck dropped references before taking them from the menu. A pickup attempted
+  inside a callback is refused.
+
 ### ITR weapon slot events
 
 - [documented] The Nexus #96922 v2.1.0 changelog lists the event in “Added ITR:OnPreFastTravel, ITR:OnPreWeaponSwitch, …”.
@@ -357,7 +378,7 @@ Nexus pages could not be reached from the session that built this.
 | Function | NVForever |
 |---|---|
 | SetDialogueTopicHidden `topicOrInfo flag`, SetDialogueTopicOrder `topicOrInfo order`, ClearDialogueTopicOverrides | rules on the next list built (`Game::build_choices` → `Game::itr_menu`): hidden topics and lines dropped; ordered entries first by their order, the rest after, ties as they were; at most 32 of each; Clear returns how many it removed [documented; observed: 4, then 0]. Any form is taken, not only topics and lines [observed: a reference returns 1 and is counted] A rule on an info wins over one on its topic [hypothesis] |
-| AddDialogueTopicEntry `prompt id`, SetDialogueTopicEntryAlpha `index alpha` | each list build drops the last list's entries and alphas and fires ITR:OnDialogueMenuBuild (the speaker [hypothesis: no event page]), where scripts add them: ids 0-16777215, 16 entries, only while the menu is open or being built [documented; observed: 0 with the menu closed]. The engine's menu draws them and calls `Game::itr_topic_selected(id)` when one is chosen (ITR:OnDialogueTopicSelected with the speaker and id): follow-up |
+| AddDialogueTopicEntry `prompt id`, SetDialogueTopicEntryAlpha `index alpha` | each list build drops the last list's entries and alphas and fires ITR:OnDialogueMenuBuild (the speaker [hypothesis: no event page]), where scripts add them: ids 0-16777215, 16 entries, only while the menu is open or being built [documented; observed: 0 with the menu closed]. The engine's menu shows them as rows after the list's own choices, in the order added (`Game::itr_topic_entries`), and calls `Game::itr_topic_selected(id)` when one is chosen: ITR:OnDialogueTopicSelected with the speaker and id [documented]; the list stays as it was, the row selected, until a handler acts [hypothesis: where the rows stand and what follows the choice; observer check 9197-itr-script-dialogue-entries, #9197] |
 | GetDisplayedDialogueInfos | the lines of the entries shown; no array (0) with the menu closed [documented; observed] |
 | ForceSay `topic [target]` | the topic's first line (`GameData::topics`' order), whatever its conditions, said as Say or SayTo; 0 for an actor not present [documented] |
 | IsSaying `topicOrInfo` | the line the actor says (Say, SayTo, or its line in the conversation with the player) is of the topic or is the line [documented] |

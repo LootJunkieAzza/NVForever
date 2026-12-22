@@ -76,6 +76,9 @@ pub struct LiveExplosion {
     pub radius: f32,
     /// `Game::time` it goes at.
     pub until: f64,
+    /// PlaceAtMe made it, and told the engine of it, which is told when it goes too
+    /// ([`Game::remove_placed_explosion`]).
+    pub placed: bool,
 }
 
 /// This batch's session state (not saved).
@@ -87,6 +90,8 @@ pub struct State {
     pub pause_asks: u64,
     pub pause_mode: u8,
     pub explosions: HashMap<FormId, LiveExplosion>,
+    /// [`Game::take_removed_explosions`].
+    pub(crate) removed: Vec<FormId>,
     /// SetForceDrawHitscanProjectiles: hitscan shots drawn as in VATS.
     pub force_draw_hitscan: bool,
     /// SetProjectileTracerChanceOverride: `Some(false)` never a tracer, `Some(true)` always
@@ -114,10 +119,43 @@ impl Game<'_> {
         let cell = source.and_then(|s| self.cell_of(s)).or_else(|| self.cell_of(FormId::PLAYER_REF));
         let place_base = self.unclone(base);
         let r = self.world.place(place_base, cell, at, [0.0; 3], 1).ok()?;
+        self.note_live_explosion(r, base, source, radius, false);
+        Some(r)
+    }
+
+    fn note_live_explosion(&mut self, r: FormId, base: FormId, source: Option<FormId>, radius: f32, placed: bool) {
         let radius = self.explosion_radius_override(base).unwrap_or(radius);
         let until = self.time + self.cfg.frame_seconds;
-        self.showoff.b5.explosions.insert(r, LiveExplosion { source, radius, until });
-        Some(r)
+        self.showoff.b5.explosions.insert(r, LiveExplosion { source, radius, until, placed });
+    }
+
+    /// The blast of an explosion a script placed (`CombatRequest::Explode`): the reference
+    /// `placed`, which PlaceAtMe returned, is the blast's live reference, and goes after the
+    /// blast's frame as any blast's does [hypothesis, observer check
+    /// 9550-placed-explosion-reference: that the two are one, and when it goes]. When the
+    /// script has removed it since, the blast gets one of its own ([`Game::explosion_placed`]).
+    pub fn placed_explosion_goes_off(&mut self, placed: FormId, base: FormId, source: Option<FormId>, at: [f32; 3], radius: f32) -> Option<FormId> {
+        if self.world.peek(placed).is_none_or(|s| s.deleted()) {
+            return self.explosion_placed(base, source, at, radius);
+        }
+        self.note_live_explosion(placed, base, source, radius, true);
+        Some(placed)
+    }
+
+    /// The reference PlaceAtMe made for an explosion goes: its blast is over, or was
+    /// dropped before it went off. The value a script holds still names it (deleted) until
+    /// a load. The engine is told ([`Game::take_removed_explosions`]).
+    pub fn remove_placed_explosion(&mut self, r: FormId) {
+        self.showoff.b5.explosions.remove(&r);
+        if self.world.peek(r).is_some_and(|s| !s.deleted()) && self.world.set_deleted(r, true).is_ok() {
+            self.showoff.b5.removed.push(r);
+        }
+    }
+
+    /// The placed explosions' references removed since the last call, for the engine to
+    /// take away any collision it made for them when they were placed.
+    pub fn take_removed_explosions(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.showoff.b5.removed)
     }
 
     /// A live explosion's radius as a script left it.
@@ -137,10 +175,16 @@ impl Game<'_> {
         // With no live explosions nothing can be past its frame, so the list of those
         // to remove is only built when there is one to build.
         if !self.showoff.b5.explosions.is_empty() {
-            let gone: Vec<FormId> = self.showoff.b5.explosions.iter().filter(|(_, e)| e.until <= now).map(|(r, _)| *r).collect();
-            for r in gone {
-                self.showoff.b5.explosions.remove(&r);
-                let _ = self.world.set_deleted(r, true);
+            // In FormID order: a removal can be told to the engine, and a map's order varies.
+            let mut gone: Vec<(FormId, bool)> = self.showoff.b5.explosions.iter().filter(|(_, e)| e.until <= now).map(|(r, e)| (*r, e.placed)).collect();
+            gone.sort_unstable();
+            for (r, placed) in gone {
+                if placed {
+                    self.remove_placed_explosion(r);
+                } else {
+                    self.showoff.b5.explosions.remove(&r);
+                    let _ = self.world.set_deleted(r, true);
+                }
             }
         }
         let rot = self.world.peek(FormId::PLAYER_REF).map(|s| s.rot);
@@ -155,31 +199,25 @@ impl Game<'_> {
     /// hostiles near, over-encumbered without Long Haul [documented: GetPCCanFastTravel,
     /// "the same check that the game does"]. In the air is the player's IsInAir;
     /// "in combat" the player's combat state, where the map reads the battle music
-    /// [hypothesis: the same moments].
+    /// [hypothesis: the same moments]. The player's fast-travel tweaks change it as they
+    /// change the map's answer, by the same rule (`crate::fast_travel::Tweakable::apply`)
+    /// [design: docs/design/tweaks.md]; No Travel on a Crippled Leg and Costs a Nuka-Cola
+    /// do not (docs/spec-notes/fast-travel.md §2).
     pub(crate) fn can_fast_travel(&mut self, ctx: &RunCtx) -> bool {
         let p = FormId::PLAYER_REF;
-        if self.player.fast_travel.travel_disabled {
-            return false;
-        }
         let cell = self.world.peek(p).and_then(|s| s.cell);
-        // The player's Fast Travel From Anywhere lifts it, as on the map [design: docs/design/tweaks.md].
-        if !self.tweaks.unsafe_fast_travel && cell.is_some_and(|c| self.place_forbids_travel(Some(c), self.world.placed.world_of(c))) {
-            return false;
-        }
-        if matches!(crate::nvse::call(self, ctx, "isinair", Some(p), &[]), Some(Ok(XVal::Num(x))) if x != 0.0) {
-            return false;
-        }
-        if self.awareness.get(p).is_some_and(|a| a.state.in_combat()) {
-            return false;
-        }
         let indoors = cell.is_some_and(|c| self.world.placed.world_of(c).is_none());
         let distance = f64::from(crate::rest::hostile_distance(&self.world, indoors));
         let near: Vec<FormId> = self.package_actors().into_iter().filter(|&a| distance_between(self, p, a).is_some_and(|d| d <= distance)).collect();
-        if near.into_iter().any(|a| !self.is_dead(a) && crate::rest::hostile_to_player(self, a)) {
-            return false;
-        }
-        let over = self.world.encumbrance(p).is_ok_and(|e| e.over);
-        !(over && !self.player_has_entry(crate::perks::HAS_FAST_TRAVEL_ALWAYS))
+        let mut checks = crate::fast_travel::Tweakable {
+            script_block: self.player.fast_travel.travel_disabled,
+            place: cell.is_some_and(|c| self.place_forbids_travel(Some(c), self.world.placed.world_of(c))),
+            in_air: matches!(crate::nvse::call(self, ctx, "isinair", Some(p), &[]), Some(Ok(XVal::Num(x))) if x != 0.0),
+            hostiles_near: near.into_iter().any(|a| !self.is_dead(a) && crate::rest::hostile_to_player(self, a)),
+            encumbered: self.world.encumbrance(p).is_ok_and(|e| e.over) && !self.player_has_entry(crate::perks::HAS_FAST_TRAVEL_ALWAYS),
+        };
+        checks.apply(&self.tweaks);
+        !checks.refuses() && !self.awareness.get(p).is_some_and(|a| a.state.in_combat())
     }
 
     /// Whether the player sees `a` as invisible: Invisibility or Chameleon above 0 and no
@@ -208,9 +246,14 @@ pub(crate) fn distance_between(g: &Game, a: FormId, b: FormId) -> Option<f64> {
 /// An item with a health and no condition of its own is at full condition, and the
 /// formula holds there too: a fresh 10mm pistol (Value 750) is worth 749, not 750
 /// [observed 2026-11-08: showoff5.itemvalue.pistol, 750 · 0.0316 · 10^1.5 = 749.46]; an
-/// item with no health keeps its Value.
-fn value_at(g: &Game, value: f64, condition: Option<f32>, has_health: bool) -> f64 {
+/// item with no health keeps its Value. A weapon with One111's value vector (type 1) is
+/// worth its Value times the vector at its condition, in place of the formula
+/// (docs/spec-notes/ext-one111.md §3.1) [hypothesis].
+fn value_at(g: &Game, item: FormId, value: f64, condition: Option<f32>, has_health: bool) -> f64 {
     let Some(c) = condition.or(has_health.then_some(1.0)) else { return value };
+    if let Some(m) = g.one111_weapon_stat(item, crate::nvse_one111::vector::VALUE, c) {
+        return value * f64::from(m);
+    }
     let s = |n: &str, d: f64| crate::combat::setting(g, n, d);
     let (base, mult, exp) = (s("fItemConditionValueBase", 0.0), s("fItemConditionValueMult", 0.0316), s("fItemConditionValueExp", 1.5));
     let tens = f64::from(c.clamp(0.0, 1.0)) * 10.0;
@@ -539,7 +582,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let Some(it) = g.world.resolve_item(item) else { return Some(Ok(XVal::Num(-1.0))) };
             let Some(value) = g.forms.item_values.get(&item).copied().or(it.value) else { return Some(Ok(XVal::Num(-1.0))) };
             let has_health = g.world.effective_health(item).is_some_and(|h| h > 0);
-            let mut v = value_at(g, f64::from(value), condition, has_health) + f64::from(g.world.forms.mods_value(g.unclone(item), mods));
+            let mut v = value_at(g, item, f64::from(value), condition, has_health) + f64::from(g.world.forms.mods_value(g.unclone(item), mods));
             if num(args, 0, 0.0) != 0.0 && holder.is_some() && g.menu_open(crate::game::menus::BARTER) {
                 let side = usize::from(holder == Some(FormId::PLAYER_REF));
                 let mult = g

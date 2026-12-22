@@ -1933,7 +1933,17 @@ fn read_keys(
         info!("vats mode: drawing the weapon first");
     }
     if vats.holds_input() {
-        control.trigger = false;
+        // Held back, not let go: a Use still held when the mode ends fires (#9034). Only a
+        // trigger held before the mode took Use for itself: while it chooses targets (or
+        // draws the weapon first), a new Use is its mark key, and a mark press still held
+        // when the mode ends another way is no shot (peer review on #9076). During the
+        // playback any press is held back.
+        if vats.phase != Phase::Firing && input.just_pressed(Control::Use) {
+            control.trigger = false;
+            control.trigger_suspended = false;
+        } else {
+            control.suspend_trigger();
+        }
         control.reload = false;
         control.ammo_swap = false;
         if vats.classic_firing() {
@@ -5424,6 +5434,57 @@ pub struct VatsReadKeys;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VatsUpdate;
 
+/// The controller buttons the classic style's target screen reads as its own in
+/// [`read_keys`], whatever the game's controls are bound to [documented: vats_menu.xml,
+/// `_xbox_button`: A accepts, B returns, Y is the special attack; the right trigger
+/// selects].
+pub const SCREEN_BUTTONS: [GamepadButton; 4] = [GamepadButton::South, GamepadButton::East, GamepadButton::North, GamepadButton::RightTrigger2];
+
+/// The screen's buttons ([`SCREEN_BUTTONS`]) held from the game's controls
+/// ([`ControlInput`]): those down while the controller's classic target screen is up,
+/// and after it goes until they are let go. A press the screen takes (B its Return)
+/// is then no Sneak, Jump or other control bound to the same button as well, nor is
+/// its release [design, #9251: B left the screen and stood the player up, Sneak being
+/// bound to B; #2311 the same for Menu Mode]. V.A.T.S. itself is not held: it is the
+/// mode's own control.
+#[derive(Resource, Default, Debug)]
+pub struct ScreenButtons {
+    held: Vec<GamepadButton>,
+}
+
+impl ScreenButtons {
+    /// Whether the game's control `c` is held back now: a controller works the controls
+    /// and `c`'s button is one the screen holds.
+    pub fn holds(&self, b: &crate::bindings::Bindings, c: Control) -> bool {
+        !self.held.is_empty()
+            && c != Control::Vats
+            && b.device == crate::bindings::InputDevice::Controller
+            && matches!(b.pad(c), Some(crate::pad::PadInput::Button(p)) if self.held.contains(&p))
+    }
+}
+
+/// Works out [`ScreenButtons`] at the start of the frame, before any control is read:
+/// the screen is up as the frame before left it (its presses are read in [`read_keys`],
+/// after the game's controls). A button is held through the frame it is let go, so its
+/// release reaches no control either.
+pub(crate) fn settle_screen_buttons(
+    vats: Option<Res<VatsMode>>,
+    bindings: Option<Res<crate::bindings::Bindings>>,
+    pads: crate::pad::ActionPads,
+    mut hold: ResMut<ScreenButtons>,
+) {
+    let controller = bindings.is_some_and(|b| b.device == crate::bindings::InputDevice::Controller);
+    let screen = controller && vats.is_some_and(|v| v.phase == Phase::Marking && v.style == VatsStyle::Classic);
+    let before = std::mem::take(&mut hold.held);
+    hold.held = SCREEN_BUTTONS
+        .into_iter()
+        .filter(|&b| (screen || before.contains(&b)) && pads.iter().any(|g| g.pressed(b) || g.just_released(b)))
+        .collect();
+    if hold.held != before && !hold.held.is_empty() {
+        debug!("vats mode: the screen's buttons {:?} are held from the game's controls", hold.held);
+    }
+}
+
 pub struct VatsModePlugin;
 
 impl Plugin for VatsModePlugin {
@@ -5432,6 +5493,8 @@ impl Plugin for VatsModePlugin {
         classic::register(app);
         touch::install(app);
         app.init_resource::<VatsMode>()
+            .init_resource::<ScreenButtons>()
+            .add_systems(PreUpdate, settle_screen_buttons.after(bevy::input::InputSystems).after(crate::pad::device::automatic).after(crate::bindings::settle_ask_hold))
             .add_systems(Startup, spawn_marks)
             .add_systems(Update, read_keys.in_set(VatsReadKeys).in_set(crate::player::MoveStep::Vats).after(crate::control::enforce_locks).after(crate::player::encumbered_walks))
             .add_systems(Update, update.in_set(PlaySet::Activation).in_set(VatsUpdate).after(crate::activate::activate).before(crate::combat::CombatSteps).before(crate::combat::fire))
@@ -5605,6 +5668,59 @@ mod tests {
     }
 
     #[test]
+    fn b_returning_on_the_controllers_classic_screen_is_no_sneak() {
+        use crate::bindings::{Bindings, InputDevice};
+        use crate::pad::{device::tests::control_button, PadInput};
+        // #9251: Sneak bound to B, the classic screen's Return. The press leaves the
+        // screen (unmarks; with nothing marked the mode ends, in `update`) and does not
+        // stand the sneaking player up, nor does its release after the mode is gone.
+        let device = InputDevice::Controller;
+        for sneaking in [true, false] {
+            let (mut app, pad) = menu_key_app(device, VatsMode { phase: Phase::Marking, style: VatsStyle::Classic, ..default() });
+            app.init_resource::<ScreenButtons>().add_systems(PreUpdate, settle_screen_buttons.after(bevy::input::InputSystems));
+            app.world_mut().resource_mut::<Bindings>().rebind_pad(Control::CrouchSneak, PadInput::Button(GamepadButton::East));
+            app.world_mut().resource_mut::<PlayerControl>().sneak = sneaking;
+            app.update();
+            let sneak = |app: &App| app.world().resource::<PlayerControl>().sneak;
+            control_button(&mut app, pad, device, Control::CrouchSneak, true);
+            app.update();
+            assert!(app.world().resource::<VatsMode>().keys.unmark, "sneaking {sneaking}: B is the screen's Return");
+            assert_eq!(sneak(&app), sneaking, "sneaking {sneaking}: B on the screen is no Sneak");
+            // The mode ends while B is still down; the release reaches no control either.
+            app.world_mut().resource_mut::<VatsMode>().phase = Phase::Off;
+            app.update();
+            control_button(&mut app, pad, device, Control::CrouchSneak, false);
+            app.update();
+            app.update();
+            assert_eq!(sneak(&app), sneaking, "sneaking {sneaking}: B let go after the mode");
+            assert!(app.world().resource::<ScreenButtons>().held.is_empty(), "sneaking {sneaking}: B let go is held no more");
+            // Out of the mode B is Sneak again.
+            control_button(&mut app, pad, device, Control::CrouchSneak, true);
+            app.update();
+            assert_eq!(sneak(&app), !sneaking, "sneaking {sneaking}: B out of the mode toggles sneaking");
+            control_button(&mut app, pad, device, Control::CrouchSneak, false);
+            app.update();
+        }
+        // The hold is the controller's alone: the same press on the keyboard's classic
+        // screen is no screen button (its Return is Aim / Block or the screen's button).
+        let b = {
+            let mut b = Bindings::game_defaults();
+            b.device = InputDevice::Controller;
+            b.rebind_pad(Control::CrouchSneak, PadInput::Button(GamepadButton::East));
+            b
+        };
+        let hold = ScreenButtons { held: vec![GamepadButton::East] };
+        assert!(hold.holds(&b, Control::CrouchSneak));
+        assert!(!hold.holds(&b, Control::Forward), "a control on another input");
+        let mut v = b.clone();
+        v.rebind_pad(Control::Vats, PadInput::Button(GamepadButton::East));
+        assert!(!hold.holds(&v, Control::Vats), "V.A.T.S. is the mode's own control");
+        let mut k = b.clone();
+        k.device = InputDevice::KeyboardMouse;
+        assert!(!hold.holds(&k, Control::CrouchSneak), "the keyboard's presses");
+    }
+
+    #[test]
     fn the_view_is_not_turned_back_after_a_load_or_a_door() {
         let at = [100.0, 200.0, 30.0];
         assert!(restore_stands(false, at, at));
@@ -5741,6 +5857,97 @@ mod tests {
         assert_eq!(chance_of(&again, &gun, [0.0; 3], Some(2.0)), near);
         let cf = Spot { perks: HitPerks { ops: Vec::new(), concentrated_fire: true }, ..again };
         assert!((chance_of(&cf, &gun, [0.0; 3], Some(2.0)) - (near + 10.0)).abs() < 1e-3);
+    }
+
+    /// #9286: VATS mode entered with the gun still away marks at the chance its shots roll
+    /// once the gun is out: the cone is set with the weapon away, a crippled arm included.
+    #[test]
+    fn the_marking_chance_with_the_weapon_away_is_the_rolled_chance() {
+        use crate::{combat::{CasingFx, CombatStats, PlayerLimbs, ShotFired}, sfx::ScaledSound, sim::test_world};
+        use bevy::ecs::system::RunSystemOnce;
+
+        const GUN: FormId = FormId(0x650);
+        const AMMO: FormId = FormId(0x651);
+        const PROJ: FormId = FormId(0x652);
+
+        let mut weapon = test_world::item_base(GUN.0);
+        weapon.sig = *b"WEAP";
+        if let fnv_sim::forms::BaseData::Item(item) = &mut weapon.data {
+            item.kind = fnv_sim::forms::ItemKind::Weapon;
+            item.health = Some(100);
+        }
+        let mut ammo = test_world::item_base(AMMO.0);
+        ammo.sig = *b"AMMO";
+        if let fnv_sim::forms::BaseData::Item(item) = &mut ammo.data {
+            item.kind = fnv_sim::forms::ItemKind::Ammo;
+        }
+        let mut sim = test_world::sim(vec![weapon, ammo], Vec::new());
+        sim.world.add_item(FormId::PLAYER_REF, GUN, 1).unwrap();
+        sim.world.add_item(FormId::PLAYER_REF, AMMO, 12).unwrap();
+        sim.world.equip(FormId::PLAYER_REF, GUN).unwrap();
+
+        let mut forms = fnv_combat::CombatForms::default();
+        forms.weapons.insert(
+            GUN,
+            fnv_combat::data::WeaponStats {
+                edid: Some("TestLaserRifle".into()),
+                health: 100,
+                clip_size: 12,
+                ammo_use: 1,
+                anim_type: Some("Rifle - Ballistic (2 Hand)".into()),
+                ammo: Some(AMMO),
+                projectile: Some(PROJ),
+                projectile_count: 1,
+                min_spread: 0.5,
+                ..Default::default()
+            },
+        );
+        forms.ammo.insert(AMMO, fnv_combat::data::AmmoStats::default());
+        forms.projectiles.insert(PROJ, fnv_combat::data::ProjectileStats { speed: 2000.0, range: 4000.0, ..Default::default() });
+
+        // A crippled arm, as in the report: it widens the VATS cone.
+        let mut limbs = PlayerLimbs::default();
+        limbs.condition[3] = 0.0;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(Combat::from_forms(forms))
+            .insert_resource(sim)
+            .insert_resource(ScriptState::over_no_plugins())
+            .init_resource::<PhysState>()
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .init_resource::<PlayerControl>()
+            .insert_resource(WeaponAnim { ready: false, ..Default::default() })
+            .init_resource::<CombatStats>()
+            .insert_resource(limbs)
+            .add_message::<ShotFired>()
+            .add_message::<PlaySound>()
+            .add_message::<CasingFx>()
+            .add_message::<LoopSound>()
+            .add_message::<ScaledSound>()
+            .add_systems(Update, crate::combat::fire);
+        app.world_mut().run_system_once(crate::combat::equip_sync).unwrap();
+        // equip_sync leaves the gun away: no cone was set this visit.
+        app.world_mut().resource_mut::<WeaponAnim>().ready = false;
+        assert_eq!(app.world().resource::<Combat>().vats_cone, None);
+
+        let gun = InHand { id: GUN, reach: REACH, style: AttackStyle::Single, melee_reach: 0.0, sight_fov: 0.0, skill: 35.0, hit: HitTuning::default(), special: None };
+        let head = Spot { point: [653.0, 0.0, 112.0], part: "Head".into(), base: 30.0, size: 0.89, ..Default::default() };
+        let eye = [0.0, 0.0, 112.0];
+
+        // Marking, the gun still away.
+        app.update();
+        let marking_cone = app.world().resource::<Combat>().vats_cone;
+        assert!(marking_cone.is_some_and(|c| c > 0.0), "the gun's cone is set with the weapon away: {marking_cone:?}");
+        let shown = chance_of(&head, &gun, eye, marking_cone);
+        assert!(shown < gun.hit.max_chance, "not the cap a missing cone gives: {shown}");
+
+        // Playback: the gun is out, the shot rolls with the cone of that frame.
+        app.world_mut().resource_mut::<WeaponAnim>().ready = true;
+        app.update();
+        let rolled_cone = app.world().resource::<Combat>().vats_cone;
+        let rolled = chance_of(&head, &gun, eye, rolled_cone);
+        assert_eq!(marking_cone, rolled_cone);
+        assert_eq!(shown, rolled, "the chance shown while marking is the chance rolled");
     }
 
     #[test]
@@ -6307,6 +6514,100 @@ mod tests {
         // Dead Eye in third person keeps the 20 m (1,400 units) hip-fire / sights cutoff.
         assert!(!run(VatsStyle::DeadEye, weapon(AttackStyle::Single, 55.0), 300.0, Pov::Third, false));
         assert!(run(VatsStyle::DeadEye, weapon(AttackStyle::Single, 55.0), 2000.0, Pov::Third, false));
+    }
+
+    /// #9034: a Use (the left mouse button, a controller's right trigger) held through the
+    /// mode's end fires without a new press, so an automatic weapon keeps firing; one let go
+    /// meanwhile does not, and a new press after it does.
+    #[test]
+    fn a_trigger_held_through_the_mode_s_end_fires_without_a_new_press() {
+        use crate::{bindings::{Bindings, Control, InputDevice}, pad::device::tests::{control_button, playing_app}};
+        use bevy::ecs::system::RunSystemOnce;
+        for device in [InputDevice::KeyboardMouse, InputDevice::Controller] {
+            for let_go in [false, true] {
+                let (mut app, pad) = playing_app(device);
+                app.world_mut().resource_mut::<Bindings>().automatic_input_switching = false;
+                app.insert_resource(VatsMode::for_test_classic(Phase::Firing, None))
+                    .init_resource::<ControlLocks>()
+                    .init_resource::<MoveIntent>()
+                    .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+                    .add_message::<PlaySound>()
+                    .add_message::<LoopSound>()
+                    .add_message::<ActorFire>()
+                    .add_systems(Update, read_keys.after(crate::control::read_controls));
+                app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
+                // Pressed during the playback and held: the mode holds the trigger back.
+                control_button(&mut app, pad, device, Control::Use, true);
+                for _ in 0..4 {
+                    app.update();
+                    assert!(!app.world().resource::<PlayerControl>().trigger, "{device:?}: the mode holds the trigger");
+                }
+                if let_go {
+                    control_button(&mut app, pad, device, Control::Use, false);
+                    app.update();
+                }
+                app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "all shots fired", &mut s)).unwrap();
+                for frame in 0..3 {
+                    app.update();
+                    assert_eq!(app.world().resource::<PlayerControl>().trigger, !let_go, "{device:?} let_go={let_go} frame {frame}");
+                }
+                if let_go {
+                    control_button(&mut app, pad, device, Control::Use, true);
+                    app.update();
+                    assert!(app.world().resource::<PlayerControl>().trigger, "{device:?}: a new press fires");
+                } else {
+                    control_button(&mut app, pad, device, Control::Use, false);
+                    app.update();
+                    assert!(!app.world().resource::<PlayerControl>().trigger, "{device:?}: let go, it stops");
+                }
+            }
+        }
+    }
+
+    /// Peer review on #9076: a Use pressed to mark while the mode chooses targets, still held
+    /// when the mode ends another way (V), fires no shot; a trigger held from before the
+    /// mode, with no mark press, is still carried through and fires when it ends (#9034).
+    #[test]
+    fn a_mark_press_held_through_the_mode_s_end_fires_nothing() {
+        use crate::{bindings::{Bindings, Control, InputDevice}, pad::device::tests::{control_button, playing_app}};
+        use bevy::ecs::system::RunSystemOnce;
+        for device in [InputDevice::KeyboardMouse, InputDevice::Controller] {
+            for style in [VatsStyle::Classic, VatsStyle::DeadEye] {
+                for held_before in [false, true] {
+                    let (mut app, pad) = playing_app(device);
+                    app.world_mut().resource_mut::<Bindings>().automatic_input_switching = false;
+                    app.insert_resource(VatsMode::default())
+                        .init_resource::<ControlLocks>()
+                        .init_resource::<MoveIntent>()
+                        .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+                        .add_message::<PlaySound>()
+                        .add_message::<LoopSound>()
+                        .add_message::<ActorFire>()
+                        .add_systems(Update, read_keys.after(crate::control::read_controls));
+                    app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
+                    if held_before {
+                        // Firing before the mode: the trigger is down when it starts.
+                        control_button(&mut app, pad, device, Control::Use, true);
+                        app.update();
+                        assert!(app.world().resource::<PlayerControl>().trigger, "{device:?} {style:?}: firing before the mode");
+                    }
+                    app.insert_resource(VatsMode { phase: Phase::Marking, style, ..default() });
+                    if !held_before {
+                        // The mark press, held.
+                        control_button(&mut app, pad, device, Control::Use, true);
+                    }
+                    for _ in 0..3 {
+                        app.update();
+                        assert!(!app.world().resource::<PlayerControl>().trigger, "{device:?} {style:?} held_before={held_before}: the mode has Use");
+                    }
+                    app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "V pressed", &mut s)).unwrap();
+                    for frame in 0..3 {
+                        app.update();
+                        assert_eq!(app.world().resource::<PlayerControl>().trigger, held_before, "{device:?} {style:?} held_before={held_before} frame {frame}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
