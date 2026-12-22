@@ -1849,14 +1849,15 @@ struct Lists {
     chat: Vec<String>,
     line: Option<String>,
     chat_key: Option<KeyCode>,
+    chat_mouse: Option<MouseButton>,
 }
 
 fn lists(st: &mut DataState, game: &Game) -> Lists {
     let mut out = Lists::default();
     if let Some(t) = game.tables.as_deref().filter(|t| st.last_tab == Some(SOCIAL) && t.on && t.chat) {
-        if let Some(m) = game.mates.as_deref() {
-            out.players = m.mates.iter().map(|x| (x.id, x.name.clone())).collect();
-        }
+        let mut peers: Vec<u8> = t.names.keys().copied().filter(|&id| Some(id) != t.me).collect();
+        peers.sort_unstable();
+        out.players = peers.into_iter().map(|id| (id, t.name(id))).collect();
         let name = |id| t.name(id);
         if let Some(c) = game.chat.as_deref() {
             // Each message occupies at least one row, even before wrapping.
@@ -1868,6 +1869,7 @@ fn lists(st: &mut DataState, game: &Game) -> Lists {
                 format!("{prompt} {}_", l.text)
             });
             out.chat_key = l.key;
+            out.chat_mouse = l.mouse;
         }
     }
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return out };
@@ -2859,6 +2861,7 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
         stations: !l.stations.is_empty(),
         players: !l.players.is_empty(),
         chat_key: l.chat_key,
+        chat_mouse: l.chat_mouse,
         typing: l.line.is_some(),
     };
     let buttons = tab_buttons(tab, &facts);
@@ -2888,6 +2891,7 @@ struct HintFacts {
     players: bool,
     /// The Social tab: the Chat control's key; the line is open.
     chat_key: Option<KeyCode>,
+    chat_mouse: Option<MouseButton>,
     typing: bool,
     /// The hints are a controller's (`crate::pad::labels`, the Input Device), not the
     /// keyboard and mouse's.
@@ -2975,7 +2979,14 @@ fn tab_buttons(tab: usize, f: &HintFacts) -> Vec<Button> {
     let y = match tab {
         NOTES => Some(b(label("sChallengeToggle", CHALLENGES), challenges_hint(), false, ButtonKind::Challenges)),
         // The chat line, by the Chat control's key (a click opens it too).
-        SOCIAL if !f.typing => Some(b(fnv_util::words::tr("Chat"), f.chat_key.map_or_else(String::new, |k| crate::pad::hint(&[k], crate::pad::at_menu(fnv_game::game::menus::MAP))), false, ButtonKind::Chat)),
+        SOCIAL if !f.typing => {
+            let hint = if let Some(k) = f.chat_key {
+                crate::pad::hint(&[k], crate::pad::at_menu(fnv_game::game::menus::MAP))
+            } else {
+                f.chat_mouse.map_or_else(String::new, |m| format!("[{}]", crate::bindings::mouse_name(m)))
+            };
+            Some(b(fnv_util::words::tr("Chat"), hint, false, ButtonKind::Chat))
+        }
         _ => None,
     };
     a.filter(|_| f.pad).into_iter().chain(x).chain(y).collect()
@@ -6157,6 +6168,8 @@ mod tests {
         let f = HintFacts { players: true, ..f };
         assert_eq!(shown(SOCIAL, &f), [hint("Whisper [X]", false), hint("Chat [Y]", false)]);
         assert!(shown(SOCIAL, &HintFacts { typing: true, ..f }).is_empty());
+        let by_mouse = HintFacts { chat_mouse: Some(MouseButton::Back), ..HintFacts::default() };
+        assert_eq!(shown(SOCIAL, &by_mouse), [hint("Chat [Mouse 4]", false)], "no key bound: the mouse button is named");
         crate::pad::set_labels(crate::pad::Labels::Xbox);
         let pad = shown(SOCIAL, &HintFacts { pad: true, ..f });
         assert_eq!(pad.len(), 2, "{pad:?}");
