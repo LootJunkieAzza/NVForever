@@ -145,6 +145,7 @@ struct Shared {
     host_key: Option<[u8; 32]>,
     banned: Vec<[u8; 32]>,
     events: Vec<OnlineEvent>,
+    join_error: Option<crate::join_error::JoinError>,
     asks: Vec<Ask>,
 }
 
@@ -163,6 +164,11 @@ impl Control {
     /// The service's events since the last call, oldest first.
     pub fn events(&self) -> Vec<OnlineEvent> {
         std::mem::take(&mut lock(&self.0).events)
+    }
+
+    /// Detailed reason for the most recent [`OnlineEvent::Failed`], if any.
+    pub fn take_join_error(&self) -> Option<crate::join_error::JoinError> {
+        lock(&self.0).join_error.take()
     }
 
     /// The host's answer to player `peer` asking to join ([`OnlineEvent::JoinAsk`]).
@@ -423,6 +429,9 @@ impl Inner {
         for (port, to, b) in o.take_sends_from() {
             self.socks.send_from(&b, Some(port), to);
         }
+        if let Some(err) = o.take_failure() {
+            lock(&self.shared).join_error = Some(err);
+        }
         for e in o.take_events() {
             match &e {
                 OnlineEvent::HostAt(at) if self.online_path.is_none() => self.online_path = Some(*at),
@@ -645,9 +654,9 @@ impl Stack {
     /// A guest's stack for joining by online `code`, with the lobby's password (empty:
     /// none): the session joins [`ONLINE_HOST`].
     /// `edition`: this game's store edition ([`crate::online::HostInfo::edition`]).
-    pub fn join_online(service: &str, code: nvf_signal::code::Code, name: &str, load_order_hash: &str, edition: &str, password: &str, me: Identity) -> io::Result<(Self, Control)> {
+    pub fn join_online(service: &str, code: nvf_signal::code::Code, name: &str, profile: crate::online::GuestProfile<'_>, password: &str, me: Identity) -> io::Result<(Self, Control)> {
         let (mut s, c) = Inner::new(Sockets::guest_anywhere()?, me, false, Some(0));
-        s.online = Some(Online::guest(service, code, name, load_order_hash, edition, s.local_candidates(), password));
+        s.online = Some(Online::guest(service, code, name, profile, s.local_candidates(), password));
         Ok((Self(s.into()), c))
     }
 
