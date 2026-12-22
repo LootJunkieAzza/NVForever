@@ -3331,8 +3331,12 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     if let Some(slice) = crate::button_look::look_for(ui, kind).and_then(|l| l.normal.slice) {
         let room = slice.label(rect);
         let (title_px, sub_px) = ((height * 0.33).clamp(10.0, 30.0), (height * 0.23).clamp(8.0, 18.0));
-        let (title_h, sub_h) = (title_px * 1.2, sub_px * 1.2);
-        let top = rect.center().y - (title_h + sub_h) / 2.0;
+        // In a low bottom bar the lines come closer together, so that none stands on the frame.
+        let squeeze = (room.height() / ((title_px + sub_px) * 1.1)).min(1.0);
+        let (title_px, sub_px) = ((title_px * squeeze).max(10.0), (sub_px * squeeze).max(8.0));
+        let line = (room.height() / (title_px + sub_px)).min(1.2);
+        let (title_h, sub_h) = (title_px * line, sub_px * line);
+        let top = room.center().y - (title_h + sub_h) / 2.0;
         for (text, font, y) in [(title, crate::fonts::title(title_px), top + title_h / 2.0), (sub, egui::FontId::proportional(sub_px), top + title_h + sub_h / 2.0)] {
             let (text, font) = fit_button_line(p, text, font, ink, room.width());
             p.text(egui::pos2(rect.center().x, y), egui::Align2::CENTER_CENTER, text, font, ink);
@@ -11384,6 +11388,15 @@ mod tests {
             let above = title.0.min.y - rect.min.y;
             let below = rect.max.y - sub.0.max.y;
             assert!((above - below).abs() <= 4.0, "{above} above, {below} below");
+        }
+        // As low as the bottom bar can be dragged: both lines still clear of the frame.
+        for (title, sub) in [("Play", "new game"), ("Continue", "Courier · Level 12 · Test Place · 12 h played")] {
+            let (rect, shapes) = dressed(gold, |ui| big_button(ui, title, sub, true, 36.0));
+            let [title, sub] = lines(&shapes)[..] else { panic!("two lines") };
+            for line in [title, sub] {
+                assert!(rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.5).contains_rect(line.0), "{line:?} in {rect:?}");
+            }
+            assert!(title.0.max.y <= sub.0.min.y + 0.5, "{title:?} {sub:?}");
         }
         // A long line shrinks to stay on the plate.
         let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Continue", "A save with a long name in the Mojave Outpost · level 12", true, 48.0));
