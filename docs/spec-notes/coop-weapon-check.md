@@ -38,7 +38,12 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - A check or give-back a guest's full stream refuses goes again before any later one to that
   guest; a guest that left or started its game again is checked anew [design].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).
-- The wire part (the door verdict, `Effect::DoorCheck` tag 15, and the state bit `more_flag::JOINING`)
-  is the required negotiated feature 5189 (the issue #5467 fixes) revision 1 (`engine/nvf-coop/features/casino-weapon-check.wire`),
-  so a game without it cannot join a lobby that has it, and the net version is not touched
-  (see coop-net-core.md) [design].
+- Weapon checks are optional per host–guest link (feature 5189 revision 1,
+  `engine/nvf-coop/features/casino-weapon-check.wire`, [negotiation](../design/coop-net-core.md)).
+  Only an agreeing guest joins the party, receives hand-overs and returns (`Effect::Checkpoint`,
+  tag 6) or door verdicts (`Effect::DoorCheck`, tag 15), and sends `more_flag::JOINING`.
+  The host never relays that bit. Both ends ignore unselected checks [design].
+- A missing or different optional revision permits play together. The host skips that guest.
+  This build also skips the guest's own scripted weapon hand-over on such a link. A reconnect
+  waits for the answer before releasing earlier weapon holds, even indoors. Dead Money's
+  separate strip stays under its story's rules [design].

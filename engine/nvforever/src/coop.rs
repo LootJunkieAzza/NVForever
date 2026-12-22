@@ -2744,6 +2744,7 @@ fn take_events(
                     commands.insert_resource(nvf_play::save::KeepSolo);
                     if let Some(rt) = rt.as_deref_mut() {
                         rt.game.coop_guest = true;
+                        rt.game.coop_skip_weapon_checks = coop.link.as_ref().and_then(Link::guest_weapon_checks) != Some(true);
                     }
                 }
                 coop.joining = Joining::Found;
