@@ -1815,7 +1815,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 } else {
                                     info!("co-op: the checkpoint {c} gave the host's back: this player is still inside, its own come back at its own door out");
                                 }
-                            } else if !indoors {
+                            } else if !indoors && fnv_game::coop::is_typed_weapon_check(code) {
                                 // Checked in the host's place, gone from it before the word came.
                                 info!("co-op: the checkpoint {c} finds this player outdoors already: nothing handed over");
                             } else {
