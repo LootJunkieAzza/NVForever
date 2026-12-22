@@ -26,6 +26,10 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   comes in later, the host's player still inside and disarmed, hands over at the door on the
   host's verdict. With the host's player inside and not checked (not asked yet, or it has its
   own back), a guest coming in keeps its own until the host answers [design].
+- A guest behind a loading screen is in no place for these checks, and a party hand-over that
+  reaches a guest already outdoors takes nothing [design].
+- A check or give-back a guest's full stream refuses goes again before any later one to that
+  guest; a guest that left or started its game again is checked anew [design].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).
 - The wire part (the door verdict, `Effect::DoorCheck` tag 15, and the state bit `more_flag::JOINING`)
   is the required negotiated feature 5189 (the issue #5467 fixes) revision 1 (`engine/nvf-coop/features/casino-weapon-check.wire`),

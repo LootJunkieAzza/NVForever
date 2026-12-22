@@ -15,11 +15,9 @@ use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 use std::path::Path;
 
-/// The Tops greeter (VTopsGreeter1REF), her frisking trigger (REFR 0x001287E8, SCPT
-/// 0x001287E2: activated by her, `player.RemoveAllTypedItems TopsWeaponLockerREF 1 0 40`;
-/// activated by the player at the way out, SCPT 0x001287E4, `TopsWeaponLockerREF.RemoveAllItems
-/// Player`) and the locker (TopsWeaponLockerREF) [observed: FalloutNV.esm SCPT 0x001287E2,
-/// 0x001287E4].
+/// The Tops greeter, her frisking trigger (activated by her it moves the player's weapons to
+/// the locker, activated by the player at the way out it gives them back) and the locker
+/// [observed: FalloutNV.esm REFR 0x001287E8, SCPT 0x001287E2 and 0x001287E4, script records].
 const GREETER: FormId = FormId(0x0012_8594);
 const FRISK: FormId = FormId(0x0012_87E8);
 const LOCKER: FormId = FormId(0x0012_7D84);

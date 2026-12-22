@@ -1682,6 +1682,10 @@ impl Game<'_> {
     /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
     /// containers ([`strip_containers_of`]), whose story gives its own back.
     pub fn coop_weapon_holds(&mut self) -> Vec<FormId> {
+        // Asked every frame, in solo too: the scripts are not scanned for a game that holds nothing.
+        if self.coop_checked.is_empty() {
+            return Vec::new();
+        }
         let data = self.data;
         let strip = self.strip_containers.get_or_insert_with(|| strip_containers_of(data));
         self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
