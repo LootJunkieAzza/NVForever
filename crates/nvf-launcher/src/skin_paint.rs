@@ -5,7 +5,7 @@
 use crate::button_look::{cut_alpha, CUT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
-use crate::skin_geometry::{nine_slice, ResolvedMetrics};
+use crate::skin_geometry::{nine_slice, Insets, ResolvedMetrics};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Ui};
 
@@ -26,13 +26,32 @@ pub fn metrics(ui: &Ui) -> Option<ResolvedMetrics> {
     Some(w.metrics.resolve_for_window(ui.ctx().content_rect().size(), w.art("warning_plate").is_some()))
 }
 
+/// How far a heading's ornament stays from its words.
+const ORNAMENT_GAP: f32 = 12.0;
+/// The least width of an ornament.
+const ORNAMENT_MIN: f32 = 48.0;
+/// How far a page button's picture stays from the button's right end.
+const ICON_EDGE: f32 = 13.0;
+/// How far a card's fill stays inside its frame, and a text box's frame reaches past the box.
+const FRAME_LAP: f32 = 2.0;
+
 /// Draws `art` over `rect`.
 pub fn part(ui: &Ui, art: &Art, rect: Rect) {
+    ui.painter().add(picture(ui, art, rect));
+}
+
+/// `art` cut and laid over `rect`.
+fn picture(ui: &Ui, art: &Art, rect: Rect) -> egui::Shape {
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
     for q in nine_slice(rect, art.size, art.insets, (1.0, 1.0), art.density, ui.ctx().pixels_per_point(), art.edge) {
         mesh.add_rect_with_uv(q.rect, q.uv, Color32::WHITE);
     }
-    ui.painter().add(egui::Shape::mesh(mesh));
+    egui::Shape::mesh(mesh)
+}
+
+/// `v` pixels of `art` in points.
+fn points(art: &Art, v: u32) -> f32 {
+    v as f32 / f32::from(art.density.max(1))
 }
 
 /// Draws the part `key` over the whole bar whose content `ui` is.
@@ -157,8 +176,104 @@ pub fn message_frame(ui: &Ui, whole: Rect) -> Option<Rect> {
     let left = ui.available_rect_before_wrap();
     let room = message_room(whole, left.left(), left.right())?;
     part(ui, art, room);
-    let px = |v: u32| v as f32 / f32::from(art.density.max(1));
+    let px = |v: u32| points(art, v);
     Some(Rect::from_min_max(room.min + egui::vec2(px(art.text.left), px(art.text.top)), room.max - egui::vec2(px(art.text.right), px(art.text.bottom))))
+}
+
+/// How far a card's fill stays inside its frame, and its corner radius: the frame's corners cover both.
+pub fn card_fill(art: &Art) -> (f32, u8) {
+    let Insets { left, top, right, bottom } = art.insets;
+    (FRAME_LAP, (points(art, left.min(top).min(right).min(bottom)) / 2.0) as u8)
+}
+
+/// A card of a page: the theme's card colour with a line round it, or in a style's frame.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = theme::p();
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art("card_frame")) else {
+        return egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, add).inner;
+    };
+    let margin = metrics(ui).map_or(16.0, |m| m.card_margin);
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let r = egui::Frame::new().inner_margin(egui::Margin::same(margin as i8)).show(ui, add);
+    let (whole, (inset, radius)) = (r.response.rect, card_fill(art));
+    ui.painter().set(slot, egui::Shape::Vec(vec![egui::Shape::rect_filled(whole.shrink(inset), radius, p.card), picture(ui, art, whole)]));
+    r.inner
+}
+
+/// Draws the style's frame round the text box `r`.
+pub fn text_box(ui: &Ui, r: &egui::Response) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.art("text_box_frame")) {
+        part(ui, art, r.rect.expand(FRAME_LAP));
+        // The frame covers the line by which egui shows the focus.
+        theme::focus_ring(ui, r.rect, r);
+    }
+}
+
+/// Draws the style's ornament beside a heading: from the right of its words `from` to `to`.
+pub fn ornament(ui: &Ui, from: Rect, to: f32) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.art("heading_ornament")) {
+        let half = points(art, art.size[1]) / 2.0;
+        let room = Rect::from_min_max(egui::pos2(from.right() + ORNAMENT_GAP, from.center().y - half), egui::pos2(to, from.center().y + half));
+        if room.width() >= ORNAMENT_MIN {
+            part(ui, art, room);
+        }
+    }
+}
+
+/// [`ornament`] beside the line `words` that `ui` just laid out, up to the end of the page. Not in a
+/// row: what follows would stand on it, so the row's owner places it.
+fn to_the_end(ui: &Ui, words: &egui::Response) {
+    if ui.layout().is_vertical() {
+        ornament(ui, words.rect, ui.max_rect().right());
+    }
+}
+
+/// A page's heading, with the style's ornament up to the end of the page.
+pub fn heading(ui: &mut Ui, text: impl Into<egui::RichText>) -> egui::Response {
+    let r = ui.heading(text);
+    to_the_end(ui, &r);
+    r
+}
+
+/// The small label over a section of a page, with the same ornament.
+pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
+    let r = ui.label(egui::RichText::new(text).small().strong().color(theme::p().gold_text));
+    to_the_end(ui, &r);
+    r
+}
+
+/// Whether the style in use has a picture for the page button `key`.
+pub fn has_icon(ui: &Ui, key: &str) -> bool {
+    worn(ui).is_some_and(|w| w.icon(key).is_some())
+}
+
+/// Draws the picture of the page button `key` at the right of the button `tab`.
+pub fn icon(ui: &Ui, key: &str, tab: Rect) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key)) {
+        let size = egui::vec2(points(art, art.size[0]), points(art, art.size[1]));
+        let middle = egui::pos2(tab.right() - ICON_EDGE - size.x / 2.0, tab.center().y);
+        part(ui, art, Rect::from_center_size(middle, size));
+    }
+}
+
+/// A line that says what is wrong, on the style's warning plate.
+pub fn warning(ui: &mut Ui, text: &str) -> egui::Response {
+    let p = theme::p();
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art("warning_plate")) else {
+        return ui.label(egui::RichText::new(text).color(p.bad));
+    };
+    let pad = metrics(ui).map_or(0.0, |m| m.warning_padding);
+    let side = |v: u32| points(art, v).max(pad) as i8;
+    let margin = egui::Margin { left: side(art.text.left), top: side(art.text.top), right: side(art.text.right), bottom: side(art.text.bottom) };
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let r = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        words(ui, "warning_plate", p.card, p.bad, p.text, |ui, ink| ui.label(egui::RichText::new(text).color(ink)))
+    });
+    ui.painter().set(slot, picture(ui, art, r.response.rect));
+    r.inner
 }
 
 /// How high the bottom bar's buttons are: `room`, or less where the window is so narrow that they
@@ -171,7 +286,7 @@ pub fn button_height(room: f32, width: f32, ratio: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::skin::{self, tests as skins};
-    use crate::skin_geometry::{EdgeMode, Insets};
+    use crate::skin_geometry::EdgeMode;
     use crate::theme::THEMES;
     use crate::theme_picture::Range;
     use eframe::egui::{pos2, vec2, Shape};
@@ -417,6 +532,133 @@ mod tests {
         for (worn, button) in [(s.worn(), 820.0), (Some(bar_of(20).0), 300.0), (None, 300.0)] {
             let (words, shapes) = run(worn, button);
             assert!(words.is_none() && shapes.is_empty(), "{shapes:?}");
+        }
+    }
+
+    /// A style with every part of a page: `edge` pixels of frame on each side, a clear middle.
+    fn page_style() -> (Rc<skin::Worn>, egui::Context) {
+        let part = |name: &str, insets: &str| format!(r#""{name}":{{"file":"b.png","insets":{insets}}}"#);
+        let parts = ["card_frame", "text_box_frame", "warning_plate"].map(|n| part(n, "[8,8,8,8]")).join(",");
+        let json = format!(r#"{{"format":1,"author":"A","metrics":{{"card_margin":20}},{parts},{},"icons":{{"mods":{{"file":"i.png"}}}}}}"#, part("heading_ornament", "[10,0,10,0]"));
+        let (s, ctx) = skins::load(skins::styles(&[("s", &json, &[("b.png", skins::framed(40, 20, 8, 9)), ("i.png", skins::framed(26, 22, 0, 200))])]), "s");
+        (s.worn().expect("it loads"), ctx)
+    }
+
+    fn meshes(shapes: &[Shape]) -> Vec<Rect> {
+        shapes.iter().filter_map(|s| if let Shape::Mesh(m) = s { Some(m.calc_bounds()) } else { None }).collect()
+    }
+
+    /// Every part of a page, as `theme` draws it by itself in `plain`, else by this module.
+    fn page(ui: &mut Ui, plain: bool, text: &mut String) {
+        let p = theme::p();
+        if plain {
+            ui.heading("Mods");
+            ui.label(egui::RichText::new("PROGRAM").small().strong().color(p.gold_text));
+            egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, |ui| ui.label("in it"));
+            ui.add(egui::TextEdit::singleline(text));
+            ui.label(egui::RichText::new("not there").color(p.bad));
+        } else {
+            heading(ui, "Mods");
+            section(ui, "PROGRAM");
+            card(ui, |ui| ui.label("in it"));
+            let r = ui.add(egui::TextEdit::singleline(text));
+            text_box(ui, &r);
+            icon(ui, "mods", r.rect);
+            warning(ui, "not there");
+        }
+    }
+
+    #[test]
+    fn without_a_style_the_page_draws_as_before() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let draw = |plain| frame(&egui::Context::default(), None, |ui| page(ui, plain, &mut "text".to_string()));
+        assert_eq!(format!("{:?}", draw(false)), format!("{:?}", draw(true)));
+    }
+
+    #[test]
+    fn a_style_dresses_every_part_of_the_page() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let (worn, ctx) = page_style();
+        let shapes = frame(&ctx, Some(worn), |ui| page(ui, false, &mut "text".to_string()));
+        // Two ornaments, the card, the text box, the icon and the warning.
+        let mut n = 0;
+        fn count(s: &Shape, n: &mut usize) {
+            match s {
+                Shape::Mesh(_) => *n += 1,
+                Shape::Vec(v) => v.iter().for_each(|s| count(s, n)),
+                _ => {}
+            }
+        }
+        shapes.iter().for_each(|s| count(s, &mut n));
+        assert_eq!(n, 6, "{shapes:?}");
+    }
+
+    #[test]
+    fn a_card_is_filled_in_the_themes_colour_under_its_frame() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let (worn, ctx) = page_style();
+        let inside = std::cell::Cell::new(Rect::NOTHING);
+        let shapes = frame(&ctx, Some(worn.clone()), |ui| card(ui, |ui| inside.set(ui.label("in it").rect)));
+        let [Shape::Vec(back), Shape::Text(_)] = &shapes[..] else { panic!("the card, then its words: {shapes:?}") };
+        let [Shape::Rect(fill), Shape::Mesh(art)] = &back[..] else { panic!("the fill, then the frame: {back:?}") };
+        let whole = art.calc_bounds();
+        assert_eq!(fill.fill, p.card);
+        assert!(fill.stroke.is_empty(), "the frame is the line");
+        let (inset, radius) = card_fill(worn.art("card_frame").unwrap());
+        // The picture lies on whole pixels, the fill where the card is.
+        let want = whole.shrink(inset);
+        assert!((fill.rect.min - want.min).length() <= 0.75 && (fill.rect.max - want.max).length() <= 0.75, "{fill:?} under {whole:?}");
+        assert!(inset > 0.0 && inset < 8.0 && radius > 0 && radius <= 8, "{inset} {radius}");
+        assert_eq!(inside.get().min - whole.min, vec2(20.0, 20.0), "the style's margin");
+    }
+
+    #[test]
+    fn an_ornament_ends_where_the_room_ends() {
+        let (worn, ctx) = page_style();
+        let words = Rect::from_min_max(pos2(20.0, 10.0), pos2(120.0, 40.0));
+        let draw = |to: f32| meshes(&frame(&ctx, Some(worn.clone()), |ui| ornament(ui, words, to)));
+        let [one] = draw(700.0)[..] else { panic!("one ornament") };
+        assert_eq!(one.right(), 700.0);
+        assert!(one.left() > 120.0 && one.left() < 140.0, "{one:?}");
+        assert_eq!((one.height(), one.center().y), (20.0, 25.0), "as high as its picture, beside the words");
+        assert!(draw(170.0).is_empty(), "no stump");
+        // A heading's own reaches the end of the page.
+        let of_heading = meshes(&frame(&ctx, Some(worn.clone()), |ui| drop(heading(ui, "Mods"))));
+        assert_eq!(of_heading.len(), 1);
+        assert_eq!(of_heading[0].right(), 992.0);
+        // In a row it would run under what follows: there the row's owner places it.
+        assert!(meshes(&frame(&ctx, Some(worn), |ui| drop(ui.horizontal(|ui| heading(ui, "Mods"))))).is_empty());
+    }
+
+    #[test]
+    fn an_icon_stands_at_the_right_of_its_button() {
+        let (worn, ctx) = page_style();
+        let tab = Rect::from_min_max(pos2(12.0, 5.0), pos2(198.0, 47.0));
+        let draw = |key: &'static str| meshes(&frame(&ctx, Some(worn.clone()), |ui| {
+            assert_eq!(has_icon(ui, key), key == "mods");
+            icon(ui, key, tab);
+        }));
+        let [one] = draw("mods")[..] else { panic!("one icon") };
+        assert_eq!((one.size(), one.center().y), (vec2(26.0, 22.0), 26.0));
+        assert!(one.right() < tab.right() - 8.0 && one.right() > tab.right() - 20.0, "{one:?}");
+        assert!(draw("home").is_empty());
+    }
+
+    #[test]
+    fn a_warning_stands_on_its_plate_and_reads() {
+        let (worn, ctx) = page_style();
+        for t in THEMES {
+            theme::set_palette(t.palette);
+            let at = std::cell::Cell::new(Rect::NOTHING);
+            let shapes = frame(&ctx, Some(worn.clone()), |ui| at.set(warning(ui, "not there").rect));
+            let plate = meshes(&shapes);
+            assert_eq!(plate.len(), 1, "{shapes:?}");
+            assert_eq!(plate[0].width(), 984.0, "as wide as the page");
+            assert!(plate[0].shrink(8.0).contains_rect(at.get()), "{:?} on {:?}", at.get(), plate[0]);
+            let (ink, alpha) = inks(worn.art("warning_plate").unwrap(), t.palette.card, t.palette.bad, t.palette.text);
+            let text = shapes.iter().find_map(|s| if let Shape::Text(t) = s { Some(t.galley.job.sections[0].format.color) } else { None });
+            assert_eq!(text, Some(ink), "{} {alpha}", t.id);
         }
     }
 

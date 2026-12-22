@@ -4,6 +4,7 @@ use super::{
     needs,
     UNREADABLE, *,
 };
+use crate::skin_paint;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use fnv_install::EngineHome;
@@ -415,7 +416,8 @@ impl Browser {
 
     pub(crate) fn page(&mut self, ui: &mut egui::Ui, home: Option<&EngineHome>, ini: &str) {
         ui.horizontal(|ui| {
-            ui.heading("Code Mods");
+            let title = ui.heading("Code Mods");
+            let mut row = title.rect;
             ui.add_space(12.0);
             for (tab, label) in [(Tab::Browse, "Browse"), (Tab::Installed, "Installed")] {
                 if ui.add(theme::selectable(theme::Kind::Tab,self.tab == tab, label)).clicked() {
@@ -429,12 +431,15 @@ impl Browser {
             if self.selected.is_none() {
                 ui.add_space(12.0);
                 let width = ui.available_width().min(280.0);
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search code mods")
                         .desired_width(width),
                 );
+                skin_paint::text_box(ui, &search);
             }
+            row.max.x = ui.min_rect().right();
+            skin_paint::ornament(ui, row, ui.max_rect().right());
         });
         let Some(home) = home else {
             ui.label("NVForever needs a home folder before it can manage code mods.");
