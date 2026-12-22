@@ -71,6 +71,12 @@ captures from the running game and reference screenshots. These are produced by 
 developer from their own copy and stay private, in a folder outside the repository. They
 are never committed or published.
 
+The probes that ask the running game a question are committed, in the catalogs of
+`tools/capture`, and a probe may state beside its script the short result it expects or
+that the original printed. That is the evidence an `[observed]` claim names
+([CONTRIBUTING.md](CONTRIBUTING.md)), not a golden (maintainer's decision, 2026-12-22,
+#9668).
+
 What the repository does contain is our own description of the game's file formats and
 behaviour (`docs/spec-notes/`, `schemas/`) and the tools that read your copy of the data.
 Those descriptions name records, fields, Editor IDs and file paths where that is needed to
