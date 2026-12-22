@@ -2608,20 +2608,31 @@ impl PhysState {
                 lost.push(id);
                 continue;
             }
-            let Ok(s) = sim.get(FormId(id)) else { continue };
-            let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-            if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
-                s.pos = pos;
-                s.rot = ref_angles(&rot);
-                // Moved from where the drop put it: its way from the holder was checked.
-                s.dropped_from = None;
-                // Outdoors the reference is in the grid cell containing it (as an actor
-                // is after a teleport into a worldspace [observed, simulation.md §5]).
-                let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
-                if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
-                    s.cell = Some(FormId(cell));
+            // Compared through `peek` first, and taken for writing only when the pose
+            // differs: `World::get` counts as a change of a created item
+            // (`World::non_actor_created_gen`), and taking it for every body on every
+            // frame, resting ones too, had `dropped::sync_drawn` build its plan again on
+            // every frame (0.48 ms a frame in a loaded save, 250 plugins [observed: Tracy,
+            // `dropped::full` on 3,187 of 3,194 frames, each for that count alone]).
+            let differs = |s: &fnv_sim::world::RefState| {
+                let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
+                dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4
+            };
+            if sim.peek(FormId(id)).is_none_or(differs) {
+                let Ok(s) = sim.get(FormId(id)) else { continue };
+                if differs(s) {
+                    s.pos = pos;
+                    s.rot = ref_angles(&rot);
+                    // Moved from where the drop put it: its way from the holder was checked.
+                    s.dropped_from = None;
+                    // Outdoors the reference is in the grid cell containing it (as an actor
+                    // is after a teleport into a worldspace [observed, simulation.md §5]).
+                    let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
+                    if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
+                        s.cell = Some(FormId(cell));
+                    }
+                    moved.push(id);
                 }
-                moved.push(id);
             }
             if b.sleeping && !cb.settled {
                 cb.settled = true;

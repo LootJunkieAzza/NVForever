@@ -1269,11 +1269,13 @@ impl Coop {
     /// with the password typed.
     fn start_joining(&mut self, at: &str) {
         if let Some((addr, secret)) = crate::split::parse_join(at) {
+            // One token for every run of player 2's game in this lobby (`split::p2_token`).
+            let token = crate::split::p2_token(secret);
             let (Some(secret), Ok(transport)) = (SharedSecret::new(secret), loopback::Udp::guest()) else {
                 self.fail("No loopback port to join from.");
                 return;
             };
-            match Link::new(Session::join_on(Box::new(transport), Box::new(secret), &[addr], 0, &self.name, net::new_token())) {
+            match Link::new(Session::join_on(Box::new(transport), Box::new(secret), &[addr], 0, &self.name, token)) {
                 Ok(link) => {
                     info!("co-op: joining the lobby on this PC at {addr} (split screen)");
                     link.set_join_profile(nvf_build::describe(), &connect::plugins());
@@ -2817,11 +2819,10 @@ fn take_events(
                         }
                     }
                 }
-                // Friendly Fire off: a guest's hit on the host or on another player hurts
-                // nobody.
+                // The guest's presentation does not decide what the host accepts.
                 let on_player = h.target == FormId::PLAYER_REF || coop.peers.values().any(|p| p.actor == Some(h.target));
-                if on_player && !coop.friendly_fire {
-                    info!("co-op: player {}'s hit on player {} dropped: friendly fire is off", id + 1, h.target);
+                if !coop.friendly_fire && (on_player || rt.as_deref().is_some_and(|rt| rt.game.is_coop_companion(h.target))) {
+                    info!("co-op: player {}'s hit on {} dropped: friendly fire is off", id + 1, h.target);
                     continue;
                 }
                 // The host's world: the target loaded and in reach, the damage the
@@ -3391,7 +3392,7 @@ fn stand_ins(
             let Some((&id, _)) = coop.peers.iter().find(|(_, p)| p.actor == Some(h.target)) else { continue };
             // Friendly Fire off: a player's hit, or a player's companion's, hurts
             // no other player.
-            if !coop.friendly_fire && by.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_coop_actor(b) || rt.game.is_teammate(b)) {
+            if !coop.friendly_fire && by.is_some_and(|b| rt.game.is_coop_player(b) || rt.game.is_coop_companion(b)) {
                 info!("co-op: a hit on player {} by {} dropped: friendly fire is off", id + 1, by.map_or(String::new(), |b| b.to_string()));
                 continue;
             }

@@ -75,8 +75,11 @@ pub enum CombatRequest {
     Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
     /// carrying the script caller as `source` for explosion-ref queries and
-    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`.
-    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId> },
+    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`. `placed` is the
+    /// reference PlaceAtMe returned: the engine makes it the blast's own
+    /// ([`Game::placed_explosion_goes_off`]), or removes it when the blast is dropped
+    /// ([`Game::remove_placed_explosion`]).
+    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId>, placed: FormId },
     /// A turret died (`by` its killer): it blows up and is removed
     /// (docs/spec-notes/turret-death.md, `crate::turret_death`). The engine sets off the
     /// explosion, throws the debris, then calls [`Game::remove_blown_up`].
@@ -873,7 +876,7 @@ impl Game<'_> {
 
     /// [`Game::apply_hit_effect`] with no hit to come: a Script effect's damage kills at once.
     pub(crate) fn start_hit_effect(&mut self, target: FormId, item: FormId, caster: Option<FormId>) -> Vec<crate::aid::Applied> {
-        if self.is_dead(target) || self.is_immune(target) {
+        if self.coop_blocks_hit(caster, target) || self.is_dead(target) || self.is_immune(target) {
             return Vec::new();
         }
         let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
@@ -1286,7 +1289,7 @@ impl Game<'_> {
     /// Do No Damage, so the scene goes on only if such a hit runs it (#2433); hypothesis:
     /// that is what the original does, observer check 134.]
     pub fn harmless_hit(&mut self, target: FormId, info: HitInfo) -> bool {
-        self.hit_object(target, info)
+        !self.coop_blocks_hit(info.attacker, target) && self.hit_object(target, info)
     }
 
     /// Tell the rules which weapon the animating side draws for `actor`

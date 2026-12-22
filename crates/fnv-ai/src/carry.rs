@@ -3499,7 +3499,7 @@ impl Ai {
         let mut sandbox = None;
         if matches!(def.ty, PackageType::Sandbox | PackageType::Wander) {
             sandbox = Some(Sandbox::start(game, actor, package, def, a.goal.as_ref().unwrap_or(&Goal::Here), at));
-        } else if let Some(f) = goal::package_furniture(game, &self.held(game, actor), actor, def, at, &mut self.furniture) {
+        } else if let Some(f) = goal::package_furniture_at_goal(game, &self.held(game, actor), actor, def, at, a.goal.as_ref(), &mut self.furniture) {
             self.set_using(game, actor, Some(f));
         } else if let Some((centre, radius)) = guard {
             sandbox = Some(Sandbox::guard(game, actor, package, def, centre, radius));
@@ -5071,7 +5071,7 @@ mod tests {
     #[test]
     fn explosion_zones_that_still_give_rads_are_ways_to_avoid() {
         use fnv_game::radiation::RadZone;
-        let zone = |space: u32, x: f32, age: f64| RadZone { serial: 1, explosion: FormId(0x10), space: FormId(space), pos: [x, 0.0, 0.0], level: 10.0, radius: 616.0, duration: 12.0, age };
+        let zone = |space: u32, x: f32, age: f64| RadZone { serial: 1, explosion: FormId(0x10), source: None, space: FormId(space), pos: [x, 0.0, 0.0], level: 10.0, radius: 616.0, duration: 12.0, age };
         // A Fat Man's zone across the way in this world; a faded one, one in another
         // space and one past the search are left out.
         let zones = [zone(0x3C, 500.0, 2.0), zone(0x3C, 500.0, 12.5), zone(0x99, 500.0, 2.0), zone(0x3C, RADIATION_SEARCH + 1000.0, 2.0)];

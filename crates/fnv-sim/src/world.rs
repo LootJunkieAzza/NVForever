@@ -458,7 +458,9 @@ pub struct Snapshot {
     /// keep the whole entries in `refs`). It still grows by one small entry (about 26
     /// bytes of JSON against about 148 for a whole entry) per created reference deleted
     /// over a playthrough: the FormIDs are never given again, and a script variable may
-    /// still hold one [decision: kept rather than forgotten, #1002].
+    /// still hold one [decision: kept rather than forgotten, #1002]. An explosion's
+    /// (`EXPL` base) is forgotten: a script can set one off every frame, thousands in a few
+    /// minutes, and a blast that is over has nothing left to answer for [design, #9550].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_created: BTreeMap<FormId, FormId>,
     /// The inventory sources of references created at run time ([`World::give_items_of`]:
@@ -3337,6 +3339,22 @@ impl<'a> World<'a> {
         self.activate_with(actor, target, ActivateOpts { scripted: true, ..ActivateOpts::default() })
     }
 
+    /// Whether an item base permits an ordinary pickup.
+    ///
+    /// A non-playable weapon or ammo lying in the world cannot be picked up
+    /// [documented: GECK wiki "Unplayable Items"; scripted activation is not
+    /// covered there and still gives it, hypothesis]. A placed book flagged
+    /// "Can't be Taken" stays where it is (skill-books.md §4) [hypothesis: by
+    /// the flag's name; the GECK wiki Book page calls the flag unused; scripted
+    /// activation still gives it, as for non-playable items].
+    pub fn can_take_item_by_hand(&self, item: FormId) -> bool {
+        let resolved = self.activation_base_id(item);
+        self.resolve_item(resolved).is_some_and(|it| {
+            !(it.cant_be_taken
+                || (matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) && self.effective_non_playable(resolved)))
+        })
+    }
+
     /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
     pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
         let scripted = opts.scripted;
@@ -3351,18 +3369,14 @@ impl<'a> World<'a> {
         // reference activated three times gave 1, 2, 3 stimpaks; a hand-taken one gave
         // another; a never-taken cap disabled with `Disable` still gave a cap and stayed
         // disabled; GetDisabled and GetParentCell do not change after a pick-up]
-        if let Some(BaseData::Item(it)) = base.as_deref().map(|b| &b.data) {
-            // A non-playable weapon or ammo lying in the world cannot be picked up
-            // [documented: GECK wiki "Unplayable Items"; scripted activation is not
-            // covered there and still gives it, hypothesis].
-            if !scripted && self.effective_non_playable(t.base) && matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) {
-                return Ok(done(Outcome::NoDefault { sig: base.as_ref().map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
-            }
-            // A placed book flagged "Can't be Taken" stays where it is (skill-books.md
-            // §4) [hypothesis: by the flag's name; the GECK wiki Book page calls the flag
-            // unused; scripted activation still gives it, as for non-playable items].
-            if !scripted && it.cant_be_taken {
-                return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
+        if let Some(base) = base.as_ref().filter(|b| matches!(&b.data, BaseData::Item(_))) {
+            // Non-playable weapons and ammo [documented: GECK wiki "Unplayable Items";
+            // scripted activation is not covered there and still gives it, hypothesis]
+            // and books flagged "Can't be Taken" (skill-books.md §4) [hypothesis: by
+            // the flag's name; the GECK wiki Book page calls the flag unused; scripted
+            // activation still gives it, as for non-playable items] stay in the world.
+            if !scripted && !self.can_take_item_by_hand(t.base) {
+                return Ok(done(Outcome::NoDefault { sig: String::from_utf8_lossy(&base.sig).into_owned() }, None));
             }
             let count = if scripted { t.count.min(1) } else { t.count };
             // A placed weapon's own ammo (XAMT, XAMC) comes with it the first time it is
@@ -3483,13 +3497,15 @@ impl<'a> World<'a> {
     /// shot that is over) is kept as its FormID and base form only, not its whole state,
     /// so saves do not grow with every item dropped and picked up (#1002) [hypothesis: the
     /// original drops them too; its save M held 574 created forms while its next created
-    /// FormID was 0xFF00155E, save-files.md §6.3].
+    /// FormID was 0xFF00155E, save-files.md §6.3]. A blast that is over leaves nothing
+    /// (`Snapshot::deleted_created`, #9550).
     pub fn snapshot(&self) -> Snapshot {
         let gone = |id: &FormId, s: &RefState| id.is_dynamic() && s.deleted();
         let mut deleted_created = self.deleted_created.clone();
         deleted_created.retain(|id, _| !self.transient_refs.contains(id));
         deleted_created.extend(self.created().filter(|(id, s)| !self.transient_refs.contains(id) && gone(id, s)).map(|(id, s)| (id, s.base)));
-        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id);
+        deleted_created.retain(|_, base| self.forms.sig(*base) != Some(*b"EXPL"));
+        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id) && !self.refs.get(id).is_some_and(|s| gone(id, s));
         let (clock_hour, clock_days_passed) = self.fine_clock.saved();
         Snapshot {
             format: SNAPSHOT_FORMAT.into(),
@@ -3515,6 +3531,12 @@ impl<'a> World<'a> {
             default_open: self.default_open.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
             deleted_created,
         }
+    }
+
+    /// Whether `id` is the reference of an explosion that is over: made at run time from
+    /// an `EXPL` base, and deleted. A save keeps nothing of it ([`World::snapshot`]).
+    pub fn spent_explosion(&self, id: FormId) -> bool {
+        id.is_dynamic() && self.refs.get(&id).is_some_and(|s| s.deleted() && self.forms.sig(s.base) == Some(*b"EXPL"))
     }
 
     /// Take what lasts for the session and not in a save ([`WorldSession`]), to hand it

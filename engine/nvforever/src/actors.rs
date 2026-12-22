@@ -105,6 +105,9 @@ pub struct ActorWorld {
     /// `appearance.rs`): a creature drawn from then on is drawn from them (actors.md
     /// §10.7, #9134).
     pub creature_models: Mutex<fnv_actor::CreatureModelChanges>,
+    /// `fnv_game::Game::creature_model_stamp` when [`Self::creature_models`] was last
+    /// taken from the game; 0 (the stamp of no changes) for the empty list it starts with.
+    pub creature_models_stamp: std::sync::atomic::AtomicU64,
 }
 
 /// A MatchFaceGeometry call as the resolver applies it ([`ActorWorld::faces`]): the
@@ -160,6 +163,7 @@ impl ActorWorld {
             face_bases: Mutex::new(HashMap::new()),
             levels: Mutex::new(HashMap::new()),
             creature_models: Mutex::new(HashMap::new()),
+            creature_models_stamp: Default::default(),
         }
     }
 

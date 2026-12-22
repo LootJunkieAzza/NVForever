@@ -3760,6 +3760,12 @@ name = "Español"
 "{n} degrees" = "{n} grados"
 "{n} unit" = "{n} unidad"
 "{n} units" = "{n} unidades"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "Conducir"
+"Passenger Seat" = "Asiento del copiloto"
+"Back Seat" = "Asiento trasero"
+"Open Trunk" = "Abrir maletero"
+"{name} Trunk" = "Maletero de {name}"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "Dónde estás: la instantánea del mundo (tu personaje, misiones, gente cercana) ({size})"
@@ -3840,3 +3846,6 @@ name = "Español"
 "Join Request Declined" = "Solicitud de unión rechazada"
 "Co-op Connection Failed" = "Error de conexión cooperativa"
 "Mod {index}" = "Mod {index}"
+# Start-up: a home folder that refuses writes (#9225)
+"NVForever could not start: it was not allowed to make its folder {folder}. Check the folder's permissions (on Windows also Controlled folder access in Windows Security, and OneDrive), then start NVForever again." = "NVForever no pudo iniciarse: no se le permitió crear su carpeta {folder}. Revisa los permisos de la carpeta (en Windows, también el acceso controlado a carpetas en Seguridad de Windows y OneDrive) y vuelve a iniciar NVForever."
+"NVForever is not allowed to write to {folder}. Until it can, saves, settings and logs are not kept and split screen cannot start. Check the folder's permissions (on Windows also Controlled folder access in Windows Security, and OneDrive), then start NVForever again." = "NVForever no tiene permiso para escribir en {folder}. Hasta que pueda, las partidas guardadas, los ajustes y los registros no se conservan y la pantalla dividida no puede iniciarse. Revisa los permisos de la carpeta (en Windows, también el acceso controlado a carpetas en Seguridad de Windows y OneDrive) y vuelve a iniciar NVForever."
