@@ -373,6 +373,19 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Disarming a mine you put down yourself gives no XP, Mines Disarmed or challenge
+  progress (#9239).** [hypothesis; player report R-PX6P2Z7Q] Placing a Bottlecap Mine,
+  disarming it and picking it up again farmed XP and the Disarming Personality challenge.
+  Mines an NPC or a plugin placed still give all three. Ruling otherwise: drop the placer
+  check in `Game::run_default_activation`. Observer check 9239-own-mine-disarm-xp asks the
+  original ([experience §2](spec-notes/experience.md)).
+- **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
+  (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
+  is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
+  amount during the meter; since LEVEL UP comes alone at 7.2 s it led the text by 3.2 s.
+  The menu still opens at 9.35 s. Rule otherwise and it goes back to 4.0 s, with "+n XP"
+  on screen ([experience.md](spec-notes/experience.md) §6; observer check
+  8579-level-up-sound-moment).
 - **Who follows you through a load door mid-fight, and how fast (#5580).** [observed: one
   Fiend came in 1.7 s after the player; the rest is design] A fighter that has you
   detected, in Combat, within `fCombatSearchCheckDoorDistance` (1,536) of the door runs to
@@ -380,9 +393,10 @@ the bullet and note the ruling in the spec it links to.
   at 300 units/s; not again for 3 s; put on the marker, or 64 units beside it when taken.
   A Guard that continues during combat, a creature that cannot open doors, a fleeing or
   Alert/Lost actor stays behind. Rule otherwise and the delay, the reach or who is
-  eligible changes; e.g. only melee fighters, or no follower past a short reach. Across a
-  seamless door (the NVF row) fighters still stay behind, as smoke `seamless-door-chase`
-  holds: should they follow there too?
+  eligible changes; e.g. only melee fighters, or no follower past a short reach. Seamless
+  doors (the NVF row) now follow the same pursuit rule as classic load doors (moving the
+  pursuer out of the staged place into the current place, cancelling immediately if you
+  step back before it crosses).
   ([combat-door-pursuit.md](spec-notes/combat-door-pursuit.md) §2).
 - **A save made inside a trigger does not enter the trigger again on load (#7353).**
   [design] Ours keeps who is inside each trigger with the save
@@ -1052,6 +1066,18 @@ the bullet and note the ruling in the spec it links to.
   ([ui-tile-tree.md](design/ui-tile-tree.md) §6).
 
 - **Co-op hosts whose skills already climbed from a guest's Skilled are not repaired (#8166).** The fix stops a Party-mode guest's traits being cast on the host's player, but a host save that already took the extra +5s keeps them; the save records them per ability (`ability_mods` under NVDLC03TraitSkilledAE, a trait the host does not hold). Chosen: no repair, since the original keeps Skilled's +5 after a plain RemovePerk and the record cannot tell the two apart. Ruled otherwise: on load, take back a held-by-no-perk ability's recorded mods for co-op hosts ([coop-quest-sync.md](design/coop-quest-sync.md), `crate::revision::take_back_trait_mods`).
+
+- **A mod that overlaps an NVForever feature: warn only, or make the player pick one (#8682).**
+  [design] With a known overlapping plugin enabled and its feature on (so far one entry: Just
+  Loot Menu in `JustAssortedMods.esp` against Quick Loot, from
+  [quick-loot.md](design/quick-loot.md) §2), the launcher's Mods page shows a line, the
+  feature's row on its Settings page carries a line under its note, and the game logs
+  `mod overlap (…)` at start. Both stay on; nothing is turned off. Proposed, not built: when
+  the launcher finds one, or the player turns the feature on with the mod enabled, ask which
+  to keep and turn the feature's row off (or leave the mod off) by their answer; the game
+  itself would never switch a mod off. Ruling for it adds that prompt in the launcher (and
+  the game's Settings page) from the same table, `nvf_settings_layout::mod_overlap`;
+  ruling against keeps the warnings.
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 

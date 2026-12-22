@@ -460,7 +460,9 @@ impl<'a> Game<'a> {
                 return Err(Blocked::VoiceType);
             }
         }
-        let r = self.eval_conditions(&def.conditions, Some(speaker), listener, &format!("INFO {info}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let r = self.eval_conditions(&conds, Some(speaker), listener, &format!("INFO {info}"));
         if crate::cond::combine_results(&r) {
             Ok(r)
         } else {
@@ -521,49 +523,56 @@ impl<'a> Game<'a> {
     pub(crate) fn select_line_as(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool, says: Says) -> Option<FormId> {
         let data = self.data;
         let lines = data.lines_tried(topic);
-        self.select_among(speaker, listener, &lines, &keep, false, says)
+        self.select_among(speaker, listener, &lines, &keep, says)
     }
 
-    /// [`Game::select_line_where`] for a topic the player chooses from a list: lines that
-    /// another line names as its follow-up (TCFU) are passed over while a line of the
-    /// topic that is not one can be said (they count as lines the speaker cannot say, so
-    /// Random pools keep their bounds); they are said after the line that leads to them
-    /// (§3.4). Only when no other line can be said is a follow-up line taken
-    /// [hypothesis: Old World Blues' Think Tank answers the chosen "Topic001" with its
-    /// chip line 0x01013559, stored after the five-line chain that Topic000's line leads
-    /// into; that chip line is the only way to the Sink; dialogue.md §3.4, observer check
-    /// 34]. Greetings and SayTo keep the plain rule: there the stored first line is said
-    /// (the Legion's and Yes Man's chains need it).
+    /// [`Game::select_line_where`] for a topic the player chooses from a list: the
+    /// topic's own lines that carry on a chain inside it (a line stored under the same
+    /// topic names them as its follow-up, [`GameData::chain_continuations`]) are passed
+    /// over while another line of the topic can be said (they count as lines the speaker
+    /// cannot say, so Random pools keep their bounds); they are said after the line that
+    /// leads to them (§3.4). Only when no other line can be said is one taken, so a chain
+    /// whose Say Once opener is spent is entered further down [design, fitted to the data:
+    /// a topic stores a conditioned opener, its unconditioned follow-ups and then the
+    /// opener for the other case; dialogue.md §3.4, observer check 37].
+    ///
+    /// Not passed over: a line the topic shares (INFC / INFX), placed there by its Info
+    /// Index, and a line that only lines of other topics name as their follow-up. Both
+    /// were until #8178, which kept Old World Blues' Think Tank from ever opening the
+    /// scene that hands over the Sonic Emitter: its closing topics share that Say Once
+    /// scene line, a follow-up of a line elsewhere, ahead of their plain line. Greetings
+    /// and SayTo take the first sayable line whatever it continues (the Legion's and Yes
+    /// Man's chains need it).
     pub(crate) fn select_choice_line(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool) -> Option<FormId> {
         let data = self.data;
         let dv = self.dialogue_view();
         let lines = data.lines_tried(topic);
-        if lines.iter().any(|i| dv.is_follow_up(i)) {
-            if let Some(i) = self.select_among(speaker, listener, &lines, &keep, true, Says::Actor) {
+        let continues: BTreeSet<FormId> = lines.iter().copied().filter(|i| dv.continues_chain_in(topic, i)).collect();
+        if !continues.is_empty() {
+            if let Some(i) = self.select_among_but(speaker, listener, &lines, &keep, Says::Actor, &BTreeSet::new(), &continues) {
                 return Some(i);
             }
         }
-        self.select_among(speaker, listener, &lines, &keep, false, Says::Actor)
+        self.select_among(speaker, listener, &lines, &keep, Says::Actor)
     }
 
-    /// Steps 2 and 3 of [`Game::select_line`] over `lines` in their order; with
-    /// `lead_only`, follow-up lines ([`GameData::follow_up_targets`]) count as lines the
-    /// speaker cannot say.
-    fn select_among(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, lead_only: bool, says: Says) -> Option<FormId> {
-        self.select_among_but(speaker, listener, lines, keep, lead_only, says, &BTreeSet::new())
+    /// Steps 2 and 3 of [`Game::select_line`] over `lines` in their order.
+    fn select_among(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, says: Says) -> Option<FormId> {
+        self.select_among_but(speaker, listener, lines, keep, says, &BTreeSet::new(), &BTreeSet::new())
     }
 
     /// [`Game::select_among`], a pool picking among its lines that are not in `stale`
     /// while it has one ([`Game::say_hello_fresh`]). Which plain line or which pool is
     /// taken does not change: a stale line still counts as one the speaker can say, so a
-    /// line stored further down is not said in its place.
+    /// line stored further down is not said in its place. The lines in `passed_over`
+    /// count as lines the speaker cannot say ([`Game::select_choice_line`]).
     #[allow(clippy::too_many_arguments)]
-    fn select_among_but(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, lead_only: bool, says: Says, stale: &BTreeSet<FormId>) -> Option<FormId> {
+    fn select_among_but(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, says: Says, stale: &BTreeSet<FormId>, passed_over: &BTreeSet<FormId>) -> Option<FormId> {
         let dv = self.dialogue_view();
         // Once for all the lines: a talking activator listens as its talking actor
         // ([`Game::line_verdict`], [`Game::conditions_target`]).
         let listener = listener.map(|l| self.conditions_target(l));
-        let kept = |i: &FormId| !(lead_only && dv.is_follow_up(i)) && dv.info(i).is_some_and(keep);
+        let kept = |i: &FormId| !passed_over.contains(i) && dv.info(i).is_some_and(keep);
         let mut at = 0;
         while at < lines.len() {
             let end = group_end(&dv, lines, at);
@@ -650,7 +659,8 @@ impl<'a> Game<'a> {
         let listener = Some(FormId::PLAYER_REF);
         let lines = data.lines_tried(link.topic);
         let kept = |i: &FormId| dv.info(i).is_some_and(|d| link.takes_for_player(d));
-        let lead = choice && link.from.is_none() && lines.iter().any(|i| dv.is_follow_up(i));
+        let continues = |i: &FormId| dv.continues_chain_in(link.topic, i);
+        let lead = choice && link.from.is_none() && lines.iter().any(continues);
         let mut out: Vec<FormId> = Vec::new();
         'passes: for lead_only in [true, false] {
             if lead_only && !lead {
@@ -662,7 +672,7 @@ impl<'a> Game<'a> {
                 let group: Vec<FormId> = lines[at..end]
                     .iter()
                     .copied()
-                    .filter(|i| kept(i) && !(lead_only && dv.is_follow_up(i)) && self.can_say_as(speaker, listener, *i, Says::Actor))
+                    .filter(|i| kept(i) && !(lead_only && continues(i)) && self.can_say_as(speaker, listener, *i, Says::Actor))
                     .collect();
                 if !group.is_empty() {
                     out = group;
@@ -676,7 +686,8 @@ impl<'a> Game<'a> {
                 continue;
             }
             let Some(def) = dv.info(&i) else { continue };
-            if self.conditions_pass(&def.conditions, Some(speaker), listener, "a co-op hire's way") {
+            let conds = self.condition_list(crate::nvse_one111::ListKey::One(i), &def.conditions);
+            if self.conditions_pass(&conds, Some(speaker), listener, "a co-op hire's way") {
                 out.push(i);
             }
         }
@@ -1529,11 +1540,14 @@ impl<'a> Game<'a> {
     /// GOODBYE topic is offered last, if it has one [documented: Quest and Dialogue
     /// Tutorial: the generic GOODBYE of the Conversation tab appears when no listed
     /// topic says goodbye; Conversation Tab: the topic is also what NPCs say when the
-    /// player leaves the menu]. A listed Goodbye line with an end script does not count:
-    /// it ends the conversation to do something else (start a game of Caravan, hire a
-    /// follower), not to say goodbye [hypothesis, owner playtest 2026-10-12: Johnson
-    /// Nash's list, whose only Goodbye line is CaravanOffer's, should end with a
-    /// Goodbye].
+    /// player leaves the menu]. A listed Goodbye line with a result script that does
+    /// something, begin or end, does not count: it ends the conversation to do something
+    /// else (start a game of Caravan, hire a follower, tell a companion to wait), not to say
+    /// goodbye [hypothesis, owner playtest 2026-10-12: Johnson Nash's list, whose only
+    /// Goodbye line is CaravanOffer's (end script), should end with a Goodbye; #8956: Fallout
+    /// 3's MS15TLSydneyWaitHere (0x0001D524), a wait order given in its begin script: she follows
+    /// again only through her GOODBYE lines' scripts, which Tab says and runs
+    /// ([`Game::choice_only_leaves`])].
     pub fn build_choices(&mut self, actor: FormId, topic: FormId, def: &InfoDef) -> Vec<Choice> {
         let data = self.data;
         let dv = self.dialogue_view();
@@ -1565,7 +1579,7 @@ impl<'a> Game<'a> {
             listed.sort_by(|a, b| key(&a.topic).list_cmp(&key(&b.topic)));
         }
         let mut out = self.offer(actor, &listed);
-        if !out.iter().any(|c| c.goodbye && dv.info(&c.info).is_some_and(|d| d.end.is_none())) {
+        if !out.iter().any(|c| c.goodbye && dv.info(&c.info).is_some_and(|d| d.begin.into_iter().chain(d.end).all(|u| self.unit_is_empty(u)))) {
             if let Some(bye) = data.goodbye.filter(|b| !out.iter().any(|c| c.topic == *b)) {
                 out.extend(self.offer(actor, &[Link { topic: bye, from: None }]));
             }
@@ -1719,16 +1733,19 @@ impl<'a> Game<'a> {
     /// What Tab picks.
     pub fn choice_only_leaves(&self, c: &Choice) -> bool {
         let data = self.data;
-        let empty = |u: crate::data::UnitId| {
-            let mut n = 0usize;
-            data.unit(u).program.walk(&mut |_| n += 1);
-            n == 0
-        };
         let goodbye_topic = data.goodbye == Some(c.topic);
         c.goodbye
             && data.infos.get(&c.info).is_some_and(|d| {
-                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(empty))
+                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(|u| self.unit_is_empty(u)))
             })
+    }
+
+    /// Whether a result script has no statement in it (an empty begin or end script does
+    /// nothing).
+    fn unit_is_empty(&self, u: crate::data::UnitId) -> bool {
+        let mut n = 0usize;
+        self.data.unit(u).program.walk(&mut |_| n += 1);
+        n == 0
     }
 
     /// Whether the player is dim: Intelligence at or below
@@ -2292,7 +2309,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let lines = data.lines_tried(topic);
         let listener = Some(FormId::PLAYER_REF);
-        let Some(info) = self.select_among_but(actor, listener, &lines, &keep, false, Says::Actor, &stale) else {
+        let Some(info) = self.select_among_but(actor, listener, &lines, &keep, Says::Actor, &stale, &BTreeSet::new()) else {
             if kind != LineKind::Hello {
                 self.emit(EventKind::NoLine { speaker: actor, topic });
             }
@@ -2471,7 +2488,7 @@ impl<'a> Game<'a> {
         let Some(at) = lines.iter().position(|&i| i == said.info) else { return };
         let later: Vec<FormId> = lines[at + 1..].to_vec();
         let listener = said.target.or(Some(FormId::PLAYER_REF));
-        let Some(info) = self.select_among(speaker, listener, &later, &|_: &InfoDef| true, false, Says::Actor) else { return };
+        let Some(info) = self.select_among(speaker, listener, &later, &|_: &InfoDef| true, Says::Actor) else { return };
         let kind = if said.say_to { LineKind::SayTo } else { LineKind::Say };
         self.say_line(speaker, said.target, said.topic, info, kind);
         self.set_line_look(speaker, said.look);
