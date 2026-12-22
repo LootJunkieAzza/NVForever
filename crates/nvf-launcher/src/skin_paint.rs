@@ -27,13 +27,14 @@ pub fn metrics(ui: &Ui) -> Option<ResolvedMetrics> {
 }
 
 /// How far a page stays from the window's panels: the style's margin, and as much more at the right
-/// and at the bottom as its frame is thicker there.
+/// and at the bottom as its frame is thicker there. The picture's text area says how thick, since its
+/// corners may be cut larger than that.
 pub fn content_margin(ui: &Ui) -> egui::Margin {
     let Some(m) = metrics(ui).map(|m| m.content_margin) else { return egui::Margin::symmetric(16, 8) };
     let more = |a: u32, b: u32| a.saturating_sub(b) as i8;
     let w = worn(ui);
     let (x, y) = w.as_ref().and_then(|w| w.art("content_frame")).map_or((0, 0), |art| {
-        let i = art.insets;
+        let i = art.text;
         let side = |v: u32| points(art, v) as u32;
         (more(side(i.right), side(i.left)), more(side(i.bottom), side(i.top)))
     });
@@ -48,6 +49,19 @@ pub fn scroll_beside(ui: &mut Ui) {
     if metrics(ui).is_some() && room > 0 {
         ui.spacing_mut().scroll.bar_outer_margin = -f32::from(room.min(10));
     }
+}
+
+/// How far under a page what it draws still shows: the frame of a text box, a ring round the focus.
+const PAGE_LAP: f32 = 8.0;
+
+/// Keeps a page that is longer than the window off the lower edge of the style's frame.
+pub fn above_frame(ui: &mut Ui) {
+    if metrics(ui).is_none() {
+        return;
+    }
+    let mut clip = ui.clip_rect();
+    clip.max.y = clip.max.y.min(ui.max_rect().bottom() + PAGE_LAP);
+    ui.set_clip_rect(clip);
 }
 
 /// How far a heading's ornament stays from its words.
@@ -808,6 +822,35 @@ mod tests {
         assert_eq!(got.get(), egui::Margin { left: 24, top: 24, right: 38, bottom: 26 });
         frame(&ctx, None, |ui| got.set(content_margin(ui)));
         assert_eq!(got.get(), egui::Margin::symmetric(16, 8));
+        // Larger corners cut from the picture do not make its frame any thicker.
+        let wide = r#"{"format":1,"author":"A","content_frame":{"file":"c.png","insets":[40,40,48,48],"text":[20,26,34,28]},"metrics":{"content_margin":24}}"#;
+        let (w, ctx2) = skins::load(skins::styles(&[("s", wide, &[("c.png", skins::framed(100, 100, 20, 20))])]), "s");
+        frame(&ctx2, w.worn(), |ui| got.set(content_margin(ui)));
+        assert_eq!(got.get(), egui::Margin { left: 24, top: 24, right: 38, bottom: 26 });
+
+        // A page longer than the window ends over the frame's lower edge, not on it.
+        let ends = Cell::new((Rect::NOTHING, Rect::NOTHING, 0.0));
+        let clip = |ui: &mut Ui| {
+            let before = ui.clip_rect();
+            above_frame(ui);
+            ends.set((before, ui.clip_rect(), ui.max_rect().bottom()));
+        };
+        let bottom = |dressed: bool| {
+            skin::set(if dressed { s.worn() } else { None });
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 560.0))), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| {
+                let margin = content_margin(ui);
+                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(ui, |ui| clip(ui));
+            });
+            out.drop_without_applying_deltas();
+            skin::set(None);
+            ends.get()
+        };
+        let (before, after, content) = bottom(true);
+        assert_eq!(after.bottom(), content + 8.0);
+        assert_eq!((after.min, after.right()), (before.min, before.right()), "the scroll bar stands in the right margin");
+        let (before, after, _) = bottom(false);
+        assert_eq!(before, after);
 
         // The page's scroll bar goes into that room, not over what the page shows.
         let bar = Cell::new(f32::NAN);

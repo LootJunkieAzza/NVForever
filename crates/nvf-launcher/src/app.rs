@@ -2160,7 +2160,7 @@ impl eframe::App for App {
             self.theme_popup_window(ctx);
         }
         let margin = skin_paint::content_margin(ui);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::dress(ui, "content_frame"); match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::dress(ui, "content_frame"); skin_paint::above_frame(ui); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods if self.warning.pending() => {
