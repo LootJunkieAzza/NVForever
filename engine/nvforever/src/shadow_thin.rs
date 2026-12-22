@@ -102,8 +102,10 @@ fn thin(
     cams: Query<&GlobalTransform, With<FlyCam>>,
     meshes: Query<(Entity, &RefVisual, &GlobalTransform, Option<&Aabb>, Option<&MeshMaterial3d<NifMaterial>>, Option<&crate::mesh_terrain_blend::BlendShape>, Has<NotShadowCaster>, Has<FarNoShadow>)>,
     ours: Query<Entity, With<FarNoShadow>>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
     mut since: Local<f32>,
     mut last_ratio: Local<f32>,
+    mut swaps_seen: Local<u32>,
     mut by_ref: Local<HashMap<u32, (Vec3, Vec3, bool)>>,
 ) {
     let on = sky.shadows && rule.ratio > 0.0;
@@ -121,6 +123,16 @@ fn thin(
         return;
     }
     *since += time.delta_secs();
+    // A seamless crossing puts the camera in the place entered at once (nvf_play
+    // seamless/swap.rs `apply_swap` sets its GlobalTransform), while the meshes' follow their
+    // re-rooted places only at this frame's propagation: judged now, every distance would
+    // span the seam's offset and every far reference would stop casting. Judge next frame.
+    let swaps_now = swaps.map_or(0, |s| s.0);
+    if swaps_now != *swaps_seen {
+        *swaps_seen = swaps_now;
+        *since = EVERY;
+        return;
+    }
     if *since < EVERY && *last_ratio == rule.ratio {
         return;
     }
