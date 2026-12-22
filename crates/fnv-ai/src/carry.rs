@@ -3244,6 +3244,11 @@ impl Ai {
             return;
         }
         self.closed_in.remove(&actor);
+        // It waits within the activate distance and greets from there once the line is
+        // clear, so a way not found never sets the package aside ([`FOLLOW_NO_WAY_GIVE_UP`]).
+        if let Some(r) = self.agents.get_mut(&actor).expect("listed").follow_no_way.as_mut() {
+            r.since = game.time;
+        }
         let close = Talk { distance: 0.0, ..talk.clone() };
         self.approach(game, nav, actor, package, &close, target, true);
         // A failed search must still get its normal retry, even at the same spot.

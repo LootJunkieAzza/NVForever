@@ -799,6 +799,74 @@ fn a_greeter_held_by_a_wall_from_a_player_out_of_reach_does_not_replan_in_place(
     assert_eq!(s.talks(), 0);
 }
 
+/// A failed search is not a completed close-in. Keep the retry timer while sight
+/// is blocked, then try the same destination again when a path becomes available.
+#[test]
+fn a_blocked_greeter_retries_a_missing_path_without_either_actor_moving() {
+    use fnv_game::detection::Detection;
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, [750.0, 1050.0, 0.0]);
+    s.game.detection.measures_player = true;
+    let blocked = Detection { clear: false, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), blocked, 0.0);
+    s.nav = NavGraph::default();
+    s.run(4.0);
+    let retries: Vec<_> = s.events().into_iter().filter_map(|e| match e {
+        AiEvent::FollowNoWay { retry, .. } => Some(*retry),
+        _ => None,
+    }).collect();
+    assert_eq!(retries, [2.0, 4.0], "{:?}", s.events());
+    assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    s.nav = nav();
+    s.run(5.0);
+    assert!(flat(s.agent(R_GREET).walker.feet, GREETER) > 50.0, "{:?}", s.events());
+    assert_eq!(s.talks(), 0);
+}
+
+/// With no way for longer than `carry::FOLLOW_NO_WAY_GIVE_UP` the held greeter still keeps
+/// its package: it is near enough to greet from where it stands once the line clears.
+#[test]
+fn a_blocked_greeter_without_a_way_never_gives_its_package_up() {
+    use fnv_game::detection::Detection;
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, [750.0, 1050.0, 0.0]);
+    s.game.detection.measures_player = true;
+    let blocked = Detection { clear: false, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), blocked, 0.0);
+    s.nav = NavGraph::default();
+    s.run(240.0);
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::Unreachable { .. })), "{:?}", s.events());
+    assert_eq!(s.talks(), 0);
+    let clear = Detection { clear: true, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), clear, s.game.time);
+    s.run(1.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+}
+
+/// The player steps out and comes back to the same ledge. The first walk ended
+/// at the greeter's feet, but the next visit gets its own attempt (#8324).
+#[test]
+fn a_blocked_greeter_can_close_in_again_after_the_player_returns() {
+    use fnv_game::detection::Detection;
+    let f = fixture();
+    let ledge = [GREETER[0], GREETER[1], 100.0];
+    let mut s = sim(&f, R_GREET, ledge);
+    s.game.detection.measures_player = true;
+    let blocked = Detection { clear: false, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), blocked, 0.0);
+    let approaches = |s: &Sim<'_>| s.events().iter().filter(|e| matches!(e, AiEvent::Approach { .. })).count();
+    s.run(3.0);
+    assert_eq!(approaches(&s), 1, "{:?}", s.events());
+    s.game.set_actor_place(FormId(PLAYER), Some(FormId(0x9999)), [0.0; 3], 0.0).unwrap();
+    s.run(1.0);
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::TalkTargetLeft { .. })), "{:?}", s.events());
+    assert_eq!(s.agent(R_GREET).walker.space, ROOM);
+    s.player_to(ledge);
+    s.run(3.0);
+    assert_eq!(approaches(&s), 2, "{:?}", s.events());
+    assert_eq!(s.talks(), 0);
+}
+
 /// A restrained greeter held back by a wall still waits where it stands: going up to the
 /// player (`Ai::close_in_unseen`) is for an actor free to walk, as any approach is.
 #[test]
