@@ -14,6 +14,10 @@ use fnv_sim::FormId;
 #[path = "container_inventory_count_tests.rs"]
 mod container_inventory_count_tests;
 
+#[cfg(test)]
+#[path = "coop_story_strip_tests.rs"]
+mod coop_story_strip_tests;
+
 /// The items an item parameter stands for: the form itself, or every member of a form
 /// list [documented: GECK wiki AddItem and RemoveItem notes, a form list applies the
 /// count to each item in it].
@@ -174,8 +178,37 @@ pub fn get_item_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
 /// Ringo's Caravan Deck relies on it: its OnAdd moves the spare deck's 54 cards to the
 /// player with RemoveAllItems and each card's OnAdd runs AddCardToPlayer, caravan.md §2].
 pub fn remove_all_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    if guest_story_strip(g, ctx, a) {
+        return none();
+    }
     let to_player = a.opt_form(0) == Some(FormId::PLAYER_REF);
     no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_items_now(g, ctx, a)))
+}
+
+/// Co-op: a guest's own script running Dead Money's strip or its way out. The guest's gear
+/// goes to the same hold the host's word uses (`Game::coop_check_in`), so whichever comes
+/// second takes nothing and gives nothing, and the host's container is never touched. True
+/// when this was such a call and is done.
+///
+/// Not counted as the host's story (`story_items`): the hold gives the gear back, and the
+/// guest's save would give it back a second time for a story that took it [design].
+fn guest_story_strip(g: &mut Game, ctx: &Ctx, a: &Args) -> bool {
+    if !g.coop_guest {
+        return false;
+    }
+    let (Ok(from), Some(to)) = (ctx.subject(), a.opt_form(0)) else { return false };
+    let Some(container) = g.coop_dead_money_strip() else { return false };
+    if from == FormId::PLAYER_REF && to == container {
+        if !g.coop_skip_weapon_checks && !g.coop_checked.contains_key(&container) {
+            g.coop_check_in(container, -1, None);
+        }
+        return true;
+    }
+    if from == container && to == FormId::PLAYER_REF {
+        g.coop_check_out_at_way_out(container);
+        return true;
+    }
+    false
 }
 
 /// Co-op: a container that gives the player everything it holds (a checkpoint giving the
@@ -234,13 +267,19 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
             if to == FormId::PLAYER_REF && guest_checkpoint_return(g, ctx, from) {
                 return none();
             }
-            if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
+            let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
+            // Dead Money's way out tells the guests even with no record of the strip: a host
+            // that loaded a save since has none, and its guests still hold theirs.
+            if to == FormId::PLAYER_REF && !g.coop_guest && (g.coop_checkpoint_holds.remove(&from) || (g.coop_effects.is_some() && g.coop_dead_money_strip() == Some(from))) {
                 g.coop_checkpoints.push((from, -1, None, true));
             }
-            // Dead Money's whole-gear strip (the bunker trap's script, `player.RemoveAllItems`
-            // into a container found by scanning the data) is not a weapon check: it makes no party and no
-            // guest hand-over (`fnv_game::coop::is_typed_weapon_check`); the guests' gear is their own story's.
-            let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
+            // The host announces Dead Money's strip, whose own script gives the gear back.
+            // Hidden Valley's footlocker is emptied by hand, so a guest's gear would have no
+            // way back from it: that strip is not announced.
+            if from == FormId::PLAYER_REF && to != from && !g.coop_guest && g.coop_effects.is_some() && g.coop_dead_money_strip() == Some(to) {
+                g.coop_checkpoints.push((to, -1, None, false));
+                g.coop_checkpoint_holds.insert(to);
+            }
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
                 added.push((to, item));
@@ -534,9 +573,10 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
             return none();
         }
     } else if code != 0 {
-        // Co-op: the player's things put away by type (a checkpoint's container) are put
-        // away for the guests too.
-        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF) {
+        // Co-op: the player's weapons put away (a checkpoint's container) are put away for
+        // the guests too. Only weapons: code -1 (a mod's stash of everything) would read as
+        // the story's strip ([`remove_all_items`]).
+        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF && crate::coop::is_typed_weapon_check(code)) {
             g.coop_checkpoints.push((to, code, except_list, false));
             g.coop_checkpoint_holds.insert(to);
         }

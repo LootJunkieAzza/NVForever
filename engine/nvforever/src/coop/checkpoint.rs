@@ -37,9 +37,13 @@
 //! ([`not_guest_back`]). What a save holds is held again after loading ([`back_due`],
 //! [`settle`], [`adopt`]).
 //!
-//! **Only weapon checks.** The party is for typed hand-overs (`RemoveAllTypedItems` with a
-//! type code); Dead Money's whole-gear strip (`RemoveAllItems`) is no weapon check and
-//! makes none.
+//! **Dead Money's strip.** The bunker takes the host's whole inventory (`RemoveAllItems`, type
+//! code -1). The guests in the host's place answer with it as a weapon check's party, and so
+//! does one that comes in within [`PARTY_WINDOW`]; each game holds its own player's gear, which
+//! is what lets the hand-outs that follow (the collar) reach it. The word travels on the same
+//! ordered stream as those hand-outs, and a guest's game takes it first in a frame that brings
+//! both. A game that holds its gear already takes nothing more, so the word can come twice. No
+//! door gives it back: the host's way out does, to every guest ([`Parties::told_of_return`]).
 //!
 //! **At the door, the host's verdict.** A guest that comes into a place with a weapon check
 //! without the host is disarmed at the door, as the guard would have it; one that comes in
@@ -104,7 +108,7 @@ impl Parties {
     /// The host's player was checked at `place` (`now`): a party of the guests in `place`.
     /// The effect to send each member.
     pub fn check(&mut self, now: f32, place: Place, container: u32, code: i32, except: u32, guests: &[(u8, Place)]) -> Vec<(u8, Effect)> {
-        if !fnv_game::coop::is_typed_weapon_check(code) {
+        if !fnv_game::coop::is_typed_weapon_check(code) && !fnv_game::coop::is_whole_gear_strip(code) {
             return Vec::new();
         }
         let members: BTreeSet<u8> = guests.iter().filter(|(_, p)| *p == place).map(|(id, _)| *id).collect();
@@ -146,18 +150,30 @@ impl Parties {
         }
     }
 
+    /// The host's player is stripped at `container` already (a save loaded after the strip, or a
+    /// guest that joined since): `id` is told of the give-back too. No window: it hands nothing
+    /// over now.
+    pub fn told_of_return(&mut self, container: u32, id: u8) {
+        match self.0.iter_mut().find(|p| p.container == container && p.at == f32::NEG_INFINITY) {
+            Some(p) => {
+                p.members.insert(id);
+            }
+            None => self.0.push(Party { container, code: -1, except: 0, at: f32::NEG_INFINITY, place: Place::Interior(0), members: BTreeSet::from([id]) }),
+        }
+    }
+
     /// The container gave the host's player's things back: the party is over and each member is
     /// told (its own game returns its own at its door out, [`host_back_returns`]).
     pub fn give_back(&mut self, container: u32) -> Vec<(u8, Effect)> {
-        let mut out = Vec::new();
+        let mut members = BTreeSet::new();
         self.0.retain(|p| {
             if p.container != container {
                 return true;
             }
-            out.extend(p.members.iter().map(|&id| (id, Effect::Checkpoint { container, code: -1, except: 0, back: true })));
+            members.extend(p.members.iter().copied());
             false
         });
-        out
+        members.into_iter().map(|id| (id, Effect::Checkpoint { container, code: -1, except: 0, back: true })).collect()
     }
 }
 
@@ -866,10 +882,35 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_gear_strip_makes_no_party() {
+    fn the_whole_gear_strip_takes_the_guests_there_once_each_and_returns_them_once() {
         let mut p = Parties::default();
-        assert!(p.check(100.0, CASINO, BOX, -1, 0, &[(1, CASINO)]).is_empty());
-        assert!(p.0.is_empty());
+        let sent = p.check(100.0, CASINO, BOX, -1, 0, &[(1, CASINO), (2, STREET)]);
+        assert_eq!(ids(&sent), vec![1], "2 is not there");
+        assert!(matches!(sent[0].1, Effect::Checkpoint { container: BOX, code: -1, back: false, .. }));
+        // One still behind its loading screen at the strip is taken when it stands there.
+        assert_eq!(ids(&p.late(105.0, &[(1, CASINO), (3, CASINO)])), vec![3]);
+        assert!(p.late(106.0, &[(1, CASINO), (3, CASINO)]).is_empty());
+        // The strip told twice still makes one return each.
+        p.check(107.0, CASINO, BOX, -1, 0, &[(1, CASINO)]);
+        assert_eq!(ids(&p.give_back(BOX)), vec![1, 3]);
+        assert!(p.give_back(BOX).is_empty());
+        assert!(p.late(108.0, &[(4, CASINO)]).is_empty(), "over: a late guest is not stripped after the return");
+    }
+
+    #[test]
+    fn a_host_that_loaded_since_the_strip_still_returns_each_guests_gear_once() {
+        // A new run knows no party; one guest was named by both the strip and the way out.
+        let mut p = Parties::default();
+        p.check(0.0, CASINO, BOX, -1, 0, &[(1, CASINO)]);
+        p.told_of_return(BOX, 1);
+        p.told_of_return(BOX, 2);
+        assert!(p.late(1.0, &[(3, Place::Interior(0))]).is_empty(), "nobody hands over for a return");
+        assert_eq!(ids(&p.give_back(BOX)), vec![1, 2]);
+        assert!(p.give_back(BOX).is_empty());
+        // The guest's game gives a strip back wherever it stands: it has no door out.
+        assert!(host_back_returns(None, true) && host_back_returns(None, false));
+        // And a strip told again finds the gear held: nothing more is taken.
+        assert!(skip_host_part(true, false));
     }
 
     #[test]

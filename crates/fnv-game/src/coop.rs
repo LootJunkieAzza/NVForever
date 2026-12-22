@@ -1623,8 +1623,8 @@ fn story_speakers(data: &GameData) -> std::collections::HashMap<FormId, Vec<Form
 pub const WEAPON_TYPE: i32 = 40;
 
 /// Whether a `RemoveAllTypedItems` type code is a weapon check's hand-over, the only kind
-/// the guests answer with the host: weapons. Not -1 (everything: Dead Money's whole-gear
-/// strip), 0, nor another type (a mod's ammo or aid sorter).
+/// the guests answer with the host: weapons. Not -1 (everything: [`is_whole_gear_strip`]),
+/// 0, nor another type (a mod's ammo or aid sorter).
 pub fn is_typed_weapon_check(code: i32) -> bool {
     code == WEAPON_TYPE
 }
@@ -1814,6 +1814,30 @@ impl Game<'_> {
         }
         gave
     }
+
+    /// The container Dead Money's bunker strips the player into and its way out gives back
+    /// from (SCPT 0x0100C59E and 0x01013FB4) [observed: DeadMoney.esm script records].
+    pub fn coop_dead_money_strip(&self) -> Option<FormId> {
+        self.data.by_edid("NVDLC01PlayerEquipmentContainerRef")
+    }
+
+    /// A guest at a checkpoint's own way out ([`Game::coop_check_out`]). At Dead Money's the
+    /// collar goes first: the host's quest script takes the host's before the gear comes back
+    /// (NVDLC01MQ03 stage 100 [observed: DeadMoney.esm QUST 0x01000FC1]), and nothing runs
+    /// that script for a guest. A guest that holds nothing there keeps what it has.
+    pub fn coop_check_out_at_way_out(&mut self, container: FormId) -> i32 {
+        if self.coop_checked.contains_key(&container) && self.coop_dead_money_strip() == Some(container) {
+            if let Some(collar) = self.data.by_edid("NVDLC01ExplosiveCollar") {
+                let me = FormId::PLAYER_REF;
+                let _ = self.world.lock_equip(me, collar, None);
+                let _ = self.world.unequip(me, collar);
+                let _ = self.world.remove_item(me, collar, 1);
+                self.coop_story_gear.remove(&collar);
+                self.coop_story_kept.remove(&collar);
+            }
+        }
+        self.coop_check_out(container)
+    }
 }
 
 /// Where an add-on checkpoint's gear may go [design: guests
@@ -1833,6 +1857,11 @@ pub enum CheckpointGear {
 /// in the add-on and the own world between the bunker and the way out.
 pub fn strip_kept_on_solo_load(shared: bool, bunker_done: bool, way_out_done: bool) -> bool {
     shared && bunker_done && !way_out_done
+}
+
+/// Whether a checkpoint's type code is a whole-gear strip (`RemoveAllItems`: -1, everything).
+pub fn is_whole_gear_strip(code: i32) -> bool {
+    code == -1
 }
 
 /// The containers the load order's scripts put the player's whole inventory in: a

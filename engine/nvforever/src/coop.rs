@@ -848,7 +848,9 @@ impl Plugin for CoopPlugin {
             // `progress` always: it empties `nvf_play::coop_progress`'s outbox and keeps its
             // role current, in single player too. `codemod_sync::pump` always: it dispatches
             // the code mods' local events in single player too.
-            .add_systems(Update, (progress::progress, story::share_story.run_if(coop_runs), codemod_sync::pump).chain().after(take_events));
+            // After `replicate`: a frame that brings Dead Money's strip and the hand-outs behind
+            // it (a guest coming out of a loading screen) has to hold the gear first (`checkpoint`).
+            .add_systems(Update, (progress::progress, story::share_story.run_if(coop_runs), codemod_sync::pump).chain().after(replication::replicate));
         error_dialog::add(app);
     }
 }

@@ -39,8 +39,24 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 ## Whole-inventory strips and saves
 
 - [observed: `strip_containers_of` in crates/fnv-game/src/coop.rs] Dead Money's bunker
-  and Hidden Valley use player-to-container `RemoveAllItems`. Neither host strip starts
-  a casino party. A checkpoint return also uses code -1, distinguished by `back`.
+  and Hidden Valley use player-to-container `RemoveAllItems`. A checkpoint return also
+  uses code -1, distinguished by `back`.
+- [observed: pair run p5990-leave, 2026-12-22, build fb6fb410f2] With only the host
+  stripped, a guest reached the Villa with its own pistol and slugs, and its game refused
+  all six hand-outs of NVDLC01MQ01 stage 5, which need its gear held.
+- [design] The host's Dead Money strip takes every agreeing guest in the same interior, and
+  one that comes in within 20 seconds, whether or not it shares quest progress. Each guest's
+  own game holds its gear. The strip goes out on the ordered stream the hand-outs use, and a
+  guest applies it before hand-outs heard in the same frame. A game that already holds its
+  gear takes nothing for a second strip. The guest's own copy of the bunker script uses the
+  same hold and is not counted as the host's story, or its save would return the gear twice.
+- [observed: DeadMoney.esm SCPT 0x01013FB4 and QUST 0x01000FC1] The way out empties the
+  container into the player after NVDLC01MQ03 stage 100 has taken the collar. [design] The
+  host then tells every agreeing guest, since a host that loaded a save has no record of
+  who was stripped. A guest that holds gear loses the collar and gets the gear back. One
+  that holds nothing gets nothing.
+- [design] Hidden Valley's strip is not told to guests. The player empties that container by
+  hand, so no script gives a guest's gear back.
 - [design] Neither direction of a mixed link carries either half of a strip. The guest
   keeps its inventory. Without a Dead Money hold it gets no checkpoint gifts or collar.
   Hidden Valley uses no add-on gear gate. Scripted travel, including the summon across
