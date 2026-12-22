@@ -201,7 +201,7 @@ impl Game<'_> {
     /// "in combat" the player's combat state, where the map reads the battle music
     /// [hypothesis: the same moments]. The player's fast-travel tweaks change it as they
     /// change the map's answer, by the same rule (`crate::fast_travel::Tweakable::apply`)
-    /// [design: docs/design/tweaks.md]; No Travel on a Crippled Leg and Costs a Nuka-Cola
+    /// [design: docs/design/tweaks.md]; No Travel on a Crippled Leg and Costs a Bottle
     /// do not (docs/spec-notes/fast-travel.md §2).
     pub(crate) fn can_fast_travel(&mut self, ctx: &RunCtx) -> bool {
         let p = FormId::PLAYER_REF;
