@@ -1340,19 +1340,21 @@ impl ThemedButton<'_> {
         }
         let r = egui::Widget::ui(b, ui);
         let state = look_state(&r, on);
-        let shapes = crate::button_look::shapes(&look, state, r.enabled(), r.rect, plate, ink);
+        let shapes = crate::button_look::shapes(&look, state, r.rect, plate, ink, ui.pixels_per_point());
         ui.painter().set(slot, egui::Shape::Vec(shapes));
         r
     }
 }
 
-/// How a button with a picture is drawn: pressed (or on), hovered, or at rest.
+/// How a button with a picture is drawn: disabled, on, pressed, hovered, or at rest.
 #[cfg(feature = "desktop")]
 fn look_state(r: &egui::Response, on: bool) -> crate::button_look::State {
     use crate::button_look::State;
     if !r.enabled() {
-        State::Normal
-    } else if on || r.is_pointer_button_down_on() {
+        State::Disabled
+    } else if on {
+        State::Selected
+    } else if r.is_pointer_button_down_on() {
         State::Pressed
     } else if r.hovered() {
         State::Hover
@@ -1366,7 +1368,7 @@ fn look_state(r: &egui::Response, on: bool) -> crate::button_look::State {
 #[cfg(feature = "desktop")]
 pub fn paint_look(ui: &egui::Ui, kind: Kind, rect: egui::Rect, r: &egui::Response, plate: Color32, ink: Color32) -> bool {
     let Some(look) = crate::button_look::look_for(ui, kind) else { return false };
-    let shapes = crate::button_look::shapes(&look, look_state(r, false), r.enabled(), rect, plate, ink);
+    let shapes = crate::button_look::shapes(&look, look_state(r, false), rect, plate, ink, ui.pixels_per_point());
     ui.painter().extend(shapes);
     true
 }

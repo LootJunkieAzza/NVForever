@@ -714,7 +714,7 @@ impl Pictures {
     /// The picture of `index` as the buttons draw it, once it is ready.
     pub(super) fn part_pic(&self, draft: bool, index: usize) -> Option<crate::button_look::Pic> {
         let s = &self.parts[draft as usize][index];
-        s.drawn().map(|(t, _, range)| crate::button_look::Pic { id: t.id(), range })
+        s.drawn().map(|(t, _, range)| crate::button_look::Pic { id: t.id(), range, slice: None })
     }
 
     /// The window icon of the theme in use: its pixels and the generation they were loaded in.

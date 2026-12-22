@@ -11175,7 +11175,7 @@ mod tests {
     fn both_lines_of_a_big_button_read_over_a_picture() {
         use crate::button_look::{self as look, Look, Pic};
         let range = crate::theme_picture::Range { lo: [0; 3], hi: [255; 3], alpha_lo: 255, alpha_hi: 255 };
-        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range }, hover: None, pressed: None };
+        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range, slice: None }, hover: None, pressed: None, selected: None, disabled: None };
         for t in theme::THEMES {
             theme::set_palette(t.palette);
             for primary in [true, false] {

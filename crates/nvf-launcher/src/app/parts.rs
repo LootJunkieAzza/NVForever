@@ -78,6 +78,8 @@ impl App {
                 normal,
                 hover: self.pictures.part_pic(show, k * 3 + 1),
                 pressed: self.pictures.part_pic(show, k * 3 + 2),
+                selected: None,
+                disabled: None,
             });
         }
         button_look::set(looks);

@@ -3,24 +3,57 @@
 //! how it is drawn: the picture, then a hover or pressed picture (or a tint), then a plate in
 //! the button's theme colour behind the label, only as solid as 4.5:1 needs.
 
+use crate::skin_geometry::{nine_slice, EdgeMode, Insets};
 use crate::theme::{self, Kind};
 use crate::theme_picture::Range;
 use eframe::egui::{self, Color32, CornerRadius, Rect, Shape, TextureId};
 use std::cell::Cell;
 
-/// One picture to draw: the texture and the colours it holds.
+/// How a picture is cut so that it fits a button of any size: its corners keep their size, its
+/// edges and its middle fill what is left (`skin_geometry::nine_slice`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slice {
+    /// The picture's size in its own pixels.
+    pub size: [u32; 2],
+    /// How much of each side is frame, in the same pixels.
+    pub insets: Insets,
+    /// The picture's pixels per point: 1 or 2.
+    pub density: u8,
+    pub edge: EdgeMode,
+}
+
+impl Slice {
+    /// Where the label stands on a button drawn in `rect`: between the left and the right frame,
+    /// and [`LABEL_EDGE`] from the top and the bottom (a small button's label reaches over the
+    /// rest of the frame there).
+    fn label(&self, rect: Rect) -> Rect {
+        let points = |pixels: u32| pixels as f32 / if self.density == 2 { 2.0 } else { 1.0 };
+        let (left, right) = (points(self.insets.left), points(self.insets.right));
+        if left + right >= rect.width() {
+            return rect.shrink(LABEL_EDGE);
+        }
+        Rect::from_min_max(rect.min + egui::vec2(left, LABEL_EDGE), rect.max - egui::vec2(right, LABEL_EDGE))
+    }
+}
+
+/// One picture to draw: the texture and the colours it holds under the label.
 #[derive(Debug, Clone, Copy)]
 pub struct Pic {
     pub id: TextureId,
     pub range: Range,
+    /// How it is cut (a skin's picture); `None`: it is stretched whole over the button (a
+    /// player-made theme's).
+    pub slice: Option<Slice>,
 }
 
-/// What a kind of button wears: its picture, and its hover and pressed ones when it has them.
+/// What a kind of button wears: its picture, and those of its other states when it has them.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub normal: Pic,
     pub hover: Option<Pic>,
     pub pressed: Option<Pic>,
+    pub selected: Option<Pic>,
+    pub disabled: Option<Pic>,
 }
 
 thread_local! {
@@ -53,30 +86,40 @@ pub fn look_for(ui: &egui::Ui, kind: Kind) -> Option<Look> {
 pub enum State {
     Normal,
     Hover,
-    /// Pressed, or a tab that is on.
     Pressed,
+    /// On: the tab of the page on show, or a choice that is made.
+    Selected,
+    Disabled,
 }
 
 /// The white laid over a picture on hover when the theme gave no hover picture.
 pub const HOVER_TINT: (Color32, u8) = (Color32::WHITE, 40);
 /// The black laid over a picture when pressed (or on) and the theme gave no pressed picture.
 pub const PRESSED_TINT: (Color32, u8) = (Color32::BLACK, 72);
+/// How much of its own light a cut picture gains on hover (out of 255) when the skin gave no hover
+/// picture: unlike a tint over the button it leaves the see-through parts of the picture alone.
+pub const HOVER_LIGHT: u8 = 64;
+/// The grey a cut picture is drawn in when pressed (or on) and the skin gave no pressed picture: as
+/// dark as [`PRESSED_TINT`] makes a whole one.
+pub const PRESSED_GREY: u8 = 255 - PRESSED_TINT.1;
 /// The contrast the label keeps over the picture.
 pub const TEXT_RATIO: f32 = 4.5;
+/// The contrast the plate over a cut picture is made for: [`TEXT_RATIO`] and what rounding to 8 bits,
+/// of the plate's colour and of the screen's, can take from it (one step of a colour, under 0.1).
+const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
+/// How far inside the button the plate starts, in points.
+const LABEL_EDGE: f32 = 3.0;
 
-/// The picture drawn in `state`, and the tint laid over it (none when the theme gave the
-/// state its own picture).
-pub fn choose(look: &Look, state: State) -> (Pic, Option<(Color32, u8)>) {
+/// The picture drawn in `state`, and what the drawing still has to show of that state: `Normal`
+/// when the theme gave the state a picture of its own.
+fn choose(look: &Look, state: State) -> (Pic, State) {
+    let own = |pic: Option<Pic>| pic.map(|p| (p, State::Normal));
     match state {
-        State::Normal => (look.normal, None),
-        State::Hover => match look.hover {
-            Some(p) => (p, None),
-            None => (look.normal, Some(HOVER_TINT)),
-        },
-        State::Pressed => match look.pressed {
-            Some(p) => (p, None),
-            None => (look.hover.unwrap_or(look.normal), Some(PRESSED_TINT)),
-        },
+        State::Normal => (look.normal, State::Normal),
+        State::Hover => own(look.hover).unwrap_or((look.normal, State::Hover)),
+        State::Pressed => own(look.pressed).unwrap_or((look.hover.unwrap_or(look.normal), State::Pressed)),
+        State::Selected => own(look.selected).unwrap_or_else(|| choose(look, State::Pressed)),
+        State::Disabled => own(look.disabled).unwrap_or((look.normal, State::Disabled)),
     }
 }
 
@@ -99,18 +142,30 @@ pub fn shown_bounds(range: Range, tint: Option<(Color32, u8)>) -> (Color32, Colo
     }
 }
 
+/// The colours of a cut picture once it is drawn at `strength` (out of 255) of its own: less than all
+/// of it when pressed, more with its light added on hover.
+fn at_strength(range: Range, strength: u32) -> Range {
+    let of = |v: u8, round: u32| ((v as u32 * strength + round) / 255).min(255) as u8;
+    Range { lo: range.lo.map(|v| of(v, 0)), hi: range.hi.map(|v| of(v, 254)), ..range }
+}
+
 /// The least alpha of a `plate` over a picture showing `dark` to `light` that keeps `ink`
 /// at 4.5:1 on every colour of the picture and on the same side of the text's luminance as the
 /// plate itself (so no colour between the two dips under the ratio). 0: the picture is already
 /// easy to read on, no plate. One step is added to what the search finds (the GPU blends in
 /// floats, and egui dithers).
 pub fn plate_alpha(dark: Color32, light: Color32, plate: Color32, ink: Color32) -> u8 {
+    plate_alpha_for(TEXT_RATIO, dark, light, plate, ink)
+}
+
+/// [`plate_alpha`] for another contrast than 4.5:1.
+fn plate_alpha_for(ratio: f32, dark: Color32, light: Color32, plate: Color32, ink: Color32) -> u8 {
     let side = |c: Color32| theme::luminance(c) > theme::luminance(ink);
     let want = side(plate);
     let ok = |a: u8| {
         [dark, light].into_iter().all(|back| {
             let c = if a == 0 { back } else { crate::readable::over(back, plate, a) };
-            theme::contrast(ink, c) >= TEXT_RATIO && (a == 0 || side(c) == want)
+            theme::contrast(ink, c) >= ratio && (a == 0 || side(c) == want)
         })
     };
     // One step past the first that passes, as the doc above says — but rounding can dip the
@@ -136,21 +191,59 @@ pub fn plate_alpha(dark: Color32, light: Color32, plate: Color32, ink: Color32) 
     }
 }
 
-/// The shapes of a button picture in `rect`: the picture, its tint, then the label plate.
-pub fn shapes(look: &Look, state: State, enabled: bool, rect: Rect, plate: Color32, ink: Color32) -> Vec<Shape> {
-    let (pic, tint) = choose(look, state);
-    let (dark, light) = shown_bounds(pic.range, tint);
-    let radius = CornerRadius::same(theme::p().radius(4));
+/// The shapes of a button picture in `rect`: the picture, what shows its state when it has no
+/// picture for that, then the label plate.
+pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color32, pixels_per_point: f32) -> Vec<Shape> {
+    let (pic, show) = choose(look, state);
+    let white = if show == State::Disabled { Color32::WHITE.gamma_multiply(0.5) } else { Color32::WHITE };
     let mut out = Vec::with_capacity(3);
-    let white = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.5) };
-    out.push(Shape::image(pic.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), white));
-    if let Some((c, a)) = tint {
-        out.push(Shape::rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)));
-    }
-    let alpha = plate_alpha(dark, light, plate, ink);
+    let (alpha, label) = match pic.slice {
+        None => {
+            let tint = match show {
+                State::Hover => Some(HOVER_TINT),
+                State::Pressed => Some(PRESSED_TINT),
+                _ => None,
+            };
+            out.push(Shape::image(pic.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), white));
+            if let Some((c, a)) = tint {
+                out.push(Shape::rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)));
+            }
+            let (dark, light) = shown_bounds(pic.range, tint);
+            (plate_alpha(dark, light, plate, ink), rect.shrink(LABEL_EDGE))
+        }
+        Some(slice) => {
+            let quads = nine_slice(rect, slice.size, slice.insets, (1.0, 1.0), slice.density, pixels_per_point, slice.edge);
+            let mut draw = |colour: Color32| {
+                let mut mesh = egui::Mesh::with_texture(pic.id);
+                for q in &quads {
+                    mesh.add_rect_with_uv(q.rect, q.uv, colour);
+                }
+                out.push(Shape::mesh(mesh));
+            };
+            let strength = match show {
+                State::Hover => {
+                    draw(white);
+                    // No alpha: the picture's own colours are added to what is there.
+                    draw(Color32::from_rgba_premultiplied(HOVER_LIGHT, HOVER_LIGHT, HOVER_LIGHT, 0));
+                    255 + HOVER_LIGHT as u32
+                }
+                State::Pressed => {
+                    draw(Color32::from_gray(PRESSED_GREY));
+                    PRESSED_GREY as u32
+                }
+                _ => {
+                    draw(white);
+                    255
+                }
+            };
+            let (dark, light) = bounds(at_strength(pic.range, strength));
+            (plate_alpha_for(CUT_RATIO, dark, light, plate, ink), slice.label(rect))
+        }
+    };
     if alpha > 0 {
+        let radius = CornerRadius::same(theme::p().radius(4));
         let opaque = Color32::from_rgb(plate.r(), plate.g(), plate.b());
-        out.push(Shape::rect_filled(rect.shrink(3.0), radius, opaque.gamma_multiply_u8(alpha)));
+        out.push(Shape::rect_filled(label, radius, opaque.gamma_multiply_u8(alpha)));
     }
     out
 }
@@ -205,7 +298,6 @@ mod tests {
         assert!(plate_alpha(dark, light, plate, ink) > 128);
     }
 
-
     #[test]
     fn a_picture_that_could_be_any_colour_gets_the_plate_it_needs() {
         let t = theme::builtin("classic");
@@ -219,6 +311,195 @@ mod tests {
         assert!(a > 0);
         for back in [dark, light] {
             assert!(theme::contrast(ink, crate::readable::over(back, plate, a)) >= TEXT_RATIO, "alpha {a}");
+        }
+    }
+
+    const RECT: Rect = Rect { min: egui::pos2(10.0, 20.0), max: egui::pos2(130.0, 60.0) };
+
+    /// The shapes of a button in [`RECT`] in the Classic theme's button colours.
+    fn drawn(look: &Look, state: State) -> Vec<Shape> {
+        let p = theme::builtin("classic").palette;
+        theme::set_palette(p);
+        shapes(look, state, RECT, p.button, p.text, 1.0)
+    }
+
+    /// A picture stretched whole.
+    fn whole(id: u64, range: Range) -> Pic {
+        Pic { id: TextureId::Managed(id), range, slice: None }
+    }
+
+    /// A picture of 32 x 24 pixels, cut 8 from the left and right and 6 from the top and bottom.
+    fn cut(id: u64, range: Range) -> Pic {
+        let slice = Slice { size: [32, 24], insets: Insets::new(8, 6, 8, 6), density: 1, edge: EdgeMode::Stretch };
+        Pic { slice: Some(slice), ..whole(id, range) }
+    }
+
+    fn only(normal: Pic) -> Look {
+        Look { normal, hover: None, pressed: None, selected: None, disabled: None }
+    }
+
+    fn meshes(shapes: &[Shape]) -> Vec<&egui::Mesh> {
+        shapes.iter().filter_map(|s| if let Shape::Mesh(m) = s { Some(&**m) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_picture_without_a_cut_is_stretched_whole() {
+        let all = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let image = |id| Shape::image(TextureId::Managed(id), RECT, all, Color32::WHITE);
+        let over = |grey, alpha| Shape::rect_filled(RECT, 0.0, Color32::from_rgba_unmultiplied(grey, grey, grey, alpha));
+        // Dark enough to need no plate in any state.
+        let pic = |id| whole(id, range(20, 20));
+        let plain = only(pic(7));
+        assert_eq!(drawn(&plain, State::Normal), [image(7)]);
+        assert_eq!(drawn(&plain, State::Hover), [image(7), over(255, 40)]);
+        assert_eq!(drawn(&plain, State::Pressed), [image(7), over(0, 72)]);
+        let full = Look { hover: Some(pic(8)), pressed: Some(pic(9)), ..plain };
+        assert_eq!(drawn(&full, State::Hover), [image(8)]);
+        assert_eq!(drawn(&full, State::Pressed), [image(9)]);
+        // Bright: the plate comes last, 3 points inside the button.
+        let shapes = drawn(&only(whole(7, range(255, 255))), State::Normal);
+        assert_eq!(shapes[0], image(7));
+        assert_eq!(shapes[1].visual_bounding_rect(), Rect::from_min_max(egui::pos2(13.0, 23.0), egui::pos2(127.0, 57.0)));
+        assert_eq!(shapes.len(), 2);
+    }
+
+    #[test]
+    fn a_cut_picture_keeps_its_corners_on_every_button() {
+        let p = theme::builtin("classic").palette;
+        theme::set_palette(p);
+        // The button's size, the picture's density, the screen's pixels per point, and how many
+        // points the corners then take.
+        for (size, density, scale, corner) in [
+            (egui::vec2(120.0, 40.0), 1, 1.0, egui::vec2(8.0, 6.0)),
+            (egui::vec2(44.0, 20.0), 1, 1.0, egui::vec2(8.0, 6.0)),
+            (egui::vec2(120.0, 40.0), 2, 2.0, egui::vec2(4.0, 3.0)),
+        ] {
+            let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), size);
+            let mut pic = cut(7, range(20, 20));
+            pic.slice.as_mut().unwrap().density = density;
+            let shapes = shapes(&only(pic), State::Normal, rect, p.button, p.text, scale);
+            let [mesh] = meshes(&shapes)[..] else { panic!("one picture, not {shapes:?}") };
+            assert_eq!((mesh.texture_id, mesh.calc_bounds()), (TextureId::Managed(7), rect));
+            let (first, last) = (&mesh.vertices[..4], &mesh.vertices[mesh.vertices.len() - 4..]);
+            assert_eq!((first[0].pos, first[3].pos), (rect.min, rect.min + corner), "{size} density {density}");
+            assert_eq!((first[0].uv, first[3].uv), (egui::pos2(0.0, 0.0), egui::pos2(0.25, 0.25)));
+            assert_eq!((last[0].pos, last[3].pos), (rect.max - corner, rect.max), "{size} density {density}");
+            assert_eq!((last[0].uv, last[3].uv), (egui::pos2(0.75, 0.75), egui::pos2(1.0, 1.0)));
+        }
+    }
+
+    #[test]
+    fn a_hovered_cut_picture_is_lit_by_its_own_colours() {
+        let plain = only(cut(7, range(20, 20)));
+        let (rest, hovered) = (drawn(&plain, State::Normal), drawn(&plain, State::Hover));
+        // The picture, then the same picture as light: without alpha it only adds, and adds
+        // nothing where the picture is see-through. No white box over a shaped button.
+        assert_eq!(hovered.len(), 2, "{hovered:?}");
+        assert_eq!(hovered[0], rest[0]);
+        let light = meshes(&hovered)[1];
+        assert_eq!((light.texture_id, light.calc_bounds()), (TextureId::Managed(7), RECT));
+        assert!(light.vertices.iter().all(|v| v.color.a() == 0 && v.color.r() > 0), "{light:?}");
+        let own = Look { hover: Some(cut(8, range(20, 20))), ..plain };
+        assert_eq!(drawn(&own, State::Hover), drawn(&only(cut(8, range(20, 20))), State::Normal));
+    }
+
+    #[test]
+    fn a_pressed_cut_picture_is_darker_with_no_box_over_it() {
+        let plain = only(cut(7, range(20, 20)));
+        let pressed = drawn(&plain, State::Pressed);
+        let [Shape::Mesh(mesh)] = &pressed[..] else { panic!("one picture, not {pressed:?}") };
+        assert!(mesh.vertices.iter().all(|v| v.color.a() == 255 && v.color.r() < 255), "{mesh:?}");
+        let own = Look { pressed: Some(cut(9, range(20, 20))), ..plain };
+        assert_eq!(drawn(&own, State::Pressed), drawn(&only(cut(9, range(20, 20))), State::Normal));
+    }
+
+    #[test]
+    fn a_button_that_is_on_or_disabled_wears_its_own_picture() {
+        for make in [whole as fn(u64, Range) -> Pic, cut] {
+            let pic = |id| make(id, range(20, 20));
+            let look = Look { selected: Some(pic(8)), disabled: Some(pic(9)), ..only(pic(7)) };
+            assert_eq!(drawn(&look, State::Selected), drawn(&only(pic(8)), State::Normal));
+            assert_eq!(drawn(&look, State::Disabled), drawn(&only(pic(9)), State::Normal));
+            // Without one: on looks pressed, and disabled is the picture at half strength.
+            let plain = only(pic(7));
+            assert_eq!(drawn(&plain, State::Selected), drawn(&plain, State::Pressed));
+            let faded = drawn(&plain, State::Disabled);
+            let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
+            assert_eq!(faded.len(), 1);
+            assert!(meshes(&faded)[0].vertices.iter().all(|v| v.color == half), "{faded:?}");
+        }
+    }
+
+    #[test]
+    fn the_plate_over_a_cut_picture_stays_off_its_frame() {
+        let mut pic = cut(7, range(255, 255));
+        let plate = |pic| drawn(&only(pic), State::Normal).last().unwrap().visual_bounding_rect();
+        // Between the left and right frame, and 3 points from the top and the bottom.
+        assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(18.0, 23.0), egui::pos2(122.0, 57.0)));
+        pic.slice.as_mut().unwrap().density = 2;
+        assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(14.0, 23.0), egui::pos2(126.0, 57.0)));
+        // A frame wider than the button leaves no room between: the plate a whole picture gets.
+        pic.slice.as_mut().unwrap().insets = Insets::new(200, 6, 200, 6);
+        assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(13.0, 23.0), egui::pos2(127.0, 57.0)));
+    }
+
+    /// What a spot of a button shows: `shapes` laid over `back` in turn as the graphics card
+    /// blends them (premultiplied alpha), where the picture has the colour `texel`.
+    fn painted(shapes: &[Shape], texel: Color32, back: Color32) -> Color32 {
+        let part = |c: Color32| c.to_array().map(|v| v as f32 / 255.0);
+        let mut out = part(back);
+        for shape in shapes {
+            let top = match shape {
+                Shape::Mesh(m) => {
+                    let (t, v) = (part(texel), part(m.vertices[0].color));
+                    [0, 1, 2, 3].map(|i| t[i] * v[i])
+                }
+                Shape::Rect(r) => part(r.fill),
+                other => panic!("neither a picture nor a plate: {other:?}"),
+            };
+            out = [0, 1, 2, 3].map(|i| (top[i] + out[i] * (1.0 - top[3])).min(1.0));
+        }
+        let [r, g, b, _] = out.map(|v| (v * 255.0).round() as u8);
+        Color32::from_rgb(r, g, b)
+    }
+
+    #[test]
+    fn labels_keep_4_5_over_a_cut_picture_in_every_state() {
+        let grey = |v, a| Color32::from_rgba_premultiplied(v, v, v, a);
+        let solid = [(0, 255), (0, 0), (255, 255), (90, 170), (0, 60), (200, 255)].map(|(lo, hi)| (range(lo, hi), vec![grey(lo, 255), grey(hi, 255)]));
+        let see_through = Range { lo: [0; 3], hi: [120; 3], alpha_lo: 120, alpha_hi: 255 };
+        let pictures = solid.into_iter().chain([(see_through, vec![grey(0, 120), grey(0, 255), grey(120, 120), grey(120, 255)])]);
+        for (range, texels) in pictures {
+            for t in THEMES {
+                theme::set_palette(t.palette);
+                for (plate, ink) in pairs(&t.palette) {
+                    // Only a pair that reads on its own button can be kept readable by a plate.
+                    if theme::contrast(ink, plate) < TEXT_RATIO {
+                        continue;
+                    }
+                    for state in [State::Normal, State::Hover, State::Pressed, State::Selected] {
+                        let shapes = shapes(&only(cut(7, range)), state, RECT, plate, ink, 1.0);
+                        for (texel, back) in texels.iter().flat_map(|&c| [(c, t.palette.bg), (c, t.palette.panel)]) {
+                            let ratio = theme::contrast(ink, painted(&shapes, texel, back));
+                            assert!(ratio >= TEXT_RATIO, "{} {state:?}: {ratio} for {ink:?} over {texel:?} of {range:?}", t.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_and_an_open_tab_ask_for_their_pictures() {
+        let pic = |id| cut(id, range(20, 20));
+        set([Some(Look { selected: Some(pic(8)), disabled: Some(pic(9)), ..only(pic(7)) }); 3]);
+        let rest = frame(false, |ui| drop(ui.add(theme::button(Kind::Regular, "Label"))));
+        let off = frame(false, |ui| drop(ui.add_enabled(false, theme::button(Kind::Regular, "Label"))));
+        let open = frame(false, |ui| drop(ui.add(theme::button(Kind::Tab, "Label").on(true))));
+        set([None; 3]);
+        for (shapes, id) in [(rest, 7), (open, 8), (off, 9)] {
+            let ids: Vec<u64> = [7, 8, 9].into_iter().filter(|i| shapes.contains(&format!("Managed({i})"))).collect();
+            assert_eq!(ids, [id]);
         }
     }
 
@@ -255,8 +536,7 @@ mod tests {
     #[allow(clippy::disallowed_methods)]
     #[test]
     fn pictures_dress_only_the_three_kinds_on_the_pages() {
-        let pic = Pic { id: TextureId::Managed(7), range: range(30, 60) };
-        set([Some(Look { normal: pic, hover: None, pressed: None }); 3]);
+        set([Some(only(whole(7, range(30, 60)))); 3]);
         let themed = |kind| move |ui: &mut egui::Ui| drop(ui.add(theme::button(kind, "Label")));
         let plain = |ui: &mut egui::Ui| drop(ui.add(egui::Button::new("Label")));
         // The three kinds on a page: dressed.
