@@ -104,6 +104,8 @@ pub struct OtherState {
     pub echo: bool,
     /// SetPlayerCurrentAmmoRounds, for the engine's combat to take.
     pub set_magazine: Option<u32>,
+    /// The sold item's inventory reference while an `OnSell` handler runs (`Game::sold`).
+    pub(crate) sold_item: Option<FormId>,
     /// One-shot `EndVATScam` exit request for the engine (`Game::take_end_vats_cam_request`).
     pub end_vats_cam_requested: bool,
     /// AddPackageAt's, RemovePackageAt's and RemoveAllPackages' package lists, by actor
@@ -128,6 +130,10 @@ pub struct OtherState {
     pub lev_actors: HashMap<FormId, crate::nvse_leveled::LevList>,
     /// Generic*Form's changed lists, by (list code, form) (`Game::generic_list`).
     pub generic: HashMap<(i64, FormId), Vec<FormId>>,
+    /// The keys of the session's cached actor-effect lists (`jip8.actor_effects`,
+    /// `generic` code 6) by the source they resolve to (`Game::note_splo_key`), so that
+    /// `Game::record_base_spell` visits the matching lists only.
+    pub(crate) splo_keys: crate::abilities::SploKeys,
     /// SetOwningFactionRequiredRank's ranks, by reference (over the record's XRNK), read
     /// through `Game::owner_rank` / `Game::ownership_in` and carried across same-run loads
     /// in `Game::Session`.
@@ -713,9 +719,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000; OnSell is
-        // not sent yet].
-        "getsolditeminvref" => XVal::Ref(0),
+        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000]; inside an
+        // OnSell handler the sold item's inventory reference (`Game::sold`, #9154).
+        "getsolditeminvref" => XVal::Ref(g.sold_item_inv_ref().0),
         // [documented: GetPaired; observed: 0 in the base game, which has no tokens; no
         // item is a token here (nvse_tokens.rs)].
         "getpaired" => zero,

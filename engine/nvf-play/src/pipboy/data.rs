@@ -2762,6 +2762,31 @@ fn cached_map(st: &mut DataState, world: u32, bounds: impl Fn(u32) -> Option<[i3
     entry.clone()
 }
 
+/// An ended host quest's row shows the outcome from the host, even on a late join.
+fn journal_quest_name(game: &Game, q: u32) -> String {
+    let name = quest_name(game, q);
+    let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.coop_guest) else { return name };
+    let g = &rt.game;
+    match host_quest_outcome(&g.coop_host_story, g.coop_host_quest.as_ref(), &g.coop_host_ended, FormId(q)) {
+        Some(true) => format!("{name} ({})", fnv_util::words::tr("Failed")),
+        Some(false) => format!("{name} ({})", fnv_util::words::tr("Completed")),
+        None => name,
+    }
+}
+
+fn host_quest_outcome(story: &fnv_game::coop::HostStory, host: Option<&fnv_game::coop::HostQuest>, ended: &[(FormId, bool)], q: FormId) -> Option<bool> {
+    if let Some(s) = story.quests.get(&q).filter(|s| s.ended) {
+        return Some(s.failed);
+    }
+    let active = host.filter(|h| h.quest == q && (h.completed || h.failed)).map(|h| h.failed);
+    let live = ended.iter().find(|(quest, _)| *quest == q).map(|(_, failed)| *failed);
+    if active == Some(true) || live == Some(true) {
+        Some(true)
+    } else {
+        active.or(live)
+    }
+}
+
 /// Gather what the page shows.
 /// The page as it is now; `pointer` is the pointer over the page off its buttons, `aiming`
 /// whether the pointer is in use at all ([`travel_target`]).
@@ -2777,7 +2802,7 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
             let rows = l
                 .quests
                 .iter()
-                .map(|q| Row { text: quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
+                .map(|q| Row { text: journal_quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
                 .collect();
             let right = l.quests.get(st.sel[QUESTS]).map_or(Right::None, |q| Right::Objectives { rows: objectives(game, q.form), first: st.text_first });
             Body::List { rows, first: st.first[QUESTS], boxed: st.boxed.then_some(st.sel[QUESTS]), right }
@@ -4111,7 +4136,7 @@ struct Target {
 /// the original's rate is not documented; quests-dialogue.md §2].
 const TARGET_POLL: f32 = 0.25;
 
-/// Evaluate the active quest's target conditions (`Game::check_quest_targets`) four times
+/// Refresh the active quest's markers (`Game::check_quest_markers`) four times
 /// a second, and log each target that is marked or loses its mark.
 pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>) {
     let (Some(mut st), Some(mut sim)) = (state, sim) else { return };
@@ -4124,11 +4149,11 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
     // A co-op guest marks the host's quest (`Game::coop_host_quest`).
     let quest = if rt.game.coop_guest { rt.game.coop_host_quest.as_ref().map(|h| h.quest) } else { st.active_quest.map(FormId).or(rt.game.ui.active_quest) };
     // The conditions read the world played (`crate::script::with_world`).
-    let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_targets(q))).unwrap_or_default();
+    let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q))).unwrap_or_default();
     // Show Location's quest when it is another one (#9044): the World Map draws its targets too.
     let extra = st.show_request.or(st.shown_quest).map(FormId).filter(|&q| Some(q) != quest);
     if let Some(q) = extra {
-        checks.extend(crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_targets(q)));
+        checks.extend(crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q)));
     }
     st.extra_checked = extra;
     if quest != st.target_quest {
@@ -4286,14 +4311,11 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
     };
     for c in checks {
         let r = c.target;
-        let (cell, pos) = match sim.world.peek(r) {
-            Some(s) => (s.cell, s.pos),
-            None => match refs.get(r) {
-                Some(p) => (p.cell, p.pos),
-                None => continue,
-            },
-        };
-        let Some(cell) = cell else { continue };
+        let at = c.at.or_else(|| match sim.world.peek(r) {
+            Some(s) => Some((s.cell?, s.pos)),
+            None => refs.get(r).and_then(|p| Some((p.cell?, p.pos))),
+        });
+        let Some((cell, pos)) = at else { continue };
         let there = QuestPlace::of_cell(refs, cell);
         let mut outdoors = None;
         match refs.cell_world.get(&cell) {
@@ -7482,6 +7504,21 @@ mod tests {
         assert_eq!(rows(true), [(0x700, false), (0x300, false), (0x200, false)]);
         // Nothing heard yet: an empty list, not the guest's own quests.
         assert!(host_quest_log(&HostStory::default(), None, &[], |_| true, false).is_empty());
+    }
+
+    #[test]
+    fn the_host_log_labels_completed_and_failed_quests_on_a_late_join() {
+        use fnv_game::coop::{HostQuestState, HostStory};
+        let [completed, failed, open] = [1, 2, 3].map(FormId);
+        let mut story = HostStory::default();
+        for (q, failed) in [(completed, false), (failed, true)] {
+            story.quests.insert(q, HostQuestState { ended: true, failed, objectives: [(10, true)].into(), ..Default::default() });
+        }
+        assert_eq!(host_quest_outcome(&story, None, &[], completed), Some(false));
+        assert_eq!(host_quest_outcome(&story, None, &[], failed), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[], open), None);
+        assert_eq!(host_quest_outcome(&story, None, &[(open, true)], open), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[(failed, false)], failed), Some(true));
     }
 
     /// The host's log is read only on a guest: the make-active hint is dim there, as on a

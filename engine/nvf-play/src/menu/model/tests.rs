@@ -795,8 +795,16 @@ fn barter_sells_from_allow_sell_and_moved_containers() {
     }
     select(&mut m, Side::Player, "Pistol");
     m.apply(&mut w, Command::One);
-    m.apply(&mut w, Command::Accept);
+    let a = m.apply(&mut w, Command::Accept);
     assert!(m.status.as_deref().is_some_and(|s| s.starts_with("Traded")), "{:?}", m.status);
+    // One line each way for xNVSE's OnSell: the seller, and where the goods went (#9154).
+    assert_eq!(
+        a.sold,
+        [
+            Sale { item: FormId(PISTOL), seller: PLAYER, buyer: stock, count: 1 },
+            Sale { item: FormId(CAN), seller: can, buyer: PLAYER, count: 3 },
+        ]
+    );
     assert_eq!((count(&mut w, 0x14, CAN), count(&mut w, BOX_REF, CAN), count(&mut w, MOVED_BOX_REF, CAN)), (3, 0, 1));
     assert_eq!((count(&mut w, BOX_REF, PISTOL), count(&mut w, MOVED_BOX_REF, PISTOL)), (1, 0));
     assert_eq!(count(&mut w, OWNED_BOX_REF, CAN), 2, "its unmoved box: untouched");
@@ -1364,6 +1372,116 @@ fn send(app: &mut App, commands: &[Command]) {
 
 fn in_box(app: &mut App, item: u32) -> i32 {
     count(&mut app.world_mut().resource_mut::<crate::sim::SimState>().world, BOX_REF, item)
+}
+
+#[test]
+fn itr_pre_pickup_container_menu_honors_allow_and_veto() {
+    use crate::script::ScriptState;
+
+    for take_all in [false, true] {
+        for allow in [false, true] {
+            let mut app = app_on_the_box();
+            let dropped = app.world_mut().resource_scope(|world, mut sim: bevy::prelude::Mut<crate::sim::SimState>| {
+                let dropped = sim.world.drop_item(FormId(BOX_REF), FormId(RIFLE), 1).unwrap()[0];
+                sim.world.get(dropped).unwrap().dropped_by = Some(FormId(BOX_REF));
+                let mut active = world.resource_mut::<crate::menu::ActiveMenu>();
+                let model = active.0.as_mut().unwrap();
+                model.refresh(&mut sim.world).unwrap();
+                select(model, Side::Container, "tin can");
+                dropped
+            });
+            let mut script = ScriptState::over_no_plugins();
+            script.rt.as_mut().unwrap().game.run_source(&format!(r#"SetEventHandler "ITR:OnPrePickUp" (Begin Function {{ref baseItem, ref itemRef}}
+ref actor
+let actor := GetSelf
+PrintC "%i|%i|%i" baseItem itemRef actor
+SetFunctionValue {}
+End)"#, u8::from(allow)), Default::default()).unwrap();
+            app.insert_resource(script);
+
+            if take_all {
+                send(&mut app, &[Command::TakeAll]);
+            } else {
+                send(&mut app, &[Command::One]);
+                let rifle = row_of(&app, "Varmint Rifle");
+                send(&mut app, &[Command::Hover(Side::Container, rifle), Command::One]);
+            }
+
+            let mut sim = app.world_mut().resource_mut::<crate::sim::SimState>();
+            assert_eq!(sim.world.peek(dropped).unwrap().deleted(), allow);
+            assert_eq!(count(&mut sim.world, PLAYER.0, RIFLE), i32::from(allow));
+            let cans_taken = i32::from(allow) * if take_all { 2 } else { 1 };
+            assert_eq!(count(&mut sim.world, PLAYER.0, CAN), cans_taken);
+            assert_eq!(count(&mut sim.world, BOX_REF, CAN), 2 - cans_taken);
+            let log = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.console_out;
+            assert!(log.contains(&"00000100|00000000|00000014".to_string()), "{log:?}");
+            assert!(log.contains(&format!("{RIFLE:08X}|{:08X}|00000014", dropped.0)), "{log:?}");
+            if !take_all {
+                assert_eq!(log.len(), 2, "{log:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn itr_pre_pickup_rechecks_dropped_references_only_after_callbacks() {
+    use crate::script::ScriptState;
+
+    for cmd in [Command::One, Command::TakeAll] {
+        for (operation, deleted) in [("Disable", false), ("MarkForDelete", true)] {
+            for handler_filter in [None, Some(" 2::player"), Some("")] {
+                let mut app = app_on_the_box();
+                app.world_mut().resource_scope(|world, mut sim: bevy::prelude::Mut<crate::sim::SimState>| {
+                    let dropped = sim.world.drop_item(FormId(BOX_REF), FormId(RIFLE), 1).unwrap()[0];
+                    sim.world.get(dropped).unwrap().dropped_by = Some(FormId(BOX_REF));
+                    let mut active = world.resource_mut::<crate::menu::ActiveMenu>();
+                    let model = active.0.as_mut().unwrap();
+                    model.refresh(&mut sim.world).unwrap();
+                    select(model, Side::Container, "Varmint Rifle");
+
+                    let applied = if let Some(filter) = handler_filter {
+                        let mut script = ScriptState::over_no_plugins();
+                        let rt = script.rt.as_mut().unwrap();
+                        rt.game.run_source(&format!(r#"SetEventHandlerAlt "ITR:OnPrePickUp" (Begin Function {{ref baseItem, ref itemRef}}
+if itemRef
+    itemRef.{operation}
+    PrintC "mutated"
+endif
+SetFunctionValue 1
+End){filter}"#), Default::default()).unwrap();
+                        if !filter.is_empty() {
+                            if deleted {
+                                sim.world.set_deleted(dropped, true).unwrap();
+                            } else {
+                                sim.world.set_enabled(dropped, false).unwrap();
+                            }
+                        }
+                        let applied = crate::menu::apply_in_play(model, &mut sim, Some(&mut script), cmd);
+                        let log = &script.rt.as_ref().unwrap().game.console_out;
+                        assert_eq!(log.len(), usize::from(filter.is_empty()), "{log:?}");
+                        applied
+                    } else {
+                        if deleted {
+                            sim.world.set_deleted(dropped, true).unwrap();
+                        } else {
+                            sim.world.set_enabled(dropped, false).unwrap();
+                        }
+                        model.apply(&mut sim.world, cmd)
+                    };
+
+                    let callback_ran = handler_filter == Some("");
+                    assert_eq!(applied.picked.contains(&dropped), !callback_ran);
+                    assert_eq!(count(&mut sim.world, PLAYER.0, RIFLE), i32::from(!callback_ran));
+                    if callback_ran {
+                        assert_eq!(sim.world.peek(dropped).unwrap().deleted(), deleted);
+                        if !deleted {
+                            assert!(!sim.world.is_enabled(dropped).unwrap());
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// The guard the tile input sends with a click on the container's row `index`.

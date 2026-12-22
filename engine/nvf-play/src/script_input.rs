@@ -734,6 +734,8 @@ fn mod_file_roots(
     init_mod_file_roots(&d);
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         rt.game.reload_knvse_ini();
+        // The AnimGroupOverride folders, read meanwhile on a thread of their own.
+        rt.game.prefetch_anim_folders();
     }
 }
 

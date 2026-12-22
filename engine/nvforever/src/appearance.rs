@@ -89,10 +89,17 @@ fn all_changes(g: &Game) -> std::collections::HashMap<u32, Change> {
 }
 
 /// The creature skeletons and model lists scripts changed ([`ActorWorld::
-/// creature_models`]), every frame so a creature drawn just after the call has them (a
-/// handful of creature bases at most; a creature already drawn keeps its body until it
-/// is drawn again, actors.md §10.7).
+/// creature_models`]), checked every frame so a creature drawn just after the call has
+/// them (a handful of creature bases at most; a creature already drawn keeps its body
+/// until it is drawn again, actors.md §10.7). The list is built again only when
+/// `Game::creature_model_stamp` moved since it was last taken: building it walks every
+/// weapon-model override, about 0.5 ms a frame with a large load order [observed: Tracy, 250 plugins].
 fn sync_creature_models(g: &Game, aw: &ActorWorld) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let stamp = g.creature_model_stamp();
+    if aw.creature_models_stamp.load(Relaxed) == stamp {
+        return;
+    }
     let now: fnv_actor::CreatureModelChanges = g
         .creature_model_changes()
         .into_iter()
@@ -103,6 +110,7 @@ fn sync_creature_models(g: &Game, aw: &ActorWorld) {
             info!("appearance: {} creature bases take a skeleton or model list from a script (SetCRESkeletonModel, ToggleCreatureModel)", now.len());
             *m = now;
         }
+        aw.creature_models_stamp.store(stamp, Relaxed);
     }
 }
 
