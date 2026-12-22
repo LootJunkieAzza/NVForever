@@ -536,11 +536,9 @@ pub(super) fn guest_checkout(
     loc: Option<Res<Location>>,
     mut script: Option<ResMut<ScriptState>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
-    solo: Option<Res<nvf_play::save::SoloBase>>,
-    loading: Option<Res<nvf_play::save::PendingEngine>>,
+    (solo, loading): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<nvf_play::save::PendingEngine>>),
     time: Res<Time>,
-    mut over_since: Local<Option<f32>>,
-    mut strip_kept: Local<bool>,
+    (mut over_since, mut strip_kept): (Local<Option<f32>>, Local<bool>),
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
