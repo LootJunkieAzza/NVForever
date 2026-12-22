@@ -1,0 +1,33 @@
+[[scenario]]
+name = "settings-note-budget-languages"
+source = "#9471: every shipped language's settings notes within the budget (200 characters) and two lines at the page's 16:9 width in the pause menu's fonts, as `settings-note-budget` checks the English ones; the page is shown in each language in turn (the pause menu's check runs again after each change of language, `crate::pause::letters_changed`), then in English again, so the INI keeps English"
+note = "Translations are written to the English text's meaning, not its length: pt-br ran to three lines in 165 notes in 0.10.x (the log audit of #9471)."
+areas = ["settings"]
+paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings.rs", "engine/nvf-play/src/language.rs", "lang/"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:30", NVF_PLAY_TEST_SETTINGS = "11:page,12:language=Deutsch,14:language=Español,16:language=Français,18:language=Italiano,20:language=한국어,22:language=Português (Brasil),24:language=Русский,26:language=简体中文,28:language=English" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 33
+order = [[
+  "language: de",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "de: every note two lines at the page's 16:9 width" },
+  "language: es",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "es: every note two lines at the page's 16:9 width" },
+  "language: fr",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "fr: every note two lines at the page's 16:9 width" },
+  "language: it",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "it: every note two lines at the page's 16:9 width" },
+  "language: ko",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "ko: every note two lines at the page's 16:9 width" },
+  "language: pt-br",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "pt-br: every note two lines at the page's 16:9 width" },
+  "language: ru",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "ru: every note two lines at the page's 16:9 width" },
+  "language: zh",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "zh: every note two lines at the page's 16:9 width" },
+  "language: en",
+  { re = 'settings: \d+ notes checked, 0 over the budget \(200 characters, two lines\)', label = "en: every note two lines at the page's 16:9 width" },
+]]
+forbid = [
+  { re = 'settings: note of `\S+` over the budget', label = "no note over the budget in any language" },
+  { re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" },
+]
