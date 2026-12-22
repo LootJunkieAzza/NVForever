@@ -534,6 +534,7 @@ struct RefreshTargets<'w> {
     launch: Option<ResMut<'w, Launch>>,
     anim: Option<ResMut<'w, crate::codemod_anim::CodemodAnimState>>,
     visual: Option<ResMut<'w, crate::codemod_visual::VisualRuntime>>,
+    motion_frame: Option<ResMut<'w, nvf_play::codemod_p4a::MotionFrame>>,
 }
 
 /// The refresh button and key (#8186): the new plan in the running session, the caches of
@@ -582,6 +583,9 @@ fn run_refresh(
     if let Some(visual) = targets.visual.as_deref_mut() {
         visual.set_order(launch.load_order());
     }
+    if let Some(mf) = targets.motion_frame.as_deref_mut() {
+        mf.forget_all();
+    }
     for note in &done.notes {
         log(DevLogLevel::Warn, "refresh", note.clone());
     }
@@ -615,21 +619,29 @@ fn poll_hot_reload_and_actions_system(
     };
 
     // 1. Poll file watcher when --codemod-dev is enabled.
+    let watched = nvf_play::codemods::watched_mod_dirs(script);
     let file_reload = targets.launch.as_deref().is_none_or(Launch::file_reload);
     if !file_reload {
         watcher.reset();
     } else if config.dev_mode {
-        let watched = nvf_play::codemods::watched_mod_dirs(script);
         watcher.sync_roots(&watched);
         for dirty_id in watcher.poll_at(Instant::now()) {
-            match nvf_play::codemods::reload_mod(script, sim, &dirty_id) {
+            let folder = watched
+                .iter()
+                .find(|(id, _)| id == &dirty_id)
+                .map(|(_, p)| p.as_path());
+            let reload_res = transactional_reload_mod(script, sim, &dirty_id, folder);
+            match reload_res {
                 Ok(ms) => {
+                    if let Some(mf) = targets.motion_frame.as_deref_mut() {
+                        mf.forget_mod(&dirty_id);
+                    }
                     let msg = format!("Hot-reloaded {dirty_id} in {ms:.1} ms");
                     info!("codemod[devtools]: {msg}");
                     state.last_reload_banner = Some((true, format!("{dirty_id}: {ms:.1} ms (OK)")));
                 }
                 Err(err) => {
-                    warn!("codemod[devtools]: hot-reload failed for {dirty_id}: {err}");
+                    warn!("codemod[devtools]: hot-reload rolled back for {dirty_id}: {err}");
                     state.last_reload_banner = Some((false, err));
                 }
             }
@@ -640,24 +652,36 @@ fn poll_hot_reload_and_actions_system(
     let actions = std::mem::take(&mut state.pending_actions);
     for action in actions {
         match action {
-            PendingAction::ReloadMod(id) => match nvf_play::codemods::reload_mod(script, sim, &id) {
-                Ok(ms) => {
-                    info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
-                    state.last_reload_banner = Some((true, format!("{id}: {ms:.1} ms (OK)")));
+            PendingAction::ReloadMod(id) => {
+                let folder = watched
+                    .iter()
+                    .find(|(mid, _)| mid == &id)
+                    .map(|(_, p)| p.as_path());
+                match transactional_reload_mod(script, sim, &id, folder) {
+                    Ok(ms) => {
+                        if let Some(mf) = targets.motion_frame.as_deref_mut() {
+                            mf.forget_mod(&id);
+                        }
+                        info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
+                        state.last_reload_banner = Some((true, format!("{id}: {ms:.1} ms (OK)")));
+                    }
+                    Err(err) => {
+                        warn!("codemod[devtools]: reload rolled back for {id}: {err}");
+                        state.last_reload_banner = Some((false, err));
+                    }
                 }
-                Err(err) => {
-                    warn!("codemod[devtools]: reload failed for {id}: {err}");
-                    state.last_reload_banner = Some((false, err));
-                }
-            },
+            }
             PendingAction::ReloadAll => {
                 let results = nvf_play::codemods::reload_all_mods(script, sim);
                 let mut total_ms = 0.0;
                 let mut ok_count = 0usize;
                 let mut first_err: Option<String> = None;
-                for (_id, res) in results {
+                for (id, res) in results {
                     match res {
                         Ok(ms) => {
+                            if let Some(mf) = targets.motion_frame.as_deref_mut() {
+                                mf.forget_mod(&id);
+                            }
                             total_ms += ms;
                             ok_count += 1;
                         }
@@ -1554,6 +1578,84 @@ fn draw_devtools_gizmos_system(
     }
 }
 
+/// Pre-flight validate a code mod package and its `assets/` files (`.glb`, `.gltf`,
+/// `.dds`, `.ktx2`) completely BEFORE mutating live handles so broken edits roll
+/// back cleanly with zero partial mutation.
+pub(crate) fn validate_mod_package_transactional(folder: &Path) -> Result<(), String> {
+    let package = nvf_play::codemods::host_api::Package::open(folder)
+        .map_err(|e| format!("manifest/package validation failed: {e}"))?;
+    let host = nvf_play::codemods::host_api::Host::new(None, 0, Duration::ZERO)
+        .map_err(|e| format!("validation host init failed: {e}"))?;
+    host.check(&package)
+        .map_err(|e| format!("component/script preflight failed: {e}"))?;
+    let assets_dir = folder.join("assets");
+    if assets_dir.is_dir() {
+        validate_assets_dir_recursive(&assets_dir, 0)?;
+    }
+    Ok(())
+}
+
+fn validate_assets_dir_recursive(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to scan assets dir {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            validate_assets_dir_recursive(&path, depth + 1)?;
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "glb" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
+                    return Err(format!("invalid GLB magic in {}", path.display()));
+                }
+            }
+            "gltf" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                let _: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid glTF JSON in {}: {e}", path.display()))?;
+            }
+            "dds" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                nvf_assets::texture::decode_dds_rgba8(&bytes, 4096)
+                    .map_err(|e| format!("invalid DDS asset {}: {e}", path.display()))?;
+            }
+            "ktx2" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                crate::codemod_gltf::decode_bounded_ktx2_rgba(&bytes, 4096)
+                    .map_err(|e| format!("invalid KTX2 asset {}: {e}", path.display()))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn transactional_reload_mod(
+    script: &mut ScriptState,
+    sim: &mut SimState,
+    id: &str,
+    folder: Option<&Path>,
+) -> Result<f64, String> {
+    if let Some(dir) = folder {
+        validate_mod_package_transactional(dir)?;
+    }
+    nvf_play::codemods::reload_mod(script, sim, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1944,5 +2046,222 @@ mod tests {
         assert!(watcher.poll_at(t3).is_empty());
         let t4 = t3 + Duration::from_millis(25);
         assert_eq!(watcher.poll_at(t4), vec!["nested-mod".to_string()]);
+    }
+
+    fn luau_refresh_app() -> (App, tempfile::TempDir) {
+        use nvf_play::codemods::Launch;
+        let temp = tempfile::tempdir().unwrap();
+        let home = fnv_install::EngineHome::new(temp.path());
+        for (id, prefix) in [("alpha", "A_"), ("bravo", "B_")] {
+            let folder = home.root.join("codemods").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("codemod.toml"),
+                format!(
+                    "id='{id}'\nname='{id}'\nversion='0.1.0'\napi='0.2'\nruntime='luau'\nscripts=['main.luau']\nauthors=['a']\nlicense='MIT'\ndescription='d'\npermissions=[]\nfunction-prefix='{prefix}'\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(folder.join("main.luau"), "function on_init() end\n").unwrap();
+        }
+        std::fs::write(
+            home.root.join("codemods.ini"),
+            "[CodeMods]\nalpha=1\nbravo=1\n[CodeModPermissions]\nalpha=\nbravo=\n",
+        )
+        .unwrap();
+        let vfs = std::sync::Arc::new(fnv_vfs::Vfs::open(&home.root, &[]).unwrap());
+        let mut launch = Launch::discover_for_development(Some(&home), vfs, &[], None).unwrap();
+        let bridge = Phase3gBridge::default();
+        bridge.set_dev_mode(true);
+        launch.set_phase3g_bridge(bridge.clone());
+
+        let lo = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let sim = SimState::new_with_mod_roots(
+            &lo,
+            &fnv_esm::Schema::default(),
+            &fnv_world::WorldIndex::default(),
+            &[],
+        );
+        let mut app = shortcut_app(true, false);
+        app.insert_resource(bridge)
+            .insert_resource(launch)
+            .insert_resource(sim)
+            .insert_resource(nvf_play::script::report_progress_fixture(0))
+            .init_resource::<nvf_play::codemod_p4a::MotionFrame>();
+        (app, temp)
+    }
+
+    #[test]
+    fn refresh_clears_motion_frame_for_all_mods() {
+        use nvf_play::codemod_p4a::MotionFrame;
+        let (mut app, _temp) = luau_refresh_app();
+        {
+            let mut mf = app.world_mut().resource_mut::<MotionFrame>();
+            mf.seed_mod_state_for_test("alpha", 0x14, 1, vec![1]);
+            mf.seed_mod_state_for_test("bravo", 0x14, 2, vec![2]);
+        }
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::Refresh);
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+
+        let (ok, banner) = app
+            .world()
+            .resource::<CodemodDevToolsState>()
+            .last_reload_banner
+            .clone()
+            .unwrap();
+        assert!(ok, "{banner}");
+        let mf = app.world().resource::<MotionFrame>();
+        for id in ["alpha", "bravo"] {
+            assert!(!mf.has_cached_skeleton_for_test(id, 0x14), "{id}");
+            assert!(!mf.has_mod_state_for_test(id, 0x14), "{id}");
+        }
+    }
+
+    #[test]
+    fn reload_mod_and_reload_all_forget_motion_frame_only_on_success() {
+        use nvf_play::codemod_p4a::MotionFrame;
+        let (mut app, temp) = luau_refresh_app();
+
+        // Start the code-mod session via Refresh first.
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::Refresh);
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+
+        {
+            let mut mf = app.world_mut().resource_mut::<MotionFrame>();
+            mf.seed_mod_state_for_test("alpha", 0x14, 1, vec![1]);
+            mf.seed_mod_state_for_test("bravo", 0x14, 2, vec![2]);
+        }
+
+        // A rejected reload must NOT clear MotionFrame (the old guest keeps running).
+        let alpha_script = temp.path().join("codemods/alpha/main.luau");
+        let original_script = std::fs::read_to_string(&alpha_script).unwrap();
+        std::fs::write(&alpha_script, "function broken(\n").unwrap();
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::ReloadMod("alpha".into()));
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+        let (ok, banner) = app
+            .world()
+            .resource::<CodemodDevToolsState>()
+            .last_reload_banner
+            .clone()
+            .unwrap();
+        assert!(!ok, "broken Luau reload must fail: {banner}");
+        {
+            let mf = app.world().resource::<MotionFrame>();
+            assert!(mf.has_cached_skeleton_for_test("alpha", 0x14));
+            assert!(mf.has_mod_state_for_test("alpha", 0x14));
+            assert!(mf.has_cached_skeleton_for_test("bravo", 0x14));
+        }
+
+        // Restore alpha's valid script and reload only alpha: only alpha is forgotten.
+        std::fs::write(&alpha_script, original_script).unwrap();
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::ReloadMod("alpha".into()));
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+        let (ok, banner) = app
+            .world()
+            .resource::<CodemodDevToolsState>()
+            .last_reload_banner
+            .clone()
+            .unwrap();
+        assert!(ok, "{banner}");
+        {
+            let mf = app.world().resource::<MotionFrame>();
+            assert!(!mf.has_cached_skeleton_for_test("alpha", 0x14));
+            assert!(!mf.has_mod_state_for_test("alpha", 0x14));
+            assert!(mf.has_cached_skeleton_for_test("bravo", 0x14));
+            assert!(mf.has_mod_state_for_test("bravo", 0x14));
+        }
+
+        // Re-seed alpha and run ReloadAll: both mods are forgotten.
+        app.world_mut()
+            .resource_mut::<MotionFrame>()
+            .seed_mod_state_for_test("alpha", 0x14, 1, vec![1]);
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::ReloadAll);
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+        let (ok, banner) = app
+            .world()
+            .resource::<CodemodDevToolsState>()
+            .last_reload_banner
+            .clone()
+            .unwrap();
+        assert!(ok, "{banner}");
+        let mf = app.world().resource::<MotionFrame>();
+        for id in ["alpha", "bravo"] {
+            assert!(!mf.has_cached_skeleton_for_test(id, 0x14), "{id}");
+            assert!(!mf.has_mod_state_for_test(id, 0x14), "{id}");
+        }
+    }
+
+    #[test]
+    fn file_watcher_hot_reload_forgets_motion_frame_on_success() {
+        use nvf_play::codemod_p4a::MotionFrame;
+        let (mut app, temp) = luau_refresh_app();
+
+        // Start session and initialize watcher roots.
+        app.world_mut()
+            .resource_mut::<CodemodDevToolsState>()
+            .pending_actions
+            .push(PendingAction::Refresh);
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+
+        {
+            let mut mf = app.world_mut().resource_mut::<MotionFrame>();
+            mf.seed_mod_state_for_test("alpha", 0x14, 1, vec![1]);
+            mf.seed_mod_state_for_test("bravo", 0x14, 2, vec![2]);
+        }
+
+        // Edit alpha/main.luau and advance past WATCH_POLL_INTERVAL (40ms) + WATCH_DEBOUNCE (50ms).
+        std::fs::write(
+            temp.path().join("codemods/alpha/main.luau"),
+            "function on_init() local edited = 42 end\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(70));
+        app.world_mut()
+            .run_system_once(poll_hot_reload_and_actions_system)
+            .unwrap();
+
+        let (ok, banner) = app
+            .world()
+            .resource::<CodemodDevToolsState>()
+            .last_reload_banner
+            .clone()
+            .unwrap();
+        assert!(ok && banner.starts_with("alpha:"), "{banner}");
+        let mf = app.world().resource::<MotionFrame>();
+        assert!(!mf.has_cached_skeleton_for_test("alpha", 0x14));
+        assert!(!mf.has_mod_state_for_test("alpha", 0x14));
+        assert!(mf.has_cached_skeleton_for_test("bravo", 0x14));
+        assert!(mf.has_mod_state_for_test("bravo", 0x14));
     }
 }

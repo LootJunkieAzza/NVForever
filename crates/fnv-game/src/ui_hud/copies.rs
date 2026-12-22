@@ -383,7 +383,15 @@ pub(super) fn write_under(ui: &mut Ui, root: TileId, shown: Shown, texts: &Texts
     if let Some(tile) = find_under(ui, root, "ReticleCenter/reticle_center") {
         // Keep user0/user1 as the template's strings: their numeric reads are 0
         // [observed: hud.md §14.4]. Select the loaded alternate [design].
-        num(ui, tile, "systemcolor", if input.aim_hostile && !shown.aiming { 2.0 } else { 1.0 });
+        // Red over a hostile and over something another owns, the same two targets the
+        // hand-built crosshair reddens for (`reticle::draw`, `foe || target.crime`)
+        // [documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair";
+        // reticle.md §6; #9093]. The `!aiming` guard is this path's own and older than
+        // #9093: the tile `ReticleCenter` is hidden while aiming (`visible` 0 in
+        // `ui_hud::write`), so the trait is only tidied there, where the hand-built rule
+        // has no guard because its crosshair returns early instead.
+        let red = input.aim_hostile || texts.target_crime;
+        num(ui, tile, "systemcolor", if red && !shown.aiming { 2.0 } else { 1.0 });
         let picture = ui.tile(tile).get(if shown.info && !input.aim_hostile { "user1" } else { "user0" }).cloned();
         if let Some(picture) = picture {
             ui.set_trait(tile, "filename", picture);

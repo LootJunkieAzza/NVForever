@@ -43,7 +43,7 @@ pub(super) fn blow_up(c: &mut Combat, parts: &ActorParts, sim: &mut SimState, rt
     let what = match (blast, at) {
         (Some(b), Some(at)) => {
             if let Some(x) = b.explosion {
-                c.boom.push(QueuedBlast { id: x, at, cause: None, normal: None, source: Some(actor), emitter: None });
+                c.boom.push(QueuedBlast { id: x, at, cause: None, normal: None, source: Some(actor), emitter: None, placed: None });
             }
             if let Some(d) = b.debris.filter(|_| b.count > 0) {
                 c.debris.push(ObjectDebris { reference: actor, at, debris: d, count: b.count as i32, outlives: true });

@@ -100,6 +100,12 @@ pub fn roots_generation() -> u64 {
     ROOTS_GEN.load(Ordering::Acquire)
 }
 
+/// What a memo of files looked up on disk stands on: it moves when the roots change, when
+/// NVForever writes, deletes or makes a file ([`DISK_WRITES`]) and on [`files_changed`].
+pub(crate) fn files_revision() -> (u64, u64) {
+    (roots_generation(), DISK_WRITES.load(Ordering::Acquire))
+}
+
 /// Set the roots for the games made after this (the engine, `fnvtool --config`).
 pub fn set_roots(r: Roots) {
     if let Ok(mut g) = ROOTS.lock() {
@@ -336,7 +342,7 @@ fn cell_text(v: &XVal) -> String {
 /// part must be a plain name (`Component::Normal`), so a script's path stays under the
 /// folder it is meant for (CLAUDE.md charter; PR #1291 review). A part that Windows
 /// would not take as a file of that name is refused too ([`windows_safe_part`], #7911).
-fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
     if rel.starts_with(['\\', '/']) || rel.contains(':') {
         return None;
     }
@@ -440,13 +446,16 @@ fn walk_files(dir: &Path, prefix: &str, deep: bool, open: &mut Vec<PathBuf>, see
         let name = e.file_name().to_string_lossy().to_string();
         let rel = if prefix.is_empty() { name } else { format!("{prefix}\\{name}") };
         let path = e.path();
-        if path.is_dir() {
+        // The listing already says what a plain file or folder is; only a link's target
+        // has to be asked (a system call each).
+        let kind = e.file_type().ok();
+        let linked = kind.is_none_or(|t| !t.is_dir());
+        if kind.filter(|t| t.is_dir() || t.is_file()).map_or_else(|| path.is_dir(), |t| t.is_dir()) {
             if !deep {
                 continue;
             }
             // A plain folder's real path is its parent's with its name; only a link is
             // resolved (a system call each).
-            let linked = e.file_type().map_or(true, |t| !t.is_dir());
             let real = match open.last() {
                 Some(parent) if !linked => parent.join(e.file_name()),
                 _ => match path.canonicalize() {
@@ -704,7 +713,7 @@ impl ModFiles {
         }
         // The stamp before the read: a change during it leaves an entry that the next
         // call's newer stamp drops.
-        let stamp = (roots_generation(), DISK_WRITES.load(Ordering::Acquire));
+        let stamp = files_revision();
         let key = rel.replace('/', "\\");
         {
             let mut c = self.ini_texts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

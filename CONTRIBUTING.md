@@ -127,6 +127,7 @@ people building the same thing:
    cargo test --workspace --release --locked
    cargo clippy --workspace --all-targets --release --locked -- -D warnings
    (cd engine && cargo test --release --locked)
+   (cd engine && cargo test --release --locked -p gilrs --lib)
    (cd engine && cargo test --release --locked -p nvforever --lib)
    (cd engine && cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support)
    (cd engine && cargo clippy --release --locked --all-targets -- -D warnings)
@@ -206,7 +207,7 @@ people building the same thing:
 Much of NVForever is written with AI coding assistants, so AI-assisted contributions are
 welcome. You are still responsible for every line. Check that the result follows the
 clean-room rules, and never give an assistant leaked or decompiled code as input.
-[CLAUDE.md](CLAUDE.md) holds the standing instructions the project's own sessions follow,
+[AGENTS.md](AGENTS.md) holds the standing instructions the project's own sessions follow,
 and it is a good brief for any assistant.
 
 ### A row of the settings page

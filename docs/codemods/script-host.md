@@ -116,6 +116,13 @@ Wasm link-time import completeness).
   permitted data and return an adjusted value. Mutations and random
   draws are forbidden during hooks.
 - Request `ui` for `ui.show_message(text)`.
+- [design] Request `ai.control` for `ai_patrols.set_aggression`. Pass the
+  `ref_id` returned by `content.spawn_world_ref` (requires `content.define`).
+  The layer follows the alias to the live actor and ends when its owner retires.
+  Check the returned result and error. A successful `pcall` alone does not
+  establish that the host accepted a command. For `actors.set_av` use a live
+  actor reference after spawning. Aggression changes do not cancel forced
+  combat or erase grudges.
 - Request `game.read` for read operations on `globals`, `quests`,
   `actors`, and `inventory`, and for `forms.resolve(plugin, local_id)`
   and `forms.by_editor_id(name)`. Request `game.write` for operations
@@ -131,3 +138,10 @@ random stream. There are no Lua filesystem, network, system clock, or
 external package APIs. An infinite loop consumes the same Wasmtime fuel
 budget as other gameplay code. Use the run log to diagnose syntax errors,
 permission failures, and fuel exhaustion.
+
+### Luau reference access
+
+[design] The WIT `refs` interface is available to Wasm components. Luau has
+no `refs.position` or `refs.place_at` binding. For Luau spawning, see
+`content.spawn_world_ref`. API 0.4 tables such as `nvf.events_v04` and
+`nvf.world_builder_v04` are fields of `nvf`.

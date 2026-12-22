@@ -19,6 +19,8 @@ use serde_json::{json, Value as Json};
 mod itr_dialogue_text;
 #[path = "dialogue/sonic_emitter_scene.rs"]
 mod sonic_emitter_scene;
+#[path = "dialogue/chosen_topic_chain.rs"]
+mod chosen_topic_chain;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
 
@@ -1020,22 +1022,27 @@ fn the_greeting_is_the_first_line_the_actor_can_say() {
     assert!(h.events.iter().any(|e| matches!(e.kind, EventKind::NoLine { .. })));
 }
 
+/// A line that only a line of another topic names as its follow-up is an opener of its
+/// own topic: the chosen topic says it, as a greeting would (dialogue.md §3.4; issue
+/// #8178). Lines that carry on a chain inside their own topic: dialogue/chosen_topic_chain.rs.
 #[test]
-fn a_topic_chosen_passes_over_its_follow_up_lines_while_another_line_can_be_said() {
+fn a_topic_chosen_says_its_first_line_even_when_that_line_is_a_follow_up_elsewhere() {
     let f = fixture();
-    assert!(f.data.follow_up_targets.contains(&FormId(U_TARGET)) && !f.data.follow_up_targets.contains(&FormId(U_PLAIN)));
+    let follow_ups: Vec<FormId> = f.data.infos[&FormId(U_LEAD)].follow_ups.clone();
+    assert_eq!(follow_ups, vec![FormId(U_TARGET), FormId(U_ONLY)]);
     let mut g = game(&f);
     g.player.topics.extend([FormId(T_FU), FormId(T_FU_ONLY)]);
     g.said.insert((actor(), FormId(A_FIRST)));
     assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_LATER)));
     listen(&mut g);
     let info = |g: &Game, t: u32| g.dialogue_choices().iter().find(|c| c.topic.0 == t).map(|c| c.info);
-    // T_FU's first line is a follow-up of U_LEAD: the topic offered says its other line.
-    assert_eq!(info(&g, T_FU), Some(FormId(U_PLAIN)));
-    // A topic with nothing but a follow-up line still says it.
+    // T_FU's first line is a follow-up of U_LEAD, a line of another topic, and is stored
+    // before a plain line: the topic offered says it.
+    assert!(!f.data.chain_continuations.contains(&FormId(U_TARGET)));
+    assert_eq!(info(&g, T_FU), Some(FormId(U_TARGET)));
     assert_eq!(info(&g, T_FU_ONLY), Some(FormId(U_ONLY)));
-    assert_eq!(pick(&mut g, T_FU), FormId(U_PLAIN));
-    // Said other than as a choice (a greeting, SayTo), the stored first line is taken.
+    assert_eq!(pick(&mut g, T_FU), FormId(U_TARGET));
+    // The same line as a greeting or SayTo would take.
     assert_eq!(g.select_line(actor(), Some(FormId::PLAYER_REF), FormId(T_FU)), Some(FormId(U_TARGET)));
 }
 
@@ -2104,6 +2111,41 @@ fn a_goodbye_line_ends_the_conversation() {
     assert_eq!(pick(&mut h, GOODBYE), FormId(I_BYE));
     assert!(h.dialogue.is_none());
     assert!(h.speech.iter().any(|s| s.farewell && s.info == FormId(I_BYE)));
+}
+
+const T_WAIT: u32 = 0x9B1;
+const W_WAIT: u32 = 0xFB3;
+
+/// The fixture with one more top-level topic, "Wait here", whose line has the Goodbye
+/// flag and, as Sydney's in Fallout 3 (#8956), gives its order in its begin script
+/// (`set TestOut to 3`) with an end script that does nothing; `order: false` takes the
+/// order out, leaving a Goodbye line that only says goodbye.
+fn wait_here_fixture(order: bool) -> Fixture {
+    let line = L { id: W_WAIT, quest: QA, flags: info_flag::GOODBYE, speaker: Some(NPC1), responses: vec![(1, "I'll wait", 0)], begin: order.then_some("3"), end_raw: Some(result(None)), ..L::default() };
+    let extra = topic(T_WAIT, "TopicWaitHere", "Wait here", topic_type::TOPIC, 2, 50.0, vec![line]);
+    fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat())
+}
+
+/// #8956: a listed Goodbye line whose begin script gives an order is not the list's
+/// goodbye: the actor's GOODBYE line is offered beside it, and Tab (the Goodbye that only
+/// leaves) picks GOODBYE, never the order. A Goodbye line that only leaves is the list's
+/// goodbye, as before: no GOODBYE then.
+#[test]
+fn a_goodbye_order_in_a_begin_script_leaves_the_goodbye_topic_offered() {
+    let f = wait_here_fixture(true);
+    let mut g = at_topic_list(&f);
+    let list = offered(&g);
+    assert!(list.contains(&T_WAIT) && list.last() == Some(&GOODBYE), "{list:X?}");
+    let tab: Vec<u32> = g.dialogue_choices().iter().filter(|c| g.choice_only_leaves(c)).map(|c| c.topic.0).collect();
+    assert_eq!(tab, vec![GOODBYE], "Tab says goodbye, it does not give the order");
+    let before = out(&g);
+    assert_eq!(pick(&mut g, GOODBYE), FormId(I_BYE));
+    assert_eq!(out(&g), before, "the order's begin script did not run");
+
+    let plain = wait_here_fixture(false);
+    let g = at_topic_list(&plain);
+    let list = offered(&g);
+    assert!(list.contains(&T_WAIT) && !list.contains(&GOODBYE), "a Goodbye that only leaves is the list's goodbye: {list:X?}");
 }
 
 /// The fixture with the GOODBYE topic's line as Pronto's in Fallout 3 (#3477): no Goodbye
@@ -5053,4 +5095,24 @@ fn fo3_speech_challenge_intermediate_chance_rolls_probabilistically() {
     }
     assert_eq!(passes + failures, 64);
     assert!(passes >= 15 && failures >= 15, "expected ~47% passes across 64 seeds, got {passes} passes / {failures} failures");
+}
+
+/// #9540: between actors a line whose Link From names its own topic leads to the topic's
+/// other lines that do, but never back to itself: the conversation ends there. Doctor Li's
+/// last intercom line (TTW) was said again and again, in a quest that allows repeats.
+#[test]
+fn a_line_that_links_from_its_own_topic_does_not_answer_itself() {
+    const T_OWN: u32 = 0x983;
+    let line = |id: u32, flags: u16| L { id, quest: QREP, ty: CONV, next: 1, flags, responses: vec![(1, "Own", 0)], link_from: vec![T_OWN], ..L::default() };
+    let extra = topic(T_OWN, "OwnTopic", "Own", topic_type::CONVERSATION, 0, 50.0, vec![line(0xF83, info_flag::SAY_ONCE), line(0xF84, 0)]);
+    let f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    let mut g = game(&f);
+    call(&mut g, 0x1056, NPC1_REF, &[r(NPC2_REF), r(T_OWN)]);
+    for _ in 0..5_000 {
+        g.tick();
+    }
+    let lines: Vec<u32> = g.events.iter().filter_map(|e| if let EventKind::LineStarted { info, .. } = e.kind { Some(info.0) } else { None }).collect();
+    assert_eq!(lines, vec![0xF83, 0xF84], "the chain runs to its last line, said once");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "no_links", lines: 2, .. })));
 }

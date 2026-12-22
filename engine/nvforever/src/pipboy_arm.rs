@@ -191,8 +191,9 @@ struct WarmUp<'w, 's> {
     state: Local<'s, WarmState>,
 }
 
-/// Gate covered Pip-Boy 3D warm-up on Android until initial cell streaming, `LateMeshes`,
-/// `pipeline_prewarm`, and active uploads finish draining (`world_drained`) [#7981].
+/// Gate covered Pip-Boy 3D warm-up on Android until initial cell streaming, deferred GPU
+/// uploads (`PrepareNextFrameAssets`), `pipeline_prewarm`, and active model reads finish
+/// draining (`world_drained`) [#7981, #8433].
 fn covered_warm_ready(
     starting: bool,
     world_held: bool,
@@ -629,6 +630,7 @@ pub(crate) fn show_screen(
     mut materials: ResMut<Assets<NifMaterial>>,
     mut swapped: Local<Swapped>,
     worn: Option<ResMut<MenusWorn>>,
+    (fx, bridge): (Option<Res<crate::codemod_render_fx::CodemodRenderFxState>>, Option<Res<nvf_play::codemod_p3c::Phase3cBridge>>),
     (projected, claim): (Option<Res<crate::ui_project::BoundSurfaces>>, Option<Res<ModelScreenClaim>>),
 ) {
     let Some(screen) = screen else { return };
@@ -647,11 +649,34 @@ pub(crate) fn show_screen(
         })
     };
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
-    if wear_materials((screen.on_model, eligible, projected.as_deref()), pip.warming.is_none(), &screen.image, &mut parts, &mut field, &mut materials, &mut swapped) {
+    // [design] Only replace the claimed device texture. The menu camera and input
+    // keep running, so unbinding immediately reveals the current page.
+    let image = fx.as_deref().zip(bridge.as_deref())
+        .filter(|_| screen.on_model && pip.warming.is_none())
+        .and_then(|(fx, bridge)| fx.pipboy_image(bridge))
+        .unwrap_or(&screen.image);
+    if wear_materials((screen.on_model, eligible, projected.as_deref()), pip.warming.is_none(), image, &mut parts, &mut field, &mut materials, &mut swapped) {
         pip.invalidate_warm();
     }
+    // The menu canvas uses a padded texture. An app owns the entire image.
+    // Fit the stock screen UV bounds from the module notes to [0, 1] and
+    // preserve the camera's color grading on a private material copy.
+    if image != &screen.image {
+        if let Some(copy) = swapped.menus.as_ref().filter(|c| c.image.as_ref() == Some(image)) {
+            if materials.get(&copy.worn).is_some_and(|m| m.extension.pipboy_screen) {
+                if let Some(mut material) = materials.get_mut(&copy.worn) {
+                    let scale = Vec2::new(0.763, 0.760).recip();
+                    material.base.uv_transform = bevy::math::Affine2::from_scale_angle_translation(
+                        scale, 0.0, Vec2::new(0.010, -0.002) * scale,
+                    );
+                    material.base.base_color = Color::WHITE;
+                    material.extension.pipboy_screen = false;
+                }
+            }
+        }
+    }
     if let Some(mut worn) = worn {
-        let now = swapped.menus.as_ref().filter(|_| swapped.screen.is_some()).map(|c| c.worn.clone());
+        let now = swapped.menus.as_ref().filter(|_| image == &screen.image && swapped.screen.is_some()).map(|c| c.worn.clone());
         if worn.0 != now {
             worn.0 = now;
         }
@@ -1092,7 +1117,7 @@ fn face_eye(
 
 #[allow(clippy::too_many_arguments)]
 fn follow_pointer(
-    pip: Res<PipBoy>,
+    (pip, app): (Res<PipBoy>, Option<Res<nvf_play::codemod_p3c::Phase3cBridge>>),
     glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
     screen: Option<ResMut<PipBoyScreen>>,
     cams: Query<(Entity, &Camera, &GlobalTransform, &bevy::camera::RenderTarget), With<PlayerCamera>>,
@@ -1129,6 +1154,9 @@ fn follow_pointer(
         return;
     }
     screen.pointer = None;
+    if !pip.live && app.is_some_and(|b| b.captured_owner(true).is_some()) {
+        return;
+    }
     // The glance's screen takes the pointer as the full Pip-Boy's does.
     if !pip.open() && !glance.as_deref().is_some_and(|g| g.open()) {
         return;
@@ -2085,7 +2113,7 @@ pub(crate) mod tests {
     fn android_staggers_covered_pipboy_warmup_and_paces_teardown() {
         assert!(covered_warm_ready(true, false, false, true, false, false), "desktop warms immediately after picture hold");
         assert!(!covered_warm_ready(true, false, false, true, true, false), "android waits for initial load drain");
-        assert!(covered_warm_ready(true, false, false, true, true, true), "android warms once cells, LateMeshes, and prewarm drain");
+        assert!(covered_warm_ready(true, false, false, true, true, true), "android warms once cells, GPU uploads, and prewarm drain");
         assert!(!covered_warm_ready(true, true, false, true, true, true));
         assert!(!covered_warm_ready(true, false, true, true, true, true));
         assert!(!covered_warm_ready(false, false, false, true, true, true));
