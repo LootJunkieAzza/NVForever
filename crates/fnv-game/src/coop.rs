@@ -1640,7 +1640,8 @@ impl Game<'_> {
     /// Hand over this player's items of form type `code` (-1: all), but those in
     /// `except` (a form list), to checkpoint `container`; what it took, counted.
     pub fn coop_check_in(&mut self, container: FormId, code: i32, except: Option<FormId>) -> i32 {
-        if code == 0 {
+        // A local checkpoint can take several types. Leave whole-gear strips (-1) alone.
+        if code == 0 || (self.coop_guest && self.coop_skip_weapon_checks && code > 0) {
             return 0;
         }
         let except = except.map(|l| crate::functions::refs::list_members(self, l)).unwrap_or_default();

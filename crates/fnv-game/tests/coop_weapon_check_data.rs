@@ -58,6 +58,19 @@ fn count(g: &mut Game, who: FormId, item: FormId) -> i32 {
 }
 
 #[test]
+fn a_guest_without_agreed_checks_keeps_its_pistol_at_the_greeter() {
+    let Some(dir) = nvf_test_data::data_dir() else { return };
+    let l = load(&dir);
+    let mut g = guest(&l);
+    g.coop_skip_weapon_checks = true;
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.activate(GREETER, FRISK, ActMode::Block).unwrap();
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 1);
+    assert!(!g.coop_checked.contains_key(&LOCKER));
+}
+
+#[test]
 fn a_guest_checked_by_its_own_line_gets_its_weapons_back_once_at_the_way_out() {
     let Some(dir) = nvf_test_data::data_dir() else { return };
     let l = load(&dir);

@@ -127,6 +127,8 @@ pub const FAMILY: u32 = 256;
 
 /// Negotiated optional text chat lane (`engine/nvf-coop/features/coop-chat.wire`).
 pub const CHAT_FEATURE: u32 = features::CHAT;
+/// The guest and host agreed to casino weapon checks.
+pub const WEAPON_CHECK_FEATURE: u32 = features::WEAPON_CHECK;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -690,10 +692,7 @@ pub mod more_flag {
     /// A guest not yet in its place in the session: welcomed, its trip beside the host not
     /// over. Its place is still its own save's (or where it stood before it joined again);
     /// the host does not take it for a coming in (a casino's door check) until this is off.
-    /// Only a lobby that agreed the required `casino-weapon-check` feature (#5467) carries
-    /// it, so a build without it never hears this bit. 0x80: 0x20 is left to the loading state
-    /// of the map heads change (#5393) and 0x40 to the held block of the block and stagger
-    /// change (#6409).
+    /// Only from a guest to a host that agreed to weapon checks. Never relayed.
     /// This is the last free bit of `more`; the next state flag needs a wider field.
     pub const JOINING: u8 = 0x80;
     /// The player holds a block (Block held with fists or a melee weapon out): the others
@@ -1401,7 +1400,13 @@ impl Session {
                 if spawn && !p.agreed.as_ref().is_some_and(|a| a.has(features::GUEST_PLACE)) {
                     continue;
                 }
-                all &= p.rel.push(item.clone());
+                if item.first() == Some(&crate::repl::kind::EFFECTS) && !p.agreed.as_ref().is_some_and(|a| a.has(features::WEAPON_CHECK)) {
+                    if let Some(filtered) = crate::repl::without_weapon_checks(item.clone()) {
+                        all &= p.rel.push(filtered);
+                    }
+                } else {
+                    all &= p.rel.push(item.clone());
+                }
             }
             all
         } else {
@@ -1815,7 +1820,10 @@ impl Session {
         let due = self.last_send.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1) / SEND_HZ);
         if let (true, Some(id)) = (due, self.id()) {
             let msg = match self.state {
-                Some(state) => {
+                Some(mut state) => {
+                    if self.is_host() || !self.supports_peer(0, features::WEAPON_CHECK) {
+                        state.more &= !more_flag::JOINING;
+                    }
                     self.seq = self.seq.wrapping_add(1);
                     Msg::State { id, seq: self.seq, state }
                 }
@@ -2005,12 +2013,17 @@ impl Session {
         }) {
             return;
         }
-        let Some(msg) = decode(bytes) else {
+        let Some(mut msg) = decode(bytes) else {
             if let (true, Some(id)) = (self.is_host(), self.peer_at(from)) {
                 self.guard.note_bad(id);
             }
             return;
         };
+        if let Msg::State { state, .. } = &mut msg {
+            if !self.is_host() || !self.supports(from, features::WEAPON_CHECK) {
+                state.more &= !more_flag::JOINING;
+            }
+        }
         if self.is_host() {
             self.host_handle(msg, from, now);
         } else {
@@ -2234,7 +2247,7 @@ impl Session {
                 }
                 // The blows its block took are the host's count, not the guest's.
                 let state = PlayerState { blocks: block_hits, ..state };
-                let relay = Msg::State { id, seq, state };
+                let relay = Msg::State { id, seq, state: PlayerState { more: state.more & !more_flag::JOINING, ..state } };
                 for addr in self.peers.iter().filter(|o| o.id != id).filter_map(|o| o.addr) {
                     self.sock_send(&relay, addr);
                 }
@@ -2674,6 +2687,12 @@ impl Session {
                     if crate::progress::is_spawn(&item) && !self.supports(from, features::GUEST_PLACE) {
                         continue;
                     }
+                    let item = if item.first() == Some(&crate::repl::kind::EFFECTS) && !self.supports(from, features::WEAPON_CHECK) {
+                        let Some(filtered) = crate::repl::without_weapon_checks(item) else { continue };
+                        filtered
+                    } else {
+                        item
+                    };
                     self.push_event(Event::Reliable { id: 0, item });
                 }
             }
@@ -3075,6 +3094,11 @@ impl Link {
     /// [design] A guest waits for a place only when the host selected it.
     pub fn guest_place_selected(&self) -> bool {
         self.with(|s| s.host_agreement.as_ref().is_some_and(|a| a.has(features::GUEST_PLACE)))
+    }
+
+    /// None while waiting for the host, including a reconnect. Keep existing holds until it answers.
+    pub fn guest_weapon_checks(&self) -> Option<bool> {
+        self.with(|s| s.host_agreement.as_ref().filter(|_| s.pending_welcome.is_none()).map(|a| a.has(features::WEAPON_CHECK)))
     }
 
     /// [`Session::send_reliable`].

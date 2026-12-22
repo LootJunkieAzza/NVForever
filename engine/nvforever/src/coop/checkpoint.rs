@@ -1,4 +1,4 @@
-//! Co-op: a casino's weapon check for every player, a party answering together
+//! Co-op: a casino's weapon check for guests that agreed to feature 5189
 //! [design, 2026-11-30].
 //!
 //! The check is the casino's own: the greeter's conversation on the host's world runs the
@@ -16,9 +16,9 @@
 //! container holds its own (the check was made and has not given back, or a loaded save has its
 //! weapons there: `fnv_game::Game::coop_host_checked`),
 //! a guest that comes in later hands over at the door on the host's verdict ([`door_call`]),
-//! so nobody is in armed beside a disarmed host. With the host's player in and not checked
+//! unless its link lacks weapon checks. With the host's player in and not checked
 //! (not asked yet, or it has its own back), a guest that comes in keeps its own until the
-//! host answers: that check takes everyone in the place.
+//! host answers. Only guests on links with checks join the party.
 //!
 //! **Back.** As in the original, the casino keeps a player's weapons until that player walks
 //! out of its door: each player gets its own back at its own door out, when its game's place
@@ -126,8 +126,7 @@ impl Parties {
         out
     }
 
-    /// Drop the members that are not in the game any more (`known`: the ids of every player
-    /// the host has), and the parties nobody is in and whose greeting is over.
+    /// Drop members no longer eligible for checks and empty parties whose greeting is over.
     pub fn prune(&mut self, now: f32, known: &[u8]) {
         for p in &mut self.0 {
             p.members.retain(|id| known.contains(id));
@@ -425,23 +424,31 @@ pub(super) fn nothing_held(guest: bool, weapon_holds: usize, held_typed: usize, 
     weapon_holds == 0 && held_typed == 0 && (guest || host_held == 0)
 }
 
+/// Wait for a reconnect to answer before deciding whether the old holds still apply.
+fn keep_checks(guest: bool, agreed: Option<bool>) -> bool {
+    guest && agreed != Some(false)
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
-/// does); all of them when this player is not a guest any more.
+/// does). All come back when the player leaves or joins a host without checks.
 pub(super) fn guest_checkout(mut coop: ResMut<Coop>, loc: Option<Res<Location>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
-    let guest = coop.is_guest();
+    let is_guest = coop.is_guest();
+    let agreed = coop.link.as_ref().and_then(|link| link.guest_weapon_checks());
+    let keep = keep_checks(is_guest, agreed);
+    rt.game.coop_skip_weapon_checks = is_guest && agreed != Some(true);
     // Only weapon holds: Dead Money's strip containers give their own back (their story's).
     let checked: Vec<u32> = rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect();
-    if nothing_held(guest, checked.len(), coop.repl.held_typed.len(), coop.repl.host_held.len()) {
+    if nothing_held(keep, checked.len(), coop.repl.held_typed.len(), coop.repl.host_held.len()) {
         return;
     }
-    match back_due(&mut coop.repl.held_typed, guest, &checked, loc.interior.is_some()) {
+    match back_due(&mut coop.repl.held_typed, keep, &checked, loc.interior.is_some()) {
         Back::All => {
             coop.repl.host_held.clear();
             if !checked.is_empty() {
                 let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_all());
-                info!("co-op: this player is not a guest any more: every checkpoint gives its own back: {n} item(s)");
+                info!("co-op: weapon checks ended: every weapon checkpoint gives its own back: {n} item(s)");
             }
         }
         // Outdoors again after being in with a hand-over: the door out.
@@ -477,7 +484,7 @@ pub(super) fn guest_door(
     if coop.repl.door_verdicts.is_empty() {
         return;
     }
-    if !coop.is_guest() {
+    if coop.link.as_ref().and_then(|link| link.guest_weapon_checks()) != Some(true) {
         coop.repl.door_verdicts.clear();
         return;
     }
@@ -806,6 +813,16 @@ mod tests {
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![]));
         assert!(host_back_returns(held.get(&BOX).copied(), false), "never in: no door out to pass");
         assert!(host_back_returns(None, true), "no weapon hold of this game's (Dead Money's strip): its story's give-back");
+    }
+
+    #[test]
+    fn reconnecting_to_a_host_without_checks_returns_weapons_even_indoors() {
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        for agreed in [Some(true), None] {
+            assert_eq!(back_due(&mut held, keep_checks(true, agreed), &[BOX], true), Back::Doors(vec![]));
+        }
+        assert_eq!(back_due(&mut held, keep_checks(true, Some(false)), &[BOX], true), Back::All);
+        assert!(held.is_empty());
     }
 
     #[test]

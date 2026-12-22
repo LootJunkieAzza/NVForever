@@ -1098,8 +1098,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             let c = s.cell?;
             sim.world.placed.world_of(c).is_none().then_some(Place::Interior(c.0))
         });
-        let joining: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.samples.back().is_some_and(|(_, s)| s.more & nvf_coop::net::more_flag::JOINING != 0)).map(|(&id, _)| id).collect();
-        let placed: Vec<(u8, Place)> = coop.peers.iter().filter_map(|(&id, p)| super::checkpoint::placed_guest(id, p)).collect();
+        let known: Vec<u8> = coop.peers.keys().copied().filter(|&id| link.supports_peer(id, nvf_coop::net::WEAPON_CHECK_FEATURE)).collect();
+        let joining: Vec<u8> = known.iter().copied().filter(|id| coop.peers[id].samples.back().is_some_and(|(_, s)| s.more & nvf_coop::net::more_flag::JOINING != 0)).collect();
+        let placed: Vec<(u8, Place)> = known.iter().filter_map(|&id| super::checkpoint::placed_guest(id, &coop.peers[&id])).collect();
+        r.parties.prune(now, &known);
         let mut checkpoint: Vec<(u8, Effect)> = Vec::new();
         for (container, code, except, back) in std::mem::take(&mut g.coop_checkpoints) {
             if back {
@@ -1109,8 +1111,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             }
         }
         checkpoint.extend(r.parties.late(now, &placed));
-        let known: Vec<u8> = coop.peers.keys().copied().collect();
-        r.parties.prune(now, &known);
         // A guest heard coming into a place with a weapon check: the host says whether it hands
         // over at the door. With the host's player elsewhere it does; where the host's player
         // is, the host's choice carries: its greeting still playing takes the guest with the
@@ -1727,6 +1727,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                         let mut checkpoints = Vec::new();
                         for e in effects {
+                            // The inbox can outlive the agreement that delivered a check.
+                            if matches!(e, Effect::Checkpoint { .. } | Effect::DoorCheck { .. }) && link.guest_weapon_checks() != Some(true) {
+                                continue;
+                            }
                             let g = &mut rt.game;
                             r.effects_played += 1;
                             match e {
