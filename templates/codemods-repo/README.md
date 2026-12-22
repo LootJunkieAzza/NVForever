@@ -26,7 +26,8 @@ Template repository** to make your own copyable template.
    plugins by their portable .esp or .esm filenames.
 3. Set **Settings → Secrets and variables → Actions → Variables** →
    `NVFOREVER_TOOL_REF` to the full commit SHA of the public NVForever revision
-   that supplies `fnvtool codemod check` for your API version.
+   that supplies `fnvtool codemod check` for your API version. It must be a revision
+   whose `check` takes `--game-files`.
 4. Push a new tag such as `v1.0.0`. Actions builds the components for
    `wasm32-wasip2`, checks each staged package with `fnvtool codemod check`, then
    attaches the ZIPs, `codemods-index.json` and `SHA256SUMS.txt` to the tagged
@@ -34,8 +35,15 @@ Template repository** to make your own copyable template.
    checked files and marks the release latest after upload.
 
 Use ASCII letters, digits, dots, underscores and hyphens in release tags. Keep
-older release assets online so players can still pin or roll back. Increment a
-mod's SemVer version whenever its package bytes change. Each release carries
+older release assets online so players can still pin or roll back. A launcher
+offers the newest release it can use and skips the ones it can't read or run (a
+newer API, an unknown field), so an older release stays useful to players on an
+older NVForever [design]. Increment a mod's SemVer version whenever its package
+bytes change: the launcher does not
+update a mod whose source lists other files under the version a player has, so
+they get the new files once the number rises (or by uninstalling and installing
+again). A suggestion, not a rule: raise only the last number for a fix (players see
+a hotfix) and a bigger one for anything else (they see an update). Each release carries
 forward the version history of the mods in the previous catalog. Leave
 `release.toml` out to use the inferred tier and an empty changelog, or add one
 next to a mod's manifest with these fields.
@@ -55,10 +63,36 @@ python3 scripts/generate_index.py --repo OWNER/REPO --tag v1.0.0 \
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+## No game files
+
+A package must not hold files from Fallout: New Vegas or its add-ons. Run this **before
+committing** (a file in a public repository is already published). A compiled (Rust) mod
+needs `fnvtool codemod build mods/<id>` first, which writes its component into the folder;
+a script mod needs no build:
+
+```sh
+fnvtool codemod build mods/<id>   # Rust mods only
+fnvtool codemod check mods/<id> --game-files
+```
+
+It compares every file in the folder, apart from its `target/` and `.git/`, with the
+official game and add-on archives by content, whatever the file is called, and lists each
+match. Replace a match with your own file, or use a built-in shape; there is no override.
+`fnvtool codemod package` and a release made with `--fnvtool` refuse the same way.
+
+The game is found from `--data <folder>`, then `NVFOREVER_DATA`, then the game path in
+`NVForever.ini`; the output names the folder and the number of archives compared.
+
+Not caught:
+
+- edited or converted copies of a game file;
+- anything on a machine without the game, such as the GitHub Actions release build: it
+  reports `game files not checked` and carries on.
+
 ## Share an Add Source link
 
-In the NVForever launcher, open **Code Mods → Add Source…** and enter
-`OWNER/REPO`. Share a link with readers who have a protocol handler registered.
+In the NVForever launcher, open **Code Mods → Manage sources…** and enter
+`OWNER/REPO`, then press Check and Add. Share a link with readers who have a protocol handler registered.
 
 - Launcher link `nvforever://add-source?github=OWNER/REPO`
 - Web handoff `https://your-site.example/add-source?github=OWNER/REPO`

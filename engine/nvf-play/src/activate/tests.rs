@@ -1,6 +1,8 @@
 //! Targeting, activation and visual sync in a small Bevy app over a hand-built
 //! simulation (forms and references in memory) and physics world (no game data).
 
+mod itr_pre_pickup;
+
 use super::*;
 use bevy::camera::primitives::Aabb;
 use crate::phys::PhysState;
@@ -19,6 +21,7 @@ mod crosshair_bed_item_tests;
 mod crosshair_prompt_tests;
 mod crosshair_sleeper_tests;
 mod crosshair_water_tests;
+mod open_water_tests;
 mod perk_choice_tests;
 mod recipe_activation_tests;
 mod reticle_limb_tests;
@@ -59,7 +62,7 @@ pub(crate) fn base(id: u32, name: Option<&str>, data: BaseData) -> BaseForm {
 }
 
 pub(crate) fn item(kind: ItemKind) -> BaseData {
-    BaseData::Item(Item { kind, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None })
+    BaseData::Item(Item { kind, value: Some(1), money: None, auto_worth: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None })
 }
 
 pub(crate) fn placed(id: u32, base: u32, cell: u32) -> PlacedRef {
@@ -591,4 +594,28 @@ fn restored_unloaded_changes_are_summarised_while_live_and_drawn_changes_log_ind
     msgs.write(RefChanged::new(0x0099_0003));
     app.update();
     assert_eq!(app.world().get::<Visibility>(stim), Some(&Visibility::Hidden));
+}
+
+/// jojokengly's review of #8889: E on a code mod's own prompt (a mod vehicle's seat, no
+/// reference behind it) activates nothing and shows no "reference not found" line.
+#[test]
+fn e_on_a_mods_own_prompt_activates_nothing() {
+    let mut app = scene(&[]);
+    let mods_prompt = |mut target: ResMut<Target>| {
+        target.0 = Some(Targeted {
+            form_id: 0,
+            name: "Test Car".into(),
+            action: Action::Custom("Drive".into()),
+            distance: 40.0,
+            source: Source::Mod,
+            crime: false,
+            empty: false,
+            through: None,
+        });
+    };
+    app.add_systems(Update, mods_prompt.after(find_target).before(activate));
+    press_e(&mut app);
+    assert_eq!(app.world().resource::<HudMessage>().text, "");
+    assert!(drain::<RefChanged>(&mut app).is_empty());
+    assert!(drain::<crate::world_sounds::Activated>(&mut app).is_empty());
 }

@@ -690,6 +690,10 @@ pub struct Ui {
     /// [design] Evaluated list entries and cumulative outcomes for this tree's lifetime.
     pub uio: crate::uio::Report,
     uio_tiles: IndexSet<TileId>,
+    /// While [`Ui::load_menu`] builds a menu: the normalized prefab paths its content
+    /// included so far, so a `Target::Menu` UIO entry naming one of them is not
+    /// included a second time (#9269).
+    menu_includes: Option<HashSet<String>>,
     /// The tiles by slot; an unloaded tile's slot holds a dead tile until it is used again.
     tiles: Vec<Tile>,
     /// Each slot's generation, one up each time its tile is unloaded.
@@ -1207,7 +1211,10 @@ impl Ui {
         let origin = Origin::file(src, path);
         let id = self.new_tile("menu", &name, None, origin.clone());
         self.roots.push(id);
+        self.menu_includes = Some(HashSet::new());
         self.fill(src, id, &menu.children, 0, &origin);
+        // Only the menu's own content counts: two entries may add one file to two tiles.
+        let menu_includes = self.menu_includes.take().unwrap_or_default();
         let entries: Vec<_> = self
             .uio
             .decisions
@@ -1217,6 +1224,15 @@ impl Ui {
             .map(|(i, d)| (i, d.entry.clone()))
             .collect();
         for (i, entry) in entries {
+            // [hypothesis] UIO adds a file to a menu only when the menu does not include
+            // it already: MCM's start_menu.xml includes MCM\MCM.xml itself and UIO's
+            // supported.txt lists `mcm\mcm.xml:startmenu` too, and the original builds
+            // one MCM (#9269; UIO's code not read).
+            let include = norm(&prefab_path(&entry.include));
+            if menu_includes.contains(&include) {
+                self.uio.decisions[i].reason = "already included by the menu".into();
+                continue;
+            }
             let target = match entry.tile {
                 Some(ref name) => self.descendant_named(id, name),
                 None => Some(id),
@@ -1322,6 +1338,9 @@ impl Ui {
                     continue;
                 }
                 let path = prefab_path(file);
+                if let Some(seen) = &mut self.menu_includes {
+                    seen.insert(norm(&path));
+                }
                 let included_origin = match origin {
                     Origin::File { .. } => Origin::file(src, &path),
                     other => other.clone(),
@@ -1361,7 +1380,11 @@ impl Ui {
             match n {
                 Node::Element(e) if e.is("include") && depth < MAX_INCLUDE_DEPTH => {
                     let file = e.attr("src").unwrap_or("");
-                    match self.read_doc(src, &prefab_path(file)) {
+                    let path = prefab_path(file);
+                    if let Some(seen) = &mut self.menu_includes {
+                        seen.insert(norm(&path));
+                    }
+                    match self.read_doc(src, &path) {
                         Some(doc) => out.extend(self.expand_includes(src, &doc.nodes, depth + 1)),
                         None => self.warnings.push(format!("include {file}: not found")),
                     }
@@ -3106,14 +3129,27 @@ impl Ui {
             //   confirms `XPAmount` omits `<alpha>`/`<brightness>` and authors `<visible>`],
             //   `visible=1` [design: matches NVForever's visible-by-default rendering for
             //   unauthored `<text>` tiles]
-            // - `<menu>`: `brightness` missing (-999 -> 0) [observed: same catalog;
+            // - `<menu>`: `alpha` and `brightness` missing (-999 -> 0) [observed: same
+            //   catalog (`HUDMainMenu` `brightness=-999`) and
+            //   `tools/capture/nvse/catalogs/image_omitted_trait_defaults.json` (2026-12-17,
+            //   closed `InventoryMenu`: `im_menu=-999,-999,0`, `im_menu_rgb=-999,-999,-999`);
             //   `fnvtool bsa extract` confirms `HUDMainMenu` omits `<brightness>` and
-            //   authors `<alpha>`/`<visible>`]; omitted `alpha` and `visible` stay at 0
-            //   (absent) until a live `<menu>` omitted-trait probe runs
+            //   authors `<alpha>`/`<visible>`]; omitted `visible` stays at 0 (absent)
+            //   until a live `<menu>` omitted-`visible` probe runs (`im_menu=-999,-999,0`)
             // - `<rect>`: `visible=1`, `alpha`/`brightness` missing (-999 -> 0)
-            //   [observed: same catalog; `fnvtool bsa extract` confirms `HitPoints`,
-            //   `XPMeter`, `RadiationMeter`, and `IM_HeadlineRect` omit all three]
-            // - `<image>`: stays at 0 (absent) until an `<image>` omitted-trait probe runs
+            //   [observed: `wave4_ui_trait_defaults.json`; `fnvtool bsa extract` confirms
+            //   `HitPoints`, `XPMeter`, `RadiationMeter`, and `IM_HeadlineRect` omit all three]
+            // - `<image>`: `alpha=255`, `brightness=255`, `visible=1` [observed: Fallout:
+            //   New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 +
+            //   JohnnyGuitarNVSE 528, 2026-12-17, GSDocMitchellHouse, FalloutNV.esm only,
+            //   isolated staging copy, read-only,
+            //   tools/capture/nvse/catalogs/image_omitted_trait_defaults.json:
+            //   `xpp=255,255,0`, `head=0,255,1`, `ddt=255,255,0`, `im_v1=255,255,1`,
+            //   `im_h1=255,255,1`, `im_rose=255,255,1`, `im_bg=255,90,1`, and RGB
+            //   `xpp_rgb=255,255,255`, `head_rgb=255,255,255`, `ddt_rgb=255,255,255`,
+            //   `im_v1_rgb=255,255,255`, `im_h1_rgb=255,255,255`, `im_rose_rgb=255,255,255`,
+            //   `im_bg_rgb=255,255,255`; `fnvtool bsa extract` on `Fallout - Misc.bsa`
+            //   confirms each queried omitted trait was unauthored in stock XML]
             // - `screen`/`strings`/`globals`: all missing (-999 -> 0) [observed: same catalog]
             // Keeps `red`/`green`/`blue` at 0 for `<systemcolor>` inheritance (#6742).
             None => {
@@ -3124,10 +3160,10 @@ impl Ui {
                 } else if ![self.screen, self.strings, self.globals].contains(&Some(t)) {
                     let kind = tile.kind.as_str();
                     let is_alpha_255 = name.eq_ignore_ascii_case("alpha")
-                        && kind.eq_ignore_ascii_case("text");
+                        && (kind.eq_ignore_ascii_case("text") || kind.eq_ignore_ascii_case("image"));
                     let is_brightness_255 = name.eq_ignore_ascii_case("brightness")
-                        && kind.eq_ignore_ascii_case("text");
-                    if kind.eq_ignore_ascii_case("image") || kind.eq_ignore_ascii_case("menu") {
+                        && (kind.eq_ignore_ascii_case("text") || kind.eq_ignore_ascii_case("image"));
+                    if kind.eq_ignore_ascii_case("menu") {
                         Value::default()
                     } else if is_alpha_255 || is_brightness_255 {
                         Value::Num(255.0)

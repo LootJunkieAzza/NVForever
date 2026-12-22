@@ -304,6 +304,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
     Brotch at `CG03MrBrotchTeachMarker` (heading 22°, towards the desks) faced the lab
     bench, the heading he walked in with. Whether the original turns for a radius other
     than 0 (his `CG03MrBrotchGiveGOAT` has 20) is not known; ours turns for any.
+    A **Patrol** turns the same way at a heading-marker point where it **ends** (a patrol
+    that goes once) or **waits** out an idle time (`carry::patrol_on`, `arrived`;
+    #9092) [design]: Sierra Petrovita's Nuka-Cola tour (TTW, MS05, GirderShadeSierraHouse)
+    is a chain of one-point patrols to `XMarkerHeading` references 0x0A03A557-0x0A03A55A
+    [observed: `fnvtool world refs`]; she gave each stop's talk with her back to the
+    visitor. At a point it walks on from without waiting it does not stop to turn.
     [design, #2526: `fnv_ai::goal::location_reference`, `carry::marker_heading`]
     Near reference, near linked reference, near object ID and near object type share
     the destination-reference resolver. `Goal::Near` retains the selected reference
@@ -429,7 +435,20 @@ location, in cell (radius ignored), near reference; the radius is editable.
   the package's PSDT duration is 0 and neither point has XPRD [observed: FalloutNV.esm].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
-  food if allowed, else wander there.
+  food if allowed, else wander there. [documented] Any chair inside an authored
+  eat-location radius is valid. The Standard Location controls disable the
+  radius for In Cell. [Eat Package](https://geckwiki.com/index.php/Eat_Package)
+  [Standard Location](https://geckwiki.com/index.php/Category:Packages#Standard_Location)
+- [design, #5546] Sleep and Eat search around the package location centre.
+  Near Current uses the actor's arrival position. An unresolved explicit
+  location gives no furniture. For a radius search, use 256 units when there
+  is no positive authored radius. Measure the radius horizontally and rank
+  eligible furniture by three-dimensional distance from the centre. Retain
+  the 200-unit vertical band about the search centre and consider
+  cells overlapped by the search in the same exterior worldspace.
+  In Cell searches only the named cell, ranking by distance from the actor
+  across the entire cell. A location that directly assigns or links furniture
+  still uses the assignment rules in [furniture.md](furniture.md).
 - **Guard**: stand at the guard location (wander within its radius), warn intruders near
   the guarded reference (topic GuardTrespass, `fAITrespassWarningTimer` 5 s,
   `iGuardWarnings`), then attack. Built 2026-10-24 (`fnv_game::aggro`, "Guard
@@ -855,6 +874,12 @@ different thing: `fnv_ai::alert`); ForceFlee]:
   that I can flee to"; our choice: the spot and the 128]; in an interior cell location the
   area is the cell's navmesh, without a radius [design, #7049]. With no such spot, or at a
   location without an area (a marker's radius within the arrival distance) it is there.
+  A location "near current location" is where the actor stands, whatever its radius: it
+  is there from the start and stays beside its threat [observed: §4, the Goodsprings
+  settler, 200 units from the player with 768 to keep and a radius of 2,000, did not move;
+  VTerrifyingPresencePackage is the one Flee Not Combat package of the six masters with
+  this location; `fnv_ai::goal::flee`, #8851. From #7606 to this fix NVForever's settler
+  ran, as a package without a location does].
   There, or out of reach of the threat, its goal is met and it stands; arrived with the
   threat still within the flee distance it looks again at once and runs on instead [design,
   #7049: meeting the goal would end a script or Once Per Day package with the threat at
@@ -1030,7 +1055,7 @@ different thing: `fnv_ai::alert`); ForceFlee]:
     run-time package (0xFF00131F, type 10 FLEE, procedure 16 FLEE, target the player) and
     he did not move in 0.4 game hours; the player was no enemy of his. He was already
     inside his destination ("near the current location"), which is why he stood: the
-    player, no enemy, was still his threat (#7392, §3.1).
+    player, no enemy, was still his threat (#7392, §3.1; carried out so since #8851).
     EasyPeteHideInSaloonPackage (in the saloon's cell, no target) on EasyPeteRef outside,
     nothing threatening him: type 18 FLEE_NON_COMBAT, procedure 17 DONE at once, and he
     stayed (as in the three gunfight runs, until the fight came to him and he fought).
@@ -1510,7 +1535,11 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
 - **XIBS Ignored By Sandbox**: "Appears not to work in New Vegas" [documented: GECK wiki
   Reference Data Flags]. Honoured all the same since #7351: a sandbox never picks a
   flagged reference [design: owner decision 2026-12-13]; what the original does is
-  observer check 7351-ignored-by-sandbox.
+  observer check 7351-ignored-by-sandbox. In part [observed: capture job
+  o47d_ignored_by_sandbox_7351, 2026-12-20]: with the captive disabled, the Nipton camp's
+  decanus on DefaultSandboxCurrentLocation256 never went to either freed XIBS restraint
+  marker in 1.7 game hours (never nearer than 227 units, never sitting); consistent with
+  the flag working, not a proof.
 - **Header bit 25 No AI Acquire** ("AI will not attempt to pick up containers or objects
   marked with this flag" [documented: Reference Data Flags]): honoured (#962,
   `fnv_sim::refs::FLAG_NO_AI_ACQUIRE`). Re-arming (`fnv_ai::rearm`, combat-ai.md §22)
@@ -1793,7 +1822,11 @@ so no triangle was searched; both places were on the navmesh [observed: the code
   "stays: the way to the place of … needs a load door, and it cannot open doors"), not
   reported as a path failure: Rey stays in the shack while Old Lady Gibson sits outside.
 - `fnvtool ai run --out-of-sight` runs the named actors at the Low level; smoke
-  `ai-no-door-out-of-sight` (headless) and `ai-no-door-out-of-sight-game`.
+  `ai-no-door-out-of-sight` (headless) and `ai-no-door-out-of-sight-game`. Without the
+  flag the cells the run's actors stand in count as loaded at every step, so that an
+  actor flagged No Low Level Processing (Rey, Jean-Baptiste) chooses its package as
+  beside the player (§3, #7417); with the flag no cell is loaded and such an actor
+  chooses none (#8851).
 - `ai reach` is unchanged: it answers whether an actor can walk there, and its verdicts
   ("no way there", "only through a door the creature cannot open") are as before.
 

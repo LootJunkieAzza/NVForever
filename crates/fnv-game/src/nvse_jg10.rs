@@ -59,8 +59,9 @@ pub struct Jg10State {
     /// PathToPoint and PathToRef requests the engine has not taken.
     pub paths: Vec<PathRequest>,
     /// Poisons put on weapons: by (container, weapon), the container an actor (its
-    /// equipped weapon) or the inventory reference's.
-    pub poisons: HashMap<(FormId, FormId), FormId>,
+    /// equipped weapon) or the inventory reference's; with the hits each has left
+    /// (`Game::take_hit_poison`).
+    pub poisons: HashMap<(FormId, FormId), crate::weapon_poison::WeaponPoison>,
     /// EjectCasing requests the engine has not taken.
     pub casings: Vec<CasingRequest>,
     /// DisableMuzzleFlashLights' mode: 0 lights on, 1 off for all, 2 the player's off,
@@ -104,7 +105,7 @@ impl Game<'_> {
         // The player's own poison on the weapon in hand (`crate::weapon_poison`) when no
         // script put one there.
         let own = (actor == FormId::PLAYER_REF).then(|| self.poison_on(w).map(|(p, _)| p)).flatten();
-        self.other.jg10.poisons.get(&(actor, w)).copied().or(own)
+        self.other.jg10.poisons.get(&(actor, w)).map(|p| p.poison).or(own)
     }
 
     /// The navmesh obstacles scripts added (AddNavmeshObstacle), for the engine.
@@ -317,7 +318,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
             match form(args, 0) {
                 Some(p) if g.is_poison(p) => {
-                    g.other.jg10.poisons.insert(key, p);
+                    // It lasts the player's number of hits (`weapon_poison::POISON_HITS`)
+                    // [hypothesis: spec note §1; observer check 9202].
+                    g.other.jg10.poisons.insert(key, crate::weapon_poison::WeaponPoison { poison: p, hits: crate::weapon_poison::POISON_HITS });
                     XVal::Num(1.0)
                 }
                 None if matches!(args.first(), None | Some(XVal::Ref(0) | XVal::Num(0.0))) => {

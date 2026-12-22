@@ -56,6 +56,7 @@ changed files call for; the cargo deny ones need `cargo install cargo-deny`):
 cargo test --workspace --release --locked
 cargo clippy --workspace --all-targets --release --locked -- -D warnings
 (cd engine && cargo test --release --locked)
+(cd engine && cargo test --release --locked -p gilrs --lib)
 (cd engine && cargo test --release --locked -p nvforever --lib)
 (cd engine && cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support)
 (cd engine && cargo clippy --release --locked --all-targets -- -D warnings)
@@ -110,7 +111,7 @@ kept equal to `fnv_install::Config::to_ini` by a test). The game reads and write
 player's. Every way a smoke launch still differs from a player's start, and why, is listed in
 `DIFFERENCES` in `tools/smoke/smoke/player.py`.
 
-The checks every change runs before it is pushed are in [CLAUDE.md](../CLAUDE.md).
+The checks every change runs before it is pushed are in [AGENTS.md](../AGENTS.md).
 Dependencies and the reasons for each: [design/dependencies.md](design/dependencies.md)
 and [adr/](adr/).
 

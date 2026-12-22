@@ -510,7 +510,15 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     file's `CI_ValueText` has a `wrapwidth`, documented, its look is not captured]) across
     the three cards on the first free row: an aid item's own effects, apparel's or a
     weapon's enchantment's (EITM), written as the STATS EFF list writes them ("HP +40",
-    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. WG and VAL are
+    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. An apparel
+    enchantment's effect whose conditions fail for the player now is left out, by the
+    check that holds a worn effect inactive (and off the EFF list, #2495): the plain
+    glasses' EnchFourEyesGlasses (Perception +2 only with `HasPerk FourEyes`) show no
+    effects without the trait, the Ballcap with Glasses' EnchFourEyesHat "PER +1" without
+    it and "PER +2" with it [hypothesis, #8387: the original's card is not read yet;
+    observer check 8387-four-eyes-glasses-card]; GetItemEffectString
+    (`Game::item_effect_text`) writes the same. A weapon's enchantment shows every effect
+    [design: its conditions are met against the target it hits, not the player]. WG and VAL are
     the stack's (the Stimpak's VAL 675 is 9 × 75; WG "--" for nothing) [observed: VAL;
     hypothesis: WG].
   - Ammo effect card lines (#2502): see the formatting and shared-card rule below
@@ -660,8 +668,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
   Without the scripts' game the figures are "--".
 - **Status** (`stats_status_container`, 50, 110, 855 × 482):
   - CND, RAD, EFF down the left, 84 wide, 51 high (font 2 and 20), boxed when pointed
-    at, boxed and filled when chosen [documented]. The hardcore buttons (H2O, FOD, SLP)
-    under them are not built.
+    at, boxed and filled when chosen [documented]. This hand-built page does not draw the
+    hardcore buttons (H2O, FOD, SLP) under them; the page drawn from its file (on by
+    default) shows them in Hardcore (§5.1.3, `engine/nvf-play/src/tiles/stats_menu.rs`).
   - Hints at the top right, right-aligned at 900, a slot 51 high each: "(9) Stimpak S)",
     the limb-switch hint, "(3) Doctor's Bag E)"; on RAD "RadAway
     A)", "Rad-X X)" [documented: places, `_PCButton_*`; observed: the words; hypothesis:
@@ -677,7 +686,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
     on the bar, word or picture uses a Stimpak on that limb outside Hardcore, or a Doctor's
     Bag on that limb in Hardcore); E or the Doctor's Bag hint uses one on every limb outside
     Hardcore, and in Hardcore on the limb hovered or chosen (or every limb when none is
-    aimed). An item is not used when it would not heal: a Stimpak on the body at full health,
+    aimed). An item is not used when it would not heal: a Stimpak on the body at full health
+    (even with a limb hurt, which the body's Stimpak would mend by a share: whether the
+    original refuses it then is observer check 9002-cnd-stimpak-at-full-health, #9002),
     on a limb that is whole, a Stimpak on a limb in Hardcore mode (it mends no limb there
     [observed: FalloutNV.esm help text, "In Hardcore Mode, a Doctor's Bag or an actual
     doctor is required"]), a Doctor's Bag on a limb that is whole, or on the body with no
@@ -1132,6 +1143,13 @@ deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stat
 `menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
 page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
+The file binds the figures `stats_player_rads/string` and `stats_player_h20`, `_hunger`, `_sleep`
+`/string` with a `<copy>` of `StatsMenu/user1` and `user11`..`user13` [observed: the file,
+#9273]. Those traits hold the value as it is, fraction and all, for the arrow's place; the code takes
+the copy off each figure and writes the figure itself, a whole number, half away from zero, none
+below 0.5 (`model::meter_figure`, the hand-built page's RAD figure too) [design: the copy printed
+every tick's decimals, #9273; hypothesis: how the original rounds, and whether its value traits
+hold whole numbers, observer check 9273-meter-figure-rounding].
 
 | Tile and trait | Code writes | From [design] |
 |---|---|---|
@@ -1149,7 +1167,7 @@ page and its arrow stayed at 0]; `user2` 1000, the maximum;
 | `stats_rads_mid/string`, `stats_rads_max/string` | 500 and 1000 [observed: the runs' shot] | `stats::RAD_MAX` |
 | `stats_player_h20`, `_hunger`, `_sleep` `/string`; each `_mid`, `_max` | the need's figure, the same scale [observed: the runs, RAD's numbers on all three pages] | `Snapshot::needs` |
 | `stats_effects_container` rows from `stats_effects_template` | `listindex`, `stats_effect_name/string`, `stats_effect_string/string`, `user2` true but on the last row (its divider [documented: the file]), in name order | `Snapshot::effects`; the hand-built page keeps the model's order |
-| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page | the rows' heights |
+| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page. A file that places row 0 below the list's top (its `y` past `_y`) has that lead added and taken from the area, so a list that crops keeps row 0 [design, #8719; observer check 8719-eff-list-in-a-ui-mod] | the rows' heights |
 | `stats_no_effects/visible` | true on EFF with no rows [observed: the runs] | words the file's |
 
 The arrow's place is the file's from the root's two values [observed: the runs: the zero-to-full span
@@ -1376,6 +1394,15 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
   ("Travel Enter)", "Set Active Enter)", "Tune In Enter)", "Place Marker X)"), Misc "Notes
   R)" while the challenges showed, and the hints were whole boxes right-aligned 10 short
   of 855.
+  - **Show Location** (#9044): opens the World Map centred on the selected quest's first
+    objective target shown and not done (the selected row, not the active quest), with
+    that quest's markers drawn beside the active quest's until the Pip-Boy goes down, and
+    the highlight box on the target; a target indoors is shown at the door outdoors into
+    its interior, as the active quest's marker is; a quest with no target on this map
+    family leaves the map as it was (`pipboy data: Show Location: quest … has no target
+    on this world map`) [hypothesis: the owner's play of the original; which objective is
+    "current" with several, and whether the quest also becomes the one marked, are
+    observer check 9044-show-location]. Before 2026-12-19 it only turned to the World Map.
   - **Dim** [design]: what does nothing now: Travel with no Travel target (below), Next
     Challenge (not built; X logs `pipboy data: NextChallenge is not built`), the
     make-active hint on a quest done or with none selected. Place Marker was dim until

@@ -465,6 +465,8 @@ pub struct DataState {
     codemod_markers: Vec<read::Marker>,
     notes: HashMap<u32, Option<read::Note>>,
     maps: HashMap<u32, Option<WorldMap>>,
+    /// The SetWorldspaceMapBounds cells put into a `maps` entry, by worldspace ([`cached_map`]).
+    map_bounds: HashMap<u32, [i32; 4]>,
     places: HashMap<PlaceKey, String>,
     doors: HashMap<DoorKey, Vec<read::Door>>,
     /// What was drawn last.
@@ -498,6 +500,18 @@ pub struct DataState {
     target_doors_logged: HashMap<(u32, i32, usize), TargetDoors>,
     /// The references the World Map's quest markers stand for, last logged.
     world_quests_logged: Option<Vec<u32>>,
+    /// Show Location's quest (#9044): set by the button on Quests, taken by the World Map,
+    /// which centres on that quest's first target outdoors and puts the highlight box on it.
+    show_request: Option<u32>,
+    /// The quest Show Location last showed, whose targets the World Map draws besides the
+    /// active quest's until the Pip-Boy goes down.
+    shown_quest: Option<u32>,
+    /// The pointer where it stood when Show Location placed the highlight box: until it
+    /// moves, it does not take the box back.
+    pointer_held: Option<Option<Vec2>>,
+    /// The quest besides the marked one whose targets `refresh_quest_targets` last
+    /// evaluated (Show Location's), so the World Map waits for them.
+    extra_checked: Option<FormId>,
     /// The active quest's targets of the objectives shown and not done, with whether their
     /// conditions passed when last evaluated (`refresh_quest_targets`).
     target_checks: Vec<fnv_game::quest_targets::TargetCheck>,
@@ -1076,6 +1090,8 @@ fn step(st: &mut DataState, open: Option<usize>, screen: Option<&PipBoyScreen>, 
         st.popup = None;
         st.travel_marker = None;
         st.press = None;
+        st.drag_from = None;
+        st.map_click = None;
     }
     if !st.was_open {
         st.was_open = true;
@@ -1291,6 +1307,14 @@ impl DataState {
     pub(crate) fn publish_map(&mut self, tab: usize, window: Rect, hints: Vec<Rect>) {
         self.map_window = Some((tab, window));
         self.button_rects = (tab, hints);
+    }
+
+    /// Cancel any in-flight map press, drag, or deferred map click after a UI tile control
+    /// (such as a tab button in `MM_Tabline` or a hint button) consumed the pointer click [design].
+    pub(crate) fn cancel_map_click(&mut self) {
+        self.press = None;
+        self.drag_from = None;
+        self.map_click = None;
     }
 
     /// The map on tab `tab` drawn from the file in another window than the one it was gathered in
@@ -1784,6 +1808,9 @@ fn opened(st: &mut DataState, game: &Game) {
         st.centre = [None, None];
     }
     st.cursor = [None, None];
+    st.shown_quest = None;
+    st.show_request = None;
+    st.pointer_held = None;
     st.boxed = false;
     st.text_first = 0.0;
     st.magnify = [st.magnify[0].max(ZOOM.0), st.magnify[1].max(ZOOM.0)];
@@ -2106,7 +2133,8 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             // The A button's hints do what Enter does on the tab.
             Act::Button(k) if k.is_a() => use_it = true,
             Act::Button(ButtonKind::PlaceMarker) => place_marker(st, tab, game, input.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])),
-            Act::Button(k) => button(st, k, input),
+            Act::Button(ButtonKind::ShowLocation) => show_location(st, tab, l, input),
+            Act::Button(k) => button(st, k),
             Act::Bar(b) if tab == QUESTS || tab == NOTES => bar_act(st, b, pointer, &mut pane),
             Act::PaneTo(v) if tab == QUESTS || tab == NOTES => pane.drag += v - st.text_first,
             _ => {}
@@ -2606,16 +2634,29 @@ fn answer_marker(st: &mut DataState, game: &mut Game, a: marker::MarkerAnswer) {
     }
 }
 
-fn button(st: &mut DataState, k: ButtonKind, input: &mut Input) {
+/// Show Location: the World Map, on the selected quest's target (#9044) [hypothesis: the
+/// owner's play of the original opens it on the quest's objective target;
+/// docs/handoff/observer-checks/9044-show-location.md].
+fn show_location(st: &mut DataState, tab: usize, l: &Lists, input: &mut Input) {
+    let quest = (tab == QUESTS).then(|| l.quests.get(st.sel[QUESTS]).map(|q| q.form)).flatten();
+    if let Some(q) = quest {
+        info!("pipboy data: Show Location for quest {}", FormId(q));
+    }
+    st.show_request = quest;
+    // Its targets are evaluated at once (`refresh_quest_targets`).
+    st.target_poll = 0.0;
+    input.pip_out.write(PipBoyInput::Tab(WORLD));
+}
+
+fn button(st: &mut DataState, k: ButtonKind) {
     match k {
         ButtonKind::NotesFilter => {
             st.notes_of_active = !st.notes_of_active;
             st.sel[NOTES] = 0;
             st.first[NOTES] = 0;
         }
-        ButtonKind::ShowLocation => {
-            input.pip_out.write(PipBoyInput::Tab(WORLD));
-        }
+        // With the quest list, in the acts' loop ([`show_location`]).
+        ButtonKind::ShowLocation => {}
         ButtonKind::Challenges => {
             st.challenges = !st.challenges;
             st.sel[NOTES] = 0;
@@ -2636,13 +2677,68 @@ fn map_of(st: &mut DataState, game: &Game) -> Option<WorldMap> {
     map_for(st, game, world)
 }
 
-/// The root's picture and this worldspace's own projection [design: read::world_map].
+/// The root's picture and this worldspace's own projection [design: read::world_map], with
+/// the root's map cells as SetWorldspaceMapBounds left them (#9195).
 fn map_for(st: &mut DataState, game: &Game, world: u32) -> Option<WorldMap> {
-    if let Entry::Vacant(e) = st.maps.entry(world) {
+    let rt = game.script.as_ref().and_then(|s| s.rt.as_ref());
+    let bounds = |root: u32| rt.and_then(|rt| rt.game.world_map_bounds_override(FormId(root)));
+    cached_map(st, world, bounds, || {
         let w = game.world.as_ref()?;
-        e.insert(read::world_map(w.lo, w.schema, world));
+        read::world_map(w.lo, w.schema, world)
+    })
+}
+
+/// [`map_for`] without the game: the map of `world` from the cache, else `read`, with the
+/// root's map cells `bounds` gives (WRLD MNAM after SetWorldspaceMapBounds) put in its
+/// place. The cache entry is patched when the cells change, so every reader of
+/// `st.maps` (Place Marker's [`DataState::refit_map`] too) sees the same projection, and
+/// dropped and read again when an override it carried is gone (another game loaded)
+/// [design].
+fn cached_map(st: &mut DataState, world: u32, bounds: impl Fn(u32) -> Option<[i32; 4]>, read: impl FnOnce() -> Option<WorldMap>) -> Option<WorldMap> {
+    let wanted = |m: &Option<WorldMap>| m.as_ref().and_then(|m| bounds(m.root));
+    // An override this entry carried that no longer holds: the record's own cells again.
+    if st.map_bounds.contains_key(&world) && st.maps.get(&world).is_some_and(|m| wanted(m).is_none()) {
+        st.maps.remove(&world);
+        st.map_bounds.remove(&world);
     }
-    st.maps.get(&world).cloned().flatten()
+    if let Entry::Vacant(e) = st.maps.entry(world) {
+        e.insert(read());
+    }
+    let entry = st.maps.get_mut(&world)?;
+    if let Some(b @ [nw_x, nw_y, se_x, se_y]) = wanted(entry) {
+        if st.map_bounds.get(&world) != Some(&b) {
+            if let Some(m) = entry.as_mut() {
+                (m.nw, m.se) = ([nw_x, nw_y], [se_x, se_y]);
+            }
+            st.map_bounds.insert(world, b);
+        }
+    }
+    entry.clone()
+}
+
+/// An ended host quest's row shows the outcome from the host, even on a late join.
+fn journal_quest_name(game: &Game, q: u32) -> String {
+    let name = quest_name(game, q);
+    let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.coop_guest) else { return name };
+    let g = &rt.game;
+    match host_quest_outcome(&g.coop_host_story, g.coop_host_quest.as_ref(), &g.coop_host_ended, FormId(q)) {
+        Some(true) => format!("{name} ({})", fnv_util::words::tr("Failed")),
+        Some(false) => format!("{name} ({})", fnv_util::words::tr("Completed")),
+        None => name,
+    }
+}
+
+fn host_quest_outcome(story: &fnv_game::coop::HostStory, host: Option<&fnv_game::coop::HostQuest>, ended: &[(FormId, bool)], q: FormId) -> Option<bool> {
+    if let Some(s) = story.quests.get(&q).filter(|s| s.ended) {
+        return Some(s.failed);
+    }
+    let active = host.filter(|h| h.quest == q && (h.completed || h.failed)).map(|h| h.failed);
+    let live = ended.iter().find(|(quest, _)| *quest == q).map(|(_, failed)| *failed);
+    if active == Some(true) || live == Some(true) {
+        Some(true)
+    } else {
+        active.or(live)
+    }
 }
 
 /// Gather what the page shows.
@@ -2660,7 +2756,7 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
             let rows = l
                 .quests
                 .iter()
-                .map(|q| Row { text: quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
+                .map(|q| Row { text: journal_quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
                 .collect();
             let right = l.quests.get(st.sel[QUESTS]).map_or(Right::None, |q| Right::Objectives { rows: objectives(game, q.form), first: st.text_first });
             Body::List { rows, first: st.first[QUESTS], boxed: st.boxed.then_some(st.sel[QUESTS]), right }
@@ -3232,9 +3328,28 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
     let Some(m) = map_of(st, game) else { return blank_map(st, WORLD) };
     let mag = st.magnify[WORLD].max(ZOOM.0);
     let player = player_at(st, game, world);
+    let shown_at = st.show_request.filter(|&q| targets_ready(st, game, q)).and_then(|q| {
+        st.show_request = None;
+        show_target(st, game, &m, q)
+    });
+    if let Some(uv) = shown_at {
+        st.centre[WORLD] = Some(uv);
+        st.pointer_held = Some(pointer);
+    }
+    // Until the pointer moves, the box stays where Show Location put it.
+    let pointer = match st.pointer_held {
+        Some(held) if held == pointer => None,
+        _ => {
+            st.pointer_held = None;
+            pointer
+        }
+    };
     let centre = *st.centre[WORLD].get_or_insert_with(|| player.map_or([0.5, 0.5], |(p, _)| m.uv(p[0], p[1])));
     // The one viewport both drawings paint from and the pointer is read in.
     let view = MapView::world(map_window(st, WORLD), centre, Vec2::from(m.usable), mag);
+    if let Some(uv) = shown_at {
+        st.cursor[WORLD] = Some(view.to_window(uv));
+    }
     let (left, size) = (view.left, view.size);
     let on_map = |uv: [f32; 2]| view.to_window(uv);
     let mut marks = Vec::new();
@@ -3287,7 +3402,11 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
     let mut quests = Vec::new();
     let mut targets = Vec::new();
     let mut target_uvs = Vec::new();
-    for t in quest_targets(st, game).into_iter().filter(|t| t.interior.is_none() && t.world_map) {
+    let mut drawn_targets = quest_targets(st, game);
+    if let Some(q) = st.shown_quest.filter(|&q| Some(q) != st.active_quest) {
+        drawn_targets.extend(targets_of(st, game, q));
+    }
+    for t in drawn_targets.into_iter().filter(|t| t.interior.is_none() && t.world_map) {
         let Some(projection) = map_for(st, game, t.world).filter(|p| p.root == m.root) else { continue };
         let uv = projection.uv(t.pos[0], t.pos[1]);
         let at = on_map(uv);
@@ -3403,6 +3522,39 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
             companion_font: companion_font as u8,
         }),
     }
+}
+
+/// Whether quest `q`'s targets are known to [`targets_of`]: from the code mods' quests, or
+/// evaluated by `refresh_quest_targets` (as the marked quest or as Show Location's); without
+/// a script runtime there is nothing to wait for.
+fn targets_ready(st: &DataState, game: &Game, q: u32) -> bool {
+    let modded = game.p2c1.as_deref().is_some_and(|b| b.quest_by_form(q).is_some());
+    let no_rt = game.script.as_ref().and_then(|s| s.rt.as_ref()).is_none();
+    modded || no_rt || st.target_quest == Some(FormId(q)) || st.extra_checked == Some(FormId(q))
+}
+
+/// Where on world map `m` Show Location puts quest `q` (#9044): its first target outdoors in a
+/// worldspace of the map's family, for a target indoors the door outdoors into it
+/// ([`targets_of`]); `None`, logged, leaves the map as it was.
+fn show_target(st: &mut DataState, game: &Game, m: &WorldMap, q: u32) -> Option<[f32; 2]> {
+    st.shown_quest = Some(q);
+    let targets = targets_of(st, game, q);
+    first_on_map(st, game, m, q, targets)
+}
+
+/// The first of quest `q`'s `targets` outdoors on world map `m` (an interior's target is
+/// skipped for the door outdoors into it that follows it, [`targets_of`]).
+fn first_on_map(st: &mut DataState, game: &Game, m: &WorldMap, q: u32, targets: Vec<Target>) -> Option<[f32; 2]> {
+    for t in targets.into_iter().filter(|t| t.interior.is_none() && t.world_map) {
+        let Some(projection) = map_for(st, game, t.world).filter(|p| p.root == m.root) else { continue };
+        let uv = projection.uv(t.pos[0], t.pos[1]);
+        if uv.iter().all(|v| v.is_finite()) {
+            info!("pipboy data: Show Location centres the world map on quest {}'s target {}", FormId(q), FormId(t.form));
+            return Some(uv);
+        }
+    }
+    info!("pipboy data: Show Location: quest {} has no target on this world map; the map stays as it was", FormId(q));
+    None
 }
 
 /// The arrow in `glow_cursor.dds` (32 × 64 texels): a pointer in its upper half, its tip at
@@ -3905,6 +4057,7 @@ fn log_custom(st: &mut DataState, tab: usize, shown: Option<CustomMarker>) {
 
 /// Where a quest target is: in an interior (`interior`), or outdoors in `world`; and what
 /// stands there (the target's reference, or the door's into its interior).
+#[derive(Clone, Copy)]
 struct Target {
     interior: Option<u32>,
     world: u32,
@@ -3919,7 +4072,7 @@ struct Target {
 /// the original's rate is not documented; quests-dialogue.md §2].
 const TARGET_POLL: f32 = 0.25;
 
-/// Evaluate the active quest's target conditions (`Game::check_quest_targets`) four times
+/// Refresh the active quest's markers (`Game::check_quest_markers`) four times
 /// a second, and log each target that is marked or loses its mark.
 pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>) {
     let (Some(mut st), Some(mut sim)) = (state, sim) else { return };
@@ -3932,7 +4085,13 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
     // A co-op guest marks the host's quest (`Game::coop_host_quest`).
     let quest = if rt.game.coop_guest { rt.game.coop_host_quest.as_ref().map(|h| h.quest) } else { st.active_quest.map(FormId).or(rt.game.ui.active_quest) };
     // The conditions read the world played (`crate::script::with_world`).
-    let checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_targets(q))).unwrap_or_default();
+    let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q))).unwrap_or_default();
+    // Show Location's quest when it is another one (#9044): the World Map draws its targets too.
+    let extra = st.show_request.or(st.shown_quest).map(FormId).filter(|&q| Some(q) != quest);
+    if let Some(q) = extra {
+        checks.extend(crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q)));
+    }
+    st.extra_checked = extra;
     if quest != st.target_quest {
         st.target_quest = quest;
         info!("quest targets: evaluating {} ({} target(s))", quest.map_or("no quest".into(), |q| rt.game.data.name(q)), checks.len());
@@ -4088,14 +4247,11 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
     };
     for c in checks {
         let r = c.target;
-        let (cell, pos) = match sim.world.peek(r) {
-            Some(s) => (s.cell, s.pos),
-            None => match refs.get(r) {
-                Some(p) => (p.cell, p.pos),
-                None => continue,
-            },
-        };
-        let Some(cell) = cell else { continue };
+        let at = c.at.or_else(|| match sim.world.peek(r) {
+            Some(s) => Some((s.cell?, s.pos)),
+            None => refs.get(r).and_then(|p| Some((p.cell?, p.pos))),
+        });
+        let Some((cell, pos)) = at else { continue };
         let there = QuestPlace::of_cell(refs, cell);
         let mut outdoors = None;
         match refs.cell_world.get(&cell) {
@@ -5366,6 +5522,56 @@ mod tests {
     }
 
     #[test]
+    fn set_worldspace_map_bounds_reaches_the_map_and_a_map_already_cached() {
+        use model::MapTransform;
+
+        // A child worldspace (2) drawn on its root's (1) picture; the override is on the root.
+        let record = WorldMap { root: 1, transform: MapTransform::default(), texture: "root.dds".into(), usable: [2048.0; 2], nw: [-2, 3], se: [1, 0] };
+        let mut st = DataState::default();
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Some(record.clone())
+        };
+        let mut over: Option<(u32, [i32; 4])> = None;
+        let bounds = |o: Option<(u32, [i32; 4])>| move |root: u32| o.filter(|(w, _)| *w == root).map(|(_, b)| b);
+
+        // No override: the record's cells.
+        assert_eq!(cached_map(&mut st, 2, bounds(over), read), Some(record.clone()));
+        // An override on another worldspace leaves this map alone.
+        over = Some((7, [0, 0, 0, 0]));
+        assert_eq!(cached_map(&mut st, 2, bounds(over), read).map(|m| (m.nw, m.se)), Some(([-2, 3], [1, 0])));
+
+        // The root's override: its cells, and the projection follows them.
+        over = Some((1, [-10, 20, 30, -40]));
+        let m = cached_map(&mut st, 2, bounds(over), read).unwrap();
+        assert_eq!((m.nw, m.se), ([-10, 20], [30, -40]));
+        let before = record.uv(0.0, 0.0);
+        let after = m.uv(0.0, 0.0);
+        let cells = [(0.0 - -10.0) / 41.0, (21.0 - 0.0) / 61.0];
+        assert_eq!(after, [0.5 + model::MAP_SPAN * (cells[0] - 0.5), 0.5 + model::MAP_SPAN * (cells[1] - 0.5)]);
+        assert_ne!(after, before);
+        // The cache holds the overridden map for every other reader (Place Marker).
+        assert_eq!(st.maps.get(&2).cloned().flatten().map(|m| (m.nw, m.se)), Some(([-10, 20], [30, -40])));
+
+        // A second override reaches the map already cached, without reading the record again.
+        over = Some((1, [-5, 5, 5, -5]));
+        let m = cached_map(&mut st, 2, bounds(over), read).unwrap();
+        assert_eq!((m.nw, m.se), ([-5, 5], [5, -5]));
+        assert_eq!(st.maps.get(&2).cloned().flatten().map(|m| (m.nw, m.se)), Some(([-5, 5], [5, -5])));
+        assert_eq!(reads.get(), 1, "patched in place");
+
+        // The override gone (another game loaded): the record's cells again.
+        assert_eq!(cached_map(&mut st, 2, bounds(None), read), Some(record.clone()));
+        assert_eq!(reads.get(), 2, "dropped and read again");
+
+        // A hand-built cache entry with no record to read takes an override too.
+        let mut st = DataState { maps: [(1, Some(record.clone()))].into_iter().collect(), ..DataState::default() };
+        let m = cached_map(&mut st, 1, bounds(Some((1, [-10, 20, 30, -40]))), || None).unwrap();
+        assert_eq!((m.nw, m.se, m.texture.as_str()), ([-10, 20], [30, -40], "root.dds"));
+    }
+
+    #[test]
     fn family_markers_share_the_map_but_discovery_and_the_local_map_stay_in_their_worldspace() {
         use bevy::ecs::system::SystemState;
         use model::MapTransform;
@@ -6143,6 +6349,40 @@ mod tests {
             mouse(&mut w, false);
             page_frame(&mut w, tiles);
             assert!(w.resource::<DataState>().popup.is_none(), "tiles {tiles}: the hint's click");
+            // A drag starting inside an excluded tab/hint rect does not pan the map either.
+            let centre_before_excluded = w.resource::<DataState>().centre[WORLD];
+            mouse(&mut w, true);
+            page_frame(&mut w, tiles);
+            w.resource_mut::<PipBoyScreen>().pointer = Some(at + Vec2::new(40.0, 0.0));
+            page_frame(&mut w, tiles);
+            mouse(&mut w, false);
+            page_frame(&mut w, tiles);
+            let st = w.resource::<DataState>();
+            assert!(st.popup.is_none(), "tiles {tiles}: excluded control drag asks nothing");
+            assert_eq!(st.centre[WORLD], centre_before_excluded, "tiles {tiles}: excluded control suppresses map drag");
+            // A drag starting outside excluded button/tab bounds still pans the map cleanly.
+            let open_spot = at + Vec2::new(80.0, 0.0);
+            assert!(!hint.contains(open_spot));
+            w.resource_mut::<PipBoyScreen>().pointer = Some(open_spot);
+            let centre_before_open = w.resource::<DataState>().centre[WORLD];
+            mouse(&mut w, true);
+            page_frame(&mut w, tiles);
+            w.resource_mut::<PipBoyScreen>().pointer = Some(open_spot + Vec2::new(40.0, 0.0));
+            page_frame(&mut w, tiles);
+            mouse(&mut w, false);
+            page_frame(&mut w, tiles);
+            let st = w.resource::<DataState>();
+            assert!(st.popup.is_none(), "tiles {tiles}: open canvas drag asks nothing");
+            assert_ne!(st.centre[WORLD], centre_before_open, "tiles {tiles}: open canvas drag outside button/tab bounds still pans");
+            // Cancelling a map click after a UI tile control consumes it clears press/drag/click.
+            {
+                let mut st = w.resource_mut::<DataState>();
+                st.press = Some((at, 0.0));
+                st.drag_from = Some(at);
+                st.map_click = Some(WORLD);
+                st.cancel_map_click();
+                assert_eq!((st.press, st.drag_from, st.map_click), (None, None, None));
+            }
         }
     }
 
@@ -6976,6 +7216,116 @@ mod tests {
         assert_eq!(local_map(&mut st, &game, None).custom, None);
     }
 
+    /// #9044: Show Location (X, or its hint's click) on Quests asks the World Map for the
+    /// quest selected, not the active one, and turns to the World Map; its targets are
+    /// evaluated at once.
+    #[test]
+    fn show_location_asks_for_the_selected_quest() {
+        use bevy::ecs::system::RunSystemOnce;
+        fn press(mut st: ResMut<DataState>, mut game: Game, mut input: Input) {
+            let quest = |form| model::QuestKey { seen: 0, form, done: false };
+            let l = Lists { quests: vec![quest(0x100), quest(0x200)], ..Lists::default() };
+            take_input(&mut st, QUESTS, &l, &mut game, &mut input, None, false);
+        }
+        let mut world = page_world(true, data_open(QUESTS));
+        {
+            let mut st = world.resource_mut::<DataState>();
+            st.active_quest = Some(0x100);
+            st.sel[QUESTS] = 1;
+            st.target_poll = 1.0;
+            st.acts.push(Act::Button(ButtonKind::ShowLocation));
+        }
+        world.run_system_once(press).unwrap();
+        let st = world.resource::<DataState>();
+        assert_eq!((st.show_request, st.target_poll), (Some(0x200), 0.0));
+        let out: Vec<PipBoyInput> = world.resource::<Messages<PipBoyInput>>().iter_current_update_messages().copied().collect();
+        assert_eq!(out, [PipBoyInput::Tab(WORLD)]);
+    }
+
+    /// #9044: the World Map Show Location opens centres on the quest's first target, its
+    /// marker drawn (the quest need not be the active one) and the highlight box on it; the
+    /// pointer that stood still keeps off the box until it moves. A quest with no target on
+    /// the map leaves the map where it was.
+    #[test]
+    fn show_location_centres_the_world_map_on_the_quests_target() {
+        use bevy::ecs::system::SystemState;
+        use fnv_codemod::modifiers::{InstanceGeneration, OwnerScope, SessionEpoch, TierKind};
+        use fnv_codemod::owned_handles::HandleToken;
+        use fnv_codemod::phase2c1::{ObjectiveState, ObjectiveTarget, Phase2c1Action, Phase2c1Command, Phase2c1Host, QuestSpec};
+        let bridge = crate::codemod_p2c1::Phase2c1Bridge::new();
+        let owner = OwnerScope::new(SessionEpoch(1), "show-location", InstanceGeneration(1), TierKind::Gameplay);
+        let mut actions = Vec::new();
+        for (n, key, target) in [
+            (10, "active", ObjectiveTarget::WorldPos { worldspace: 1, position: [0.0, 3.0 * model::CELL, 0.0] }),
+            (11, "elsewhere", ObjectiveTarget::WorldPos { worldspace: 1, position: [model::CELL, 2.5 * model::CELL, 0.0] }),
+            (12, "nowhere", ObjectiveTarget::None),
+        ] {
+            let spec = QuestSpec { quest_key: key.into(), title: key.into(), description: String::new(), priority: 50, active: false };
+            actions.push(Phase2c1Action::Command(Phase2c1Command::RegisterQuest { owner: owner.clone(), token: HandleToken::new(n).unwrap(), spec }));
+            actions.push(Phase2c1Action::Command(Phase2c1Command::SetQuestObjective { owner: owner.clone(), quest_key: key.into(), obj_id: 1, text: key.into(), target, state: ObjectiveState::Active }));
+        }
+        bridge.apply_actions(&actions);
+        let form = |key: &str| bridge.quests_snapshot().into_iter().find(|q| q.quest_key == key).unwrap().form_id;
+        let (active, elsewhere, nowhere) = (form("active"), form("elsewhere"), form("nowhere"));
+        let map = WorldMap { root: 1, transform: model::MapTransform::default(), texture: "root.dds".into(), usable: [2048.0; 2], nw: [-2, 3], se: [1, 2] };
+        let mut st = DataState { maps: [(1, Some(map.clone()))].into_iter().collect(), markers: Some(Vec::new()), active_quest: Some(active), ..DataState::default() };
+        let mut world = World::new();
+        world.insert_resource(Location { world: 1, interior: None });
+        world.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 0.0, feet: [0.0, 3.0 * model::CELL, 0.0], body_eye: None, body_view: None, placed: None });
+        world.insert_resource(bridge.clone());
+        world.insert_resource(SimState::over_placed([]));
+        let mut state = SystemState::<Game>::new(&mut world);
+        let game = state.get_mut(&mut world).unwrap();
+        // The pointer over the map, still: up and left of the window's middle.
+        let win = MapView::bare(map_window(&st, WORLD));
+        let pointer = Some(win.to_canvas(win.mid() - Vec2::new(100.0, 60.0)));
+        // Opened as always: on the player, the active quest's marker only.
+        let shown = world_map(&mut st, &game, pointer, false);
+        let on_player = st.centre[WORLD];
+        assert_eq!(shown.world.as_ref().unwrap().quests.len(), 1);
+        // Show Location on the other quest.
+        st.show_request = Some(elsewhere);
+        let shown = world_map(&mut st, &game, pointer, false);
+        let uv = map.uv(model::CELL, 2.5 * model::CELL);
+        assert_eq!(st.centre[WORLD], Some(uv));
+        let parts = shown.world.as_ref().unwrap();
+        assert!(parts.quests.iter().any(|&(f, at)| f == elsewhere && at == uv), "{:?}", parts.quests);
+        assert!(near(shown.cursor, parts.view.to_window(uv)), "{:?}", shown.cursor);
+        assert_eq!((st.show_request, st.shown_quest), (None, Some(elsewhere)));
+        // The pointer standing still leaves the box there; moved, it takes it.
+        let again = world_map(&mut st, &game, pointer, false);
+        assert!(near(again.cursor, shown.cursor));
+        assert!(!near(again.cursor, win.pointer(pointer).unwrap()));
+        let moved = win.to_canvas(win.mid() + Vec2::new(40.0, 30.0));
+        let taken = world_map(&mut st, &game, Some(moved), false);
+        assert!(near(taken.cursor, win.pointer(Some(moved)).unwrap()), "{:?}", taken.cursor);
+        // A quest with no target: the map stays where it was.
+        st.centre[WORLD] = on_player;
+        st.show_request = Some(nowhere);
+        world_map(&mut st, &game, None, false);
+        assert_eq!((st.centre[WORLD], st.show_request), (on_player, None));
+    }
+
+    /// #9044: a target indoors is shown at the door outdoors into its interior, which
+    /// [`targets_of`] lists after it; one with no such door is not on the World Map.
+    #[test]
+    fn show_location_takes_an_interiors_door_outdoors() {
+        use bevy::ecs::system::SystemState;
+        let map = WorldMap { root: 1, transform: model::MapTransform::default(), texture: "root.dds".into(), usable: [2048.0; 2], nw: [-2, 3], se: [1, 2] };
+        let mut st = DataState { maps: [(1, Some(map.clone()))].into_iter().collect(), ..DataState::default() };
+        let mut world = World::new();
+        world.insert_resource(Location { world: 1, interior: None });
+        let mut state = SystemState::<Game>::new(&mut world);
+        let game = state.get_mut(&mut world).unwrap();
+        let inside = Target { interior: Some(0x77), world: 0, pos: [10.0, 10.0, 0.0], form: 0x500, world_map: true };
+        let door = Target { interior: None, world: 1, pos: [-model::CELL, 2.0 * model::CELL, 0.0], form: 0x501, world_map: true };
+        let to_door = Target { world_map: false, pos: [0.0, 0.0, 0.0], ..door };
+        assert_eq!(first_on_map(&mut st, &game, &map, 0x9, vec![inside, to_door, door]), Some(map.uv(-model::CELL, 2.0 * model::CELL)));
+        assert_eq!(first_on_map(&mut st, &game, &map, 0x9, vec![inside, to_door]), None);
+        // A worldspace of another map family is not on this map.
+        assert_eq!(first_on_map(&mut st, &game, &map, 0x9, vec![Target { world: 2, ..door }]), None);
+    }
+
     /// A marker indoors shows on that interior's Local Map only, never on the World Map.
     #[test]
     fn a_marker_indoors_stays_in_its_cell() {
@@ -7052,6 +7402,21 @@ mod tests {
         assert_eq!(rows(true), [(0x700, false), (0x300, false), (0x200, false)]);
         // Nothing heard yet: an empty list, not the guest's own quests.
         assert!(host_quest_log(&HostStory::default(), None, &[], |_| true, false).is_empty());
+    }
+
+    #[test]
+    fn the_host_log_labels_completed_and_failed_quests_on_a_late_join() {
+        use fnv_game::coop::{HostQuestState, HostStory};
+        let [completed, failed, open] = [1, 2, 3].map(FormId);
+        let mut story = HostStory::default();
+        for (q, failed) in [(completed, false), (failed, true)] {
+            story.quests.insert(q, HostQuestState { ended: true, failed, objectives: [(10, true)].into(), ..Default::default() });
+        }
+        assert_eq!(host_quest_outcome(&story, None, &[], completed), Some(false));
+        assert_eq!(host_quest_outcome(&story, None, &[], failed), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[], open), None);
+        assert_eq!(host_quest_outcome(&story, None, &[(open, true)], open), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[(failed, false)], failed), Some(true));
     }
 
     /// The host's log is read only on a guest: the make-active hint is dim there, as on a

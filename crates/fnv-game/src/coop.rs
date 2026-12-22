@@ -378,7 +378,7 @@ fn find_coop_perk_triggers(g: &Game) -> BTreeSet<FormId> {
             scripts.insert(s);
         }
     }
-    scripts.into_iter().filter(|&s| data.script(s).is_some_and(|u| u.has_block(crate::game::event::ON_TRIGGER_ENTER) || u.has_block(crate::game::event::ON_TRIGGER))).filter(|&s| data.script(s).is_some_and(|u| {
+    scripts.into_iter().filter(|&s| data.enabled_script(s).is_some_and(|u| u.has_block(crate::game::event::ON_TRIGGER_ENTER) || u.has_block(crate::game::event::ON_TRIGGER))).filter(|&s| data.enabled_script(s).is_some_and(|u| {
         let f = encounter_facts(g, u, days);
         f.perk_trigger && !f.story
     })).collect()
@@ -404,7 +404,7 @@ fn story_named(g: &Game, except: &BTreeSet<FormId>) -> BTreeSet<FormId> {
     let forms = |c: &Compiled| -> Vec<FormId> { c.unit.refs.iter().filter_map(|s| if let RefSlot::Form(x) = s { Some(FormId(*x)) } else { None }).collect() };
     let mut out = BTreeSet::new();
     for def in data.quests.iter().filter(|(q, _)| !except.contains(*q)).map(|(_, d)| d) {
-        if let Some(c) = def.script.and_then(|s| data.script(s)) {
+        if let Some(c) = def.script.and_then(|s| data.enabled_script(s)) {
             out.extend(forms(c));
         }
         for e in def.stages.values().flatten() {
@@ -444,7 +444,7 @@ fn find_coop_encounters(g: &Game) -> BTreeSet<FormId> {
             holders.entry(s).or_default().push(*q);
         }
     }
-    let facts: BTreeMap<FormId, EncounterFacts> = holders.keys().filter_map(|&s| Some((s, encounter_facts(g, data.script(s)?, days)))).collect();
+    let facts: BTreeMap<FormId, EncounterFacts> = holders.keys().filter_map(|&s| Some((s, encounter_facts(g, data.enabled_script(s)?, days)))).collect();
     let own_quests = |s: &FormId| -> BTreeSet<FormId> { holders.get(s).into_iter().flatten().copied().filter(|h| data.quests.contains_key(h)).collect() };
     let candidates: BTreeSet<FormId> = facts.iter().filter(|(s, f)| f.core && !f.story && f.quests.is_subset(&own_quests(s))).map(|(s, _)| *s).collect();
     let candidate_quests: BTreeSet<FormId> = candidates.iter().flat_map(own_quests).collect();
@@ -518,6 +518,8 @@ pub const HOST_STAGES_DONE: usize = 32;
 ///   [design: `save::KeepSolo`]. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostStory {
+    /// Host-evaluated markers by quest and slot.
+    pub targets: BTreeMap<(FormId, u32), crate::quest_targets::TargetCheck>,
     pub quests: BTreeMap<FormId, HostQuestState>,
     /// Script variables: (quest or placed reference, variable index) to value.
     pub vars: BTreeMap<(FormId, u16), fnv_script::vm::Value>,
@@ -853,6 +855,15 @@ pub fn checked(mut players: Vec<CoopPlayer>) -> Result<Vec<CoopPlayer>, CoopErro
     Ok(players)
 }
 
+/// Engine-only player puppets, by seat, on guests.
+pub const PUPPET_BASE: u32 = 0xFE00_C000;
+pub const PUPPET_COUNT: u32 = 0x100;
+
+/// The local player, a host stand-in, or a guest's puppet.
+pub fn is_player_actor(id: u32, stand_in: bool) -> bool {
+    id == FormId::PLAYER_REF.0 || stand_in || (PUPPET_BASE..PUPPET_BASE + PUPPET_COUNT).contains(&id)
+}
+
 impl Game<'_> {
     /// On a guest: the host's quest view is `new` now (nvforever `coop`). The quest it
     /// showed before keeps its objectives, for that quest's page once it ended.
@@ -890,6 +901,7 @@ impl Game<'_> {
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
+        self.coop_rewards_taken.clear();
     }
 
     /// The host's: its story now, for the guests ([`HostStory`]): each quest with a state
@@ -924,7 +936,7 @@ impl Game<'_> {
             }
         }
         let dead = reads.dead.iter().map(|b| (*b, self.dead_count(*b))).collect();
-        HostStory { quests, vars, dead }
+        HostStory { quests, vars, dead, ..HostStory::default() }
     }
 
     /// A guest's: the host's story for a script running as `inst`, when it reads the
@@ -1093,6 +1105,36 @@ impl Game<'_> {
         self.coop_actors.contains_key(&r)
     }
 
+    pub fn is_coop_player(&self, r: FormId) -> bool {
+        is_player_actor(r.0, self.is_coop_actor(r))
+    }
+
+    pub fn is_coop_companion(&self, r: FormId) -> bool {
+        if self.coop_guest {
+            return self.coop_hit_companions.contains(&r);
+        }
+        self.is_teammate(r) || self.coop_led(r) || self.extra.get(&r)
+            .filter(|e| !e.dead)
+            .and_then(|e| self.package_def(&e.current_package?))
+            .is_some_and(|d| {
+                use crate::package::PackageType;
+                matches!(d.ty, PackageType::Follow | PackageType::Accompany)
+                    && self.package_target(r, d).is_some_and(|t| t != r && self.is_coop_player(t))
+            })
+    }
+
+    /// The host uses its current roles; a guest uses the host's roster.
+    pub fn coop_blocks_hit(&self, by: Option<FormId>, target: FormId) -> bool {
+        self.coop_no_friendly_fire && self.coop_friendly_hit(by, target)
+    }
+
+    pub fn coop_friendly_hit(&self, by: Option<FormId>, target: FormId) -> bool {
+        let Some(by) = by.filter(|&by| by != target) else { return false };
+        let player = self.is_coop_player(by);
+        let on_player = self.is_coop_player(target);
+        (player && (on_player || self.is_coop_companion(target))) || (on_player && self.is_coop_companion(by))
+    }
+
     /// `r`, or the player for another player's actor: whom the world's actors take it
     /// for in friendship and enmity [design: the players are one side].
     pub fn as_player(&self, r: FormId) -> FormId {
@@ -1130,6 +1172,19 @@ impl Game<'_> {
     /// ([`Game::coop_encounters`]), with other players in the game.
     pub fn coop_encounter(&self, r: FormId) -> bool {
         !self.coop_actors.is_empty() && self.ref_script(r).is_some_and(|s| self.coop_encounters().contains(&s))
+    }
+
+    /// Whether another player's hit or kill is the player's in `event`'s block of a world
+    /// actor's own script, in the host's game with party mode on ([`PartyState::on`]):
+    /// `OnHit player` and `OnDeath player` take it, as they do on a co-op encounter
+    /// ([`Game::coop_encounter`]) [design]. Without party
+    /// mode, or in a guest's game (whose world actors' scripts the host runs,
+    /// [`Game::host_runs_script_of`]), nothing changes.
+    ///
+    /// [`PartyState::on`]: crate::coop_party::PartyState::on
+    pub fn party_hit_counts(&self, event: u16) -> bool {
+        use crate::game::event::{ON_DEATH, ON_HIT};
+        !self.coop_guest && self.party.on && !self.coop_actors.is_empty() && matches!(event, ON_HIT | ON_DEATH)
     }
 
     /// The load order's triggers that ask the player's perks (the notes before
