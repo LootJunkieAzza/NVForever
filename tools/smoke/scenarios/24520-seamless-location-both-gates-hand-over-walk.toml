@@ -1,5 +1,6 @@
 [[scenario]]
 name = "seamless-location-both-gates-hand-over-walk"
+source = "#8713 (MultiSeam, docs/design/seamless-locations.md §4): with both Freeside gates in reach, the nearer is staged and the other drawn view-only; walking from the east gate toward the north one, the copies trade whole at the hand-over with no change of picture through the arch"
 note = "Starts on Freeside's inner street at (6805,-2485) heading 341.6 along the navmesh route toward the north gate (east opening nearer: east staged, north view-only), walks the route past the midpoint where the north seam becomes a quarter nearer — the hand-over — with shots every 0.5 s"
 areas = ["doors", "render"]
 paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "engine/nvf-play/src/hitvol.rs"]
