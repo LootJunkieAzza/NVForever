@@ -94,7 +94,6 @@ import bevy_pbr::{
     render::pbr_lighting::{EnvBRDFApprox, F_AB},
     render::mesh_view_bindings::{lights, view, globals, view_transmission_texture, view_transmission_sampler, fog},
     render::mesh_view_types::FOG_MODE_ATMOSPHERIC,
-    render::view_transformations::{position_ndc_to_world, depth_ndc_to_view_z},
 };
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 // NVForever surface buffer, the general writer's encoding (#8634).
@@ -586,16 +585,29 @@ const SOFT_SCALE_UNIFORM: f32 = 0.01;
     // A first-person shape's depth as it was before it was squeezed, so the fade is
     // measured against where it is (nif_material.rs "First-person depth").
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let depth = first_person_depth::unsqueeze(prepass_utils::prepass_depth(frag_coord, 0u));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene = position_ndc_to_world(frag_coord_to_ndc(vec4(frag_coord.xy, max(depth, 1e-7), 1.0)));
+    // The scene's view distance from the depth value through this view's own depth row, not
+    // by unprojecting: a portal camera's oblique near plane (portal.rs `clip_plane`) puts
+    // the far world at depths near 0 and a depth that depends on the pixel, so `near / depth`
+    // is no distance there and the unprojected position is noise (dots in blended effects).
+    // Under the main lens the row is (0, 0, 0, near): near / depth, as before. Every view with
+    // a depth prepass is a perspective one, whose w is the distance along the view axis.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let proj = view.clip_from_view;
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene_ndc = frag_coord_to_ndc(vec4(frag_coord.xy, max(depth, 1e-7), 1.0)).xy;
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene_ray = vec2((scene_ndc.x + proj[2][0]) / proj[0][0], (scene_ndc.y + proj[2][1]) / proj[1][1]);
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene_dist = proj[3][2] / (max(depth, 1e-7) - proj[0][2] * scene_ray.x - proj[1][2] * scene_ray.y + proj[2][2]);
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene = (view.world_from_view * vec4(scene_ray * scene_dist, -scene_dist, 1.0)).xyz;
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let scene_n = cross(dpdx(scene), dpdy(scene));
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let own_n = cross(dpdx(world_pos), dpdy(world_pos));
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let lengths = length(scene_n) * length(own_n);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let along = select(0.0, abs(dot(scene_n, own_n)) / lengths, lengths > 1e-12);
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let gap = depth_ndc_to_view_z(frag_coord.z) - depth_ndc_to_view_z(max(depth, 1e-7));
+    // How far the shape lies in front of the scene along the view axis.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let gap = (view.view_from_world * vec4(world_pos, 1.0)).z + scene_dist;
     // Near the eye too (#5500): a beam the camera runs through fades out before the near
     // plane cuts it, gone within NEAR_FADE_GONE and whole from NEAR_FADE_FULL.
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let near = smoothstep(NEAR_FADE_GONE, NEAR_FADE_FULL, length(world_pos - view.world_position));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along));
+    // A depth that gives no distance in front of the eye (the portal camera's sky dome at
+    // the edge of the depth's precision) is the far sky, as an unwritten depth is.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = select(mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along)), 1.0, scene_dist <= 0.0);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(select(fade * near, near, depth <= 0.0), 1.0, distance <= 0.0);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return select(near, 1.0, distance <= 0.0);
     // A shape without a soft distance (NifSurfaceKey::soft, #2868): the fade above is 1.
