@@ -515,6 +515,16 @@ fn strip_over_for(since: &mut Option<f32>, over: Option<FormId>, now: f32) -> Op
     (now - at >= STRIP_OVER_FOR).then_some(container)
 }
 
+/// Whether a game that is no guest's leaves Dead Money's strip alone: `held`, the strip holds
+/// this player's items; `rule`, what a load says of it
+/// (`fnv_game::Game::coop_strip_kept_on_solo_load`). A strip once left alone (`kept`) stays so
+/// until the bunker's own way out has given the items back: the finale's stage is done some way
+/// before that door, and only a load made in between asks the rule again.
+fn strip_stays(kept: &mut bool, held: bool, rule: bool) -> bool {
+    *kept = held && (*kept || rule);
+    *kept
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
@@ -530,6 +540,7 @@ pub(super) fn guest_checkout(
     loading: Option<Res<nvf_play::save::PendingEngine>>,
     time: Res<Time>,
     mut over_since: Local<Option<f32>>,
+    mut strip_kept: Local<bool>,
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
@@ -539,6 +550,7 @@ pub(super) fn guest_checkout(
         // save from inside Dead Money's strip would read as one with no shared progression
         // and give the strip back. Asked again once the load has landed.
         if loading.is_some() {
+            *strip_kept = false;
             return;
         }
         let join_pending = matches!(coop.joining, nvf_play::lobby::Joining::Finding | nvf_play::lobby::Joining::Found);
@@ -552,7 +564,8 @@ pub(super) fn guest_checkout(
                 if rt.game.coop_checked.is_empty() {
                     return;
                 }
-                let keep_strip = rt.game.coop_dead_money_hold().is_some() && rt.game.coop_strip_kept_on_solo_load();
+                let held = rt.game.coop_dead_money_hold().is_some();
+                let keep_strip = strip_stays(&mut strip_kept, held, rt.game.coop_strip_kept_on_solo_load());
                 if keep_strip && rt.game.coop_checked.len() == 1 {
                     return;
                 }
@@ -570,6 +583,7 @@ pub(super) fn guest_checkout(
         }
         return;
     }
+    *strip_kept = false;
     // Dead Money's strip the host's way out can no longer return (module notes). Only in the
     // host's world, the load over and the host heard.
     let in_hosts_game = solo.as_deref().is_some_and(|s| s.0.is_some()) && loading.is_none() && !coop.host_lost;
@@ -674,6 +688,18 @@ mod tests {
     const CASINO: Place = Place::Interior(0x10);
     const STREET: Place = Place::Exterior(0x20);
     const BOX: u32 = 0x30;
+
+    #[test]
+    fn a_kept_strip_waits_for_the_way_out_past_the_finale() {
+        let mut kept = false;
+        assert!(strip_stays(&mut kept, true, true));
+        // The finale's stage is done, the bunker's door still ahead.
+        assert!(strip_stays(&mut kept, true, false));
+        // The door gave the items back.
+        assert!(!strip_stays(&mut kept, false, false));
+        // A load made past the finale: never kept, so given back.
+        assert!(!strip_stays(&mut kept, true, false));
+    }
 
     #[test]
     fn a_strip_is_given_back_once_it_was_over_for_a_while_without_a_break() {
