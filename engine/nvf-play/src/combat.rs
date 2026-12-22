@@ -6168,9 +6168,18 @@ fn remote_hits(
             Some(c) => (remote_hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, by, &hit), crit_effect(c, hit.weapon).filter(|_| more.blast.is_none())),
             None => (Vec::new(), None),
         };
-        // The shove on the body part struck, as a shot's or a blow's of this game's own:
-        // a dead actor's ragdoll falls the way the hit went.
-        if let (Some(point), Some(dir), false) = (info.hit_pos, info.hit_dir, hit.target == FormId::PLAYER_REF) {
+        if hit.target == FormId::PLAYER_REF {
+            // As with local hits, record the point for Get3DDistanceFromHitToNiNode.
+            if let Some(point) = info.hit_pos {
+                note_hit_point(script.as_deref_mut(), hit.target, point);
+            }
+            match (info.hit_pos, info.hit_dir) {
+                (Some(p), d) => debug!("combat: {by}'s hit (another game's) on the player struck at ({:.0}, {:.0}, {:.0}), heading {}", p[0], p[1], p[2], d.map_or("unknown".to_string(), |d| format!("({:.2}, {:.2}, {:.2})", d[0], d[1], d[2]))),
+                (None, _) => debug!("combat: {by}'s hit (another game's) on the player carried no point"),
+            }
+        } else if let (Some(point), Some(dir)) = (info.hit_pos, info.hit_dir) {
+            // The shove on the body part struck, as a shot's or a blow's of this game's own:
+            // a dead actor's ragdoll falls the way the hit went.
             let swung = combat.as_deref().is_some_and(|c| is_blow(&c.forms, hit.weapon));
             pushes.write(ActorPush { form_id: hit.target.0, point, dv: vec::scale(dir, if swung { MELEE_PUSH } else { SHOT_PUSH }) });
             note_hit_point(script.as_deref_mut(), hit.target, point);
@@ -6715,12 +6724,6 @@ pub fn set_god_mode(on: bool) {
 fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, info: HitInfo, stats: &mut CombatStats, hud: Option<&mut HudMessage>, effects: &[FormId], feedback: &mut HitFeedback, blast: &[LimbHit]) -> Option<HitResult> {
     let by = info.attacker.map_or("?".to_string(), |a| sim.ref_name(Some(&rt.game), a.0).map_or_else(|| a.to_string(), std::borrow::Cow::into_owned));
     stats.player_hits += 1;
-    // Where the hit struck and the way it travelled, when the hit carried them (a far
-    // fight's hit does: `coop::far_combat::far_hit_more`).
-    match (info.hit_pos, info.hit_dir) {
-        (Some(p), d) => debug!("combat: {by}'s hit on the player struck at ({:.0}, {:.0}, {:.0}), heading {}", p[0], p[1], p[2], d.map_or("unknown".to_string(), |d| format!("({:.2}, {:.2}, {:.2})", d[0], d[1], d[2]))),
-        (None, _) => debug!("combat: {by}'s hit on the player carried no point"),
-    }
     if god_mode() {
         info!("combat: {by} hits the player for {dealt:.1} (god mode: no damage taken)");
         if rt.game.is_dead(FormId::PLAYER_REF) {
