@@ -54,7 +54,7 @@ impl Looted {
             && self.left.iter().flatten().all(|(&id, n)| item(id) && (1..=MAX_COUNT).contains(n))
     }
 
-    fn restore(&self, sim: &mut SimState, id: FormId, stable: bool) {
+    fn restore(&self, sim: &mut SimState, id: FormId, stable: bool, detached: Option<FormId>) {
         if !container(sim, id) || !self.valid(sim) {
             warn!("guest loot: ignoring invalid container {id}");
             return;
@@ -94,6 +94,9 @@ impl Looted {
         }
         if let Ok(inv) = sim.world.inventory_mut(id) {
             *inv = next;
+            if let Some(cell) = detached {
+                sim.world.keep_guest_container(cell, id);
+            }
         }
     }
 }
@@ -112,12 +115,16 @@ impl Takes {
         self.containers.values().map(Looted::rows).sum()
     }
 
+    fn room_for(&self, id: FormId, entry: &Looted) -> bool {
+        let old = self.containers.get(&id);
+        (old.is_some() || self.len() < REFS) && self.rows() - old.map_or(0, Looted::rows) + entry.rows() <= ROWS
+    }
+
     fn record(&mut self, sim: &SimState, t: &ItemsTaken, stable: bool, day: Option<f32>) {
         let id = t.container;
         let old = self.containers.get(&id);
         let Some(inv) = sim.world.peek(id).and_then(|s| s.inventory.as_ref()) else { return };
-        let mut entry = old.filter(|l| l.valid(sim) && !l.day.zip(day).is_some_and(|(then, now)| expired(sim, id, then, now)))
-            .cloned().unwrap_or_default();
+        let mut entry = old.filter(|l| l.valid(sim)).cloned().unwrap_or_default();
         entry.day = day;
         entry.left = (!stable).then(|| inv.free_iter().filter(|(item, _)| !item.is_dynamic()).take(ROWS + 1).collect());
         for &(item, n) in &t.items {
@@ -126,7 +133,7 @@ impl Takes {
                 entry.least.entry(item).and_modify(|v| *v = (*v).min(left)).or_insert(left);
             }
         }
-        if (old.is_none() && self.len() >= REFS) || self.rows() - old.map_or(0, Looted::rows) + entry.rows() > ROWS || !entry.valid(sim) {
+        if !self.room_for(id, &entry) || !entry.valid(sim) {
             warn!("guest loot: invalid or oversized take from {id}, keeping prior history");
             return;
         }
@@ -141,6 +148,8 @@ pub struct GuestLoot {
     restored: BTreeSet<String>,
     #[serde(skip)]
     awaiting_clock: bool,
+    #[serde(skip)]
+    watching: bool,
 }
 
 // Bound the second decode, including unknown fields. A full visit has at most
@@ -167,15 +176,49 @@ impl GuestLoot {
         let Some(v) = engine.extra.get(KEY) else { return Self::default() };
         let mut budget = 2 + HOSTS * (3 + 4 * REFS + ROWS);
         if fits(v, &mut budget) {
-            if let Ok(mut loot) = <Self as serde::Deserialize>::deserialize(v) {
-                loot.visits.retain(|_, t| t.len() != 0);
-                if loot.visits.len() <= HOSTS && loot.visits.values().all(|t| t.len() <= REFS && t.rows() <= ROWS) {
-                    return loot;
-                }
+            if let Some(loot) = Self::decode(v) {
+                return loot;
             }
         }
         warn!("guest loot: invalid or oversized history");
         Self::default()
+    }
+
+    fn decode(value: &serde_json::Value) -> Option<Self> {
+        use serde::Deserialize;
+        let visits = value.get("visits")?.as_object()?;
+        if visits.len() > HOSTS {
+            return None;
+        }
+        let mut loot = Self::default();
+        for (host, visit) in visits {
+            let loose = visit.get("loose")?;
+            let containers = visit.get("containers")?.as_object()?;
+            if loose.as_array()?.len() + containers.len() > REFS {
+                return None;
+            }
+            let mut takes = Takes { loose: BTreeSet::deserialize(loose).ok()?, ..Takes::default() };
+            let mut rows = 0;
+            for (key, value) in containers {
+                // Count even the rows of a container we cannot read.
+                for name in ["least", "left"] {
+                    rows += value.get(name).and_then(serde_json::Value::as_object).map_or(0, |m| m.len());
+                }
+                if rows > ROWS {
+                    return None;
+                }
+                match (key.parse::<FormId>(), Looted::deserialize(value)) {
+                    (Ok(id), Ok(entry)) => {
+                        takes.containers.insert(id, entry);
+                    }
+                    _ => warn!("guest loot: ignoring malformed container"),
+                }
+            }
+            if takes.len() != 0 {
+                loot.visits.insert(host.clone(), takes);
+            }
+        }
+        Some(loot)
     }
 
     fn visit(&mut self, host: &str) -> Option<&mut Takes> {
@@ -199,7 +242,11 @@ impl GuestLoot {
         takes.containers.retain(|&id, l| !l.day.zip(day).is_some_and(|(then, now)| expired(sim, id, then, now)));
         for (&id, l) in &takes.containers {
             let stable = solo.map_or_else(|| sim.world.peek(id).is_some(), |s| s.game.sim.refs.contains_key(&id));
-            l.restore(sim, id, stable);
+            let detached = sim.refs.get(id)
+                .filter(|p| sim.world.container_respawns(p.base))
+                .and_then(|p| p.cell)
+                .filter(|cell| solo.is_some_and(|s| s.game.sim.detached_cells.contains_key(cell)));
+            l.restore(sim, id, stable, detached);
         }
     }
 }
@@ -238,15 +285,32 @@ pub fn remember_guest_loot(
     let mode = lobby.as_deref().and_then(LobbySettings::host).and_then(|rows| rows.get("shared-loot")).map(String::as_str);
     let host = progress.host_key.as_deref().or(progress.loot_peer.as_deref()).unwrap_or("direct");
     let visiting = progress.role == Role::Guest && solo.is_some();
-    if visiting && mode == Some("1") && !loot.restored.contains(host) {
+    if visiting && mode == Some("1") {
         // Switching off sharing keeps the current copy (coop-social.md).
         loot.restored.insert(host.to_owned());
     }
-    let Some(mut sim) = sim.filter(|_| visiting && mode == Some("0")) else {
+    let private = visiting && mode == Some("0");
+    let mut sim = sim;
+    if !private && loot.watching {
+        if let Some(sim) = sim.as_deref_mut() {
+            sim.world.guest_refills(false);
+        }
+        loot.watching = false;
+    }
+    let Some(mut sim) = sim.filter(|_| private) else {
         changes.p0().clear();
         taken.clear();
         return;
     };
+    // Read the IDs where the simulation actually removed the inventories.
+    // A take from a new roll in this frame starts a new history.
+    loot.watching = true;
+    let refilled = sim.world.guest_refills(true);
+    if let Some(takes) = loot.visits.get_mut(host) {
+        for id in refilled {
+            takes.containers.remove(&id);
+        }
+    }
     let base = solo.as_deref().and_then(|s| s.0.as_deref());
     let first = !loot.restored.contains(host);
     // A delayed clock must never trigger a second restore over this visit's edits.
@@ -262,8 +326,9 @@ pub fn remember_guest_loot(
     if first || loot.awaiting_clock {
         if let Some(now) = day {
             if let Some(takes) = loot.visits.get_mut(host) {
-                for entry in takes.containers.values_mut() {
-                    entry.day.get_or_insert(now);
+                for (&id, entry) in &mut takes.containers {
+                    let date = *entry.day.get_or_insert(now);
+                    sim.world.date_guest_container(id, Some(date));
                 }
             }
         }
@@ -280,10 +345,14 @@ pub fn remember_guest_loot(
             }
         }
     }
-    for t in taken.read().filter(|t| container(&sim, t.container)) {
+    for t in taken.read() {
+        if !container(&sim, t.container) {
+            continue;
+        }
         if let Some(takes) = loot.visit(host) {
             takes.record(&sim, t, base.is_some_and(|s| s.game.sim.refs.contains_key(&t.container)), day);
         }
+        sim.world.date_guest_container(t.container, day);
         loot.awaiting_clock |= day.is_none();
     }
     if loot.visits.get(host).is_some_and(|t| t.len() == 0) {
@@ -310,6 +379,53 @@ mod tests {
         loot.visits.insert("extra".into(), extra);
         loot.save(&mut engine);
         assert!(super::GuestLoot::load(&engine).visits.is_empty());
+    }
+
+    #[test]
+    fn malformed_container_does_not_discard_other_takes_on_resave() {
+        use super::{EngineSnapshot, GuestLoot, KEY};
+        let mut engine = EngineSnapshot::default();
+        let good = serde_json::json!({"day": 10.0, "least": {"0x00000030": 0}});
+        let visit = serde_json::json!({"loose": ["0x00000041"], "containers": {"0x00000042": good}});
+        let expected = serde_json::json!({"visits": {"peer": visit, "another": visit}});
+        let mut damaged = expected.clone();
+        damaged["visits"]["peer"]["containers"]["0x00000043"] = serde_json::json!({"least": {"0x00000030": 2147483648_u64}});
+        engine.extra.insert(KEY.into(), damaged);
+        let loaded = GuestLoot::load(&engine);
+        let mut saved = EngineSnapshot::default();
+        loaded.save(&mut saved);
+        assert_eq!(saved.extra.get(KEY), Some(&expected));
+        assert_eq!(serde_json::to_value(GuestLoot::load(&saved)).unwrap(), expected);
+    }
+
+    #[test]
+    fn full_visit_allows_replacement_but_not_an_extra_reference_or_row() {
+        use super::{EngineSnapshot, FormId, GuestLoot, Looted, REFS, ROWS};
+        let mut loot = GuestLoot::default();
+        let id = FormId(1);
+        let entry = Looted { least: (1..=ROWS as u32).map(|i| (FormId(i), 0)).collect(), ..Looted::default() };
+        let takes = loot.visit("peer").unwrap();
+        takes.loose.extend((2..=REFS as u32).map(FormId));
+        assert!(takes.room_for(id, &entry));
+        takes.containers.insert(id, entry.clone());
+        assert!(takes.room_for(id, &entry));
+        assert!(!takes.room_for(FormId(9000), &Looted::default()));
+        let mut bigger = entry.clone();
+        bigger.least.insert(FormId(9000), 0);
+        assert!(!takes.room_for(id, &bigger));
+        let mut engine = EngineSnapshot::default();
+        loot.save(&mut engine);
+        let loaded = GuestLoot::load(&engine);
+        assert_eq!(loaded.visits["peer"].len(), REFS);
+        assert_eq!(loaded.visits["peer"].rows(), ROWS);
+        loot.visit("peer").unwrap().containers.insert(id, bigger);
+        loot.save(&mut engine);
+        assert!(GuestLoot::load(&engine).visits.is_empty());
+        let takes = loot.visit("peer").unwrap();
+        takes.containers.insert(id, entry);
+        takes.loose.insert(FormId(9000));
+        loot.save(&mut engine);
+        assert!(GuestLoot::load(&engine).visits.is_empty());
     }
 
     #[test]
