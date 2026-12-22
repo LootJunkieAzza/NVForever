@@ -652,14 +652,20 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
         self.senses.motion.get(&FormId::PLAYER_REF).is_some_and(|m| m.sneaking)
     }
 
-    /// A teammate following the player sneaks while the player sneaks (module notes). In
-    /// co-op "the player" is the companion's own leader: the guest's stand-in for a
-    /// companion a guest leads ([`Game::follow_target`]), the host's player otherwise
-    /// [design].
+    /// A teammate following the player mirrors its leader's sneak (module notes).
+    /// Guest-led companions use the stand-in's replicated stance [design].
     pub fn sneaks_with_player(&self, actor: FormId) -> bool {
-        self.is_teammate(actor)
-            && self.package_follows_player(actor)
-            && self.senses.motion.get(&self.follow_target(actor)).is_some_and(|m| m.sneaking)
+        if !self.is_teammate(actor) || !self.package_follows_player(actor) {
+            return false;
+        }
+        let Some(leader) = self.coop_party.leader_of(actor) else {
+            return self.player_sneaks();
+        };
+        // The host sets force_sneak from the guest's pose even when detection has
+        // no motion sample for the stand-in. A guest link can outlive its stand-in.
+        self.coop_party.stand_ins.get(&leader)
+            .and_then(|stand_in| self.extra.get(stand_in))
+            .is_some_and(|state| state.force_sneak)
     }
 
     /// Each frame: the teammates that start sneaking with the player say
