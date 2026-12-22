@@ -191,25 +191,49 @@ fn plate_alpha_for(ratio: f32, dark: Color32, light: Color32, plate: Color32, in
     }
 }
 
+/// How solid (out of 255) the plate behind the label is on a button wearing `look`: what
+/// [`shapes`] draws there.
+pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
+    let (pic, show) = choose(look, state);
+    if pic.slice.is_none() {
+        let (dark, light) = shown_bounds(pic.range, tint_of(show));
+        return plate_alpha(dark, light, plate, ink);
+    }
+    let (dark, light) = bounds(at_strength(pic.range, strength_of(show)));
+    plate_alpha_for(CUT_RATIO, dark, light, plate, ink)
+}
+
+/// What is laid over a whole picture to show a state it has no picture for.
+fn tint_of(show: State) -> Option<(Color32, u8)> {
+    match show {
+        State::Hover => Some(HOVER_TINT),
+        State::Pressed => Some(PRESSED_TINT),
+        _ => None,
+    }
+}
+
+/// How much of its own light a cut picture shows (out of 255), for the same.
+fn strength_of(show: State) -> u32 {
+    match show {
+        State::Hover => 255 + HOVER_LIGHT as u32,
+        State::Pressed => PRESSED_GREY as u32,
+        _ => 255,
+    }
+}
+
 /// The shapes of a button picture in `rect`: the picture, what shows its state when it has no
 /// picture for that, then the label plate.
 pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color32, pixels_per_point: f32) -> Vec<Shape> {
     let (pic, show) = choose(look, state);
     let white = if show == State::Disabled { Color32::WHITE.gamma_multiply(0.5) } else { Color32::WHITE };
     let mut out = Vec::with_capacity(3);
-    let (alpha, label) = match pic.slice {
+    let label = match pic.slice {
         None => {
-            let tint = match show {
-                State::Hover => Some(HOVER_TINT),
-                State::Pressed => Some(PRESSED_TINT),
-                _ => None,
-            };
             out.push(Shape::image(pic.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), white));
-            if let Some((c, a)) = tint {
+            if let Some((c, a)) = tint_of(show) {
                 out.push(Shape::rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)));
             }
-            let (dark, light) = shown_bounds(pic.range, tint);
-            (plate_alpha(dark, light, plate, ink), rect.shrink(LABEL_EDGE))
+            rect.shrink(LABEL_EDGE)
         }
         Some(slice) => {
             let quads = nine_slice(rect, slice.size, slice.insets, (1.0, 1.0), slice.density, pixels_per_point, slice.edge);
@@ -220,26 +244,19 @@ pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color3
                 }
                 out.push(Shape::mesh(mesh));
             };
-            let strength = match show {
+            match show {
                 State::Hover => {
                     draw(white);
                     // No alpha: the picture's own colours are added to what is there.
                     draw(Color32::from_rgba_premultiplied(HOVER_LIGHT, HOVER_LIGHT, HOVER_LIGHT, 0));
-                    255 + HOVER_LIGHT as u32
                 }
-                State::Pressed => {
-                    draw(Color32::from_gray(PRESSED_GREY));
-                    PRESSED_GREY as u32
-                }
-                _ => {
-                    draw(white);
-                    255
-                }
-            };
-            let (dark, light) = bounds(at_strength(pic.range, strength));
-            (plate_alpha_for(CUT_RATIO, dark, light, plate, ink), slice.label(rect))
+                State::Pressed => draw(Color32::from_gray(PRESSED_GREY)),
+                _ => draw(white),
+            }
+            slice.label(rect)
         }
     };
+    let alpha = backing(look, state, plate, ink);
     if alpha > 0 {
         let radius = CornerRadius::same(theme::p().radius(4));
         let opaque = Color32::from_rgb(plate.r(), plate.g(), plate.b());
@@ -549,5 +566,116 @@ mod tests {
         let t = theme::builtin("classic");
         theme::scoped(&egui::Context::default(), t.palette, || assert_eq!(frame(false, themed(Kind::Regular)), frame(false, plain)));
         set([None; 3]);
+    }
+
+    /// A red enamel button: calm where its label stands.
+    fn red(slice: Option<Slice>) -> Look {
+        only(Pic { id: TextureId::Managed(7), range: Range { lo: [110, 18, 12], hi: [150, 34, 26], alpha_lo: 255, alpha_hi: 255 }, slice })
+    }
+
+    /// What [`theme::label_on`] answers in a panel whose buttons wear `look`.
+    fn label(look: Look, on: bool, pairs: [(Color32, Color32); 2]) -> (Color32, Color32) {
+        let got = Cell::new(None);
+        set([Some(look); 3]);
+        frame(false, |ui| got.set(Some(theme::label_on(ui, Kind::Play, on, pairs))));
+        set([None; 3]);
+        got.get().expect("the frame ran")
+    }
+
+    fn play_pairs(p: &theme::Palette) -> [(Color32, Color32); 2] {
+        [(p.gold, p.on_gold), (p.button, p.text)]
+    }
+
+    #[test]
+    fn a_red_button_keeps_its_red_with_light_text() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let look = red(cut(7, range(0, 0)).slice);
+        let [gold, light] = play_pairs(&p);
+        assert!(backing(&look, State::Normal, gold.0, gold.1) > 128, "a gold plate would hide the red");
+        assert!(backing(&look, State::Normal, light.0, light.1) < 64);
+        assert_eq!(label(look, false, [gold, light]), light);
+        // Art as light as the theme's own Play button keeps the theme's own label.
+        let pale = only(cut(7, range(200, 220)));
+        assert_eq!(label(pale, false, [gold, light]), gold);
+        // The picture of the state it rests in decides: here, that of an open tab.
+        let open = Look { selected: Some(pale.normal), ..look };
+        assert_eq!(label(open, true, [gold, light]), gold);
+    }
+
+    #[test]
+    fn whole_pictures_keep_the_label_they_had() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let [gold, light] = play_pairs(&p);
+        assert_eq!(label(red(None), false, [gold, light]), gold);
+        // And so does a button without a picture.
+        let got = Cell::new(None);
+        frame(false, |ui| got.set(Some(theme::label_on(ui, Kind::Play, false, [gold, light]))));
+        assert_eq!(got.get(), Some(gold));
+    }
+
+    /// The top level shapes of a frame with one button, focused by its id or not.
+    fn focused(add: impl Fn(&mut egui::Ui) -> egui::Response, focus: bool) -> usize {
+        let ctx = egui::Context::default();
+        let mut count = 0;
+        for _ in 0..2 {
+            let out = ctx.run_ui(egui::RawInput { focused: true, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = add(ui);
+                    if focus {
+                        r.request_focus();
+                    }
+                });
+            });
+            count = out.shapes.iter().map(|c| match &c.shape { Shape::Vec(v) => v.len(), Shape::Noop => 0, _ => 1 }).sum();
+            out.drop_without_applying_deltas();
+        }
+        count
+    }
+
+    #[test]
+    fn a_focused_picture_button_shows_it() {
+        theme::set_palette(theme::builtin("classic").palette);
+        let button = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label"));
+        set([Some(only(cut(7, range(20, 20)))); 3]);
+        let (rest, focus) = (focused(button, false), focused(button, true));
+        set([None; 3]);
+        assert_eq!(focus, rest + 1);
+        // One without a picture shows it by egui's own stroke.
+        assert_eq!(focused(button, true), focused(button, false));
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[test]
+    fn more_is_eguis_own_without_one() {
+        set([None; 3]);
+        let ours = frame(false, |ui| drop(theme::menu_button(ui, "More", |_| ())));
+        assert_eq!(ours, frame(false, |ui| drop(ui.menu_button("More", |_| ()))));
+    }
+
+    #[test]
+    fn more_wears_the_button_picture() {
+        set([Some(only(cut(7, range(20, 20)))); 3]);
+        let shapes = frame(false, |ui| drop(theme::menu_button(ui, "More", |_| ())));
+        // It still opens its menu.
+        let ctx = egui::Context::default();
+        let opened = Cell::new(false);
+        let at = Cell::new(egui::Pos2::ZERO);
+        let run = |events| {
+            let out = ctx.run_ui(egui::RawInput { events, focused: true, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| at.set(theme::menu_button(ui, "More", |_| opened.set(true)).rect.center()));
+            });
+            out.drop_without_applying_deltas();
+        };
+        run(Vec::new());
+        let press = |pressed| egui::Event::PointerButton { pos: at.get(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run(vec![egui::Event::PointerMoved(at.get())]);
+        run(vec![press(true)]);
+        run(vec![press(false)]);
+        run(Vec::new());
+        set([None; 3]);
+        assert!(shapes.contains("Managed(7)"), "{shapes}");
+        assert!(opened.get());
     }
 }

@@ -1308,7 +1308,7 @@ impl egui::Widget for ThemedButton<'_> {
         #[cfg(feature = "desktop")]
         if self.frame != Some(false) {
             if let Some(look) = crate::button_look::look_for(ui, self.kind) {
-                return self.with_look(ui, look);
+                return self.with_look(ui, look, |b, ui| egui::Widget::ui(b, ui));
             }
         }
         self.plain().ui(ui)
@@ -1319,8 +1319,8 @@ impl egui::Widget for ThemedButton<'_> {
 #[allow(clippy::disallowed_methods)]
 impl ThemedButton<'_> {
     /// The button over its picture: egui's button with no fill or stroke of its own, between a
-    /// slot kept for the picture, the tint and the plate.
-    fn with_look(self, ui: &mut egui::Ui, look: crate::button_look::Look) -> egui::Response {
+    /// slot kept for the picture, the tint and the plate. `add` puts that button into the window.
+    fn with_look(self, ui: &mut egui::Ui, look: crate::button_look::Look, add: impl FnOnce(egui::Button, &mut egui::Ui) -> egui::Response) -> egui::Response {
         let visuals = ui.visuals();
         let on = self.on || self.selected == Some(true) || self.marked == Some(true);
         let (plate, ink) = match (self.kind, on) {
@@ -1338,10 +1338,11 @@ impl ThemedButton<'_> {
         if let Some(v) = self.min_size {
             b = b.min_size(v);
         }
-        let r = egui::Widget::ui(b, ui);
+        let r = add(b, ui);
         let state = look_state(&r, on);
         let shapes = crate::button_look::shapes(&look, state, r.rect, plate, ink, ui.pixels_per_point());
         ui.painter().set(slot, egui::Shape::Vec(shapes));
+        focus_ring(ui, r.rect, &r);
         r
     }
 }
@@ -1370,7 +1371,42 @@ pub fn paint_look(ui: &egui::Ui, kind: Kind, rect: egui::Rect, r: &egui::Respons
     let Some(look) = crate::button_look::look_for(ui, kind) else { return false };
     let shapes = crate::button_look::shapes(&look, look_state(r, false), rect, plate, ink, ui.pixels_per_point());
     ui.painter().extend(shapes);
+    focus_ring(ui, rect, r);
     true
+}
+
+/// The plate and the label colour of a button of `kind` (`on`: the tab of the page on show): the
+/// first of `pairs`, unless the button wears a cut picture that has to hide less of itself behind
+/// the second. So a red Play button keeps its red, under light words, in a theme whose own Play
+/// button is gold under dark ones. The picture it rests in decides, so the words keep their colour
+/// under the mouse.
+#[cfg(feature = "desktop")]
+pub fn label_on(ui: &egui::Ui, kind: Kind, on: bool, pairs: [(Color32, Color32); 2]) -> (Color32, Color32) {
+    use crate::button_look::{backing, look_for, State};
+    let [first, second] = pairs;
+    let Some(look) = look_for(ui, kind).filter(|l| l.normal.slice.is_some()) else { return first };
+    let state = if on { State::Selected } else { State::Normal };
+    let of = |(plate, ink)| backing(&look, state, plate, ink);
+    if of(second) < of(first) { second } else { first }
+}
+
+/// The outline of a button with a picture that has the keyboard's focus. egui draws its own as the
+/// button's stroke, which a picture replaces.
+#[cfg(feature = "desktop")]
+pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, r: &egui::Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect, egui::CornerRadius::same(p().radius(4)), egui::Stroke::new(2.0, p().text), egui::StrokeKind::Inside);
+    }
+}
+
+/// `ui.menu_button` as a regular button of the launcher. Without a picture it draws the same.
+#[cfg(feature = "desktop")]
+#[allow(clippy::disallowed_methods)]
+pub fn menu_button<'a>(ui: &mut egui::Ui, text: impl egui::IntoAtoms<'a>, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    match crate::button_look::look_for(ui, Kind::Regular) {
+        Some(look) => button(Kind::Regular, text).with_look(ui, look, |b, ui| egui::containers::menu::MenuButton::from_button(b).ui(ui, content).0),
+        None => ui.menu_button(text, content).response,
+    }
 }
 
 /// Every launcher button is built here, never with `egui::Button` or `ui.button` directly

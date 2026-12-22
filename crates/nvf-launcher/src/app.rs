@@ -2552,7 +2552,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!running, |ui| {
-                        ui.menu_button(RichText::new("More").size((bar_h * 0.26).clamp(10.0, 28.0)), |ui| {
+                        theme::menu_button(ui, RichText::new("More").size((bar_h * 0.26).clamp(10.0, 28.0)), |ui| {
                             if ui.add(theme::button(theme::Kind::Regular, "New game")).clicked() {
                                 self.start(ctx, Start::NewGame);
                                 ui.close();
@@ -3098,12 +3098,15 @@ pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
 }
 
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
-    let text = RichText::new(theme::heading_text(name)).font(crate::fonts::title(15.0)).color(if on { theme::p().gold } else { theme::p().text });
+    let plate = if on { theme::p().selected } else { theme::p().button };
+    let own = if on { theme::p().gold } else { theme::p().text };
+    let (_, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, theme::p().text)]);
+    let text = RichText::new(theme::heading_text(name)).font(crate::fonts::title(15.0)).color(ink);
     let b = theme::button(theme::Kind::Tab, text)
         .on(on)
-        .ink(if on { theme::p().gold } else { theme::p().text })
+        .ink(ink)
         .min_size(Vec2::new(ui.available_width(), 42.0))
-        .fill(if on { theme::p().selected } else { theme::p().button })
+        .fill(plate)
         .stroke(Stroke::new(1.0, if on { theme::p().gold_dim } else { theme::p().line }));
     let r = ui.add(b);
     if on {
@@ -3230,9 +3233,10 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
         (false, false) => theme::p().button,
     };
     let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
-    let ink = if primary { theme::p().on_gold } else { theme::p().text };
-    let kind = if primary { theme::Kind::Play } else { theme::Kind::Regular };
-    let pictured = theme::paint_look(ui, kind, rect, &resp, if primary { theme::p().gold } else { theme::p().button }, ink);
+    let plain = (theme::p().button, theme::p().text);
+    let (kind, own) = if primary { (theme::Kind::Play, (theme::p().gold, theme::p().on_gold)) } else { (theme::Kind::Regular, plain) };
+    let (plate, ink) = theme::label_on(ui, kind, false, [own, plain]);
+    let pictured = theme::paint_look(ui, kind, rect, &resp, plate, ink);
     let p = ui.painter();
     if !pictured {
         p.rect(rect, CornerRadius::same(theme::p().radius(4)), fill, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
@@ -4627,7 +4631,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(theme::heading_text(&heading)).heading()).truncate()).on_hover_text(help);
             ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(theme::p().weak)).truncate()).on_hover_text(help);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("…", |ui| {
+                theme::menu_button(ui, "…", |ui| {
                     if let Some(h) = &self.home {
                         if ui.add(theme::button(theme::Kind::Regular, "Open mods folder")).clicked() {
                             let _ = std::fs::create_dir_all(h.mods());
@@ -4640,7 +4644,6 @@ impl App {
                         ui.close();
                     }
                 })
-                .response
                 .on_hover_text("More");
                 if ui.add(theme::button(theme::Kind::Regular, "Refresh")).on_hover_text("Picks up new mod folders (they start off), their plugins and the profiles. The order is left as it is.").clicked() {
                     self.rescan_mods();
@@ -5739,11 +5742,10 @@ impl App {
 
     /// The header's menu for the optional columns.
     fn mod_columns_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("…", |ui| {
+        theme::menu_button(ui, "…", |ui| {
             ui.checkbox(&mut self.mod_col_priority, "Priority");
             ui.checkbox(&mut self.mod_col_plugins, "Plugin count");
         })
-        .response
         .on_hover_text("Columns. Priority and plugin count start hidden.");
     }
 
