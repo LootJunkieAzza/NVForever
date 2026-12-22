@@ -56,7 +56,7 @@
 pub mod model;
 
 use crate::bindings::{Control, ControlInput};
-use crate::control::{group, ControlLocks, LockStats};
+use crate::control::{group, LockStats};
 use crate::furniture::PlayerSeat;
 use crate::menu::ActiveMenu;
 use crate::pause::{AidTime, Paused};
@@ -110,16 +110,20 @@ impl WaitMenu {
 }
 
 /// Open the menu. The default is the player's own request (the Wait control, lying down
-/// on a bed, the test aid).
+/// on a bed, activating a bed, the test aid).
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq)]
 pub struct OpenWait {
     /// A script's choice of the Sleep or the Wait menu (`ShowSleepWaitMenu`); `None`:
-    /// the Sleep menu when the player lies on a bed.
+    /// the Sleep menu when the player lies on a bed or activated one ([`Self::bed`]).
     pub sleep: Option<bool>,
     /// A script opens it without the check of the conditions: no refusal applies.
     pub unchecked: bool,
     /// These hours start passing at once (`SetPCSleepHours`).
     pub hours: Option<u32>,
+    /// The bed the player activated without lying down on it (`bed-lie-down` off,
+    /// `crate::furniture::LieDownInBeds`): the Sleep menu, for a sleep in that bed (its
+    /// owner's refusal, its script told) as when the player lies on it (#7423).
+    pub bed: Option<u32>,
 }
 
 /// An accepted hour has passed: the calendar is one hour on (whoever moves the world's
@@ -313,7 +317,7 @@ fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<Wai
         info!("wait menu: a script asks: {r:?}");
         match (r, menu.0.as_mut()) {
             (RestRequest::Menu { sleep, check }, _) => {
-                open.write(OpenWait { sleep: Some(sleep), unchecked: !check, hours: None });
+                open.write(OpenWait { sleep: Some(sleep), unchecked: !check, ..Default::default() });
             }
             // With the menu open the hours start in it; a sleep already passing takes
             // the new count.
@@ -325,7 +329,7 @@ fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<Wai
                 }
             }
             (RestRequest::Sleep { hours }, _) => {
-                open.write(OpenWait { sleep: Some(true), unchecked: true, hours: Some(hours) });
+                open.write(OpenWait { sleep: Some(true), unchecked: true, hours: Some(hours), ..Default::default() });
             }
             (RestRequest::Wake, Some(m)) if m.sleep => {
                 input.write(WaitInput(Command::Cancel));
@@ -530,7 +534,7 @@ fn open(
     (words, refusals): (Res<Words>, Res<RefusalWords>),
     mut stats: ResMut<WaitStats>,
     mut script: Option<ResMut<ScriptState>>,
-    (locks, crossing): (Option<Res<ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
+    (locks, crossing, idle_hold): crate::seamless::fade::LockSources,
     lock_stats: Option<ResMut<LockStats>>,
     (phys, location, actors, mut corner): (Res<crate::phys::PhysState>, Res<crate::Location>, Res<crate::hitvol::HitVolumes>, Option<ResMut<crate::corner_messages::CornerMessages>>),
 ) {
@@ -539,7 +543,7 @@ fn open(
     let by_script = asked.sleep.is_some();
     if !by_script && locks.is_some_and(|l| l.pipboy) {
         // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
-        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), group::PIPBOY);
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), group::PIPBOY);
         info!("wait menu: stays shut, {} (Pip-Boy)", by.why());
         stats.refused += 1;
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (lock_stats, by) {
@@ -553,8 +557,8 @@ fn open(
     }
     // The player's tweak: waiting on a chair is sleeping [design: docs/design/tweaks.md].
     let chair_sleep = seat.on.is_some() && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sleep_on_chairs);
-    let sleep = asked.sleep.unwrap_or(seat.bed || chair_sleep);
-    let bed = seat.on.filter(|_| seat.bed);
+    let bed = asked.bed.or(seat.on.filter(|_| seat.bed));
+    let sleep = asked.sleep.unwrap_or(bed.is_some() || chair_sleep);
     if !asked.unchecked {
         let player = phys.player.as_ref();
         let indoors = location.interior.is_some();
@@ -583,7 +587,11 @@ fn open(
     match sim.world.calendar() {
         Ok(c) => info!(
             "wait menu: open as {} at {} (GameHour {:.3}, GameDaysPassed {:.3})",
-            if m.sleep { "sleep (the player lies on a bed)" } else { "wait" },
+            match (m.sleep, asked.bed) {
+                (false, _) => "wait",
+                (true, Some(_)) => "sleep (the player activated a bed and stays standing)",
+                (true, None) => "sleep (the player lies on a bed)",
+            },
             words.date_line(&c),
             c.hour,
             c.days_passed
@@ -725,10 +733,9 @@ fn apply(mut input: MessageReader<WaitInput>, mut menu: ResMut<WaitMenu>, mut ne
 /// [`HOUR_SECONDS`], a log line for each, and the menu closes after the last. The time
 /// is the aids' clock, which goes on while a menu holds the picture (`crate::pause`).
 ///
-/// Each hour also passes for the player's body (`fnv_game::Game::pass_hours`): active
-/// effects advance by the seconds of play an hour stands for, Hardcore's needs rise, a
-/// sleep lowers sleep deprivation (docs/spec-notes/aid-items.md §6, §11); a line says
-/// what changed.
+/// Each hour also advances effects and needs (`crate::aid::hour_passed`): active
+/// effects advance by the seconds of play an hour stands for, Hardcore's needs rise,
+/// and a sleep lowers sleep deprivation (docs/spec-notes/aid-items.md §6, §11).
 #[allow(clippy::too_many_arguments)]
 fn pass_hours(
     time: AidTime,
@@ -1372,6 +1379,51 @@ mod tests {
         app.update();
         assert!(app.world().resource::<WaitMenu>().is_open(), "Sleep must open when Combat hostile is beyond hostile radius");
         assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::HostilesNear as usize], 1);
+    }
+
+    /// Lie down in beds off (#7423): a bed's activation asks for the menu with the bed, and
+    /// it opens as the Sleep menu with the player standing (no seat); without a bed the
+    /// player's own request is a wait.
+    #[test]
+    fn a_bed_activated_without_lying_down_opens_the_sleep_menu() {
+        let (script, sim) = crate::menu::classic_dialogue_tests::classic_merchant_world();
+        let mut phys = crate::phys::PhysState::default();
+        let mut character = phys.world.add_character(FormId::PLAYER_REF.0, Default::default(), [0.0; 3]);
+        character.grounded = true;
+        phys.player = Some(character);
+        let mut app = App::new();
+        app.insert_resource(bevy::prelude::State::new(PlayState::Playing))
+            .init_resource::<NextState<PlayState>>()
+            .init_resource::<WaitMenu>()
+            .init_resource::<WaitStats>()
+            .init_resource::<ActiveMenu>()
+            .init_resource::<Paused>()
+            .init_resource::<PlayerSeat>()
+            .insert_resource(sim)
+            .insert_resource(phys)
+            .insert_resource(script)
+            .insert_resource(Words::default())
+            .insert_resource(RefusalWords::default())
+            .insert_resource(crate::Location { world: 1, interior: None })
+            .insert_resource(crate::hitvol::HitVolumes::default())
+            .add_message::<OpenWait>()
+            .add_systems(Update, open);
+        let close = |app: &mut App| {
+            app.world_mut().resource_mut::<WaitMenu>().0 = None;
+            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.menu = None;
+        };
+
+        app.world_mut().write_message(OpenWait::default());
+        app.update();
+        assert_eq!(app.world().resource::<WaitMenu>().0.as_ref().map(|m| m.sleep), Some(false), "standing, no bed: the Wait menu");
+        close(&mut app);
+
+        app.world_mut().write_message(OpenWait { bed: Some(0x0017_6ACE), ..Default::default() });
+        app.update();
+        assert_eq!(app.world().resource::<WaitMenu>().0.as_ref().map(|m| m.sleep), Some(true), "a bed activated: the Sleep menu");
+        assert_eq!(*app.world().resource::<PlayerSeat>(), PlayerSeat::default(), "the player stays standing");
+        let stats = app.world().resource::<WaitStats>();
+        assert_eq!((stats.opened, stats.as_sleep), (2, 1));
     }
 
     /// #8957: a hostile within fHostileActorExteriorDistance (3000) outdoors or

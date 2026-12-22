@@ -250,6 +250,60 @@ fn incompatible_rules_and_cores_never_allocate_a_slot() {
 }
 
 #[test]
+fn friendly_fire_effects_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const FRIENDLY_FIRE_EFFECTS: u32 = 8119;
+    use crate::repl::{pack_effects, unpack_effects, Effect};
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), FRIENDLY_FIRE_EFFECTS));
+    assert!(good.supports(addr(1), FRIENDLY_FIRE_EFFECTS));
+    for item in pack_effects(&[Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }], crate::rel::ITEM_MAX) {
+        assert!(host.send_reliable(Some(1), item));
+    }
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => unpack_effects(item),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }]);
+
+    // Peer missing 8119 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(FRIENDLY_FIRE_EFFECTS);
+        } else {
+            guest.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(FRIENDLY_FIRE_EFFECTS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[255, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
+}
+
+#[test]
 fn destroyed_doors_are_required_before_the_host_sends_destroyed_references() {
     use crate::repl::{pack_changes, Change, Value};
     for old_host in [false, true] {
@@ -308,6 +362,292 @@ fn late_join_cannot_downgrade_an_active_lobby() {
     assert!(!voice(&compatible.take_events()));
 }
 
+fn offer_slot(g: &mut Session, given: u8, now: Instant) {
+    let proof = secret().answer(2, Some(given));
+    g.handle(&encode(&Msg::Welcome { id: given, proof, agreed: Offer::default() }), addr(1), now);
+}
+
+fn finish_profile(g: &mut Session, plugins: Vec<String>, now: Instant) {
+    let profile = crate::join_error::JoinProfile::new("0.9.2", plugins);
+    for page in join_diag::pack_profile(7, &profile) {
+        g.handle(&encode(&Msg::JoinDiag(page)), addr(1), now);
+    }
+}
+
+#[test]
+fn a_restart_during_profile_verification_resumes_hello_and_discards_partial_pages() {
+    let hub = Hub::new();
+    let mut host = hub.endpoint(addr(1));
+    let mut g = guest(&hub, 2);
+    let now = Instant::now();
+    g.set_join_profile("0.9.2", &[]);
+    offer_slot(&mut g, 1, now);
+    let plugins = (0..255).map(|i| format!("Plugin_{i:03}_LongName.esp")).collect();
+    let pages = join_diag::pack_profile(3, &crate::join_error::JoinProfile::new("0.9.2", plugins));
+    assert!(pages.len() > 1);
+    g.handle(&encode(&Msg::JoinDiag(pages[0].clone())), addr(1), now);
+    offer_slot(&mut g, 1, now);
+    assert!(g.pending_welcome.as_ref().unwrap().assembler.is_some());
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    assert!(g.pending_welcome.is_none());
+    assert!(g.take_events().is_empty());
+    let later = now + HELLO_EVERY;
+    g.tick(later);
+    let mut buf = [0; 1500];
+    let (len, _) = host.recv_from(&mut buf).unwrap().unwrap();
+    assert!(matches!(decode(&buf[..len]), Some(Msg::Hello { .. })));
+    offer_slot(&mut g, 2, later);
+    finish_profile(&mut g, vec![], later);
+    assert_eq!(g.take_events(), [Event::Welcomed(2)]);
+}
+
+#[test]
+fn a_reassigned_slot_waits_for_the_profile_before_host_back_or_state() {
+    let hub = Hub::new();
+    let mut g = guest(&hub, 2);
+    let now = Instant::now();
+    g.set_join_profile("0.9.2", &[]);
+    g.set_state(state(1.0));
+    offer_slot(&mut g, 1, now);
+    finish_profile(&mut g, vec![], now);
+    assert_eq!(g.take_events(), [Event::Welcomed(1)]);
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    assert_eq!(g.take_events(), [Event::HostRestarting]);
+    offer_slot(&mut g, 2, now);
+    let seq = g.seq;
+    g.tick(now);
+    assert_eq!(g.id(), None);
+    assert_eq!(g.seq, seq);
+    assert!(g.take_events().is_empty());
+    finish_profile(&mut g, vec![], now);
+    assert_eq!(g.id(), Some(2));
+    assert_eq!(g.take_events(), [Event::HostBack, Event::Welcomed(2)]);
+
+    // Two loads in a row: the last one returns the guest to its original slot.
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    offer_slot(&mut g, 1, now);
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    offer_slot(&mut g, 2, now);
+    assert_eq!(g.take_events(), [Event::HostRestarting]);
+    finish_profile(&mut g, vec![], now);
+    assert_eq!(g.id(), Some(2));
+    assert!(g.pending_welcome.is_none());
+    assert!(g.take_events().contains(&Event::HostBack));
+}
+
+#[test]
+fn a_provisional_guest_can_lose_the_host_or_receive_its_goodbye() {
+    let hub = Hub::new();
+    let mut g = guest(&hub, 2);
+    let now = Instant::now();
+    g.set_join_profile("0.9.2", &[]);
+    offer_slot(&mut g, 1, now);
+    g.tick(now + LOST_AFTER);
+    assert!(g.pending_welcome.is_none() && g.host_agreement.is_none());
+    offer_slot(&mut g, 1, now + LOST_AFTER);
+    g.handle(&encode(&Msg::Bye { id: 0 }), addr(1), now + LOST_AFTER);
+    assert!(g.pending_welcome.is_none());
+    assert_eq!(g.take_events(), [Event::HostGone]);
+}
+
+#[test]
+fn an_incompatible_restarting_host_can_still_explain_the_refusal() {
+    let hub = Hub::new();
+    let mut g = guest(&hub, 2);
+    let now = Instant::now();
+    offer_slot(&mut g, 1, now);
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    let proof = secret().answer(2, None);
+    let build = "0.9.2".to_owned();
+    g.handle(&encode(&Msg::JoinDiag(DiagPacket::HostBuild { proof, build: build.clone() })), addr(1), now);
+    assert_eq!(g.host_build, Some(build));
+    g.handle(&encode(&Msg::Incompatible { proof, reason: Mismatch::Core }), addr(1), now);
+    assert!(g.take_events().contains(&Event::Incompatible(Mismatch::Core)));
+}
+
+#[test]
+fn a_restart_in_the_same_slot_checks_the_profile_before_reporting_host_back() {
+    let hub = Hub::new();
+    let mut g = guest(&hub, 2);
+    let now = Instant::now();
+    g.set_join_profile("0.9.2", &["one.esp".into()]);
+    offer_slot(&mut g, 1, now);
+    finish_profile(&mut g, vec!["one.esp".into()], now);
+    assert_eq!(g.take_events(), [Event::Welcomed(1)]);
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    offer_slot(&mut g, 1, now);
+    finish_profile(&mut g, vec!["one.esp".into()], now);
+    assert_eq!(g.take_events(), [Event::HostRestarting, Event::HostBack]);
+    g.handle(&encode(&Msg::Restarting), addr(1), now);
+    offer_slot(&mut g, 1, now);
+    offer_slot(&mut g, 1, now);
+    assert!(g.pending_welcome.as_ref().unwrap().same_slot);
+    finish_profile(&mut g, vec!["other.esp".into()], now);
+    let events = g.take_events();
+    assert!(events.iter().any(|e| matches!(e, Event::JoinRejected(_))));
+    assert!(!events.contains(&Event::HostBack));
+    assert_eq!(g.id(), None);
+}
+
+#[test]
+fn join_diag_wire_packets_round_trip() {
+    let mut big_plugins = Vec::new();
+    for i in 0..255 {
+        big_plugins.push(format!("Plugin_{i:03}_LongName.esp"));
+    }
+    let pages = crate::net::join_diag::pack_profile(
+        7,
+        &crate::join_error::JoinProfile::new("0.9.2+nightly.12345", big_plugins.clone()),
+    );
+    assert!(pages.len() > 1, "expected multi-page packing for 255 plugins");
+    for pkt in &pages {
+        let bytes = encode(&Msg::JoinDiag(pkt.clone()));
+        assert!(bytes.len() <= 1024);
+        assert_eq!(decode(&bytes), Some(Msg::JoinDiag(pkt.clone())));
+    }
+    let hb = Msg::JoinDiag(DiagPacket::HostBuild { proof: 42, build: "0.9.2".into() });
+    assert_eq!(decode(&encode(&hb)), Some(hb));
+    let req = Msg::JoinDiag(DiagPacket::ProfileReq { serial: 7, page: 2 });
+    assert_eq!(decode(&encode(&req)), Some(req));
+}
+
+#[test]
+fn join_diag_rejects_mismatched_load_order_and_build() {
+    use crate::join_error::JoinErrorDetail;
+
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    host.set_join_profile(
+        "0.9.2",
+        &["FalloutNV.esm".into(), "DeadMoney.esm".into(), "HonestHearts.esm".into()],
+    );
+    let mut bad_order = guest(&hub, 2);
+    bad_order.set_join_profile(
+        "0.9.2",
+        &["falloutnv.esm".into(), "HonestHearts.esm".into(), "ExtraMod.esp".into()],
+    );
+
+    let mut clock = Instant::now();
+    let seen = run(&mut [&mut host, &mut bad_order], &mut clock, Duration::from_millis(10), |s| {
+        s[1].iter().any(|e| matches!(e, Event::JoinRejected(_)))
+    });
+    assert!(!welcomed(&seen[1]), "guest must not welcome before profile passes");
+    let rejected = seen[1].iter().find_map(|e| match e {
+        Event::JoinRejected(err) => Some(err),
+        _ => None,
+    });
+    let Some(err) = rejected else { panic!("expected JoinRejected") };
+    match &err.detail {
+        JoinErrorDetail::LoadOrderMismatch { diff: Some(diff), host_count: Some(3), guest_count: Some(3) } => {
+            assert_eq!(diff.missing, vec!["DeadMoney.esm"]);
+            assert_eq!(diff.extra, vec!["ExtraMod.esp"]);
+            assert_eq!(diff.wrong_order.len(), 1);
+            assert_eq!(diff.wrong_order[0].plugin, "HonestHearts.esm");
+            assert_eq!((diff.wrong_order[0].guest_slot, diff.wrong_order[0].host_slot), (2, 3));
+        }
+        other => panic!("unexpected detail: {other:?}"),
+    }
+    assert_eq!(bad_order.id(), None);
+    host.tick(clock);
+    assert!(host.peers.is_empty(), "Bye from rejected guest should free host slot");
+
+    let mut bad_build = guest(&hub, 3);
+    bad_build.set_join_profile(
+        "0.9.2+nightly.20261210.1",
+        &["FalloutNV.esm".into(), "DeadMoney.esm".into(), "HonestHearts.esm".into()],
+    );
+    let seen = run(&mut [&mut host, &mut bad_build], &mut clock, Duration::from_millis(10), |s| {
+        s[1].iter().any(|e| matches!(e, Event::JoinRejected(_)))
+    });
+    let rejected = seen[1].iter().find_map(|e| match e {
+        Event::JoinRejected(err) => Some(err.detail.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        rejected,
+        Some(JoinErrorDetail::BuildMismatch { host_build: "0.9.2".into(), guest_build: "0.9.2+nightly.20261210.1".into() })
+    );
+}
+
+#[test]
+fn join_diag_accepts_large_identical_load_order_and_older_peers() {
+    let big: Vec<String> = (0..255).map(|i| format!("Mod_{i:03}_Something.esp")).collect();
+    let big_ci: Vec<String> = (0..255).map(|i| format!("mod_{i:03}_something.esp")).collect();
+    for (host_diag, guest_diag) in [(true, true), (false, true), (true, false)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        host.set_join_profile("0.9.2", &big);
+        guest.set_join_profile("0.9.2", &big_ci);
+        if !host_diag {
+            host.offer.without_join_diag();
+        }
+        if !guest_diag {
+            guest.offer.without_join_diag();
+        }
+        host.set_state(state(1.0));
+        guest.set_state(state(2.0));
+        let mut clock = Instant::now();
+        let has_state = |events: &[Event]| events.iter().any(|e| matches!(e, Event::State { .. }));
+        run(&mut [&mut host, &mut guest], &mut clock, Duration::from_millis(10), |s| {
+            has_state(&s[0]) && has_state(&s[1])
+        });
+        assert_eq!(guest.id(), Some(1));
+        assert_eq!(host.supports(addr(2), features::JOIN_DIAG), host_diag && guest_diag);
+    }
+}
+
+#[test]
+fn incompatible_carries_host_build_when_join_diag_offered() {
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    host.set_join_profile("0.9.2+nightly.99", &[]);
+    host.offer.other_core();
+    let mut g = guest(&hub, 2);
+    g.set_join_profile("0.9.1", &[]);
+    let now = Instant::now();
+    g.tick(now);
+    host.tick(now);
+    g.tick(now);
+    assert_eq!(g.take_events(), [Event::Incompatible(Mismatch::Core)]);
+    assert_eq!(g.host_build().as_deref(), Some("0.9.2+nightly.99"));
+}
+
+#[test]
+fn join_diag_handles_long_plugin_names_via_lossless_hash() {
+    use crate::join_error::JoinErrorDetail;
+
+    let prefix = "VeryLongCommunityModCompilationPrefix_".repeat(4);
+    assert!(prefix.len() > 128);
+    let long_a = format!("{prefix}VariantA.esp");
+    let long_a_upper = long_a.to_ascii_uppercase();
+    let long_b = format!("{prefix}VariantB.esp");
+
+    // Identical installs with >128-byte plugin filename connect cleanly despite wire truncation.
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut ok_guest = guest(&hub, 2);
+    host.set_join_profile("0.9.2", &["FalloutNV.esm".into(), long_a.clone()]);
+    ok_guest.set_join_profile("0.9.2", &["falloutnv.esm".into(), long_a_upper]);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut ok_guest], &mut clock, Duration::from_millis(10), |s| welcomed(&s[1]));
+    assert_eq!(ok_guest.id(), Some(1));
+
+    // Mismatched >128-byte filenames sharing the same 128-byte wire prefix still refuse!
+    let mut bad_guest = guest(&hub, 3);
+    bad_guest.set_join_profile("0.9.2", &["FalloutNV.esm".into(), long_b]);
+    let seen = run(&mut [&mut host, &mut bad_guest], &mut clock, Duration::from_millis(10), |s| {
+        s[1].iter().any(|e| matches!(e, Event::JoinRejected(_)))
+    });
+    assert!(!welcomed(&seen[1]));
+    let rejected = seen[1].iter().find_map(|e| match e {
+        Event::JoinRejected(err) => Some(&err.detail),
+        _ => None,
+    });
+    assert!(matches!(rejected, Some(JoinErrorDetail::LoadOrderMismatch { .. })), "{rejected:?}");
+    assert_eq!(bad_guest.id(), None);
+}
+
 #[test]
 fn unknown_extensions_are_skipped_but_bad_lengths_count() {
     let (_, mut host, _, now) = host_with_raw_guest();
@@ -324,6 +664,63 @@ fn unknown_extensions_are_skipped_but_bad_lengths_count() {
     packet[10..12].copy_from_slice(&1025u16.to_le_bytes());
     host.handle(&packet, addr(2), now);
     assert_eq!(host.bad_messages(1), bad + 3);
+}
+
+#[test]
+fn quest_log_gaps_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const QUEST_LOG_GAPS: u32 = 8120;
+    use crate::progress::{self, Item};
+    use crate::story::StoryEntry;
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), QUEST_LOG_GAPS));
+    assert!(good.supports(addr(1), QUEST_LOG_GAPS));
+    let target = StoryEntry::Target { quest: 0x0015_D980, slot: 0, objective: 10, target: 0x0015_D981, ignores_locks: true, at: Some((0x3C, [1.0, 2.0, 3.0])) };
+    assert!(host.send_reliable(Some(1), progress::encode_story(std::slice::from_ref(&target))));
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => match progress::decode(item)? {
+                Item::Story(entries) => Some(entries),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![target]);
+
+    // Peer missing 8120 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(QUEST_LOG_GAPS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(QUEST_LOG_GAPS);
+        } else {
+            guest.offer.without_feature(QUEST_LOG_GAPS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(QUEST_LOG_GAPS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[254, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
 }
 
 #[test]
