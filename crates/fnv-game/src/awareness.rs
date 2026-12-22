@@ -748,7 +748,8 @@ pub struct Awarenesses {
     /// alert list) that would not attack the player at their last settle
     /// ([`Game::settle_awareness`], [`Game::would_attack`]): they count for neither the
     /// sneak word's `[CAUTION]` nor the level-up gate ([`Game::searches_for_player`],
-    /// #3139). Worked out again at every settle, so not saved.
+    /// #3139). So are those in a fight with the player's side alone that would not attack
+    /// the player ([`Game::in_players_fight`], #9444). Worked out again at every settle, so not saved.
     pub calm_to_player: BTreeSet<FormId>,
     rng: u64,
 }
@@ -1676,10 +1677,11 @@ impl Game<'_> {
                 }
             }
             // Whether it still would attack the player it searches for, for
-            // [`Game::searches_for_player`] (#3139), asked here where the rule may be
+            // [`Game::searches_for_player`] (#3139), or beside whose companion's fight it
+            // stands, for [`Game::in_players_fight`] (#9444), asked here where the rule may be
             // worked out (`&mut`).
             let searches_player = state.searching() && self.awareness.actors.get(&id).is_some_and(|a| a.hunts(FormId::PLAYER_REF));
-            if searches_player && !self.would_attack(id, FormId::PLAYER_REF) {
+            if (searches_player || self.in_fight_beside_player(id)) && !self.would_attack(id, FormId::PLAYER_REF) {
                 self.awareness.calm_to_player.insert(id);
             } else {
                 self.awareness.calm_to_player.remove(&id);
@@ -1714,7 +1716,14 @@ impl Game<'_> {
     /// cell" held the sneak word on `[COMBAT]` at Black Mountain]. An actor in no cell
     /// that stands within [`CELLESS_FIGHT_REACH`] of a player outdoors (or in no cell
     /// either) does reach it: PlaceAtMe copies the player's cell, which can be none
-    /// outdoors, so a foe placed beside the player can have none [hypothesis].
+    /// outdoors, so a foe placed beside the player can have none [hypothesis]. So does one
+    /// in no cell within that reach of a player indoors when its own placement is the
+    /// player's interior [hypothesis: #9285, a script-enabled persistent super mutant of
+    /// the player's cell fought it "in no cell" and the word stayed `[HIDDEN]`]. An actor
+    /// outdoors in the player's worldspace is where its position is: the grid cell at its
+    /// position must be loaded, not the cell it was last given, which can lag behind it
+    /// [design: #9137, a Lobotomite fighting the player 385 units off kept a cell that was
+    /// not loaded, so the sneak word showed `[DETECTED]` and not `[DANGER]`].
     fn fight_reaches_player(&self, actor: FormId) -> bool {
         let player = FormId::PLAYER_REF;
         // An actor this world does not hold at all: a script-created one while the engine
@@ -1727,23 +1736,41 @@ impl Game<'_> {
         if self.present_in_loaded_space(actor, self.space_of(player)) {
             return true;
         }
-        if self.cell_of(actor).is_some() || !self.present(actor) {
-            return false;
-        }
-        // The player indoors: a cell-less actor's position says nothing about that cell.
-        if self.cell_of(player).is_some_and(|c| self.world.placed.world_of(c).is_none()) {
-            return false;
-        }
         let pos = |r: FormId| self.world.peek(r).map(|s| s.pos).or_else(|| self.world.placed.get(r).map(|p| p.pos));
+        if let Some(cell) = self.cell_of(actor) {
+            // Outdoors in the player's worldspace, it stands in the grid cell its position
+            // falls in, whatever cell it was last given: a Lobotomite fighting the player
+            // 385 units off kept a cell that was not loaded and the sneak word stayed
+            // `[DETECTED]` [observed: #9137's report log; why its cell lagged: not known].
+            let world = self.world.placed.world_of(cell);
+            let stands = world.is_some() && world == self.space_of(player);
+            let grid = pos(actor).and_then(|at| self.world.placed.exterior_cell_at(cell, at));
+            return stands && grid.is_some_and(|g| self.loaded_cells.contains(&g)) && self.present(actor);
+        }
+        if !self.present(actor) {
+            return false;
+        }
+        // The player indoors: a cell-less actor's position is in that cell's frame only
+        // when the actor belongs there, its own placement is the player's interior (a
+        // persistent, initially disabled foe a script enabled there had no game-side cell
+        // while it fought the player, #9285 [observed: report log]; why it had none is not
+        // known). Any other cell-less actor's position says nothing about that cell.
+        if let Some(here) = self.cell_of(player).filter(|&c| self.world.placed.world_of(c).is_none()) {
+            if self.world.placed.get(actor).and_then(|p| p.cell) != Some(here) {
+                return false;
+            }
+        }
         let (Some(a), Some(p)) = (pos(actor), pos(player)) else { return false };
         (a[0] - p[0]).hypot(a[1] - p[1]) <= CELLESS_FIGHT_REACH
     }
 
-    /// Whether `actor` fights the player: in Combat with the player as its combat target,
-    /// taking part (`Game::takes_part_against_player`), and where its fight can reach the
-    /// player (`Game::fight_reaches_player`). The sneak word's `[DANGER]`.
+    /// Whether `actor` fights the player: in Combat with the player as its target as
+    /// [`Game::fighting_target_of`] reads it (ITR's ForceCombatTarget first, as the
+    /// player reports' snapshot and GetCombatTarget read it, #9137), taking part
+    /// (`Game::takes_part_against_player`), and where its fight can reach the player
+    /// (`Game::fight_reaches_player`). The sneak word's `[DANGER]`.
     pub fn fights_player(&self, actor: FormId) -> bool {
-        self.awareness.get(actor).is_some_and(|a| a.state == State::Combat && a.combat_target().is_some_and(|(t, _)| t == FormId::PLAYER_REF))
+        self.fighting_target_of(actor) == Some(FormId::PLAYER_REF)
             && self.takes_part_against_player(actor)
             && self.fight_reaches_player(actor)
     }
@@ -1753,7 +1780,7 @@ impl Game<'_> {
     /// the player ([`Game::with_player`], #1159), and an actor that would attack the
     /// player at its last settle ([`Awarenesses::calm_to_player`]). The sneak word's
     /// `[CAUTION]` [hypothesis: the word means someone hostile searches for the player,
-    /// `nvf_play::hud::Sneak::of`]. Alert and Lost are the states of an actor that has
+    /// [`Game::player_sneak_state`]]. Alert and Lost are the states of an actor that has
     /// noticed or lost "an actor it would attack" [documented: GECK wiki
     /// Category:Detection]: one searching for a player it would no longer attack (an
     /// Unaggressive creature's search carried over in a save, #3139) is not hunting it.
@@ -1764,8 +1791,8 @@ impl Game<'_> {
             && self.takes_part_against_player(actor)
     }
 
-    /// Whether `actor` hunts the player as the level-up gate counts it
-    /// (`crate::experience::hunters`): in Combat with the player on its target or alert
+    /// Whether `actor` hunts the player itself (the level-up gate counts it, and more:
+    /// [`Game::in_players_fight`]): in Combat with the player on its target or alert
     /// list, taking part and where its fight can reach the player (as
     /// [`Game::fights_player`], #8268), or searching for the player
     /// ([`Game::searches_for_player`]).
@@ -1775,6 +1802,50 @@ impl Game<'_> {
             State::Combat => a.hunts(FormId::PLAYER_REF) && self.takes_part_against_player(actor) && self.fight_reaches_player(actor),
             State::Alert | State::Lost => self.searches_for_player(actor),
             State::Normal => false,
+        }
+    }
+
+    /// Whether `actor` is in the player's fight, which holds the level-up menu and the
+    /// reputation box (`crate::experience::hunters`, `nvf_play::after_combat`): it hunts
+    /// the player ([`Game::hunts_player`]), or it is in the fight without having the
+    /// player on its lists ([`Game::in_fight_beside_player`]) and would attack the player
+    /// at its last settle, takes part, is not with the player, and stands within
+    /// [`crate::combat_group::ALARM_RADIUS`] of the player where its fight can reach it
+    /// [design, #9444: the owner's rule of 2026-10-16, no level-up menu until the player
+    /// is out of combat and nobody looks for them; when one enemy dies, the next holds
+    /// the menu whomever of the player's side it was called about]. An actor whose alarm
+    /// ran out or whose search ended is out of the fight.
+    /// Not the sneak word's rule: a fight with a companion is not the player's `[DANGER]`.
+    pub fn in_players_fight(&self, actor: FormId) -> bool {
+        if self.hunts_player(actor) {
+            return true;
+        }
+        let near = || match (position(self, actor), position(self, FormId::PLAYER_REF)) {
+            (Some(a), Some(p)) => (a[0] - p[0]).hypot(a[1] - p[1]) <= crate::combat_group::ALARM_RADIUS,
+            _ => true,
+        };
+        self.in_fight_beside_player(actor)
+            && !self.awareness.calm_to_player.contains(&actor)
+            && !self.with_player(actor)
+            && self.takes_part_against_player(actor)
+            && self.fight_reaches_player(actor)
+            && near()
+    }
+
+    /// Whether `actor` is in a fight with the player's side without hunting the player
+    /// itself: in a combat state about an actor with the player ([`Game::with_player`]; an
+    /// alarm names the first of the foe's side to start, [`Game::first_starter`], who can
+    /// be a companion), or called by an ally ([`Cause::Ally`]) about the player's side and
+    /// still Normal (its package forbids Alert, or it has not settled since the call).
+    fn in_fight_beside_player(&self, actor: FormId) -> bool {
+        let Some(a) = self.awareness.get(actor) else { return false };
+        if a.hunts(FormId::PLAYER_REF) {
+            return false;
+        }
+        let ours = |o: FormId| o == FormId::PLAYER_REF || self.with_player(o);
+        match a.state {
+            State::Normal => a.alarms.iter().any(|x| x.cause == Cause::Ally && ours(x.owner)),
+            _ => a.targets.keys().copied().chain(a.alarms.iter().map(|x| x.owner)).any(ours),
         }
     }
 
@@ -1959,6 +2030,26 @@ impl Game<'_> {
 
     fn faction_names_reactions(&self, f: &FormId) -> bool {
         self.data.faction_reactions.get(f).is_some_and(|v| !v.is_empty())
+    }
+
+    /// Whether [`Game::kin`] holds for the two only by factions in common that are no
+    /// side of a fight (`GameData::divided_faction`: they name no reactions and the
+    /// records put them on enemies of each other) while just one of the two has a
+    /// faction that names reactions: the other's records take no side. Such kin never
+    /// fight each other, but neither takes up the other's fights
+    /// (`Game::help_reaction`) [engineering choice, #8576: NVDLC02TribalsFaction
+    /// 0x0100F675 names no reactions and holds White Legs, Dead Horses and Sorrows
+    /// alike; a Sorrow in it alone took up a White Leg's fight against the player
+    /// (observed: fnvtool esm decode, a run of 2026-12-18)].
+    pub fn kin_takes_no_side(&self, a: FormId, b: FormId) -> bool {
+        if !self.kin(a, b) {
+            return false;
+        }
+        let (fa, fb) = (self.kin_facts(a), self.kin_facts(b));
+        if (fa.base.is_some() && fa.base == fb.base) || fa.fights == fb.fights {
+            return false;
+        }
+        fa.factions.iter().filter(|f| fb.factions.contains(f)).all(|f| self.data.divided_faction(*f))
     }
 
     fn kin_with(&self, a: FormId, b: FormId, fa: &KinFacts, fb: &KinFacts) -> bool {

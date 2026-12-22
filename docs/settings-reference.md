@@ -45,7 +45,7 @@ Pip-Boy's hotkey panel and the weapon wheel take an item in slot 2; the ammo is 
 with Double-Tap Reload Changes Ammo or in the Pip-Boy); the flashlight's
 own rows, on that tab too, are listed here (Tweaks › Flashlight).
 
-Android-specific rows and HUD compatibility are documented in [the Android settings supplement](settings-reference-android.md); they are not part of the desktop launcher's built-in table.
+The [Android settings supplement](settings-reference-android.md) covers the mobile performance presets, Android-specific rows and HUD compatibility.
 
 ## Gameplay › Game
 
@@ -179,6 +179,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default (maintainer decision on #4286, 2026-12-13).
 - Registered in `engine/nvf-play/src/door_handoff.rs`
 
+### `bed-lie-down`: Lie down in beds
+
+- On the page: On: using a bed lays you down on it before the Sleep menu opens. Off: the
+  Sleep menu opens at once, as in the original.
+- In full: Off by default (#7423). Off: a bed or bedroll opens the Sleep menu at once; the
+  sleep still counts as in that bed (Well Rested, the owned-bed refusal). On: the player
+  lies down as a sleeping NPC does first (`docs/spec-notes/furniture.md` §7).
+- Registered in `engine/nvf-play/src/furniture.rs`
+
 ## Gameplay › V.A.T.S.
 
 ### `vats-style`: V.A.T.S. style
@@ -238,14 +247,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `detached-camera-weapon-out`: 360 with the weapon out
 
 - On the page: Experimental. On: with your weapon out you turn to run whichever way you push
-  too, and face the camera's way to aim. Off: you face where the camera looks.
+  too, and face the camera's way to aim or fire. Off: you face where the camera looks.
 - In full: Experimental, off by default. On: standing with your weapon out you also turn to
   walk or run whichever way you push, the weapon pointing the way you go; aiming turns you
   to face where the camera looks first, and letting go turns you back to the way you go.
-  The original's clips for a drawn weapon are made for facing the aim, so this can look
-  odd, and firing without aiming does not turn you. Off: with the weapon out you face where
-  the camera looks and walk sideways and back as in the original. Greyed while Detached
-  third-person camera is off.
+  Firing turns you to face where the camera looks too, and you keep facing it for 2 seconds
+  after the last shot (each shot starts the 2 seconds again) before you turn back to the
+  way you go. The original's clips for a drawn weapon are made for facing the aim, so this
+  can look odd. Off: with the weapon out you face where the camera looks and walk sideways
+  and back as in the original. Greyed while Detached third-person camera is off.
 - Registered in `engine/nvf-play/src/control.rs`
 
 ### `detached-camera-idles`: Pause 360 during special idles
@@ -1055,10 +1065,10 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 ### `frame-generation`: Frame generation
 
 - On the page: Frames made between the real ones: smoother motion, input a little later. FSR
-  3.1 needs FSR upscaling; DLSS an RTX 40 or newer. Not in the original.
+  3.1 needs FSR 3.1 or DLSS upscaling; DLSS an RTX 40 or newer. Not in the original.
 - In full: Frames made between the real ones, so motion looks smoother; what you do reaches
-  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1
-  upscaling (any mode; not with DLSS) and vertical sync or variable refresh, and real frames
+  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1 or
+  DLSS upscaling (any mode) and vertical sync or variable refresh, and real frames
   are held to just under half the refresh rate. DLSS: NVIDIA DLSS Frame Generation, one to
   three frames for each real frame (Generated frames, below); needs an upscaler (FSR 3.1 or
   DLSS), Display sync Off or Variable refresh, an NVIDIA RTX 40 series or newer graphics
@@ -3433,3 +3443,23 @@ asks for consent to the permission list. Load a game or start a new game to appl
 selection. Config rows for enabled packages come from their `config.toml`. Values are
 saved to `codemods.ini` and delivered to running mods when changed. Only the asset, shader and motion budget
 rows belong to the game-wide settings registry.
+
+[design, #8110] An enabled API 0.4 code mod that requests `net.localhost` or `net.http`
+(`external-bridge`, [code-mods-0.4.md](design/code-mods-0.4.md)) also shows a per-mod
+**Network access** row, **Off** by default even after the mod is enabled. Its detail
+lists the exact `host:port` entries declared in `[network].allow_hosts` inside
+`codemod.toml`. Turning **Network access** on opens a confirmation prompt showing that
+host list and writes a canonical signature of `allow_hosts` to `[CodeModNetworkApproved]`
+in `codemods.ini`; if a mod update changes `allow_hosts`, the saved approval lapses
+automatically and returns to **Off** until re-confirmed. Only cleartext `http://` and
+`ws://` are supported (no automatic redirects). `net.localhost` permits loopback only
+(`127.0.0.0/8`, `::1`, IPv4-mapped `::ffff:127.0.0.0/104`, and loopback UDP telemetry).
+`net.http` permits public hosts only and blocks every non-public IP range after DNS
+resolution: IPv4 `0.0.0.0/8`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `192.0.0.0/24` (RFC 6890),
+`198.18.0.0/15` (RFC 2544), `224.0.0.0/4`, `240.0.0.0/4` (RFC 1112), and
+`255.255.255.255`; and IPv6 `::1`, `::`, `ff00::/8`, `fc00::/7`, `fe80::/10`,
+`fec0::/10`, `2001:db8::/32`, IPv4-mapped `::ffff:0:0/96` and IPv4-compatible `::/96`
+when the embedded IPv4 is non-public, IPv4-translated `::ffff:0:0:0/96`, 6to4
+`2002::/16`, NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`, and Teredo
+`2001::/32`.
