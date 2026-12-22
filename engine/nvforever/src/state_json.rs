@@ -80,7 +80,9 @@
 //! (converted with `world::bevy_to_game`, i.e. already in the current place's
 //! frame) is within `fnv_sim::seam::SEAM_REACH` of an open seam opening
 //! (`DoorLink::near` of a `WorldGate` staged/view link, frame-local XY distance,
-//! as `npc_combat::seam_near` measures), capped at 64 by id; `root` from the
+//! as `npc_combat::seam_near` measures) or, with no opening open, of the player's
+//! feet (XY; the camera's place without a player); the nearest [`MAX_ACTORS`] by
+//! that distance, listed by id; `root` from the
 //! `StagedActors`/`ViewActors` sets `world::staged_actors` / `world::view_actors`
 //! maintain (else "current"); `space` = that root's streamer world. `heading_deg`
 //! = compass facing [0,360) the simulation has (the reference's Z rotation, else
@@ -92,15 +94,17 @@
 //! place root it hangs under, or that root's offset, differs from the previous sample's
 //! (a walk-through, a hand-over, a re-stage: its position then moves with the frame, not
 //! the actor). `band` = the
-//! awareness state name lowered ("normal"/"alert"/"combat"/"lost", "unknown"
-//! without a game or entry); `target` = awareness combat target FormID if any;
+//! awareness state name lowered ("normal"/"alert"/"combat"/"lost"; an actor without
+//! an entry is "normal", as `Awarenesses::state` reads it; "unknown" without a game);
+//! `target` = awareness combat target FormID if any;
 //! `fighter` = `Fighters::is_fighter`; `engage` = membership in
 //! `Game::awareness.engage`; `package` = `RefExtra::current_package`; `activity` =
 //! the AI's (null when `residents` does not run it); `stuck` = its stuck rule found
 //! it stuck and it has not got past; `no_path` = a package set aside as out of
 //! reach (GetTargetUnreachable) or a combat target out of reach; `phys_current` /
-//! `phys_staged` = a body in that physics world (`phys` = either). No seam opening
-//! open ⇒ `actors` is empty (see `drawn_actors` for scale).
+//! `phys_staged` = a body in that physics world: a character (`PhysState::npcs`, what
+//! `residents` walks) or a reference body (`phys` = either). Schema 4 lists actors with
+//! no seam open too (3 left `actors` empty then; see `drawn_actors` for scale).
 
 use bevy::app::AppExit;
 use bevy::camera::visibility::CascadesVisibleEntities;
@@ -641,7 +645,7 @@ impl From<&ShadowViewDebug> for ShadowDetail {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct ActorSnap {
     id: u32,
     space: u32,
@@ -744,11 +748,18 @@ fn shadow_snap(shared: Option<&SharedShadowTargets>, mirror: Option<&MirrorShado
     }
 }
 
-/// An actor's awareness band ("unknown" without a game or entry) and combat target,
-/// from `Game::awareness`.
+/// An actor's awareness band and combat target, from `Game::awareness`: no entry is
+/// Normal, as `Awarenesses::state` reads it; "unknown" without a game.
 fn band_of(game: Option<&fnv_game::Game<'_>>, id: u32) -> (&'static str, Option<u32>) {
-    let Some(aware) = game.and_then(|g| g.awareness.get(fnv_sim::FormId(id))) else { return ("unknown", None) };
-    (band_name(aware.state), aware.combat_target().map(|(t, _)| t.0))
+    let Some(game) = game else { return ("unknown", None) };
+    let form = fnv_sim::FormId(id);
+    (band_name(game.awareness.state(form)), game.awareness.get(form).and_then(|a| a.combat_target()).map(|(t, _)| t.0))
+}
+
+/// Whether physics world `p` holds a body of actor `id`: the character `residents`
+/// walks, or a body of the reference itself.
+fn has_body(p: &nvf_play::phys::PhysState, id: u32) -> bool {
+    p.npcs.contains_key(&id) || p.has_collision(id)
 }
 
 /// The compass heading a drawn body faces: its global rotation carries the world root's
@@ -920,17 +931,24 @@ fn emit(
 
         let drawn_actors = actors_q.iter().count() as u64;
         let openings = [staged_link, view].map(|l| l.filter(|l| l.kind == fnv_sim::refs::LinkKind::WorldGate).map(|l| l.near));
-        let mut actors: Vec<ActorSnap> = Vec::new();
-        if openings.iter().any(Option::is_some) {
+        let any_opening = openings.iter().any(Option::is_some);
+        let centre = player.as_ref().map_or(camera.pos, |p| p.feet);
+        let mut found: Vec<(f32, ActorSnap)> = Vec::new();
+        {
             let previous = sink.delay.held.back().map(|(h, _)| h);
             let days = sim.as_ref().and_then(|s| s.world.calendar().ok()).map_or(0.0, |c| c.days_passed);
             for (entity, rig, global) in &actors_q {
                 let feet = world::bevy_to_game(global.translation()).to_array();
-                let near = openings.iter().flatten().any(|f| {
-                    let l = f.local(feet);
-                    l[0].hypot(l[1]) <= fnv_sim::seam::SEAM_REACH
-                });
-                if !near {
+                // From the nearest open seam opening, or from the player with none open.
+                let reach = if any_opening {
+                    openings.iter().flatten().map(|f| {
+                        let l = f.local(feet);
+                        l[0].hypot(l[1])
+                    }).fold(f32::INFINITY, f32::min)
+                } else {
+                    (feet[0] - centre[0]).hypot(feet[1] - centre[1])
+                };
+                if reach > fnv_sim::seam::SEAM_REACH {
                     continue;
                 }
                 let id = rig.reference;
@@ -948,9 +966,9 @@ fn emit(
                 let (band, target) = band_of(game, id);
                 let extra = game.and_then(|g| g.extra.get(&form));
                 let motion = residents.as_ref().and_then(|r| r.motion_state(id));
-                let phys_current = phys_state.as_ref().is_some_and(|p| p.has_collision(id));
-                let phys_staged = staged_phys.as_ref().and_then(|s| s.0.as_deref()).is_some_and(|p| p.has_collision(id));
-                actors.push(ActorSnap {
+                let phys_current = phys_state.as_ref().is_some_and(|p| has_body(p, id));
+                let phys_staged = staged_phys.as_ref().and_then(|s| s.0.as_deref()).is_some_and(|p| has_body(p, id));
+                found.push((reach, ActorSnap {
                     id,
                     space,
                     pos: feet,
@@ -975,15 +993,13 @@ fn emit(
                     phys: phys_current || phys_staged,
                     phys_current,
                     phys_staged,
-                });
+                }));
             }
-            actors.sort_by_key(|a| a.id);
-            actors.dedup_by_key(|a| a.id);
-            actors.truncate(MAX_ACTORS);
         }
+        let actors = nearest_by_id(found);
 
         let snap = Snapshot {
-            version: 3,
+            version: 4,
             seq: 0,
             frame,
             burst: false,
@@ -1047,6 +1063,19 @@ fn emit(
     if exits.read().next().is_some() {
         sink.flush();
     }
+}
+
+/// The nearest [`MAX_ACTORS`] of `found` (each with its distance from the reference
+/// point), listed by id, one line per id (the previous sample's are looked up by id).
+fn nearest_by_id(mut found: Vec<(f32, ActorSnap)>) -> Vec<ActorSnap> {
+    if found.len() > MAX_ACTORS {
+        found.select_nth_unstable_by(MAX_ACTORS, |a, b| a.0.total_cmp(&b.0));
+        found.truncate(MAX_ACTORS);
+    }
+    let mut actors: Vec<ActorSnap> = found.into_iter().map(|(_, a)| a).collect();
+    actors.sort_by_key(|a| a.id);
+    actors.dedup_by_key(|a| a.id);
+    actors
 }
 
 #[cfg(test)]
@@ -1156,5 +1185,15 @@ mod tests {
         let burst: Vec<u64> = frames.iter().filter(|f| f.1).map(|f| f.0).collect();
         assert_eq!(burst, (45..=75).collect::<Vec<u64>>(), "31 frames, each once");
         assert_eq!(frames.iter().filter(|f| f.0 == 60).count(), 2, "burst and normal");
+    }
+
+    #[test]
+    fn past_the_cap_the_nearest_actors_are_kept_and_listed_by_id() {
+        // 100 actors in reach, the nearer the higher the id: the 64 nearest stay.
+        let found = (0..100u32).map(|i| (i as f32 * 10.0, ActorSnap { id: 1000 - i, ..default() })).collect();
+        let ids: Vec<u32> = nearest_by_id(found).iter().map(|a| a.id).collect();
+        assert_eq!(ids, (937..=1000).collect::<Vec<u32>>());
+        let twice = vec![(5.0, ActorSnap { id: 7, ..default() }), (1.0, ActorSnap { id: 7, ..default() }), (3.0, ActorSnap { id: 2, ..default() })];
+        assert_eq!(nearest_by_id(twice).iter().map(|a| a.id).collect::<Vec<_>>(), [2, 7], "one line per id");
     }
 }
