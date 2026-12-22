@@ -165,17 +165,16 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
   frame (`lod::VIEW_REBUILD_BUDGET_MS`; with the 4 ms of the others it filled each of
   ~14 frames), and the NPCs of a copy's cells are drawn once their parts, textures and
   FaceGen tint are made on worker threads (`world::draw_waiting_actors`,
-  streaming-hitches.md §2); drawn at once, each cost its frame 10–35 ms. A
-  walk-through keeps the twins hidden at the openings (`place_layers::seam_twin_hide`
-  is keyed by the seam and its two worlds in either order; re-judging them all cost
-  3–7 ms in the crossing's frame). The crossing's frame went from 20.7–25.4 ms to
-  17.1–20.5 ms, the worst of the next 40 from 25.8–36.0 to 24.3–27.0, and their time
-  over walking from 156–226 ms to 116–144 ms, against 10.5–14.6 ms a frame walking.
-  The hand-over trades the two copies in one frame (`world::promote_view`), 42–47 ms:
-  both copies' layers re-tagged (`place_layers::tag`, ~11 ms) and the twins judged
-  again at the new openings (~8.5 ms). The next frame's physics no longer sorts the
-  far world's persistent references again (`PhysState::set_world`): 26.4–27.3 ms
-  before, 15.5–17.1 now.
+  streaming-hitches.md §2); drawn at once, each cost its frame 10–35 ms. The
+  crossing's frame went from 20.7–25.4 ms to 17.1–20.5 ms, the worst of the next 40
+  from 25.8–36.0 to 24.3–27.0, and their time over walking from 156–226 ms to
+  116–144 ms, against 10.5–14.6 ms a frame walking. The hand-over trades the two
+  copies in one frame (`world::promote_view`), both copies' layers re-tagged
+  (`place_layers::tag`, ~11 ms): 55–61 ms while the full-size twins of the imposters
+  near the openings were hidden and judged again at the new openings, 41–43 ms
+  without [observed 2026-12-22: the Freeside town walk, two runs each]. The next
+  frame's physics no longer sorts the far world's persistent references again
+  (`PhysState::set_world`): 26.4–27.3 ms before, 15.5–17.1 now.
 - Heights: each seam's offset has one height, which the flip (feet + offset) and the
   staged root's parent both read, so the walk and the picture agree. It is the
   forcefields' centre to centre plus a floor trim (`seam::SEAM_FLOOR_TRIM`) measured
@@ -367,6 +366,21 @@ camera is active, no quad is drawn, and every layer is as before [design].
   sky's depths are large, and that bias pushed the blended layers behind the
   opaque dome: no clouds were seen through the gates [observed: owner's
   playtest 2026-12-19].
+- Blended shapes (smoke, fire, glows) fade where they meet the surface behind
+  them by the distance between the two along the view (`nif_material.wesl`
+  `soft_fade`). Under the portal camera's oblique near plane the projection's
+  depth row is not (0, 0, 0, near): the far world's depths lie near 0 and
+  depend on the pixel, so `near / depth` is no distance there. The fade took
+  it for one, and Freeside's smoke columns drew as columns of dots against the
+  sky through the north gate [observed: owner's playtest 2026-12-19, IMG18;
+  2026-12-22 at the north seam pose (scenario 24200), the mean |Laplacian| of
+  the sky above the gate 24–34, 9–15 with the distances taken through the
+  view's own depth row as now, 5.5–11 with the row off (no portal)]. The
+  imposters near an opening and their full-size twins (the Freeside sign) are
+  drawn as with no seam: hiding them while a seam was staged, for those dots,
+  changed nothing the dots did, and the sign vanished whenever the north gate's
+  seam was staged, at the hand-over to that gate too [observed 2026-12-22:
+  frames before and after the hand-over, scenario 24500's pose].
 - The gates (`SEAM_GATES`, the six gate props of §2) are drawn and collide
   as doors that open in place. While the row is in effect they stand open
   at rest, from the start, after a load and when the row is switched on: no
