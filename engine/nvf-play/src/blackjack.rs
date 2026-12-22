@@ -1043,8 +1043,16 @@ fn follow(
         }
         return;
     }
-    // Every tell in the order it came: one that ended a hand, then one that dealt the next.
-    for view in std::mem::take(&mut net.queue) {
+    // Follow every tell in order. A faster peer can deal again while this screen is
+    // still turning over the dealer's cards or showing the previous result.
+    let mut views = std::mem::take(&mut net.queue).into_iter();
+    while let Some(view) = views.next() {
+        let next_round = s.coop.as_ref().is_some_and(|c| view.round != c.round);
+        if next_round && s.table.phase == Phase::Over && (now < s.busy_until || s.pending.is_some()) {
+            net.queue.push(view);
+            net.queue.extend(views);
+            break;
+        }
         follow_view(s, rt, &mut sim, &mut stats, &view, tables.as_deref(), now);
         if s.leave_told && s.betting() {
             net.detach();
@@ -1262,9 +1270,9 @@ fn won(outcomes: &[(Outcome, u32)]) -> Option<bool> {
 }
 
 /// The highlight of a hand won.
-fn win_flourish(natural: bool) -> Flourish {
+fn win_flourish(natural: bool, speed: CasinoSpeed) -> Flourish {
     let text = if natural { tr("BLACKJACK") } else { tr("YOU WIN THE HAND") };
-    Flourish { kind: Highlight::HandWon, text: text.into() }
+    Flourish { kind: Highlight::HandWon, text: text.into(), rate: speed.factor() }
 }
 
 fn ordinal(i: usize) -> String {
@@ -1286,7 +1294,7 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
         }
     });
     if let Some(natural) = due {
-        flourish.write(win_flourish(natural));
+        flourish.write(win_flourish(natural, s.speed));
     }
     s.sounds.retain(|(t, e)| {
         if *t <= now {
@@ -1433,8 +1441,10 @@ mod tests {
         // A bust (or a surrender) alone: no dealer's total, it drew nothing.
         assert_eq!(result_line(&[(Outcome::Bust, 0)], 13, -20), "Bust. Dealer has 13. -20");
         assert_eq!(result_line(&[(Outcome::Bust, 0), (Outcome::Surrendered, 5)], 13, -15), "Bust / Surrendered. Dealer has 13. -15");
-        assert_eq!(win_flourish(true).text, "BLACKJACK");
-        assert_eq!(win_flourish(false).text, "YOU WIN THE HAND");
+        let natural = win_flourish(true, CasinoSpeed::X3);
+        assert_eq!((natural.text.as_str(), natural.rate), ("BLACKJACK", 3.0));
+        let ordinary = win_flourish(false, CasinoSpeed::X1);
+        assert_eq!((ordinary.text.as_str(), ordinary.rate), ("YOU WIN THE HAND", 1.0));
     }
 
     fn session() -> Session {
@@ -1851,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn two_tells_in_one_frame_play_every_step_of_both_hands() {
+    fn a_fast_peers_next_deal_waits_for_the_previous_result_on_the_slower_screen() {
         let mut r = Rig::new(500);
         r.frame(0.1);
         r.host.stack(T, &cards("10h 9c 6d 7s 8h"));
@@ -1861,13 +1871,26 @@ mod tests {
         r.wait(10);
         r.press(BlackjackInput::Play(Action::Stay));
         r.other(Intent::Act { action: Action::Stay, chips: 295 });
-        // The hand is over for everyone; the next deal comes in the same frame as its end.
-        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h"));
-        r.host.handle(0.0, 2, T, &Intent::Deal { chips: 300 }, &lookup);
-        r.tell();
-        r.wait(10);
+        // The local screen follows the settlement. A peer at 3x can deal again while
+        // this 1x screen is still presenting the last hand.
         r.frame(0.1);
+        assert_eq!(r.s().table.phase, Phase::Over);
+        let settled_chips = r.chips();
+        let busy_until = r.s().busy_until;
+        let fast_wait = CasinoSpeed::X3.scale(busy_until - r.t);
+        r.frame(fast_wait);
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h"));
+        r.other(Intent::Deal { chips: 300 });
+        assert_eq!(r.host.table(T).unwrap().view().round, 2);
+        r.frame(0.01);
+        assert_eq!(r.s().table.rounds, 1, "the new deal must not sweep the old cards away yet");
+        assert_eq!(r.chips(), settled_chips);
+
+        r.frame(busy_until - r.t - 0.01);
+        assert!(r.s().status.is_some(), "the previous result reached the screen");
+        r.frame(0.02);
         assert_eq!(r.s().coop.as_ref().unwrap().round, 2);
+        assert_eq!(r.chips(), settled_chips - 5, "the next stake is taken once");
         assert_eq!(r.s().table.rounds, 2, "both hands were played here");
         assert_eq!(r.s().table.phase, Phase::Playing);
         assert_eq!(r.chips() as u32 + r.s().table.staked(), r.s().chips + r.s().table.staked(), "the carried chips are what the menu counts");

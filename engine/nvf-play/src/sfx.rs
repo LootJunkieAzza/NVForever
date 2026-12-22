@@ -2878,10 +2878,11 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
             if s.has("Random Frequency Shift") {
                 speed *= 0.95 + 0.1 * sfx.rng.next_f32();
             }
-            if let Wanted::Rated(_, rate) = wanted {
-                speed *= rate;
+            let speed = speed.clamp(0.25, 4.0);
+            match wanted {
+                Wanted::Rated(_, rate) => speed * rate.clamp(0.25, 4.0),
+                _ => speed,
             }
-            speed.clamp(0.25, 4.0)
         }
     };
     let seconds = out.assets.get(&handle).map_or(0.0, |p| p.seconds() as f32) / speed;
@@ -4341,6 +4342,21 @@ mod tests {
 
     fn stops(app: &App) -> SoundStops {
         app.world().resource::<SoundStops>().clone()
+    }
+
+    #[test]
+    fn a_rated_sound_multiplies_the_records_normal_playback_speed() {
+        let (mut app, _files) = sound_app_with_output();
+        beep_ready(&mut app);
+        app.world_mut().resource_mut::<Sfx>().forms.sounds.get_mut(&BEEP).unwrap().frequency_adjust_percent = 50.0;
+        app.world_mut().write_message(PlaySound { sound: BEEP, at: None });
+        app.world_mut().write_message(RatedSound { sound: BEEP, at: None, rate: 3.0 });
+        app.update();
+
+        let world = app.world_mut();
+        let mut speeds: Vec<_> = world.query::<(&OneShot, &PlaybackSettings)>().iter(world).map(|(_, playback)| playback.speed).collect();
+        speeds.sort_by(f32::total_cmp);
+        assert_eq!(speeds, vec![1.5, 4.5]);
     }
 
     #[test]
