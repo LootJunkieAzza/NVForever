@@ -143,11 +143,13 @@ fn proj_model(combat: Option<&Combat>, form: u32) -> Option<Option<String>> {
     combat?.forms.projectiles.get(&FormId(form)).map(|p| p.model.clone())
 }
 
-/// A projectile root waiting for its `PROJ` model ([`attach_form_models`]).
+/// A projectile root waiting for its game model ([`attach_form_models`]).
 #[derive(Component, Debug)]
 pub(crate) struct PendingFormModel {
     form: u32,
-    model: String,
+    /// The whole path under `Data` to load: `fnv_actor::resolve::mesh_path` of a `PROJ`'s
+    /// `MODL`, or what a `game:/` path names, with no folder put before it (#8192).
+    path: String,
     color: Rgba,
 }
 
@@ -155,7 +157,7 @@ pub(crate) struct PendingFormModel {
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FormModelDrawn {
     pub form: u32,
-    /// The mesh path loaded (`fnv_actor::resolve::mesh_path` of the `MODL`).
+    /// The path loaded ([`PendingFormModel::path`]).
     pub path: String,
 }
 
@@ -172,14 +174,13 @@ pub(crate) fn attach_form_models(
 ) {
     for (root, p) in &pending {
         commands.entity(root).remove::<PendingFormModel>();
-        let path = fnv_actor::resolve::mesh_path(&p.model);
-        match models.model(&path) {
+        match models.model(&p.path) {
             Some(pm) => {
                 crate::shot_fx::spawn_model(&mut commands, root, &pm, crate::world::game_to_bevy());
-                commands.entity(root).insert(FormModelDrawn { form: p.form, path });
+                commands.entity(root).insert(FormModelDrawn { form: p.form, path: p.path.clone() });
             }
             None => {
-                warn!("codemod: projectile form {:08X}: model {path} not loaded; drawn as the default orb", p.form);
+                warn!("codemod: projectile form {:08X}: model {} not loaded; drawn as the default orb", p.form, p.path);
                 let orb = spawn_default_orb(&mut commands, &mut models.meshes, &mut materials, Transform::IDENTITY, p.color);
                 commands.entity(orb).insert(ChildOf(root));
             }
@@ -214,7 +215,7 @@ fn spawn_projectile_visual(
             .spawn((
                 tf,
                 Visibility::Inherited,
-                PendingFormModel { form, model, color },
+                PendingFormModel { form, path: fnv_actor::resolve::mesh_path(&model), color },
             ))
             .id(),
         (ProjectileVisual::Asset(asset), VisualSelection::Procedural | VisualSelection::Gltf) => {
@@ -271,7 +272,7 @@ fn spawn_projectile_visual(
                     .spawn((
                         tf,
                         Visibility::Inherited,
-                        PendingFormModel { form: 0, model: rest.to_string(), color },
+                        PendingFormModel { form: 0, path: fnv_vfs::normalize(rest), color },
                     ))
                     .id(),
                 None => spawn_default_orb(commands, meshes, materials, tf, color),
@@ -710,12 +711,16 @@ mod tests {
 
     /// #8192, through the real systems: a `game:/...nif` visual from a game-capable
     /// mod waits for the game model and `attach_form_models` draws it from the game
-    /// VFS; an incapable mod, or a file the game data lacks, gets the default orb.
+    /// VFS, by its whole path under `Data` (no `meshes\` put before it); an incapable
+    /// mod, or a file the game data lacks, gets the default orb.
     #[test]
     fn game_nif_projectiles_draw_the_game_model_or_fall_back_to_the_orb() {
         #[derive(Resource, Default)]
         struct Spawned(Vec<(&'static str, Entity)>);
-        let (mut app, _files) = crate::outfits::tests::asset_fixture();
+        let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|data| {
+            std::fs::create_dir_all(data.join("other")).unwrap();
+            std::fs::copy(data.join("meshes/weapon.nif"), data.join("other/bolt.nif")).unwrap();
+        });
         let bridge = Phase2aBridge::default();
         bridge.register_game_capable("capable.mod");
         app.init_resource::<Assets<StandardMaterial>>()
@@ -734,6 +739,8 @@ mod tests {
                             ("present", "capable.mod", "game:/meshes/weapon.nif"),
                             ("incapable", "plain.mod", "game:/meshes/weapon.nif"),
                             ("absent", "capable.mod", "game:/meshes/no-such-file.nif"),
+                            ("outside meshes", "capable.mod", "game:/other/Bolt.nif"),
+                            ("no folder added", "capable.mod", "game:/weapon.nif"),
                         ];
                         for (name, mod_id, asset) in cases {
                             let e = spawn_projectile_visual(
@@ -765,6 +772,12 @@ mod tests {
         // A capable mod naming a file the game data lacks: the orb, not a model.
         assert_eq!(drawn("absent"), None);
         assert!(orb_child("absent"), "missing game file: default orb");
+        // The path is whole: a file outside `meshes` is found, and `game:/weapon.nif` does
+        // not mean `meshes/weapon.nif`.
+        assert_eq!(drawn("outside meshes"), Some("other\\bolt.nif".to_string()));
+        assert!(!orb_child("outside meshes"));
+        assert_eq!(drawn("no folder added"), None);
+        assert!(orb_child("no folder added"), "no such file at the top of Data: default orb");
     }
 
     #[test]
@@ -892,9 +905,9 @@ mod tests {
         app.update();
         let world = app.world();
         let get = |name: &str| world.resource::<Spawned>().0.iter().find(|(n, _)| *n == name).unwrap().1;
-        let pending = |name: &str| world.get::<PendingFormModel>(get(name)).map(|p| (p.form, p.model.clone()));
-        assert_eq!(pending("a"), Some((FORM_A, "Projectiles\\TestBoltA.NIF".into())));
-        assert_eq!(pending("b"), Some((FORM_B, "Projectiles\\TestBoltB.NIF".into())));
+        let pending = |name: &str| world.get::<PendingFormModel>(get(name)).map(|p| (p.form, p.path.clone()));
+        assert_eq!(pending("a"), Some((FORM_A, "meshes\\projectiles\\testbolta.nif".into())));
+        assert_eq!(pending("b"), Some((FORM_B, "meshes\\projectiles\\testboltb.nif".into())));
         assert!(world.get::<Mesh3d>(get("a")).is_none() && world.get::<Mesh3d>(get("b")).is_none(), "no orb on a resolved form");
         assert_eq!(pending("missing"), None);
         assert!(world.get::<Mesh3d>(get("missing")).is_some(), "the unresolved form is the orb");
