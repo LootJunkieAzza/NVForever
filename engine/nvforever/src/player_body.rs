@@ -103,7 +103,7 @@ use fnv_actor::player_clips::{
 use fnv_actor::weapon::AnimType;
 use fnv_actor::Appearance;
 use fnv_sim::FormId;
-use nvf_assets::actor::{dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, PartShape, PartUse, Partition, PreparedSkeleton, SplitMesh};
+use nvf_assets::actor::{attach_held_nodes, dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, LiveBone, PartShape, PartUse, Partition, PreparedSkeleton, SplitMesh};
 #[cfg(test)]
 use nvf_assets::actor::PreparedPart;
 use nvf_assets::anim_blend::{Animator, ExtraNode, Mode, DEFAULT_FADE};
@@ -1220,6 +1220,10 @@ struct Rig {
     /// While a 3D scope is up: the eye goes behind the eyepiece instead of on the
     /// sighting node (`line_up_sights`).
     use_lens: bool,
+    /// The equipped weapon has WEAP DNAM flags 1 bit 6, "Don't Use 1st Person IS
+    /// Animations" (`fnv_actor::records::Weapon::no_first_person_is`): the arms rig keeps the hip
+    /// clips while aimed ([`Rig::sights_clips`]). Set as the weapon is equipped.
+    no_first_person_is: bool,
     /// Down the iron sights: how far past the eye along the line of sight the sighting
     /// node goes (`iron_sights::eye_relief`), measured while the gun is only held (not
     /// during an attack's or a reload's clip, whose hand moves: a lever worked) and kept
@@ -1264,6 +1268,27 @@ struct Rig {
 fn is_replacement(overrides: &HashMap<String, Vec<String>>, path: &str) -> bool {
     let Some(rest) = path.get(7..).filter(|_| path.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("meshes\\"))) else { return false };
     overrides.values().flatten().any(|p| p.eq_ignore_ascii_case(rest))
+}
+
+/// Whether a rig in `view` plays the down-the-sights clips (`…aimis…`, `…attack…is`)
+/// while Block is held (`aiming`), given the weapon's "Don't Use 1st Person IS
+/// Animations" flag (`no_first_person_is`) and whether its model has a sighting node
+/// (`has_sighting`; camera.md §4.1, #8381).
+///
+/// The third-person body always does [observed: the owner, 2026-10-24, "third person is
+/// still animated"; its own flag, "Don't Use 3rd Person IS Animations", is not built].
+/// The arms rig does unless the weapon has the flag: "When checked, the player will not
+/// use the weapon's iron sight animation in 1st person mode" [documented: GECK wiki
+/// Weapons]; with it the original keeps the hip pose and only narrows the view
+/// [observed: the owner's screenshots, 2026-10-24, Laser Rifle (flag on, no node) at the
+/// hip and aimed]. A gun without the flag and without a sighting node (the Plasma
+/// Pistol) plays the clip too [hypothesis: the original goes by the flag, not the node;
+/// observer check 8381]; true iron sights then have nothing to line up
+/// (`Rig::line_up_sights`). A flagged weapon whose model has a sighting node (none in
+/// FalloutNV.esm: #8381's survey) is aimed down its sights all the same, so a mod's or a
+/// script's added sights are used [design].
+fn plays_sights_clips(view: View, aiming: bool, no_first_person_is: bool, has_sighting: bool) -> bool {
+    aiming && (view != View::First || !no_first_person_is || has_sighting)
 }
 
 /// The node of a weapon model that shots are drawn from, by either of its names
@@ -1469,15 +1494,9 @@ impl Rig {
     }
 
     /// Whether the rig plays the down-the-sights clips (`…aimis…`, `…attack…is`) while
-    /// Block is held. The third-person body always does; the arms rig only with a weapon
-    /// model that has a sighting node (`iron_sights::SIGHTING_NODES`), whether from the
-    /// static weapon NIF or resolved live via `sighting_entity` [design]. Without one the
-    /// original keeps the hip pose and only narrows the view [observed: the owner's
-    /// screenshots, 2026-10-24, Laser Rifle in first person at the hip and aimed: same
-    /// pose, the view zoomed; the owner: "base game has no aim animation it literally
-    /// just zooms the screen in", "third person is still animated"].
+    /// Block is held: [`plays_sights_clips`] for this rig's view and weapon.
     fn sights_clips(&self, aiming: bool) -> bool {
-        aiming && (self.view != View::First || self.has_sighting())
+        plays_sights_clips(self.view, aiming, self.no_first_person_is, self.has_sighting())
     }
 
     /// Where the weapon's muzzle is in the last pose with the rig at `root` (game
@@ -2215,6 +2234,47 @@ pub(crate) struct MaterialRig<'a> {
 }
 
 impl PlayerBody {
+    pub(crate) fn first_person_mount(&self, name: &str) -> Option<Entity> {
+        let rig = self.body.as_ref()?.first.as_ref()?;
+        if crate::iron_sights::SIGHTING_NODES.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            rig.sighting_entity
+        } else if name.eq_ignore_ascii_case("##SightingNode2") {
+            rig.sighting2_entity
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn held_model(&self, weapon: FormId) -> Option<Entity> {
+        if self.motion.weapon != Some(weapon) || !self.motion.hands.in_hand {
+            return None;
+        }
+        self.body.as_ref()?.first.as_ref()?.weapon_model
+    }
+
+    /// Keep the mounted surface through the lowering blend. The menu-style
+    /// scope state clears as soon as the aim control is released.
+    pub(crate) fn aimed_lens_model(&self) -> Option<Entity> {
+        let rig = self.body.as_ref()?.first.as_ref()?;
+        if !rig.use_lens || self.motion.sights_share <= 0.0 {
+            return None;
+        }
+        self.held_model(self.motion.weapon?)
+    }
+
+    /// Only the currently equipped first-person rig can supply the live mount.
+    pub(crate) fn sighting_node(&self, weapon: FormId) -> Option<Entity> {
+        self.held_model(weapon)?;
+        let rig = self.body.as_ref()?.first.as_ref()?;
+        if nvf_play::tweaks::SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+            rig.sighting2_entity.or(rig.sighting_entity)
+        } else {
+            rig.sighting_entity
+        }
+    }
+}
+
+impl PlayerBody {
     /// [design: show_rigs] Add-ons follow the part at their attachment, with the body
     /// as the fallback for an attachment outside the known skeleton.
     pub(crate) fn effect_part(&self, attachment: Entity) -> EffectPart {
@@ -2336,7 +2396,7 @@ impl PlayerBody {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
@@ -2413,6 +2473,17 @@ impl PlayerBody {
         Some((r.root, rig))
     }
 
+    /// Borrowed view of a built player rig `(root, skel, nodes)` without cloning
+    /// `ActorRig` per frame, for `nif_mirror`'s per-frame index [design].
+    pub(crate) fn script_rig_ref(
+        &self,
+        first_person: bool,
+    ) -> Option<(Entity, &Arc<nvf_assets::actor::PreparedSkeleton>, &[Entity])> {
+        let body = self.body.as_ref()?;
+        let r = if first_person { body.first.as_ref()? } else { &body.third };
+        Some((r.root, &r.animator.skel, &r.animator.nodes))
+    }
+
     /// Both player rig animators `(first, third)` and whether the first-person rig is
     /// currently shown, for KF `ScriptLine:` text-key dispatch (`anim_sounds.rs`) [design].
     pub(crate) fn script_animators(&self) -> (Option<&Animator>, Option<&Animator>, bool) {
@@ -2438,7 +2509,7 @@ impl PlayerBody {
                 weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, crouch_kept: false, sights_turned: None, muzzle: None, muzzle_entity: None,
                 casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
-                use_lens: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
+                use_lens: false, no_first_person_is: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
                 furniture: None, furniture_over: None, since_attack: f32::INFINITY, attack_loop: None,
                 wound_up: None, wound_hit: None, sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
             }
@@ -2452,6 +2523,15 @@ impl PlayerBody {
             }),
             ..Self::default()
         }
+    }
+
+    /// Mutate one player rig node mapping in place (preserving the `Vec` allocation
+    /// address and length) to test `nif_mirror`'s rig-identity cache invalidation.
+    #[cfg(test)]
+    pub(crate) fn set_test_rig_node(&mut self, first_person: bool, index: usize, entity: Entity) {
+        let body = self.body.as_mut().expect("synthetic player body");
+        let r = if first_person { body.first.as_mut().expect("first-person rig") } else { &mut body.third };
+        r.animator.nodes[index] = entity;
     }
 
     /// Build the actual player rigs through the owning resolver/asset path for
@@ -2913,10 +2993,21 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
 }
 
 /// The player's equipped armour and weapon in the simulation, and the weapon's mods.
-fn equipped(sim: &SimState, world: &ActorWorld) -> (Vec<FormId>, Option<FormId>, u8) {
+/// Equipped armour whose live session slot mask was zeroed (`SetEquipmentSlotsMask 0`, e.g.
+/// Power Armor Pip-Boy hiding/holo-panel mods) is omitted from the rendered body while closed,
+/// except pieces already drawn on the current body during `Phase::Lowering` so the dismissal
+/// clip stays visible until it finishes [hypothesis].
+fn equipped(sim: &SimState, world: &ActorWorld, keep_zero_slot: Option<&[FormId]>) -> (Vec<FormId>, Option<FormId>, u8) {
     let Some(inv) = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()) else { return (Vec::new(), None, 0) };
     let eq = inv.equipped();
-    let mut worn: Vec<FormId> = eq.iter().copied().filter(|id| world.actors.armors.contains_key(id)).collect();
+    let mut worn: Vec<FormId> = eq
+        .iter()
+        .copied()
+        .filter(|id| {
+            world.actors.armors.contains_key(id)
+                && (sim.world.effective_slots(*id) != Some(0) || keep_zero_slot.is_some_and(|kept| kept.contains(id)))
+        })
+        .collect();
     let weapon = eq.iter().copied().find(|id| world.actors.weapons.contains_key(id));
     // A weapon with "Hide Backpack" goes with the armour: while it is equipped the body is
     // dressed without the pieces in the Backpack slot (`Resolver::resolve_wearing`).
@@ -2991,6 +3082,12 @@ fn default_eye(skel: &PreparedSkeleton, head: usize) -> Vec3 {
     bind.inverse().transform_point3(world.into())
 }
 
+#[derive(Default)]
+struct BodyRebuildState {
+    last_look: f32,
+    last_pipboy_resets: u64,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ensure_body(
     mut commands: Commands,
@@ -3003,7 +3100,8 @@ fn ensure_body(
     (parents, children): (Query<&ChildOf>, Query<&Children>),
     layered: Query<(), crate::place_layers::Layered>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-    (mut script, real, mut last_look): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>),
+    pip: Option<Res<nvf_play::pipboy::PipBoy>>,
+    (mut script, real, mut rebuild): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<BodyRebuildState>),
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
     // [design, #5771] A seamless door's crossing makes the other world root the current one
@@ -3014,23 +3112,30 @@ fn ensure_body(
             crate::place_layers::mark_retag(&mut commands, top, &children, &layered);
         }
     }
-    let (update_3d, equip_mask) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        Some(rt) => (rt.game.take_update_player_3d(), rt.game.take_player_equipped_model_reload()),
-        None => (false, 0),
+    let (update_3d, equip_mask, pipboy_reset) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        Some(rt) => {
+            let resets = rt.game.ui.pipboy_resets;
+            let reset = resets > rebuild.last_pipboy_resets;
+            rebuild.last_pipboy_resets = resets;
+            (rt.game.take_update_player_3d(), rt.game.take_player_equipped_model_reload(), reset)
+        }
+        None => (false, 0, false),
     };
     // The dead or knocked-down player's body lies as its ragdoll left it: it is not
     // rebuilt.
     if state.failed.is_some() || death.down() || knock.ragdolled() {
         return;
     }
-    let (worn, weapon, weapon_mods) = equipped(&sim, &world);
+    let lowering = pip.as_deref().is_some_and(|p| p.phase == nvf_play::pipboy::Phase::Lowering);
+    let keep_zero_slot = lowering.then(|| state.body.as_ref().map(|b| b.worn.as_slice())).flatten();
+    let (worn, weapon, weapon_mods) = equipped(&sim, &world, keep_zero_slot);
     let biped_models = script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Default::default, |rt| {
         equipped_biped_models(&world.actors, &worn, |id| rt.game.biped_model_path_overrides(id))
     });
     // The look chosen in the character creator (docs/spec-notes/character-creator.md §5).
     let look = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.look.as_ref()).map(nvf_play::creator::actor_look);
     let state = &mut *state;
-    let force_body = update_3d || (equip_mask & !fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+    let force_body = update_3d || pipboy_reset || (equip_mask & !fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
     let force_weapon = update_3d || (equip_mask & fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
     if update_3d {
         state.force_anim_refresh = true;
@@ -3042,14 +3147,16 @@ fn ensure_body(
     // AgeRace and SexChange before the creator gave a look (`crate::appearance`).
     let change = world.change(FormId::PLAYER_REF.0);
     let look_changed = state.body.as_ref().is_some_and(|b| b.look != look || b.change != change);
-    let look_due = look_changed && real.elapsed_secs() - *last_look >= LOOK_REBUILD;
+    let look_due = look_changed && real.elapsed_secs() - rebuild.last_look >= LOOK_REBUILD;
     let fp_body = state.first_person_body;
     if state.body.as_ref().is_none_or(|b| b.worn != worn || b.biped_models != biped_models || b.first_person_body != fp_body) || look_due || force_body {
         if look_due {
-            *last_look = real.elapsed_secs();
+            rebuild.last_look = real.elapsed_secs();
             debug!("player body: the look changed; rebuilt");
         } else if update_3d {
             debug!("player body: rebuilt for UpdatePlayer3D");
+        } else if pipboy_reset {
+            debug!("player body: rebuilt for ResetPipboyManager");
         } else if force_body {
             debug!("player body: rebuilt for ReloadEquippedModels ({equip_mask:#x})");
         }
@@ -3126,6 +3233,7 @@ fn ensure_body(
         rig.sighting2 = None;
         rig.sighting2_entity = None;
         rig.scope_eye = None;
+        rig.no_first_person_is = w.is_some_and(|w| w.no_first_person_is);
         rig.sight_relief = None;
         rig.sights_line = SightsLine::default();
         for p in rig.weapon_parts.drain(..).filter(|p| p.on_bone) {
@@ -3186,6 +3294,8 @@ fn ensure_body(
                 // `##MinigunBarrel` name nodes of the weapon models; animation.md §9.8].
                 let local = |a: &Affine3A| Transform::from_matrix(Mat4::from(*a));
                 let part_nodes = spawn_weapon_nodes(&mut commands, holder, &pm.nodes);
+                // The same nodes on the rig's skeleton, for code mods' `visual-bones` (#8910).
+                let mut held = held_weapon_bones(rig.animator.nodes[node], holder, rig.weapon_root, &pm.nodes, &part_nodes);
                 let mut extra: Vec<ExtraNode> = Vec::new();
                 // Each node's place among the extra nodes, if it has a name.
                 let extra_of: Vec<Option<usize>> = pm
@@ -3223,7 +3333,11 @@ fn ensure_body(
                         commands.entity(holder).add_child(mount);
                         info!("scope lens: {path} eyepiece at ({:.2}, {:.2}, {:.2}), radius {:.2}", e.centre.x, e.centre.y, e.centre.z, e.radius);
                     }
-                    info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
+                    info!(
+                        "player weapon model (First person): {}: aimed with the {}",
+                        if rig.sighting.is_some() { "a sighting node" } else { "no sighting node" },
+                        if rig.sights_clips(true) { "down-the-sights clips" } else { "hip clips, the view zoomed (Don't Use 1st Person IS Animations)" }
+                    );
                 }
                 let mut shapes = 0usize;
                 for s in &pm.shapes {
@@ -3261,6 +3375,7 @@ fn ensure_body(
                     }
                     if let (None, Some(name)) = (bone, &s.name) {
                         extra.push(ExtraNode { name: name.clone(), entity: e, bind: place });
+                        held.push((parent, LiveBone { name: Some(name.clone()), entity: e, parent: None, bind: place }));
                     }
                     shapes += 1;
                     rig.weapon_parts.push(WeaponPart { entity: e, tags, on_bone: bone.is_some(), never, shown: Some(shown) });
@@ -3290,10 +3405,37 @@ fn ensure_body(
                     warn!("{warning}");
                 }
                 rig.animator.set_extra(extra);
+                attach_held_nodes(&mut commands, rig.root, holder, held);
             }
             None => warn!("player weapon {path}: model not loaded"),
         }
     }
+}
+
+/// The held weapon's nodes as bones of the rig's skeleton (#8910): the holder, unnamed,
+/// under the `Weapon` bone (so a node's world place takes in the model root's own
+/// transform, #4721), then the model's nodes, parents first, named or not (an unnamed
+/// node keeps the chain whole but is not listed by name). Their entities and places are
+/// [`spawn_weapon_nodes`]'s; the named shapes the clips may move follow later.
+pub(crate) fn held_weapon_bones(weapon: Entity, holder: Entity, holder_place: Transform, nodes: &[nvf_assets::model::ModelNode], entities: &[Entity]) -> Vec<(Entity, LiveBone)> {
+    let depth = |mut i: usize| {
+        let mut d = 0;
+        // A parent index past the node list ends the walk (malformed model).
+        while let Some(p) = nodes.get(i).and_then(|n| n.parent).filter(|_| d <= nodes.len()) {
+            i = p;
+            d += 1;
+        }
+        d
+    };
+    let mut order: Vec<usize> = (0..nodes.len().min(entities.len())).collect();
+    order.sort_by_key(|&i| depth(i));
+    std::iter::once((weapon, LiveBone { name: None, entity: holder, parent: None, bind: holder_place }))
+        .chain(order.into_iter().map(|i| {
+            let n = &nodes[i];
+            let parent = n.parent.and_then(|p| entities.get(p).copied()).unwrap_or(holder);
+            (parent, LiveBone { name: n.name.clone(), entity: entities[i], parent: None, bind: Transform::from_matrix(Mat4::from(n.local)) })
+        }))
+        .collect()
 }
 
 /// Keep the authored transform tree under its weapon holder. The animator and
@@ -4057,6 +4199,11 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                 // button glow meshes on ARMS_LAYER cannot be frustum-culled after warm-up
                 // [design].
                 commands.entity(e).insert((part, crate::pipboy_arm::PartMesh(shape.cpu.clone())));
+                if matches!(part, crate::pipboy_arm::PipBoyPart::Needle | crate::pipboy_arm::PipBoyPart::TabKnob | crate::pipboy_arm::PipBoyPart::ScrollKnob) {
+                    // Which replacer it is, when a control is left still (#9502).
+                    let model = crate::pipboy_arm::model_from(&ctx.models.data.vfs, &a.parts[part_index[p]].model);
+                    commands.entity(e).insert(crate::pipboy_arm::PartModel(model.into()));
+                }
                 if matches!(part, crate::pipboy_arm::PipBoyPart::Glow(_)) {
                     commands.entity(e).insert(NoFrustumCulling);
                 }
@@ -4116,7 +4263,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         sighting2: None,
         sighting2_entity: None,
         scope_eye: None,
-        use_lens: false,
+        use_lens: false, no_first_person_is: false,
         sight_relief: None,
         sights_line: SightsLine::default(),
         drawn,
@@ -6195,7 +6342,7 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (mut pip, glance, mut check, mut glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, scope_overlay, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (mut pip, glance, mut check, mut glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, (scope_overlay, render_fx), mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
@@ -6204,7 +6351,7 @@ fn drive_body(
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>, Option<Res<nvf_play::pipboy::glance::GlanceSize>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
         (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
+        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, (Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<Res<nvf_play::codemod_p3c::Phase3cBridge>>), Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
     (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (posed_by_mod, root_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::codemod_p4a::PlayerPosedByMod>>, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>)),
@@ -6990,17 +7137,29 @@ fn drive_body(
     // by themself.
     // A 3D scope brings the gun's eyepiece to the eye the same way (`scope_lens`), on its
     // own switch, for scoped guns whose model the table knows.
-    let has_lens = body.first.as_ref().is_some_and(|f| f.scope_eye.is_some());
+    let mount = body.first.as_ref().and_then(|f| f.scope_eye);
+    let has_lens = mount.is_some_and(|e| !e.custom_only);
     if let Some(l) = lens3d.as_deref_mut() {
         if l.lens != has_lens {
             l.lens = has_lens;
         }
     }
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    let lens_aim = lens3d.as_deref().is_some_and(|l| l.on) && has_lens && combat.as_deref().is_some_and(|c| c.player_weapon_scoped(game));
+    let mod_lens = render_fx.as_deref().is_some_and(|b| b.suppress_vanilla_scope());
+    let native_lens = lens3d.as_deref().is_some_and(|l| l.on) && has_lens;
+    let scoped = (mod_lens || native_lens) && combat.as_deref().is_some_and(|c| c.player_weapon_scoped(game));
+    if let Some(f) = body.first.as_mut() {
+        f.refresh_sighting_entity_gated(&sighting_nodes, !sighting_changed.is_empty());
+    }
+    let has_node = body.first.as_ref().is_some_and(Rig::has_sighting);
+    // A scoped model can also carry a separate iron sight. Use the
+    // measured glass for optics and the live node for other sights.
+    let alignment = crate::iron_sights::alignment(
+        state.true_iron_sights, has_node, mount.is_some(), native_lens && scoped, mod_lens && scoped,
+    );
+    let lens_aim = alignment == crate::iron_sights::Alignment::Lens;
     if let Some(f) = body.first.as_mut() {
         f.use_lens = lens_aim;
-        f.refresh_sighting_entity_gated(&sighting_nodes, !sighting_changed.is_empty());
     }
     let sights_can = can_use_true_sights(
         third_view,
@@ -7009,6 +7168,7 @@ fn drive_body(
         pipboy.is_some(),
         combat.as_deref(),
         game,
+        mod_lens && scoped,
         lens_aim,
         state.true_iron_sights,
         body.first.as_ref(),
@@ -7152,6 +7312,16 @@ fn drive_body(
             _ => 1.0,
         };
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));
+        // The lens parent is the camera frame. Apply the mod's local transform
+        // after the sights solver and before propagation. Never move the eye,
+        // the third-person rig, or the wrist UI along with the viewmodel.
+        if !third_view && pipboy.is_none() && idles.held.is_none() && !idles.first.covers() {
+            if let Some((offset, rotation)) = render_fx.as_deref().and_then(|fx| fx.step_viewmodel(aim_dt)) {
+                shift += Vec2::new(offset.x, offset.z);
+                ahead += offset.y;
+                turn = rotation * turn;
+            }
+        }
         place_lens(f, eye, forward, Vec3::new(k, depth_scale, k), shift, ahead, turn, &mut transforms);
         lens_k = k;
     }
@@ -7323,7 +7493,8 @@ fn drive_body(
     // Through a scope the arms rig is not drawn (docs/spec-notes/weapon-scopes.md §2),
     // unless the scope is shown in its lens (3D scopes) or the active scope NIF has zero
     // drawable shapes (no 2D mask drawn, e.g. scripted 3D PiP scopes) [design].
-    let scoped = should_suppress_first_person(scope.as_deref(), scope_overlay.as_deref());
+    let scoped = should_suppress_first_person(scope.as_deref(), scope_overlay.as_deref())
+        && !mod_lens;
     // The console's Show1stPerson shows it in third person too, at the eye.
     let s1st = s1st.is_some_and(|s| s.0);
     // Nor while the classic VATS style chooses targets: the view is on the target alone
@@ -7383,6 +7554,7 @@ fn can_use_true_sights(
     pipboy_up: bool,
     combat: Option<&nvf_play::combat::Combat>,
     game: Option<&fnv_game::Game<'_>>,
+    mod_scope: bool,
     lens_aim: bool,
     true_iron_sights: bool,
     first_rig: Option<&Rig>,
@@ -7391,8 +7563,8 @@ fn can_use_true_sights(
         && !held_idle
         && !first_idle_covers
         && !pipboy_up
-        && combat.is_some_and(|c| c.sight_fov_with(game).is_some())
-        && (lens_aim || (true_iron_sights && first_rig.is_some_and(Rig::has_sighting)))
+        && (mod_scope || combat.is_some_and(|c| c.sight_fov_with(game).is_some()))
+        && (lens_aim || ((true_iron_sights || mod_scope) && first_rig.is_some_and(Rig::has_sighting)))
 }
 
 #[cfg(test)]
@@ -8213,6 +8385,21 @@ mod tests {
     }
 
     #[test]
+    fn viewmodel_offset_is_camera_local_and_does_not_move_the_eye() {
+        let eye = Vec3::new(125.0, 17.0, 42.0);
+        let camera = Quat::from_rotation_z(1.1) * Quat::from_rotation_x(-0.42);
+        let root = Transform::from_translation(eye + camera * Vec3::Y * 16.0);
+        let offset = Vec3::new(-1.0, 2.0, 3.0);
+        let turn = Quat::from_rotation_y(0.45);
+        let [at, lens, local] = lens_nodes(eye, camera * Vec3::Y, root, Vec3::new(1.25, 1.0, 1.25), Vec2::new(offset.x, offset.z), offset.y, turn);
+        let placed = at.to_matrix() * lens.to_matrix() * local.to_matrix();
+        assert_eq!(at.translation, eye);
+        let anchor = camera.inverse() * (placed.transform_point3(Vec3::ZERO) - eye);
+        assert!(anchor.distance(offset + Vec3::Y * 16.0) < 0.001);
+        assert!((camera.inverse() * at.rotation * lens.rotation * Vec3::Z).distance(turn * Vec3::Z) < 0.001);
+    }
+
+    #[test]
     fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
         // advanced, switch on, first person, no idle, no Pip-Boy: as ever.
         assert!(sway_runs(true, true, false, false, false, false));
@@ -8600,7 +8787,7 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
@@ -8615,7 +8802,7 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
@@ -8713,7 +8900,7 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
@@ -9323,6 +9510,92 @@ mod tests {
     }
 
     #[test]
+    fn zero_slots_mask_hides_worn_armour_until_restored_and_reset_pipboy_manager_rebuilds_body() {
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        let (mut app, _files) = player_refresh_fixture();
+        app.init_resource::<nvf_play::pipboy::PipBoy>();
+
+        let armor_id = *app
+            .world()
+            .resource::<PlayerBody>()
+            .body
+            .as_ref()
+            .unwrap()
+            .worn
+            .iter()
+            .find(|id| app.world().resource::<ActorWorld>().actors.armors.contains_key(id))
+            .expect("fixture wears at least one armour piece");
+
+        // Zeroing the live slot mask while Pip-Boy is closed omits the piece from rendered worn armour.
+        app.world_mut()
+            .resource_mut::<SimState>()
+            .world
+            .mutate_item_override(armor_id, |o| o.slots = Some(0));
+        app.update();
+        assert!(
+            !app.world().resource::<PlayerBody>().body.as_ref().unwrap().worn.contains(&armor_id),
+            "zeroed slot mask hides piece while closed"
+        );
+
+        // Restoring a non-zero slot mask brings the piece back immediately.
+        app.world_mut()
+            .resource_mut::<SimState>()
+            .world
+            .mutate_item_override(armor_id, |o| o.slots = Some(1 << 6));
+        app.update();
+        assert!(
+            app.world().resource::<PlayerBody>().body.as_ref().unwrap().worn.contains(&armor_id),
+            "restored slot mask renders piece again"
+        );
+
+        // During Phase::Lowering, zeroing the slot mask keeps the already-drawn piece until Phase::Down.
+        app.world_mut().resource_mut::<nvf_play::pipboy::PipBoy>().phase = nvf_play::pipboy::Phase::Lowering;
+        app.world_mut()
+            .resource_mut::<SimState>()
+            .world
+            .mutate_item_override(armor_id, |o| o.slots = Some(0));
+        app.update();
+        assert!(
+            app.world().resource::<PlayerBody>().body.as_ref().unwrap().worn.contains(&armor_id),
+            "lowering dismissal keeps already-drawn piece visible"
+        );
+
+        // Once closed (Phase::Down), the zeroed piece is hidden.
+        app.world_mut().resource_mut::<nvf_play::pipboy::PipBoy>().phase = nvf_play::pipboy::Phase::Down;
+        app.update();
+        assert!(
+            !app.world().resource::<PlayerBody>().body.as_ref().unwrap().worn.contains(&armor_id),
+            "closed phase hides zeroed piece"
+        );
+
+        // ResetPipboyManager triggers an immediate one-shot body rebuild.
+        let before_root = app.world().resource::<PlayerBody>().body.as_ref().unwrap().third.root;
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<nvf_play::script::ScriptState>()
+                .rt
+                .as_mut()
+                .unwrap()
+                .game
+                .run_query(
+                    "Begin Function {}\nResetPipboyManager\nSetFunctionValue 1\nEnd",
+                    RunCtx::default(),
+                ),
+            Ok(XVal::Num(1.0))
+        );
+        app.update();
+        let after_root = app.world().resource::<PlayerBody>().body.as_ref().unwrap().third.root;
+        assert_ne!(after_root, before_root, "ResetPipboyManager rebuilds player body");
+        app.update();
+        assert_eq!(
+            app.world().resource::<PlayerBody>().body.as_ref().unwrap().third.root,
+            after_root,
+            "ResetPipboyManager rebuild is one-shot"
+        );
+    }
+
+    #[test]
     fn refresh_anim_data_clears_player_rig_clips_and_variants_one_shot() {
         use fnv_game::game::RunCtx;
         use fnv_script::vm::XVal;
@@ -9846,6 +10119,26 @@ mod tests {
         assert_eq!(rescanned_ent, Some(alt_sight), "dirty frame (rescan_missing=true) discovers new sighting node");
     }
 
+    /// #8381: in first person the weapon's "Don't Use 1st Person IS Animations" flag
+    /// decides, not the sighting node; the third-person body always aims down the sights.
+    #[test]
+    fn sights_clips_follow_the_first_person_is_flag_not_the_sighting_node() {
+        // (weapon, flag, sighting node, first person plays the down-the-sights clips)
+        let cases = [
+            ("Plasma Pistol 00004343", false, false, true),
+            ("Plasma Defender 00090727", false, true, true),
+            ("Laser Rifle 00004336, Laser Pistol 00004335", true, false, false),
+            ("a flagged gun given sights by a mod or a script [design]", true, true, true),
+        ];
+        for (name, flag, node, first) in cases {
+            assert_eq!(plays_sights_clips(View::First, true, flag, node), first, "{name}: first person aimed");
+            assert!(plays_sights_clips(View::Third, true, flag, node), "{name}: third person aimed");
+            for view in [View::First, View::Third] {
+                assert!(!plays_sights_clips(view, false, flag, node), "{name}: {view:?} not aimed keeps the hip clips");
+            }
+        }
+    }
+
     #[test]
     fn sights_clips_tracks_live_sighting_entity_after_rename_swap_and_attachment() {
         use bevy::ecs::system::RunSystemOnce;
@@ -9869,6 +10162,9 @@ mod tests {
             rig.weapon_parent = Some(0);
             rig.weapon_node = Some(1);
             rig.animator.locals = vec![Transform::IDENTITY, Transform::IDENTITY];
+            // The Laser Rifle has "Don't Use 1st Person IS Animations": only a sighting node
+            // brings the down-the-sights clips (`plays_sights_clips`, #8381).
+            rig.no_first_person_is = true;
             // 1. Vanilla scoped weapon with static ##SightingNode: down-the-sights clips on.
             rig.sighting = Some(vec![(None, Transform::IDENTITY)]);
             rig.sighting_entity = Some(old_sight);
@@ -9986,11 +10282,11 @@ mod tests {
         assert_eq!(game.weapon_sight_fov_override(weapon), Some(45.0));
 
         assert!(
-            !can_use_true_sights(false, false, false, false, Some(&combat_zero), None, false, true, Some(rig)),
+            !can_use_true_sights(false, false, false, false, Some(&combat_zero), None, false, false, true, Some(rig)),
             "without Game override lookup, base sight_fov == 0.0 stays disabled"
         );
         assert!(
-            can_use_true_sights(false, false, false, false, Some(&combat_zero), Some(game), false, true, Some(rig)),
+            can_use_true_sights(false, false, false, false, Some(&combat_zero), Some(game), false, false, true, Some(rig)),
             "runtime SetSightFOV override > 0.0 must enable true iron sights with live sighting_entity"
         );
 
@@ -10003,7 +10299,7 @@ mod tests {
         .unwrap();
         assert_eq!(game.weapon_sight_fov_override(weapon), Some(0.0));
         assert!(
-            !can_use_true_sights(false, false, false, false, Some(&combat_base), Some(game), false, true, Some(rig)),
+            !can_use_true_sights(false, false, false, false, Some(&combat_base), Some(game), false, false, true, Some(rig)),
             "runtime SetSightFOV override == 0.0 must disable true iron sights"
         );
 
@@ -10015,7 +10311,7 @@ mod tests {
         .unwrap();
         rig.sighting_entity = None;
         assert!(
-            !can_use_true_sights(false, false, false, false, Some(&combat_base), Some(game), false, true, Some(rig)),
+            !can_use_true_sights(false, false, false, false, Some(&combat_base), Some(game), false, false, true, Some(rig)),
             "weapon without static or live sighting node must keep true iron sights off"
         );
     }
@@ -10045,7 +10341,7 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,

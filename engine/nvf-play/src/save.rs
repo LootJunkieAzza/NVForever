@@ -734,17 +734,21 @@ pub fn not_now(world: &World) -> Option<String> {
         Some(PlayState::Dialogue) => Mode::Dialogue,
         Some(PlayState::Loading) => Mode::Loading,
     };
+    let paused = world.get_resource::<crate::pause::Paused>().is_some_and(|p| p.0);
+    // The Pip-Boy waiting under the pause menu (#8986, `crate::pause::OverPipBoy`) is no menu
+    // that holds a save up: the save keeps no open menu and a load closes it.
+    let over_pipboy = paused && world.get_resource::<crate::pause::OverPipBoy>().is_some_and(|o| *o != crate::pause::OverPipBoy::No);
     let facts = Facts {
         loading_screen: world.resource::<crate::loading::Loading>().active(),
         crossing: world.get_resource::<crate::seamless::Staged>().is_some_and(|s| s.crossing()),
         dead: player_dead(world),
         saves_disabled: rt.game.saves_disabled(),
         dialogue: rt.game.dialogue.is_some(),
-        script_menu: rt.game.menu.is_some() || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()),
+        script_menu: rt.game.menu.is_some_and(|m| !(over_pipboy && fnv_game::game::menus::is_pipboy(m))) || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()),
         mode,
-        paused: world.get_resource::<crate::pause::Paused>().is_some_and(|p| p.0),
+        paused,
         console: world.get_resource::<crate::console::Console>().is_some_and(|c| c.open),
-        menu: world.get_resource::<crate::menu::ActiveMenu>().is_some_and(|m| m.0.is_some()),
+        menu: !over_pipboy && world.get_resource::<crate::menu::ActiveMenu>().is_some_and(|m| m.0.is_some()),
     };
     refusal(facts, world.contains_resource::<LeaveSave>())
 }
@@ -814,6 +818,49 @@ pub fn plugin_list(d: &crate::PlayData) -> Vec<PluginEntry> {
 /// (`coop_progress`).
 pub(crate) fn save_now_for_exit(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     save_now(world, r)
+}
+
+/// The extender's events for a save file the player deleted (or renamed, #9155), after the
+/// file is gone: `full` with the file's full path, `relative` with its name in the saves
+/// folder, each with the name's length [documented: NVSE Event Handling, DeleteGame /
+/// DeleteGameName carry a file name and its length; design: which path is "full" and
+/// which is "relative", and the length in characters, docs/spec-notes/ext-events.md §2.2].
+/// Their handlers reach the world as SaveGame's do. Returns how many handlers ran.
+pub(crate) fn save_file_events(world: &mut World, full: &str, relative: &str, path: &std::path::Path) -> usize {
+    let (full_name, relative_name) = save_file_names(path, world.get_resource::<SaveConfig>().and_then(|c| c.dir.as_deref()));
+    let place = match (world.get_resource::<crate::PlayWorld>(), world.get_resource::<crate::Location>()) {
+        (Some(play), Some(l)) => Some(crate::script::Place { play: play.0, worldspace: l.world }),
+        _ => None,
+    };
+    if !world.contains_resource::<SimState>() || world.get_resource::<ScriptState>().is_none_or(|s| s.rt.is_none()) {
+        return 0;
+    }
+    let run = |world: &mut World, phys: Option<&mut crate::phys::PhysState>| world.resource_scope(|world, mut sim: Mut<SimState>| {
+        let mut st = world.resource_mut::<ScriptState>();
+        let Some(rt) = st.rt.as_mut() else { return 0 };
+        crate::script::with_script_world(rt, &mut sim, crate::script::WorldReach::new(phys, place), |rt| {
+            let mut n = 0;
+            for (event, name) in [(full, &full_name), (relative, &relative_name)] {
+                let len = name.chars().count() as f64;
+                n += rt.game.dispatch_event(event, vec![fnv_script::vm::XVal::Str(name.clone()), fnv_script::vm::XVal::Num(len)], None);
+            }
+            n
+        })
+    });
+    if world.contains_resource::<crate::phys::PhysState>() {
+        world.resource_scope(|world, mut phys: Mut<crate::phys::PhysState>| run(world, Some(&mut phys)))
+    } else {
+        run(world, None)
+    }
+}
+
+/// A save file's two names for the extender's events: the full path, and the path within
+/// the saves folder (its file name when it lies outside it) [design: ext-events.md §2.2].
+fn save_file_names(path: &std::path::Path, dir: Option<&std::path::Path>) -> (String, String) {
+    let relative = dir.and_then(|d| path.strip_prefix(d).ok()).filter(|r| !r.as_os_str().is_empty())
+        .or_else(|| path.file_name().map(std::path::Path::new))
+        .unwrap_or(path);
+    (path.to_string_lossy().into_owned(), relative.to_string_lossy().into_owned())
 }
 
 fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {

@@ -884,6 +884,27 @@ pub struct Input<'w, 's> {
     bindings: Option<Res<'w, Bindings>>,
 }
 
+impl Input<'_, '_> {
+    /// The page's mouse buttons: none while the pause menu is open over the Pip-Boy (#8986),
+    /// so its clicks do not reach the map or the lists under it, nor in the frame a key was
+    /// taken (`crate::pipboy::KeysTaken`): a click on the pause menu's Continue closes it
+    /// within the frame and takes the frame's input, and this page's system is not ordered
+    /// against the pause menu's, so it may run after with `Paused` already false (peer
+    /// review on #8999). [`crate::pad::PageKeys::held`] is both.
+    fn mouse_held(&self) -> bool {
+        self.keys.held()
+    }
+    fn mouse_pressed(&self, b: MouseButton) -> bool {
+        !self.mouse_held() && self.buttons.pressed(b)
+    }
+    fn mouse_just_pressed(&self, b: MouseButton) -> bool {
+        !self.mouse_held() && self.buttons.just_pressed(b)
+    }
+    fn mouse_just_released(&self, b: MouseButton) -> bool {
+        !self.mouse_held() && self.buttons.just_released(b)
+    }
+}
+
 /// The page's drawing tools.
 #[derive(SystemParam)]
 pub struct Tools<'w> {
@@ -1027,7 +1048,7 @@ pub fn draw(
     // again: the redraw replaced the hints and rows under the pointer every frame or two,
     // so the release fell on another node than the press and no click came (the
     // Challenges hint under a playing voice note, issue #2571).
-    let pressing = input.buttons.pressed(MouseButton::Left) || input.aid.click == 1;
+    let pressing = input.mouse_pressed(MouseButton::Left) || input.aid.click == 1;
     if added.get(body).is_err() && pressing && st.shown.as_ref().is_some_and(|s| meter_only_moved(s, &view)) {
         return;
     }
@@ -2024,7 +2045,7 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
         st.acts.push(Act::Button(ButtonKind::Challenges));
     }
     // The player's tweak: a right click marks the selected note unread [design: docs/design/tweaks.md].
-    if tab == NOTES && !st.challenges && input.buttons.just_pressed(MouseButton::Right) {
+    if tab == NOTES && !st.challenges && input.mouse_just_pressed(MouseButton::Right) {
         if let (Some(note), Some(rt)) = (l.notes.get(st.sel[NOTES]).map(|n| n.form), game.script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.tweaks.mark_notes_unread)) {
             rt.game.mark_note_unread(FormId(note));
             info!("pipboy data: note {} marked unread (tweak)", FormId(note));
@@ -2093,7 +2114,10 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     // stick moves the highlight box, the right stick's up and down zooms in and out
     // smoothly while held [observed: a player's report of the original, #6675; the
     // other way round was built first, from a claim with no source recorded].
-    if input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == LOCAL || tab == WORLD) {
+    // Not while the pause menu is over the Pip-Boy, or in the frame a key was taken (peer
+    // review on #8999): the sticks and A are the pause menu's then.
+    let pad_held = input.keys.held();
+    if !pad_held && input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == LOCAL || tab == WORLD) {
         let (moves, zooms) = map_sticks(crate::pad::stick(&input.pads, true), crate::pad::stick(&input.pads, false));
         let dt = input.time.delta_secs();
         if moves != Vec2::ZERO {
@@ -2108,7 +2132,7 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     }
     // On Quests and Misc the right stick's up and down scrolls the right pane smoothly
     // while held [observed: the original, issue #1667; the speed is design].
-    if input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == NOTES || tab == QUESTS) {
+    if !pad_held && input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == NOTES || tab == QUESTS) {
         pane.stick = crate::pad::stick(&input.pads, false).y;
     }
     let acts = std::mem::take(&mut st.acts);
@@ -2140,11 +2164,11 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             _ => {}
         }
     }
-    drag_bar(st, input.buttons.pressed(MouseButton::Left), pointer, &mut pane);
+    drag_bar(st, input.mouse_pressed(MouseButton::Left), pointer, &mut pane);
     // On the World Map Enter (or Space, or the Travel hint's click) asks to travel to the
     // Travel hint's marker, as the controller's A does (#1897). A also presses Enter
     // (`crate::pad`), so the two ask once.
-    let travel = tab == WORLD && (use_it || crate::pad::menu_button(&input.pads, input.bindings.as_deref(), GamepadButton::South));
+    let travel = tab == WORLD && (use_it || (!pad_held && crate::pad::menu_button(&input.pads, input.bindings.as_deref(), GamepadButton::South)));
     if use_it && len > 0 {
         use_row(st, tab, st.sel[tab].min(len - 1), l, game);
     }
@@ -2165,7 +2189,7 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     // A click on the World Map (the left button let go where it went down) on a marker
     // asks to travel there (`travel`); so does the controller's A (the confirm button) on a
     // highlighted marker [observed: the original; docs/design/controller.md §3].
-    let mouse = (input.buttons.just_pressed(MouseButton::Left), input.buttons.just_released(MouseButton::Left));
+    let mouse = (input.mouse_just_pressed(MouseButton::Left), input.mouse_just_released(MouseButton::Left));
     // A click on the map is taken once it is drawn ([`take_click`]): the Map Selectable
     // Companions tweak's summon, a travel or Place Marker.
     if let Some(m) = travel_ask(st, tab, pointer, mouse, travel) {
@@ -2173,10 +2197,10 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
     }
     // Dragging a map moves the point at its middle: the left button held down on it (not
     // on a button at the right), the pointer moving (or the test aid's drag).
-    let held = input.buttons.pressed(MouseButton::Left);
+    let held = input.mouse_pressed(MouseButton::Left);
     if !held || !(tab == LOCAL || tab == WORLD) {
         st.drag_from = None;
-    } else if input.buttons.just_pressed(MouseButton::Left) {
+    } else if input.mouse_just_pressed(MouseButton::Left) {
         let on_map = pointer.filter(|_| !on_button(st, tab, pointer));
         st.drag_from = in_window(map_window(st, tab), on_map).and(on_map);
     } else if let (Some(from), Some(p)) = (st.drag_from, pointer) {
@@ -2716,6 +2740,31 @@ fn cached_map(st: &mut DataState, world: u32, bounds: impl Fn(u32) -> Option<[i3
     entry.clone()
 }
 
+/// An ended host quest's row shows the outcome from the host, even on a late join.
+fn journal_quest_name(game: &Game, q: u32) -> String {
+    let name = quest_name(game, q);
+    let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.coop_guest) else { return name };
+    let g = &rt.game;
+    match host_quest_outcome(&g.coop_host_story, g.coop_host_quest.as_ref(), &g.coop_host_ended, FormId(q)) {
+        Some(true) => format!("{name} ({})", fnv_util::words::tr("Failed")),
+        Some(false) => format!("{name} ({})", fnv_util::words::tr("Completed")),
+        None => name,
+    }
+}
+
+fn host_quest_outcome(story: &fnv_game::coop::HostStory, host: Option<&fnv_game::coop::HostQuest>, ended: &[(FormId, bool)], q: FormId) -> Option<bool> {
+    if let Some(s) = story.quests.get(&q).filter(|s| s.ended) {
+        return Some(s.failed);
+    }
+    let active = host.filter(|h| h.quest == q && (h.completed || h.failed)).map(|h| h.failed);
+    let live = ended.iter().find(|(quest, _)| *quest == q).map(|(_, failed)| *failed);
+    if active == Some(true) || live == Some(true) {
+        Some(true)
+    } else {
+        active.or(live)
+    }
+}
+
 /// Gather what the page shows.
 /// The page as it is now; `pointer` is the pointer over the page off its buttons, `aiming`
 /// whether the pointer is in use at all ([`travel_target`]).
@@ -2731,7 +2780,7 @@ fn build(st: &mut DataState, tab: usize, l: &Lists, game: &Game, pointer: Option
             let rows = l
                 .quests
                 .iter()
-                .map(|q| Row { text: quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
+                .map(|q| Row { text: journal_quest_name(game, q.form), mark: if Some(q.form) == st.active_quest { Mark::Filled } else { Mark::None }, done: q.done })
                 .collect();
             let right = l.quests.get(st.sel[QUESTS]).map_or(Right::None, |q| Right::Objectives { rows: objectives(game, q.form), first: st.text_first });
             Body::List { rows, first: st.first[QUESTS], boxed: st.boxed.then_some(st.sel[QUESTS]), right }
@@ -4047,7 +4096,7 @@ struct Target {
 /// the original's rate is not documented; quests-dialogue.md §2].
 const TARGET_POLL: f32 = 0.25;
 
-/// Evaluate the active quest's target conditions (`Game::check_quest_targets`) four times
+/// Refresh the active quest's markers (`Game::check_quest_markers`) four times
 /// a second, and log each target that is marked or loses its mark.
 pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>) {
     let (Some(mut st), Some(mut sim)) = (state, sim) else { return };
@@ -4060,11 +4109,11 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
     // A co-op guest marks the host's quest (`Game::coop_host_quest`).
     let quest = if rt.game.coop_guest { rt.game.coop_host_quest.as_ref().map(|h| h.quest) } else { st.active_quest.map(FormId).or(rt.game.ui.active_quest) };
     // The conditions read the world played (`crate::script::with_world`).
-    let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_targets(q))).unwrap_or_default();
+    let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q))).unwrap_or_default();
     // Show Location's quest when it is another one (#9044): the World Map draws its targets too.
     let extra = st.show_request.or(st.shown_quest).map(FormId).filter(|&q| Some(q) != quest);
     if let Some(q) = extra {
-        checks.extend(crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_targets(q)));
+        checks.extend(crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q)));
     }
     st.extra_checked = extra;
     if quest != st.target_quest {
@@ -4222,14 +4271,11 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
     };
     for c in checks {
         let r = c.target;
-        let (cell, pos) = match sim.world.peek(r) {
-            Some(s) => (s.cell, s.pos),
-            None => match refs.get(r) {
-                Some(p) => (p.cell, p.pos),
-                None => continue,
-            },
-        };
-        let Some(cell) = cell else { continue };
+        let at = c.at.or_else(|| match sim.world.peek(r) {
+            Some(s) => Some((s.cell?, s.pos)),
+            None => refs.get(r).and_then(|p| Some((p.cell?, p.pos))),
+        });
+        let Some((cell, pos)) = at else { continue };
         let there = QuestPlace::of_cell(refs, cell);
         let mut outdoors = None;
         match refs.cell_world.get(&cell) {
@@ -6269,6 +6315,39 @@ mod tests {
         }
     }
 
+    /// Peer review on #8999: a click on the pause menu's Continue over the Pip-Boy closes the
+    /// pause menu within the frame and takes the frame's input (`KeysTaken`); the DATA page's
+    /// system, not ordered against it, may then run with `Paused` already false. The press is
+    /// not the map's, so its release in the next frame asks nothing; nor while paused. The
+    /// same press and release untaken asks Place Marker (the test is not vacuous).
+    #[test]
+    fn a_click_that_closed_the_pause_menu_does_not_reach_the_map() {
+        use crate::pipboy::KeysTaken;
+        for tiles in [false, true] {
+            for under in ["taken", "paused", "neither"] {
+                let window = layout_window(tiles);
+                let at = window.min + MAP_MID + Vec2::new(50.0, 0.0);
+                let mut w = map_world(tiles, window, at, Vec::new());
+                page_frame(&mut w, tiles);
+                let mut taken = KeysTaken::default();
+                if under == "taken" {
+                    taken.take();
+                }
+                w.insert_resource(taken);
+                w.insert_resource(crate::pause::Paused(under == "paused"));
+                mouse(&mut w, true);
+                page_frame(&mut w, tiles);
+                // The next frame: the take cleared (`clear_keys_taken`), the menu gone.
+                w.insert_resource(KeysTaken::default());
+                w.insert_resource(crate::pause::Paused(false));
+                mouse(&mut w, false);
+                page_frame(&mut w, tiles);
+                let asks = w.resource::<DataState>().popup.is_some();
+                assert_eq!(asks, under == "neither", "tiles {tiles}, {under}");
+            }
+        }
+    }
+
     /// #3324 through the page's own frame with real mouse button input, on both layouts: the
     /// hand-built page and the page drawn from the file (`prepare`, its published window). A press
     /// and release 50 right of the map window's middle, the map on the player, puts up Place
@@ -7380,6 +7459,21 @@ mod tests {
         assert_eq!(rows(true), [(0x700, false), (0x300, false), (0x200, false)]);
         // Nothing heard yet: an empty list, not the guest's own quests.
         assert!(host_quest_log(&HostStory::default(), None, &[], |_| true, false).is_empty());
+    }
+
+    #[test]
+    fn the_host_log_labels_completed_and_failed_quests_on_a_late_join() {
+        use fnv_game::coop::{HostQuestState, HostStory};
+        let [completed, failed, open] = [1, 2, 3].map(FormId);
+        let mut story = HostStory::default();
+        for (q, failed) in [(completed, false), (failed, true)] {
+            story.quests.insert(q, HostQuestState { ended: true, failed, objectives: [(10, true)].into(), ..Default::default() });
+        }
+        assert_eq!(host_quest_outcome(&story, None, &[], completed), Some(false));
+        assert_eq!(host_quest_outcome(&story, None, &[], failed), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[], open), None);
+        assert_eq!(host_quest_outcome(&story, None, &[(open, true)], open), Some(true));
+        assert_eq!(host_quest_outcome(&story, None, &[(failed, false)], failed), Some(true));
     }
 
     /// The host's log is read only on a guest: the make-active hint is dim there, as on a

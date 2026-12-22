@@ -182,7 +182,7 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 
 | Tab | Heading | Rows (keys), in order |
 |---|---|---|
-| Gameplay | Game | `difficulty`, `hardcore`, `kill-camera`, `vats-style`, `vats-slowdown`, `reload-slows`, `UsePipBoy`, `npc-weapon-mods` (#3876), `sneak-bounding-box` (#3845) |
+| Gameplay | Game | `difficulty`, `hardcore`, `kill-camera`, `vats-style`, `vats-slowdown`, `reload-slows`, `UsePipBoy`, `npc-weapon-mods` (#3876), `sneak-bounding-box` (#3845), `bed-lie-down` (#7423) |
 | Gameplay | Saving | `autosave-travel`, `autosave-fast-travel`, `autosave-wait`, `autosave-sleep`, `autosave-scripts` |
 | Gameplay | Combat | `localized-dt-dr` (#3843) |
 | Gameplay | Menus | `quantity-select-short-keys` (#3799), `restart-prompt` (#5091) |
@@ -692,7 +692,7 @@ pause menu: inspect: window 12 lines, 12 drawn
 pause menu: settings window of 12 lines
 pause menu: settings list 1101 wide from 90 in a view 1707 wide, band 60-1257
 settings: 103 notes checked, 0 over the budget (200 characters)
-settings: 103 notes checked, 0 over the budget (200 characters, two lines)
+settings: 103 notes checked, 0 over the budget (200 characters, two lines; language en)
 settings: 103 rows laid out, 0 cut to fit (a list 1036 units wide in a 16:9 view)
 pause menu: the keys in the search box
 pause menu: search open

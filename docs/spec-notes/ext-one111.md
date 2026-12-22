@@ -57,10 +57,18 @@ the game's own systems, through `Game::condition_list` (the changed copy, else t
 record's): the message box's buttons (`Game::hidden_buttons`), the recipe menu
 (`Game::recipe_shown`) and GetAvailableRecipes, terminal menu items (`terminal::items`,
 keyed by the item's place in the record; an item a script added has no list), topic infos
-(`Game::line_verdict`, `run_info`) and packages (`Game::check_package`,
-`package_conditions_pass`) [hypothesis: that the game's own tests read a changed list, the
-plugin changing the list in place; #9201]. **Follow-up**: idles (the idle tree walk),
-effects, quest targets and perks still read their records' lists.
+(`Game::line_verdict`, `run_info`), packages (`Game::check_package`,
+`package_conditions_pass`), idles (`Game::idle_allowed`, the idle tree walk's test), effects
+(`Game::apply_magic_item`, the condition recheck, the aid preview), a quest's own list (its
+dialogue gate) and its objectives' targets (`Game::check_quest_targets`, the objective by
+its place among the quest's objectives, the target by its place in the record), and perks:
+the perk's own list (`chargen::requirements_met`, `requirement_line`) and its entry points'
+pages (`Game::perk_entry_conditions`, read by the entry points and the activation choices;
+a page the record leaves empty counts once a script gives it conditions) [hypothesis: that
+the game's own tests read a changed list, the plugin changing the list in place; #9201].
+The idle tree's grouping (which branch is a talking or weapon-out one, `FidgetKind::gates`,
+`talk_node`) still reads the record's lists: it sorts the tree, it does not test it
+[decision].
 
 **Catalogue fixes**: the wiki pages GetConditionFormOneFloat, SetConditionFormOneFloat and
 SetConditionFormOneForm carry the template name of the Int function (copied from a
@@ -139,6 +147,20 @@ condition formula, and the Pip-Boy's DAM figure does not read the damage vector.
 | SetWeaponItemModValue2 `weapon slot value` | the slot's second value [documented]; read by GetWeaponItemModValue2 |
 | GetWeaponScopeEffectShader, SetWeaponScopeEffectShader | WEAP `EFSD` "Scope Effect" [documented: the Layer 1 schema]; the setter takes an EFSH [hypothesis: anything else refused] |
 
-**Follow-up (engine)**: the engine's combat reads the records' ammo effects and weapon mod
-effects (`fnv_combat::data`), not these session changes, and One111's new effect types
-(Mod DT, Ignore DR/DT …) are not applied.
+**In combat (#9205)**: combat takes a script's change to an ammunition effect's type,
+operation or value (SetAmmoEffectTraitNumericAlt, and JIP LN's SetAmmoEffectTraitNumeric)
+and to a weapon mod slot's effect, value A or value B (SetWeaponItemModEffectAlt,
+SetWeaponItemModValue2, JIP LN's SetWeaponItemModEffect and SetWeaponItemModValue), and
+the record's figures for everything a script left alone (`Game::ammo_effect_change`,
+`Game::weapon_mod_changes`, read by `nvf-play` `combat::session_effects`) [hypothesis: the
+setters change the form, which the original's combat reads; observer check
+9205-ammo-and-mod-effect-changes-in-combat]. Where: a shot's or blow's damage and fatigue,
+the shot's spread and crosshair, the wear a shot puts on the weapon, the player's fire and
+swing figures. A mod effect code is named by the schema's WeaponModEffect list (0–16)
+[documented: the Layer 1 schema]. The player's other weapon figures read without a game
+(`Combat::player_stats`: the zoom, the Pip-Boy and the wheel) and `combat::ammo_fatigue`
+still read the records.
+
+**Follow-up (engine)**: One111's new effect types (ammo effects 6–9, mod effects 17–26:
+Mod DT, Ignore DR/DT …) are not applied; combat leaves them out [hypothesis: what each code
+does is not written down here].

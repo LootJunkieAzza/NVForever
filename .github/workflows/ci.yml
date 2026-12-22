@@ -210,6 +210,11 @@ jobs:
         working-directory: engine
         shell: nice -n 10 bash -e {0}
         timeout-minutes: 55
+      # The vendored gilrs crate's unit tests (#8773): a patched dependency, not a workspace
+      # member, so the step above leaves it out. It reuses that build; seconds.
+      - name: Vendored gilrs tests
+        run: cargo test --release --locked -p gilrs --lib
+        working-directory: engine
       # Cargo's timing report (which unit compiled when, on how many cores): the build is
       # most of this step, so a slow run can be traced to the crate that grew (#6725).
       - name: Build timings

@@ -478,6 +478,12 @@ radio.md §5):
   topic list) is said with any of its lines, as before. Examples: a child answers a
   hello between actors with "Hi." (Link From HELLO, Goodbye), not with its own opener;
   Michael Angelo's 031 after his 034 is his line naming 034.
+- Between actors, a line whose Link From names its own topic does not answer itself:
+  another line of the topic that names it may follow, else the conversation ends. TTW's
+  Doctor Li ends the talk over Project Purity's intercom with such a line (INFO
+  0x06037817, no Link To, quest with Allow Repeated Conversation Topics) and said it over
+  and over (#9540) [hypothesis: the author's end of the chain is the missing Link To; what
+  the original does is not checked].
 - Which lines count follows who is talking: in player dialogue only player lines
   (type Topic) of topics of type Topic, as before the three shared the links; between
   actors only Conversation lines (§5.1, the owner's 2026-10-11 ruling); on the radio
@@ -750,6 +756,13 @@ All of it is in `GameSnapshot`.
   [hypothesis]), so the explorers stay (smoke `nelson-explorers-stay`). The settler's
   walk-up gave up on its first step in ours until #4935 (smoke
   `start-conversation-walks-up`, now on that settler).
+- **The player talks first to an actor on its way over to greet the player** (its Dialogue
+  package, not Say To, with no topic but the greeting): the Goodbye greeting it says is
+  that package's talk, and the package is over with the line (`Game::greeted_in`,
+  `fnv_ai::carry` `talk_step`) [documented: GECK wiki, Dialogue Package, a Must Complete
+  one lasts until the actor "has engaged in dialogue with the target"; hypothesis: that
+  this counts as engaging]. Before #9512 it walked on and opened a conversation with the
+  line it was still saying (TTW, Fawkes freed).
 - **The rule above is for the player talking to the actor. When the actor starts the
   conversation** (a force greet: StartConversation with the player, or the actor's
   Dialogue package that is not Say To), a greeting with the Goodbye flag **opens a
@@ -920,7 +933,15 @@ All of it is in `GameSnapshot`.
   Refusal; always with Always Darken [documented: Category:Dialogue flags].
 - **GOODBYE.** When the topic list holds no Goodbye line, the actor's line of the
   GOODBYE topic is offered last, if it has one [documented: Quest and Dialogue Tutorial;
-  Conversation Tab]. **Its line ends the conversation when it is over, with or without
+  Conversation Tab]. A listed Goodbye line whose begin or end script has a
+  statement in it does not count as the list's goodbye: it ends the conversation to do
+  something (start Caravan, hire a follower, tell a companion to wait) [hypothesis, owner
+  playtest 2026-10-12 for end scripts; #8956 for begin scripts: Fallout 3's topic DIAL
+  MS15TLSydneyWaitHere (0x0001D524), the companion's wait order, gives its order in its begin script
+  with an empty end script, and only her GOODBYE lines (0x00029D78-7B and others) set
+  MS15.SydneyFollow back to 1 [observed: Fallout3.esm, as #8956 reports it]]. Her GOODBYE
+  line is then offered beside it, and Tab picks GOODBYE (below), so she follows again
+  when the player leaves. An empty script counts as none, as in `Game::choice_only_leaves`. **Its line ends the conversation when it is over, with or without
   the Goodbye flag, unless it leads on: the actor can say a line of one of its own links
   now, a follow-up, a choice, or a player topic whose line names GOODBYE in its Link
   From (§3.5)** (`Game::ends_conversation`, issue #3477). The topic list is no link of
@@ -1136,6 +1157,19 @@ Conversation, next speaker Target, its choice CG04AtriumConv1, begin script atri
 stage +1), and only Tom's answer from that topic (INFO 0A0574FE, Goodbye, at atrium
 stage 1) sets the stage 3 his CG04TomHoldenDeathRun needs; before, Tom never answered
 and never ran].
+
+- **The player's talk ends the AI's conversations** [hypothesis, #9090]: a conversation
+  between actors that the AI started (a Dialogue package's, `Game::start_ai_conversation`
+  or `say_package_line`; a chat, §5.2) ends when the player talks to either side: the line
+  being said is cut without its end script (`ended::CUT`, `Game::open_dialogue`). Talking
+  to the side that speaks did so already, as its greeting cuts its own line; the listener
+  did not. TTW's water standoff (FFEU03, `FFEU03NPC1Dialogue`): the player talked one
+  settler into sharing while the other spoke, and their talk went on to its seventh line
+  ("You're not taking our water!", INFO 0x0A0320FB), whose end script starts the fight. The
+  persuasion's `EvaluatePackage` cannot end it: the package's conditions (GetStage,
+  `enc3Scene == 1`) do not read the outcome [observed: `fnvtool esm decode`, Fallout3.esm].
+  A script's conversation (StartConversation) goes on: a quest may wait on its lines' end
+  scripts. Not checked against the original.
 
 ### 5.2 Actors who talk on their own (`fnv_ai::social`)
 

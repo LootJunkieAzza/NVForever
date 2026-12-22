@@ -438,6 +438,14 @@ not overlap.
 - In Marking and Firing the mode takes Use (left mouse: mark), Block (right mouse:
   unmark) and Activate (E: accept) for itself: `PlayerControl::trigger` is cleared and
   activation is held (`activate.rs`) [design].
+- The trigger is held back, not let go (`PlayerControl::suspend_trigger`): a Use (left
+  mouse, a controller's right trigger) still held when the mode ends, or when a kill
+  camera after it ends, fires at once without a new press, and an automatic weapon keeps
+  firing (#9034) [design: a player's report; the original's behaviour is not captured].
+  Only a trigger held before the mode took Use, or pressed during the playback: a Use
+  pressed while the mode chooses targets (or draws the weapon) is its mark key, and held
+  through the mode's end it fires nothing (peer review on #9076) [design]. A modal, the
+  developer tools and the weapon wheel still want a new press.
 - **Aiming down the sights** (owner 2026-10-23: "vats mode to also work whilst the
   player is aiming down sight … so that snipers scopes are still usable in vats … let
   the player aim or not whilst vats slow time is running"):
@@ -879,6 +887,13 @@ cone   = the VATS actor spread (below) and the weapon's Min Spread, in degrees, 
   melee share.
 - The distance is from the eye to the mark's point now. The chance is worked out again
   every frame while marking and firing, so it changes as the actor and the player move.
+- **The cone with the weapon away** (#9286): the gun's VATS cone is worked out every frame
+  a gun is in hand, drawn or still holstered, with no attack cycle yet, so a mode entered
+  before the weapon is out marks at the chance its shots roll once it is. Before, the cone
+  was set only on a frame with the weapon out, and marking without one showed the chance
+  with no cone (the 95 % cap) while the shots rolled at about 20 % [observed: report
+  R-ALX5682N]. The VATS actor spread does not depend on drawing the weapon (it leaves the
+  stance out, above), so the cone is the same either way [design].
 - **perks**: the player's Calculate To Hit Chance entries with the tabs Weapon and
   Target (the conditions of each tab as for the other entry points,
   perk-entry-points.md §3), read when the mark is made, with GetVATSValue answering for

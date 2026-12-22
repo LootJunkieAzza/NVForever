@@ -33,6 +33,12 @@
 //! [hypothesis: mods use nameless items as hidden tokens because the original's menus
 //! leave them out; observer check in docs/handoff/observer-checks.md].
 //!
+//! Carried entries that are not items are not listed in any inventory either, nor counted
+//! in the rows (#9520: the Omerta thugs' inventories name GomorrahLightAmbWarm 0x0011995F,
+//! a LIGH without "Can be Carried" [observed: `fnvtool esm decode`], which read as its
+//! FormID) [hypothesis: the original leaves them out; observer check
+//! 9520-light-in-an-inventory]. They stay with their holder.
+//!
 //! Quest items (`World::is_quest_item`: the record's "Quest Item" header flag, or a
 //! script's SetQuestObject) are listed and marked; dropping one is refused by the
 //! simulation and the status line says so [documented: GECK wiki Category:Items, the
@@ -66,8 +72,9 @@ use super::barter::{self, Prices};
 use fnv_sim::forms::{BaseData, FormStore, Item, ItemKind};
 use fnv_sim::refs::PlacedRef;
 use fnv_sim::world::{Encumbrance, SimError};
+use fnv_game::xnvse_sell_event::Sale;
 use fnv_sim::{FormId, Pick, RefTable, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod search;
 pub use search::{SearchError, MAX_SEARCH_CHARS};
@@ -293,9 +300,13 @@ pub fn modded_name(name: String, mods: u8) -> String {
 }
 
 /// Whether a menu lists `item` in an inventory, the player's (`players`) or another
-/// holder's: a playable item by `Item::listed`, and one with a name (module notes). A form
-/// the store does not know is listed, by its FormID.
+/// holder's: a playable item by `Item::listed`, and one with a name (module notes). A
+/// record that is not an item (`FormStore::is_not_an_item`) is not; a form the load order
+/// does not define is listed, by its FormID.
 pub fn shown(forms: &FormStore, item: FormId, players: bool) -> bool {
+    if forms.is_not_an_item(item) {
+        return false;
+    }
     let Some(b) = forms.get(item) else { return true };
     b.name.as_deref().is_some_and(|n| !n.trim().is_empty()) && forms.item(item).is_none_or(|i| i.listed(players))
 }
@@ -670,7 +681,7 @@ pub enum Mode {
 
 /// What a row stands for: its units, the reference a corpse's dropped weapon is, and which of
 /// rows alike it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RowKey {
     pub units: Units,
     pub reference: Option<FormId>,
@@ -694,6 +705,26 @@ impl RowKey {
                 .count() as u32,
         };
         Some(RowKey { units, reference, nth })
+    }
+
+    /// The key of every row in `rows`, in one pass; same keys as [`RowKey::at`] per index.
+    pub fn all(rows: &[Row]) -> Vec<RowKey> {
+        let mut nth_by_units: HashMap<(Units, Option<FormId>), u32> = HashMap::with_capacity(rows.len());
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (units, reference) = (row.units(), row.reference);
+            let nth = match row.folder {
+                Some(FolderRow::Open(Folder::Ysi(id))) => 0x8000_0000 | id,
+                _ => {
+                    let nth = nth_by_units.entry((units, reference)).or_insert(0);
+                    let current = *nth;
+                    *nth = nth.wrapping_add(1);
+                    current
+                }
+            };
+            out.push(RowKey { units, reference, nth });
+        }
+        out
     }
 }
 
@@ -1190,12 +1221,19 @@ pub struct Applied {
     /// World references the player bought from the merchant ([`buy_owned_loose`]): gone
     /// from the world as [`Applied::picked`], but paid for, never theft (#5913).
     pub bought: Vec<FormId>,
+    /// The lines of an accepted trade, both ways, for xNVSE's `OnSell`
+    /// (`fnv_game::Game::sold`, #9154).
+    pub sold: Vec<fnv_game::xnvse_sell_event::Sale>,
 }
 
 /// Take a corpse's dropped weapon from its loot menu: the player picks the reference up,
 /// the same as activating it on the ground (`World::activate`), so its condition and mods
 /// come with it and it leaves the world. Returns the units taken.
-fn take_reference(world: &mut World<'_>, r: FormId, picked: &mut Vec<FormId>) -> Result<i32, SimError> {
+fn take_reference(world: &mut World<'_>, r: FormId, picked: &mut Vec<FormId>, recheck: bool) -> Result<i32, SimError> {
+    // A callback on this row or an earlier Take All row may have removed the reference.
+    if recheck && (world.peek(r).is_some_and(|s| s.deleted()) || !world.is_enabled(r)?) {
+        return Ok(0);
+    }
     match world.activate(PLAYER, r)?.outcome {
         fnv_sim::world::Outcome::PickedUp { count, .. } => {
             picked.push(r);
@@ -1474,6 +1512,8 @@ pub fn steal_seed_now(victim: FormId) -> u64 {
 }
 
 const PLAYER: FormId = FormId::PLAYER_REF;
+
+type PickupGuard<'a, 'w> = dyn FnMut(&mut World<'w>, FormId, Option<FormId>) -> Option<bool> + 'a;
 
 impl MenuModel {
     /// Open the container menu. Fails when the reference has no inventory.
@@ -2363,9 +2403,13 @@ impl MenuModel {
     /// Apply a command. Errors from the simulation become the status line; nothing
     /// panics.
     pub fn apply(&mut self, world: &mut World<'_>, cmd: Command) -> Applied {
+        self.apply_with_pickup_guard(world, cmd, &mut |_, _, _| None)
+    }
+
+    pub(super) fn apply_with_pickup_guard<'w>(&mut self, world: &mut World<'w>, cmd: Command, allow_take: &mut PickupGuard<'_, 'w>) -> Applied {
         let mut out = Applied::default();
         if self.quantity.is_some() {
-            return self.apply_quantity(world, cmd);
+            return self.apply_quantity(world, cmd, allow_take);
         }
         let page = self.page() as i64 - 1;
         if matches!(cmd, Command::Up | Command::Down | Command::PageUp | Command::PageDown | Command::Scroll(_)) {
@@ -2394,7 +2438,7 @@ impl MenuModel {
                     return out;
                 }
                 if matches!(cmd, Command::Select(..)) && self.focus == side && self.selected[side as usize] == idx {
-                    return self.apply(world, Command::One);
+                    return self.apply_with_pickup_guard(world, Command::One, allow_take);
                 }
                 self.focus = side;
                 self.selected[side as usize] = idx;
@@ -2484,7 +2528,7 @@ impl MenuModel {
                     return out;
                 }
                 let had_rows = [Side::Container, Side::Player].map(|s| !self.lists[s as usize].rows.is_empty());
-                let r = self.act(world, cmd, &mut out);
+                let r = self.act(world, cmd, &mut out, allow_take);
                 self.amount = None;
                 self.status = Some(match r {
                     Ok(msg) => msg,
@@ -2663,7 +2707,7 @@ impl MenuModel {
     }
 
     /// A command while the prompt is open: only the prompt's own (and Close, as Cancel).
-    fn apply_quantity(&mut self, world: &mut World<'_>, cmd: Command) -> Applied {
+    fn apply_quantity<'w>(&mut self, world: &mut World<'w>, cmd: Command, allow_take: &mut PickupGuard<'_, 'w>) -> Applied {
         let Some(q) = self.quantity.as_mut() else { return Applied::default() };
         match cmd {
             Command::Amount(n) => q.amount = n.clamp(1, q.max),
@@ -2676,7 +2720,7 @@ impl MenuModel {
                 self.focus = q.side;
                 self.selected[q.side as usize] = q.row;
                 self.amount = Some(q.amount);
-                return self.apply(world, q.cmd);
+                return self.apply_with_pickup_guard(world, q.cmd, allow_take);
             }
             _ => {}
         }
@@ -2689,7 +2733,7 @@ impl MenuModel {
     }
 
     /// The commands that change inventories; returns the status message.
-    fn act(&mut self, world: &mut World<'_>, cmd: Command, out: &mut Applied) -> Result<String, SimError> {
+    fn act<'w>(&mut self, world: &mut World<'w>, cmd: Command, out: &mut Applied, allow_take: &mut PickupGuard<'_, 'w>) -> Result<String, SimError> {
         let sel = self.selected_row(self.focus).cloned();
         let name = |r: &Row| r.name.clone();
         match (self.mode, cmd) {
@@ -2697,10 +2741,18 @@ impl MenuModel {
             (Mode::Container(c), Command::TakeAll) => {
                 // The listed stacks only: non-playable and nameless items stay hidden in the container.
                 let mut moved = Vec::new();
+                let mut vetoed = false;
+                let mut recheck = false;
                 // A live explosive's row stays (`Row::live`).
                 for r in self.lists[Side::Container as usize].rows.iter().filter(|r| !r.live) {
+                    let decision = allow_take(world, r.item, r.reference);
+                    recheck |= decision.is_some();
+                    if decision == Some(false) {
+                        vetoed = true;
+                        continue;
+                    }
                     let n = match r.reference {
-                        Some(at) => take_reference(world, at, &mut out.picked)?,
+                        Some(at) => take_reference(world, at, &mut out.picked, recheck)?,
                         None => world.transfer_at(c, PLAYER, r.item, r.count, r.pick())?,
                     };
                     if n > 0 {
@@ -2713,7 +2765,12 @@ impl MenuModel {
                 out.close = out.changed && !self.take_all_stays;
                 let n: i64 = moved.iter().map(|m| m.1 as i64).sum();
                 out.taken.clone_from(&moved);
-                Ok(if moved.is_empty() { "Nothing to take".into() } else { format!("Took everything ({n} items)") })
+                Ok(match (out.changed, vetoed) {
+                    (false, false) => "Nothing to take".into(),
+                    (false, true) => "Pickup prevented".into(),
+                    (true, false) => format!("Took everything ({n} items)"),
+                    (true, true) => format!("Took {n} items"),
+                })
             }
             (Mode::Container(_), Command::StoreAll) if self.steal.is_some() => Ok("Give items one at a time".into()),
             (Mode::Container(c), Command::StoreAll) => {
@@ -2779,6 +2836,10 @@ impl MenuModel {
                     }
                     Side::Container => want,
                 };
+                let decision = if self.focus == Side::Container { allow_take(world, r.item, r.reference) } else { None };
+                if decision == Some(false) {
+                    return Ok(format!("Pickup prevented: {}", r.name));
+                }
                 if let Some(st) = self.steal.as_mut() {
                     let chance = st.chance(&r, want);
                     if !st.unnoticed(chance) {
@@ -2788,7 +2849,7 @@ impl MenuModel {
                     }
                 }
                 let n = match (r.reference, self.focus) {
-                    (Some(at), Side::Container) => take_reference(world, at, &mut out.picked)?,
+                    (Some(at), Side::Container) => take_reference(world, at, &mut out.picked, decision == Some(true))?,
                     _ => world.transfer_at(from, to, r.item, want, r.pick())?,
                 };
                 out.changed = n > 0;
@@ -2929,6 +2990,7 @@ impl MenuModel {
         }
         for (u, &n) in &t.offered[player] {
             world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
+            out.sold.push(Sale { item: u.0, seller: PLAYER, buyer: t.stock, count: n });
         }
         for (u, &n) in &t.offered[merchant] {
             // From its stock first, then from its other containers (`owned_stock`), then
@@ -2943,6 +3005,7 @@ impl MenuModel {
             if moved < n && u.1.is_none() && u.2 == 0 {
                 buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
+            out.sold.push(Sale { item: u.0, seller: t.merchant, buyer: PLAYER, count: n });
         }
         let paid = t.paid();
         match paid {

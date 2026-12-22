@@ -15,9 +15,9 @@
 //! - The player uses furniture by activating it (`nvf_play::furniture`) and gets up by
 //!   pressing a movement control or activating it again. Its third-person body plays the
 //!   clips ([`BodyOverride`], read by `player_body.rs`); in first person the view is that
-//!   body's eye and the body is not drawn [design]. Beds are used the same way: the
-//!   player lies down as a sleeping actor does [owner request 2026-10-10]. No game time
-//!   passes and there is no sleep menu (not built).
+//!   body's eye and the body is not drawn [design]. With Lie Down in Beds on, beds are
+//!   used the same way [owner request 2026-10-10]; off (the default), a bed opens the
+//!   Sleep menu at once (#7423).
 //!
 //! While a clip plays, `GetSitting` / `GetSleeping` and the other furniture functions of
 //! the script runtime answer for the user (`nvf_play::furniture::set_use`).
@@ -385,14 +385,16 @@ impl Furnishings {
         }
         let points = furn::entry_points(&markers, placed.position, placed.rotation[2], placed.scale);
         // One user per reference, except where every marker is a seat of its own
-        // (benches, stools around a table) [design, furniture.md §5].
-        let seats = points.len() > 1 && points.iter().all(|p| matches!(p.marker_id, 14 | 15));
+        // (benches, stools around a table), or a bed's, where each sleeper needs a
+        // sleeping place of its own: a queen bed's two halves, not a twin bed's two
+        // sides (#9016) [design, furniture.md §5].
+        let ids: Vec<u8> = points.iter().map(|p| p.marker_id).collect();
         // Its own earlier use does not count (an actor drawn again).
-        let taken: Vec<(usize, u32)> = self.users.get(&furniture).into_iter().flatten().copied().filter(|(_, u)| *u != who.reference).collect();
-        if !seats && !taken.is_empty() {
+        let taken: Vec<usize> = self.users.get(&furniture).into_iter().flatten().filter(|(_, u)| *u != who.reference).map(|(i, _)| *i).collect();
+        if !furn::one_per_marker(&ids) && !taken.is_empty() {
             return Err(refused(Refusal::Busy, "in use"));
         }
-        let is_taken = |p: &EntryPoint| taken.iter().any(|(i, _)| *i == p.index);
+        let is_taken = |p: &EntryPoint| furn::place_taken(&points, &taken, p);
         let entry = furn::nearest_entry(&points, from, |p| record.marker_enabled(p.index) && !is_taken(p)).ok_or_else(|| {
             // Someone may yet leave an enabled entry point; none enabled stays so.
             if points.iter().any(|p| record.marker_enabled(p.index) && is_taken(p)) {
@@ -423,6 +425,25 @@ impl Furnishings {
         let frames = UseFrames::new(&entry, &ends, loop_yaw);
         let travel = Vec3::from_array(ends.stop.bip01) - Vec3::from_array(ends.start.bip01);
         Ok(Plan { furniture, base, entry, get_on, get_on_path, stay, stay_path, idles, frames, travel: Vec3::new(travel.x, travel.y, 0.0), standing_yaw })
+    }
+
+    /// With Lie Down in Beds off, what activating `furniture` does for `who`: `None` when
+    /// it is no bed by its base's marker flags (bit 31, "sleep": furniture.md §1), so the
+    /// plan decides; else `free_bed`'s answer.
+    fn sleep_menu_bed(&self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, furniture: u32, who: u32) -> Option<Result<(), PlanError>> {
+        let base = placed_at(world, sim, furniture)?.base?;
+        self.bases.get(&base).is_some_and(Furniture::sleep).then(|| self.free_bed(furniture, who))
+    }
+
+    /// A bed nobody but `who` is in: the Sleep menu opens. Anyone else in any of its
+    /// sleeping places refuses it as in use, a queen bed's free half too: the plan would
+    /// let `who` lie down there, which only Lie Down in Beds does (#7423, #9016) [design].
+    fn free_bed(&self, furniture: u32, who: u32) -> Result<(), PlanError> {
+        if self.users.get(&furniture).is_none_or(|us| us.iter().all(|(_, u)| *u == who)) {
+            Ok(())
+        } else {
+            Err(refused(Refusal::Busy, "in use"))
+        }
     }
 
     /// The clip that gets `who` off again, and its VFS path.
@@ -1161,7 +1182,7 @@ pub fn drive_player(
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     mut script: Option<ResMut<ScriptState>>,
-    (mut hud, mut rest): (ResMut<nvf_play::activate::HudMessage>, MessageWriter<nvf_play::wait::OpenWait>),
+    (mut hud, mut rest, lie_down): (ResMut<nvf_play::activate::HudMessage>, MessageWriter<nvf_play::wait::OpenWait>, Res<nvf_play::furniture::LieDownInBeds>),
     sim: Option<Res<nvf_play::sim::SimState>>,
 ) {
     let Some(mut f) = f else { return };
@@ -1171,11 +1192,24 @@ pub fn drive_player(
     let st = &mut *state_;
     for UseFurniture { reference } in asked.read().copied() {
         let game = GameAnswers::new(&mut script, who.reference);
+        let bed = if lie_down.0 || st.using.is_some() { None } else { f.sleep_menu_bed(&world, sim.as_deref(), reference, who.reference) };
         match &mut st.using {
             // Activating the furniture one is on: get up (not under the player's Activate
             // Doesn't Stand Up tweak, docs/design/tweaks.md).
             Some(u) if u.plan.furniture == reference => seat.leave |= !nvf_play::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed),
             Some(_) => {}
+            // Lie Down in Beds off: the Sleep menu opens at once (#7423), or a bed someone
+            // else is in is refused as in use, whichever half they lie in (#9016).
+            None if bed.is_some() => match bed.expect("a bed") {
+                Ok(()) => {
+                    info!("furniture: the player activated the bed {reference:08X}; the Sleep menu opens without lying down (Lie Down in Beds off)");
+                    rest.write(nvf_play::wait::OpenWait { bed: Some(reference), ..Default::default() });
+                }
+                Err(why) => {
+                    info!("furniture: the player cannot use {reference:08X}: {why}");
+                    hud.show(format!("You cannot use this ({why})."));
+                }
+            },
             // A work spot with no clip is not the player's: its body plays furniture through
             // clips only (`BodyClip`) [design, #5550].
             None => match f.plan(&world, sim.as_deref(), &mut ctx, reference, player.feet, who, &|func, p| game.value(func, p)).and_then(|p| match p.get_on.clone() {
@@ -1653,6 +1687,20 @@ mod tests {
         assert_eq!(f.users[&0x0010_634A], vec![(2, 0x0010_4C80)]);
         assert_eq!(f.users[&0x0017_6ACE], vec![(0, player)]);
         assert!(f.forget_gone(&live).is_empty());
+    }
+
+    /// Lie Down in Beds off: a two-sided bed one sleeper is in is refused to the player,
+    /// though the other sleeping place is free (#9016); empty, or the player's own, it
+    /// opens the Sleep menu.
+    #[test]
+    fn a_bed_anyone_else_sleeps_in_is_refused_without_lying_down() {
+        let mut f = Furnishings { bases: HashMap::new(), tree: UseIdles::default(), markers: HashMap::new(), orders: Vec::new(), users: HashMap::new(), stats: Stats::default(), startup: Vec::new() };
+        let (bed, sleeper, player) = (0x0000_0B01, 0x0000_0A01, FormId::PLAYER_REF.0);
+        assert!(f.free_bed(bed, player).is_ok());
+        f.users.insert(bed, vec![(0, player)]);
+        assert!(f.free_bed(bed, player).is_ok());
+        f.users.insert(bed, vec![(1, sleeper)]);
+        assert!(matches!(f.free_bed(bed, player), Err(PlanError { refusal: Refusal::Busy, .. })));
     }
 
     #[test]

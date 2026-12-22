@@ -342,7 +342,7 @@ fn cell_text(v: &XVal) -> String {
 /// part must be a plain name (`Component::Normal`), so a script's path stays under the
 /// folder it is meant for (CLAUDE.md charter; PR #1291 review). A part that Windows
 /// would not take as a file of that name is refused too ([`windows_safe_part`], #7911).
-fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
     if rel.starts_with(['\\', '/']) || rel.contains(':') {
         return None;
     }

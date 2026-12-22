@@ -314,6 +314,22 @@ impl Browser {
         }
     }
 
+    pub(crate) fn can_receive_cli(&self) -> bool {
+        self.confirmation.is_none()
+            && self.operation.is_none()
+            && self.panel.is_none()
+            && self.removal.is_none()
+    }
+
+    pub(crate) fn receive_cli(&mut self, repo: String) {
+        let next = Self::from_cli(Ok(repo));
+        if next.panel.is_some() {
+            self.panel = next.panel;
+        } else {
+            self.note = next.note;
+        }
+    }
+
     pub(crate) fn open(&mut self) {
         // Re-read the plugin list and installed mods when returning to the page.
         self.local = None;

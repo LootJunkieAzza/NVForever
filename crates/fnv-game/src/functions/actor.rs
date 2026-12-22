@@ -292,6 +292,73 @@ pub(crate) fn change_effect_modifier(
     });
 }
 
+/// Read native END before an eligible one-slot release. Positive HP is required
+/// before the write, not after it (aid-endurance-release.md).
+pub(crate) fn endurance_before_aid_release(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    let stats = g.stats_def(actor)?;
+    if g.coop_guest
+        || g.world_logic_off
+        || g.as_player(actor) == FormId::PLAYER_REF
+        || &stats.sig != b"NPC_"
+        || stats.base_health <= 0
+        || stats.attributes.is_none()
+        || !g.present(actor)
+        || g.is_dead(actor)
+        || g.is_out_cold(actor)
+        || g.is_teammate(actor)
+        || essential(g, actor)
+        || g.is_ghost(actor)
+        || g.actor_race(actor)
+            .is_some_and(|race| g.data.child_races.contains(&race))
+        || damage(g, actor, ENDURANCE) != 0.0
+        || damage(g, actor, HEALTH) <= 0.0
+        || [HEALTH, ENDURANCE].into_iter().any(|code| {
+            let key = (actor, code);
+            g.codemod_av_temporary.contains_key(&key) || g.codemod_av_layers.contains_key(&key)
+        })
+    {
+        return None;
+    }
+    let hp = inspect_actor_value(g, actor, HEALTH).ok()?;
+    let end = inspect_actor_value(g, actor, ENDURANCE).ok()?;
+    (hp.is_finite() && hp > 0.0 && end.fract() == 0.0).then_some(end)
+}
+
+/// The repair comparison pool uses natural Health, without the base override
+/// (aid-endurance-release.md [hypothesis]).
+pub(crate) fn aid_release_health_pool(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::HEALTH;
+    let permanent = modifier(g, actor, HEALTH);
+    let held = g
+        .extra
+        .get(&actor)
+        .and_then(|e| e.av_temporary.get(&HEALTH))
+        .copied()
+        .unwrap_or(0.0);
+    if permanent < 0.0 || held < 0.0 || permanent.fract() != 0.0 || held.fract() != 0.0 {
+        return None;
+    }
+    let pool = g.max_health(actor) + permanent + held;
+    (pool.is_finite() && pool >= 1.0).then_some(pool)
+}
+
+/// Repair damage without a new healing notification, only after END actually fell.
+pub(crate) fn repair_health_after_endurance_release(g: &mut Game, actor: FormId, before: f64) {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    if !inspect_actor_value(g, actor, ENDURANCE).is_ok_and(|end| end.fract() == 0.0 && end < before)
+    {
+        return;
+    }
+    let Some(pool) = aid_release_health_pool(g, actor) else {
+        return;
+    };
+    let d = damage(g, actor, HEALTH);
+    if d.is_finite() && d > pool {
+        set_damage_untold(g, actor, HEALTH, pool - 1.0);
+    }
+}
+
 /// Inside `change_effect_modifier`, after the full bonus is gone. Only repair a
 /// crossing of zero, without telling handlers of an intermediate value. Use native
 /// pools, not a guest's readback. The NPC fallback is a design choice (aid-items.md §3).
@@ -1100,14 +1167,19 @@ flag!(set_unconscious_flag, get_unconscious, unconscious);
 /// animation [documented: GECK wiki SetUnconscious notes, "Using this on dead actors will
 /// cause them to be resurrected, but will not cause them to play a "get up" animation"];
 /// that it then lies unconscious under a flag of 1 is [hypothesis]. Unconscious, it
-/// detects no one from this call on (`Game::forget_detected_by`).
+/// detects no one from this call on (`Game::forget_detected_by`). Set by the actor's own
+/// OnLoad block it is noted as such (`RefExtra::unconscious_on_load`, #9541); a later 1
+/// from elsewhere keeps the note, a 0 from anywhere ends it.
 pub fn set_unconscious(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if g.is_dead(r) {
         g.resurrect(r, false);
     }
     let done = set_unconscious_flag(g, ctx, a)?;
-    if g.extra.get(&r).is_some_and(|e| e.unconscious) {
+    let own_onload = g.onload_of == Some(r);
+    let e = g.extra.entry(r).or_default();
+    e.unconscious_on_load = e.unconscious && (e.unconscious_on_load || own_onload);
+    if e.unconscious {
         g.forget_detected_by(r);
     }
     Ok(done)
