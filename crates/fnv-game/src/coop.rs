@@ -1929,7 +1929,9 @@ impl Game<'_> {
     /// host's own strip is over: the host's way out was told while this guest was away, or it
     /// joined a host that has not been stripped. `host_at` is the host's cell or worldspace. In
     /// the add-on's own places the strip stands. Outside, it is over with the way out's stage
-    /// done, or with the trap not sprung and the bunker's stage not done. `heard` says whether
+    /// done, or with the trap not sprung and the bunker's stage not done. The second is not for
+    /// a guest whose own story is at the strip ([`Game::coop_strip_kept_on_leave`]): that story
+    /// gives its items back at its own way out. `heard` says whether
     /// this run of the host's game sent that quest (what an earlier run sent does not count),
     /// `all_heard` whether its whole story came: until then a missing stage says nothing.
     /// [design, owner 2026-12-09: no soft locks]
@@ -1942,7 +1944,8 @@ impl Game<'_> {
             return None;
         }
         let done = |edid: &str, stage: i32| self.data.by_edid(edid).is_some_and(&heard) && self.coop_host_stage_done(edid, stage);
-        let over = done("NVDLC01MQ03", WAY_OUT_STAGE) || (all_heard && !done("NVDLC01MQ00", TRAP_STAGE) && !done("NVDLC01MQ01", BUNKER_STAGE));
+        let never_stripped = all_heard && !done("NVDLC01MQ00", TRAP_STAGE) && !done("NVDLC01MQ01", BUNKER_STAGE);
+        let over = done("NVDLC01MQ03", WAY_OUT_STAGE) || (never_stripped && !self.coop_strip_kept_on_leave());
         over.then_some(hold)
     }
 

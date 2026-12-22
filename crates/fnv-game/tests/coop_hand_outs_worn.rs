@@ -507,6 +507,12 @@ fn a_guest_still_stripped_beside_a_host_with_no_strip_gets_its_own_back() {
             let mut g = reloaded(&f, &g);
             assert_eq!(g.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
             hears_done(&mut g, host);
+            if shares && host.is_empty() {
+                // Its own story is at the strip, with a way out to play: the strip stays.
+                assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), None);
+                assert_eq!(g.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
+                continue;
+            }
             assert_eq!(g.coop_strip_over(OUTSIDE, true, |_| true), Some(STRIP));
             assert_eq!(g.coop_check_out_at_way_out(STRIP), 1);
             // Shared, it keeps what the way out leaves it; lent, only its own suit is left.

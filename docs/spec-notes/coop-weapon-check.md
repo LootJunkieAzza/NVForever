@@ -87,10 +87,11 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   before it strips the player, and the return is in the bunker, outside the add-on's own
   cells. [design] A guest that joins or loads still stripped gets its own back, as at the way
   out, once the host stands outside the add-on's cells and worldspaces and either NVDLC01MQ03
-  stage 100 is done, or neither the trap's stage nor NVDLC01MQ01 stage 5 is. The second needs
-  a full round of the host's story first. Both need the guest's load over, the host heard, and
-  5 seconds without a break. What the host sent before it loaded a save does not count. It
-  reads the story and place the host already sends.
+  stage 100 is done, or neither the trap's stage nor NVDLC01MQ01 stage 5 is. The second is not
+  for a guest that shared the bunker's stage and not the way out: its own story gives its items
+  back, so it stays stripped. The second also needs a full round of the host's story first. Both
+  need the guest's load over, the host heard, and 5 seconds without a break. What the host sent
+  before it loaded a save does not count. It reads the story and place the host already sends.
 - [design] A host that ends or crashes: with nothing shared the guest gets its own back before
   its autosave, with no lent gear and no lock. A guest that was down then is not saved; its
   last save, loaded alone, gives the same back.
