@@ -180,6 +180,7 @@ const SPEAKING_HOLD: f32 = 0.3;
 const STOP_AFTER: f32 = 1.0;
 /// Most 20 ms ticks played in one game frame, so a stall does not decode a burst [design].
 const MAX_TICKS: u32 = 5;
+const TICK_SECS: f32 = codec::FRAME as f32 / codec::RATE as f32;
 
 /// What the next 20 ms playout tick may do.
 #[derive(Debug, PartialEq, Eq)]
@@ -192,18 +193,20 @@ enum Tick {
     Free,
 }
 
-/// Decides the next playout tick (#7470). Time is owed only while the sound is not already a
-/// preroll ahead, so a hitch cannot run several ticks of a thin jitter buffer in one frame:
-/// that would burn its conceal budget at once and idle the stream. A frame that has already
-/// arrived may refill a low ring one at a time without waiting for the clock, which keeps
-/// the sound in step with the audio device, but a missing frame (conceal or recover) only
-/// ever costs time that has really passed.
-fn next_tick(owed: f32, playing: bool, queued: usize, frame_ready: bool, free_used: u32) -> Tick {
-    if playing && queued >= stream::PREROLL {
+/// Decides the next playout tick and spends its time. Ready frames can use time from a hitch
+/// to refill the line. On a gap, spend one tick and discard any older whole ticks so late
+/// packets still have a chance to arrive.
+fn next_tick(owed: &mut f32, buffering: bool, queued: usize, frame_ready: bool, can_refill: bool) -> Tick {
+    if buffering && queued >= stream::PREROLL {
         Tick::Stop
-    } else if owed >= 0.02 {
+    } else if *owed >= TICK_SECS {
+        if buffering && !frame_ready {
+            *owed %= TICK_SECS;
+        } else {
+            *owed -= TICK_SECS;
+        }
         Tick::Paced
-    } else if playing && frame_ready && free_used < 1 {
+    } else if buffering && frame_ready && can_refill {
         Tick::Free
     } else {
         Tick::Stop
@@ -486,22 +489,23 @@ fn hear(
             }
             _ => 0.0,
         };
-        // Play out in 20 ms ticks. While the sound plays, its own clock sets the pace: the
-        // ring is kept a preroll full, so it neither runs dry between game frames nor drifts
-        // from the audio device (#7470). Otherwise the game's clock does, and the frames are
-        // decoded and let go, so the decoder stays in step.
+        // Queue audible PCM even before the entity exists so its first frame can be heard.
+        // An empty line can take a full preroll of ready frames immediately. After that,
+        // a low line gets at most one early frame per update to follow the audio device.
+        let buffering = r.entity.is_some() || gain > 0.0;
+        let queued = r.line.queued();
+        let free_limit = if queued == 0 { stream::PREROLL / codec::FRAME } else { 1 };
         let mut ticks = 0;
         let mut free = 0;
-        let playing = r.entity.is_some();
-        if playing && r.line.queued() >= stream::PREROLL {
+        if buffering && queued >= stream::PREROLL {
             r.owed = 0.0;
         } else {
             r.owed += dt;
         }
         while ticks < MAX_TICKS {
-            match next_tick(r.owed, playing, r.line.queued(), r.jitter.frame_ready(), free) {
+            match next_tick(&mut r.owed, buffering, r.line.queued(), r.jitter.frame_ready(), free < free_limit) {
                 Tick::Stop => break,
-                Tick::Paced => r.owed -= 0.02,
+                Tick::Paced => {}
                 Tick::Free => free += 1,
             }
             ticks += 1;
@@ -515,7 +519,7 @@ fn hear(
                 Ok(pcm) => {
                     r.heard_at = now;
                     r.frames += 1;
-                    if r.entity.is_some() {
+                    if buffering {
                         let f: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
                         r.line.push(&f);
                     }
@@ -611,25 +615,40 @@ impl Plugin for CoopVoicePlugin {
 mod tests {
     #[test]
     fn a_hitch_does_not_run_missing_frames_in_one_game_frame() {
-        // The sound is below its preroll and the jitter buffer holds nothing: a missing frame
-        // only costs time that has passed, so with none owed nothing is popped (#7470).
-        assert_eq!(next_tick(0.0, true, 0, false, 0), Tick::Stop);
-        // One tick owed, one tick taken, then it stops again.
-        assert_eq!(next_tick(0.02, true, 0, false, 0), Tick::Paced);
-        assert_eq!(next_tick(0.0, true, 0, false, 0), Tick::Stop);
+        let mut jitter = JitterBuffer::new();
+        for seq in 0..jitter::TARGET as u16 {
+            jitter.push(seq, vec![seq as u8]);
+        }
+        for _ in 0..jitter::TARGET {
+            assert!(matches!(jitter.pop(), Playout::Frame(_)));
+        }
+        let mut owed = 0.1;
+        let mut queued = 0;
+        for _ in 0..MAX_TICKS {
+            if next_tick(&mut owed, true, queued, jitter.frame_ready(), true) == Tick::Stop {
+                break;
+            }
+            assert_eq!(jitter.pop(), Playout::Conceal);
+            queued += codec::FRAME;
+        }
+        assert_eq!(jitter.stats.concealed, 1);
+        let next = jitter::TARGET as u16 + 1;
+        jitter.push(next, vec![9]);
+        assert_eq!(jitter.stats.late, 0);
+        assert_eq!(jitter.pop(), Playout::Frame(vec![9]));
     }
 
     #[test]
     fn a_frame_in_hand_refills_a_low_ring_once_without_the_clock() {
-        assert_eq!(next_tick(0.0, true, 0, true, 0), Tick::Free);
-        assert_eq!(next_tick(0.0, true, 0, true, 1), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.0, true, 0, true, true), Tick::Free);
+        assert_eq!(next_tick(&mut 0.0, true, 0, true, false), Tick::Stop);
     }
 
     #[test]
     fn a_full_ring_takes_nothing_and_a_silent_line_follows_the_game_clock() {
-        assert_eq!(next_tick(0.1, true, stream::PREROLL, true, 0), Tick::Stop);
-        assert_eq!(next_tick(0.0, false, 0, true, 0), Tick::Stop);
-        assert_eq!(next_tick(0.04, false, 0, true, 0), Tick::Paced);
+        assert_eq!(next_tick(&mut 0.1, true, stream::PREROLL, true, true), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.0, false, 0, true, true), Tick::Stop);
+        assert_eq!(next_tick(&mut 0.04, false, 0, true, true), Tick::Paced);
     }
 
     use super::*;

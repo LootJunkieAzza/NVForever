@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,6 +51,8 @@ pub const BLOCK: usize = 960;
 #[derive(Clone, Debug)]
 pub struct VoiceLine {
     ring: Arc<Mutex<VecDeque<f32>>>,
+    /// Unplayed samples in the ring and any decoder blocks.
+    queued: Arc<AtomicUsize>,
     gain: Arc<AtomicU32>,
     /// Times the audio thread found the ring dry and ramped out, for the log (one at the
     /// end of every speech; more inside one is a stall).
@@ -59,7 +61,12 @@ pub struct VoiceLine {
 
 impl Default for VoiceLine {
     fn default() -> Self {
-        VoiceLine { ring: Arc::new(Mutex::new(VecDeque::with_capacity(RING_MAX))), gain: Arc::new(AtomicU32::new(0f32.to_bits())), dry: Arc::new(AtomicU32::new(0)) }
+        VoiceLine {
+            ring: Arc::new(Mutex::new(VecDeque::with_capacity(RING_MAX))),
+            queued: Arc::new(AtomicUsize::new(0)),
+            gain: Arc::new(AtomicU32::new(0f32.to_bits())),
+            dry: Arc::new(AtomicU32::new(0)),
+        }
     }
 }
 
@@ -72,6 +79,7 @@ impl VoiceLine {
         if over > 0 {
             ring.drain(..over);
         }
+        self.queued.fetch_add(samples.len() - over, Ordering::Relaxed);
     }
 
     pub fn set_gain(&self, g: f32) {
@@ -87,9 +95,9 @@ impl VoiceLine {
         self.dry.load(Ordering::Relaxed)
     }
 
-    /// Samples waiting.
+    /// Samples waiting to play, including audio already taken into a decoder block.
     pub fn queued(&self) -> usize {
-        self.ring.lock().map_or(0, |r| r.len())
+        self.queued.load(Ordering::Relaxed)
     }
 }
 
@@ -141,6 +149,12 @@ impl VoiceStreamDecoder {
     }
 }
 
+impl Drop for VoiceStreamDecoder {
+    fn drop(&mut self) {
+        self.line.queued.fetch_sub(self.block.len(), Ordering::Relaxed);
+    }
+}
+
 impl Iterator for VoiceStreamDecoder {
     type Item = Sample;
 
@@ -165,6 +179,7 @@ impl Iterator for VoiceStreamDecoder {
             self.line.dry.fetch_add(1, Ordering::Relaxed);
             return Some(0.0);
         };
+        self.line.queued.fetch_sub(1, Ordering::Relaxed);
         let left = self.ahead();
         // Falls at once to what is left (so it reaches zero on the last sample), rises
         // only as fast as the attack (so more samples turning up never step it).
@@ -290,6 +305,20 @@ mod tests {
         let locks = d.locks - before;
         let most = (n / (BLOCK - RELEASE) + 2) as u32;
         assert!(locks <= most, "{locks} locks over {n} samples, at most {most}");
+    }
+
+    #[test]
+    fn queued_counts_prefetched_samples_until_played_or_dropped() {
+        let line = VoiceLine::default();
+        let mut d = VoiceStream(line.clone()).decoder();
+        line.push(&[1.0; BLOCK]);
+        assert_eq!(d.next(), Some(0.0));
+        assert_eq!(line.queued(), BLOCK, "prefetch during preroll does not play samples");
+        line.push(&[1.0; PREROLL - BLOCK]);
+        d.next();
+        assert_eq!(line.queued(), PREROLL - 1);
+        drop(d);
+        assert_eq!(line.queued(), PREROLL - BLOCK);
     }
 
     #[test]
