@@ -110,6 +110,11 @@ fn rig_velocity(phys: &PhysState, id: u32) -> Option<[f32; 3]> {
     })
 }
 
+/// How long an actor must have been drawn alive on a co-op guest for its death to count as
+/// seen, seconds: one just come into view may be dead in the host's world, its state still on
+/// the way [design].
+const SEEN_ALIVE: f32 = 1.0;
+
 /// What [`show_hits_and_deaths`] reads of an actor that is not yet shown dead.
 type Living = (
     Entity,
@@ -138,6 +143,7 @@ fn show_hits_and_deaths(
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     mut motion: Option<ResMut<nvf_play::codemod_p4a::MotionFrame>>,
     (vats, kill_cam, mut dismembered): (Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::kill_cam::KillCam>>, MessageReader<nvf_play::dismember::Dismembered>),
+    mut alive: Local<std::collections::HashMap<u32, f32>>,
 ) {
     // Actors whose code mod's rig reacts to hits in place of the engine (`codemod_rig.rs`),
     // and those whose mod plays their deaths on it, for how long.
@@ -150,9 +156,16 @@ fn show_hits_and_deaths(
     let fresh: Vec<ActorHit> = hits.read().copied().collect();
     let forcing: Vec<ForcedHitReaction> = forced.read().copied().collect();
     let now = time.elapsed_secs();
+    let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+    let mut alive_now: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
     let tuning = combat.map(|c| c.tuning.clone()).unwrap_or_default();
     for (e, r, rig, lo, flinch, mut t, gt, dressed, held) in &mut actors {
         let dead = is_dead(script.as_deref(), r.0);
+        // A co-op guest's: since when it has been drawn alive here.
+        let alive_since = alive.get(&r.0).copied();
+        if guest && !dead {
+            alive_now.insert(r.0, alive_since.unwrap_or(now));
+        }
         if dead {
             // Held: the mod's until the hold ends, then a corpse falling as the rig moved.
             let mut released = None;
@@ -219,6 +232,9 @@ fn show_hits_and_deaths(
                 // Not falling, it is shown dead without its ragdoll already: a build that
                 // fails later leaves it so (`ragdoll::unbuilt`).
                 c.laid_out = !falls;
+                // It fell before this player's eyes: a co-op guest does not move it to the
+                // host's place there and then (`coop::replication::corpses_in`).
+                c.fell_here = falls || alive_since.is_some_and(|t| now - t >= SEEN_ALIVE);
                 ec.insert(c);
             }
         } else if let Some(lo) = lo.filter(|_| !mod_reacts(r.0)) {
@@ -262,6 +278,7 @@ fn show_hits_and_deaths(
             }
         }
     }
+    *alive = alive_now;
     if let Some(m) = motion.as_deref_mut() {
         m.death_held = held_now;
     }

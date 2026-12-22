@@ -103,6 +103,11 @@ them, as short records on an optional kind 32 lane ([coop-net-core](coop-net-cor
 - The two games' ragdolls still fall by their own physics from slightly different poses, so
   the body lands about the same way and not in the same spot; where it comes to rest is told
   as before (`corpses_out`).
+- A guest moves a body that died in sight to the host's place only while nobody there sees it
+  (`replication::corpses_in`): where it lies and where it goes both out of every camera's view
+  for half a second, and the body not carried or looted. A piece shot off on the guest stays
+  where it lies, and a body in other pieces than the host's stays as it fell. One drawn dead
+  is put in the host's pose at once.
 - A death with no blow (a script's, a poison's) is told nothing more of.
 
 ## Not covered
