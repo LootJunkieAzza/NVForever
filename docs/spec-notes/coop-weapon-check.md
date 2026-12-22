@@ -68,7 +68,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - The host only creates a strip party after a successful inventory transfer with co-op
   effects enabled. A solo game can return a retained guest hold when its player opens the
   strip container [design].
-- The wire part (the door verdict, `Effect::DoorCheck` tag 13, and the state bit `more_flag::JOINING`)
-  is the required negotiated feature 5189 (the issue #5467 fixes) revision 1 (`engine/nvf-coop/features/casino-weapon-check.wire`),
+- The wire part (the door verdict, `Effect::DoorCheck` tag 15, and the state bit `more_flag::JOINING`)
+  is the required negotiated feature 5189 (the issue #5467 fixes) revision 2 (`engine/nvf-coop/features/casino-weapon-check.wire`),
   so a game without it cannot join a lobby that has it, and the net version is not touched
   (see coop-net-core.md) [design].

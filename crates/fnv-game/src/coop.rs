@@ -1993,12 +1993,11 @@ impl Game<'_> {
     /// The host's: whether its player handed over its weapons at checkpoint `container` and
     /// has not got them back ([`host_checked_at`]). A hold read from the container alone (a
     /// loaded save's) is recorded, so the door out tells the guests of its give-back as after
-    /// a check this run saw.
-    pub fn coop_host_checked(&mut self, container: FormId) -> bool {
+    /// a check this run saw. The caller supplies the live simulation world.
+    pub fn coop_host_checked(&mut self, container: FormId, world: &fnv_sim::World<'_>) -> bool {
         let recorded = self.coop_checkpoint_holds.contains(&container);
-        let forms = self.world.forms;
-        let held: Vec<(Option<i32>, i32)> = self
-            .world
+        let forms = world.forms;
+        let held: Vec<(Option<i32>, i32)> = world
             .peek(container)
             .and_then(|s| s.inventory.as_ref())
             .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
