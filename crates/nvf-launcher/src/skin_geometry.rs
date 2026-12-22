@@ -349,7 +349,12 @@ impl SkinPart {
     /// How far in from each side the text on the picture stands, in source pixels: a wide frame can hold
     /// its text further in, or nearer, than it is cut. Missing or malformed reads as [`SkinPart::insets`].
     pub fn text(&self) -> Insets {
-        self.sides("text").unwrap_or_else(|| self.insets())
+        self.own_text().unwrap_or_else(|| self.insets())
+    }
+
+    /// [`SkinPart::text`] where the picture says it itself.
+    pub fn own_text(&self) -> Option<Insets> {
+        self.sides("text")
     }
 
     /// Four whole numbers `>= 0` under `key`: left, top, right, bottom.

@@ -37,8 +37,45 @@ impl BuiltIn {
     }
 }
 
-/// The styles built in, in the dropdown's order.
-pub const STYLES: &[BuiltIn] = &[];
+/// The pictures `$file` of the style in `skins/$dir/`, by name.
+macro_rules! pictures {
+    ($dir:literal: $($file:literal),+ $(,)?) => {
+        &[$(($file, include_bytes!(concat!("../skins/", $dir, "/", $file)))),+]
+    };
+}
+
+/// The styles built in, in the dropdown's order. Their art is not under the GPL: `CREDITS` beside it.
+pub const STYLES: &[BuiltIn] = &[BuiltIn {
+    id: "riveted",
+    name: "Riveted Metal",
+    made_for: "mojave",
+    json: include_str!("../skins/riveted/skin.json"),
+    pictures: pictures!("riveted":
+        "bottom_bar.webp",
+        "button.webp",
+        "card_frame.webp",
+        "content_frame.webp",
+        "heading_ornament.webp",
+        "icon_benchmark.webp",
+        "icon_code_mods.webp",
+        "icon_coop.webp",
+        "icon_game.webp",
+        "icon_github.webp",
+        "icon_home.webp",
+        "icon_introduction.webp",
+        "icon_mods.webp",
+        "icon_settings.webp",
+        "icon_website.webp",
+        "main_button.webp",
+        "message_frame.webp",
+        "page_button.webp",
+        "page_button_open.webp",
+        "side_bar.webp",
+        "text_box_frame.webp",
+        "top_bar.webp",
+        "warning_plate.webp",
+    ),
+}];
 
 /// The parts that are neither buttons nor icons, by their keys in `skin.json`.
 const PARTS: [(&str, PartKind); 13] = [
@@ -185,8 +222,8 @@ struct Files {
     parts: Vec<Read>,
 }
 
-/// How far in from the top and the bottom a button's label stands at least, in points
-/// (`button_look::Slice` puts the label's plate there).
+/// How far in from the top and the bottom a button's label stands when its picture does not say, in
+/// points.
 const BUTTON_TEXT_EDGE: u32 = 3;
 
 /// The colours `d` holds inside `text`; those of all of it when nothing is left inside.
@@ -252,10 +289,11 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
         .map(|(place, file, part)| {
             let (insets, density) = (part.insets(), part.density());
             let text = match place {
-                Place::Button(..) => {
+                // A small button's label reaches over the frame at the top and the bottom.
+                Place::Button(..) => part.own_text().unwrap_or_else(|| {
                     let edge = BUTTON_TEXT_EDGE * u32::from(density);
                     Insets::new(insets.left, edge, insets.right, edge)
-                }
+                }),
                 _ => part.text(),
             };
             Read { place, file, insets, text, edge: part.edge(), density, range: range_inside(&pictures[file].1, text) }
@@ -285,7 +323,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         let (texture, size) = textures[r.file].clone();
         match r.place {
             Place::Button(kind, state) => {
-                let slice = Slice { size, insets: r.insets, density: r.density, edge: r.edge };
+                let slice = Slice { size, insets: r.insets, text: r.text, density: r.density, edge: r.edge };
                 buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice) });
             }
             Place::Part(key) | Place::Icon(key) => {
@@ -476,6 +514,27 @@ pub(crate) mod tests {
         assert_eq!(w.looks[1].unwrap().normal.range.hi, [60; 3]);
         // Without insets the whole width counts, and with it the white frame.
         assert_eq!(w.looks[1].unwrap().hover.unwrap().range.hi, [255; 3]);
+    }
+
+    #[test]
+    fn a_button_can_say_where_its_label_stands() {
+        let json = |text: &str| format!(r#"{{"format":1,"author":"A","button":{{"normal":{{"file":"b.png","insets":[4,4,4,4]{text}}}}}}}"#);
+        let of = |text: &str| load(styles(&[("s", &json(text), &[("b.png", framed(40, 30, 6, 60))])]), "s").0.worn().unwrap().looks[1].unwrap();
+        // The frame is wider than 3 points: without a word on it, its white counts as under the label.
+        assert_eq!(of("").normal.range.hi, [255; 3]);
+        let look = of(r#","text":[7,6,8,9]"#);
+        assert_eq!(look.normal.range.hi, [60; 3]);
+        // The plate behind the label stays off that frame too.
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0));
+        let grey = egui::Color32::from_gray;
+        let plate = |look: &Look, rect| match crate::button_look::shapes(look, crate::button_look::State::Normal, rect, grey(0), grey(110), 1.0).pop() {
+            Some(egui::Shape::Rect(r)) => r.rect,
+            other => panic!("no plate: {other:?}"),
+        };
+        assert_eq!(plate(&look, rect), egui::Rect::from_min_max(egui::pos2(17.0, 26.0), egui::pos2(102.0, 61.0)));
+        // On a button too small for that the plate is all but its outline.
+        let small = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 14.0));
+        assert_eq!(plate(&look, small), small.shrink(3.0));
     }
 
     #[test]

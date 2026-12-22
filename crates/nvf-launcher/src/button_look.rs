@@ -17,22 +17,24 @@ pub struct Slice {
     pub size: [u32; 2],
     /// How much of each side is frame, in the same pixels.
     pub insets: Insets,
+    /// How far in from each side its label stands, in the same pixels.
+    pub text: Insets,
     /// The picture's pixels per point: 1 or 2.
     pub density: u8,
     pub edge: EdgeMode,
 }
 
 impl Slice {
-    /// Where the label stands on a button drawn in `rect`: between the left and the right frame,
-    /// and [`LABEL_EDGE`] from the top and the bottom (a small button's label reaches over the
-    /// rest of the frame there).
+    /// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but
+    /// [`LABEL_EDGE`] at each side.
     fn label(&self, rect: Rect) -> Rect {
         let points = |pixels: u32| pixels as f32 / if self.density == 2 { 2.0 } else { 1.0 };
-        let (left, right) = (points(self.insets.left), points(self.insets.right));
-        if left + right >= rect.width() {
+        let (left, right) = (points(self.text.left), points(self.text.right));
+        let (top, bottom) = (points(self.text.top), points(self.text.bottom));
+        if left + right >= rect.width() || top + bottom >= rect.height() {
             return rect.shrink(LABEL_EDGE);
         }
-        Rect::from_min_max(rect.min + egui::vec2(left, LABEL_EDGE), rect.max - egui::vec2(right, LABEL_EDGE))
+        Rect::from_min_max(rect.min + egui::vec2(left, top), rect.max - egui::vec2(right, bottom))
     }
 }
 
@@ -352,7 +354,7 @@ mod tests {
 
     /// A picture of 32 x 24 pixels, cut 8 from the left and right and 6 from the top and bottom.
     fn cut(id: u64, range: Range) -> Pic {
-        let slice = Slice { size: [32, 24], insets: Insets::new(8, 6, 8, 6), density: 1, edge: EdgeMode::Stretch };
+        let slice = Slice { size: [32, 24], insets: Insets::new(8, 6, 8, 6), text: Insets::new(8, 3, 8, 3), density: 1, edge: EdgeMode::Stretch };
         Pic { slice: Some(slice), ..whole(id, range) }
     }
 
@@ -458,10 +460,11 @@ mod tests {
         let plate = |pic| drawn(&only(pic), State::Normal).last().unwrap().visual_bounding_rect();
         // Between the left and right frame, and 3 points from the top and the bottom.
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(18.0, 23.0), egui::pos2(122.0, 57.0)));
-        pic.slice.as_mut().unwrap().density = 2;
+        let slice = pic.slice.as_mut().unwrap();
+        (slice.density, slice.text) = (2, Insets::new(8, 6, 8, 6));
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(14.0, 23.0), egui::pos2(126.0, 57.0)));
         // A frame wider than the button leaves no room between: the plate a whole picture gets.
-        pic.slice.as_mut().unwrap().insets = Insets::new(200, 6, 200, 6);
+        pic.slice.as_mut().unwrap().text = Insets::new(200, 6, 200, 6);
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(13.0, 23.0), egui::pos2(127.0, 57.0)));
     }
 

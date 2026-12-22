@@ -672,4 +672,161 @@ mod tests {
         assert_eq!(button_height(60.0, 100.0, all), BUTTON_MIN);
         assert_eq!(button_height(30.0, 1200.0, all), 30.0);
     }
+
+    // --- Riveted Metal, on its own pictures ---------------------------------------------------
+
+    /// The built-in themes, and a dark and a light one as a player makes them from two colours.
+    fn palettes() -> Vec<(String, theme::Palette)> {
+        let own = |name: &str, base: &'static str, bg: u32, accent: u32| {
+            let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            let mut t = crate::custom_theme::Custom::new(name, base, theme::builtin(base).palette);
+            (t.background, t.accent) = (rgb(bg), rgb(accent));
+            (name.to_string(), t.simple_palette().0)
+        };
+        let mut all: Vec<_> = THEMES.iter().map(|t| (t.id.to_string(), t.palette)).collect();
+        all.extend([own("night blue", "classic", 0x0B1730, 0x58B4FF), own("parchment", "mojave", 0xEFE6CF, 0x8A3B12)]);
+        all
+    }
+
+    fn riveted() -> Rc<skin::Worn> {
+        skins::load(skin::STYLES, "riveted").0.worn().expect("Riveted Metal loads")
+    }
+
+    /// Every colour the file of `key` (and of its `state`) holds where words stand, read afresh from
+    /// the file: `text` is left, top, right and bottom in its pixels.
+    fn colours(key: &str, state: Option<&str>, text: Insets) -> std::collections::BTreeSet<[u8; 4]> {
+        let style = skin::STYLES.iter().find(|s| s.id == "riveted").unwrap();
+        let json: serde_json::Value = serde_json::from_str(style.json).unwrap();
+        let part = state.map_or(&json[key], |s| &json[key][s]);
+        let file = part["file"].as_str().unwrap_or_else(|| panic!("{key} {state:?} has no picture"));
+        let bytes = style.pictures.iter().find(|(n, _)| *n == file).unwrap().1;
+        let img = image::load_from_memory(bytes).unwrap().to_rgba8();
+        let (w, h) = img.dimensions();
+        img.enumerate_pixels().filter(|(x, y, _)| *x >= text.left && *y >= text.top && *x < w - text.right && *y < h - text.bottom).map(|(_, _, c)| c.0).collect()
+    }
+
+    /// The least contrast of `ink` on those colours, drawn at `strength` (out of 255) over `under`,
+    /// with a backing of `plate` as solid as `alpha`.
+    fn least(colours: &std::collections::BTreeSet<[u8; 4]>, strength: u32, under: Color32, plate: Color32, alpha: u8, ink: Color32) -> f32 {
+        let of = |v: u8| (v as u32 * strength / 255).min(255) as u8;
+        colours
+            .iter()
+            .map(|c| {
+                let seen = under.blend(Color32::from_rgba_unmultiplied(of(c[0]), of(c[1]), of(c[2]), c[3]));
+                theme::contrast(ink, if alpha == 0 { seen } else { over(seen, plate, alpha) })
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// The words that stand on the bars, the message frame and the warning plate: the part, the fill
+    /// behind them and the two colours they choose from.
+    fn bare_words(p: &theme::Palette) -> Vec<(&'static str, Color32, Color32, Color32)> {
+        vec![
+            ("top_bar", p.panel, p.accent_text, p.text),
+            ("top_bar", p.panel, p.weak, p.text),
+            ("bottom_bar", p.panel, p.weak, p.text),
+            ("bottom_bar", p.panel, p.good, p.good),
+            ("bottom_bar", p.panel, p.bad, p.bad),
+            ("message_frame", p.panel, p.good, p.good),
+            ("message_frame", p.panel, p.bad, p.bad),
+            ("warning_plate", p.card, p.bad, p.text),
+        ]
+    }
+
+    type Pair = (Color32, Color32);
+
+    /// The labels of the three kinds of button: the kind, its place in `Worn::looks`, whether it is
+    /// on, and the plates and inks it chooses from.
+    fn labels(p: &theme::Palette) -> Vec<(&'static str, usize, bool, [Pair; 2])> {
+        let (plain, chosen) = ((p.button, p.text), (p.selection, p.text));
+        vec![
+            ("main_button", 0, false, [(p.gold, p.on_gold), plain]),
+            ("button", 1, false, [plain, plain]),
+            ("button", 1, true, [chosen, chosen]),
+            ("page_button", 2, false, [plain, plain]),
+            ("page_button", 2, true, [(p.selected, p.gold), (p.selected, p.text)]),
+        ]
+    }
+
+    #[test]
+    fn riveted_is_there() {
+        let s = skin::STYLES.iter().find(|s| s.id == "riveted").expect("Riveted Metal is in the list");
+        assert_eq!((s.name, s.made_for, s.author().as_deref()), ("Riveted Metal", "mojave", Some("Certified Unlucky")));
+        let w = riveted();
+        for key in ["top_bar", "side_bar", "bottom_bar", "message_frame", "content_frame", "card_frame", "text_box_frame", "heading_ornament", "warning_plate"] {
+            assert!(w.art(key).is_some(), "{key}");
+        }
+        for key in crate::skin_geometry::ICON_KEYS {
+            assert!(w.icon(key).is_some(), "the icon {key}");
+        }
+        assert!(w.looks.iter().all(|l| l.is_some()));
+        assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
+        assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (Some(88.0), Some(72.0)));
+    }
+
+    #[test]
+    fn riveted_reads_in_every_theme() {
+        use crate::button_look::{backing as plate_of, State, HOVER_LIGHT, PRESSED_GREY, TEXT_RATIO};
+        let w = riveted();
+        for (name, p) in palettes() {
+            theme::set_palette(p);
+            for (key, fill, wish, other) in bare_words(&p) {
+                let art = w.art(key).unwrap();
+                let (ink, alpha) = inks(art, fill, wish, other);
+                let c = least(&colours(key, None, art.text), 255, fill, fill, alpha, ink);
+                assert!(c >= TEXT_RATIO, "{name}: {ink:?} on {key} with a backing of {alpha}: {c}");
+            }
+            for (key, i, on, pairs) in labels(&p) {
+                let look = w.looks[i].unwrap();
+                let rest = if on { State::Selected } else { State::Normal };
+                // As `theme::label_on` picks.
+                let [a, b] = pairs;
+                let (plate, ink) = if plate_of(&look, rest, b.0, b.1) < plate_of(&look, rest, a.0, a.1) { b } else { a };
+                let own = on && look.selected.is_some();
+                let pic = if own { look.selected.unwrap() } else { look.normal };
+                let slice = pic.slice.unwrap();
+                let seen = colours(key, Some(if own { "selected" } else { "normal" }), slice.text);
+                let states: &[(State, u32)] = match (on, own) {
+                    (true, true) => &[(State::Selected, 255)],
+                    (true, false) => &[(State::Selected, PRESSED_GREY as u32)],
+                    _ => &[(State::Normal, 255), (State::Hover, 255 + HOVER_LIGHT as u32), (State::Pressed, PRESSED_GREY as u32)],
+                };
+                for &(state, strength) in states {
+                    let alpha = plate_of(&look, state, plate, ink);
+                    for under in [p.bg, p.panel] {
+                        let c = least(&seen, strength, under, plate, alpha, ink);
+                        assert!(c >= TEXT_RATIO, "{name}: {ink:?} on {key}, {state:?}, with a plate of {alpha}: {c}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn riveted_stays_visible_in_mojave() {
+        use crate::button_look::{backing as plate_of, State};
+        let w = riveted();
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let mut hidden = Vec::new();
+        for (key, fill, wish, other) in bare_words(&p) {
+            let (ink, alpha) = inks(w.art(key).unwrap(), fill, wish, other);
+            // A red message stands on the bar itself only where the window has no room for the message
+            // frame. Red on metal needs more than this, and it stays red.
+            let unframed = key == "bottom_bar" && wish == p.bad;
+            if alpha > 110 && !unframed {
+                hidden.push(format!("{key} {ink:?}: {alpha}"));
+            }
+        }
+        for (key, i, on, pairs) in labels(&p) {
+            let look = w.looks[i].unwrap();
+            for state in if on { vec![State::Selected] } else { vec![State::Normal, State::Hover, State::Pressed] } {
+                let alpha = pairs.iter().map(|(plate, ink)| plate_of(&look, state, *plate, *ink)).min().unwrap();
+                if alpha > 110 {
+                    hidden.push(format!("{key} {state:?}: {alpha}"));
+                }
+            }
+        }
+        assert!(hidden.is_empty(), "too much of the metal is covered: {hidden:#?}");
+    }
 }

@@ -11922,7 +11922,7 @@ mod nav_tests {
 
     #[test]
     fn an_open_tab_with_its_own_picture_has_no_bar_or_glow() {
-        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), edge: EdgeMode::Stretch, density: 1 });
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), edge: EdgeMode::Stretch, density: 1 });
         let dark = Range { lo: [20; 3], hi: [20; 3], alpha_lo: 255, alpha_hi: 255 };
         let pic = |id| Pic { id: egui::TextureId::Managed(id), range: dark, slice };
         let plain = Look { normal: pic(7), hover: None, pressed: None, selected: None, disabled: None };
