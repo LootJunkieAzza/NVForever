@@ -1087,16 +1087,18 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             let c = s.cell?;
             sim.world.placed.world_of(c).is_none().then_some(Place::Interior(c.0))
         });
-        let at: Vec<(u8, Place)> = guests.iter().map(|&(id, place, ..)| (id, place)).collect();
+        // Before placement, the guest's reported location belongs to its own save.
+        let joining: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.samples.back().is_some_and(|(_, s)| s.more & nvf_coop::net::more_flag::JOINING != 0)).map(|(&id, _)| id).collect();
+        let placed: Vec<(u8, Place)> = guests.iter().filter(|(id, ..)| !joining.contains(id)).map(|&(id, place, ..)| (id, place)).collect();
         let mut checkpoint: Vec<(u8, Effect)> = Vec::new();
         for (container, code, except, back) in std::mem::take(&mut g.coop_checkpoints) {
             if back {
                 checkpoint.extend(r.parties.give_back(container.0));
             } else if let Some(place) = host_place {
-                checkpoint.extend(r.parties.check(now, place, container.0, code, except.map_or(0, |e| e.0), &at));
+                checkpoint.extend(r.parties.check(now, place, container.0, code, except.map_or(0, |e| e.0), &placed));
             }
         }
-        checkpoint.extend(r.parties.late(now, &at));
+        checkpoint.extend(r.parties.late(now, &placed));
         let known: Vec<u8> = coop.peers.keys().copied().collect();
         r.parties.prune(now, &known);
         // A guest heard coming into a place with a weapon check: the host says whether it hands
@@ -1107,8 +1109,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         // world's player there before the travel.
         // Not a guest still joining (its states say so): its place is its own save's until its
         // trip beside the host is over; the place it is first heard in after that is a coming in.
-        let joining: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.samples.back().is_some_and(|(_, s)| s.more & nvf_coop::net::more_flag::JOINING != 0)).map(|(&id, _)| id).collect();
-        let placed: Vec<(u8, Place)> = at.iter().copied().filter(|(id, _)| !joining.contains(id)).collect();
         let placed_known: Vec<u8> = known.iter().copied().filter(|id| !joining.contains(id)).collect();
         for (id, cell) in r.doors.entered(&placed, &placed_known) {
             let checks = r.door_checks.get_or_insert_with(|| {
