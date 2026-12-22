@@ -48,6 +48,7 @@ use fnv_script::ir::{Arg, Stmt};
 use fnv_script::vm::Value;
 use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::coop_joint::CharacterId;
@@ -816,8 +817,8 @@ impl Game<'_> {
         let mut seen: BTreeMap<FormId, Step> = BTreeMap::new();
         let mut queue = std::collections::VecDeque::new();
         for line in self.player_link_lines(actor, crate::dialogue::Link { topic: greeting, from: None }, false) {
-            if !seen.contains_key(&line) {
-                seen.insert(line, Step { topic: greeting, before: None, known: taught(&base, line) });
+            if let Entry::Vacant(slot) = seen.entry(line) {
+                slot.insert(Step { topic: greeting, before: None, known: taught(&base, line) });
                 queue.push_back(line);
             }
         }
@@ -855,8 +856,8 @@ impl Game<'_> {
                     if seen.len() >= WAY_LINES_MAX {
                         return None;
                     }
-                    if !seen.contains_key(&next) {
-                        seen.insert(next, Step { topic: link.topic, before: Some(line), known: taught(&known, next) });
+                    if let Entry::Vacant(slot) = seen.entry(next) {
+                        slot.insert(Step { topic: link.topic, before: Some(line), known: taught(&known, next) });
                         queue.push_back(next);
                     }
                 }
