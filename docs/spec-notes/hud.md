@@ -508,6 +508,13 @@ worldspace, the grid cell at its position must be loaded, not the cell it was la
 which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
 kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
 9137-danger-while-fighting].
+Indoors, an actor with no cell counts only when its own placement is the player's
+interior and it stands within `CELLESS_FIGHT_REACH` of the player: its position is then
+in that cell's frame [hypothesis, #9285: a persistent, initially disabled super mutant of
+the player's cell, enabled by a script, fought the player "in no cell" and the word stayed
+`[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
+check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
+far off, does not count (#8268 kept).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -1240,6 +1247,19 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground an opaque 100/255 (same shots); the hand-built row drew 255 and a quarter-alpha
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
+- [documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair or the activation
+  prompt"; reticle.md §6] The prompt over something another owns (the verb "Steal") and the
+  crosshair over it are the crime colour, the HUD's alternative colour, as they are over a
+  hostile. With the HUD drawn from its tiles the colour is written as the tiles'
+  `systemcolor`: 2 (`&hudalt;`) over such a target, 1 (`&hudmain;`) otherwise, on every tile
+  of the prompt box (`Info/justify_center_hotrect` with its `button_text` and
+  `PCShortcutLabel`, and the code-made `info_seperator`, `justify_left_text:0/1`,
+  `justify_right_text:0/1` and `justify_center_text:0/1/2`) and on
+  `ReticleCenter/reticle_center`, matching the one colour the hand-built prompt draws the
+  whole box in. The box's colour is written only while a prompt shows and is kept with the
+  strings after it goes (§14.2) (#9093). [hypothesis] That the original says it in this
+  trait, rather than in a colour outside the traits, is not captured: observer check
+  9093-steal-prompt-systemcolor.
 - [design] Differences still to compare: the crosshair does not spread (the original's
   look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).
@@ -1542,6 +1562,13 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   HUD's `BRACKET_STRENGTH`, corner-messages.md §4); with no message all three alpha 0 and
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
+  It is written when a message comes on, not every frame (#9217): a script that sets
+  `*:2`'s `filename` while a message shows (a corner-message handler's SetUIString, the
+  way an icon mod would change the picture) keeps its picture until the next message;
+  the same words again after a gap with no message count as a new one [hypothesis: the
+  original writes the copy when it shows a message; not read; observer check
+  9217-corner-message-icon-tile]. The hand-built HUD (the switch off) does not read the
+  tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
 - **Quest notices** [design]: made at the first notice (none were there before one),

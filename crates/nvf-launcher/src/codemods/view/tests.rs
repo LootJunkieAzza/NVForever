@@ -4,7 +4,35 @@ use super::*;
 fn deep_link_opens_the_panel_with_the_repository_filled_in_and_fetches_nothing() {
     let uri = std::ffi::OsString::from("nvforever://add-source?github=Community/CodeMods");
     let handoff = cli_source(["--add-source".into(), uri]).unwrap();
-    let mut browser = Browser::from_cli(handoff);
+    assert_link_confirmation(Browser::from_cli(handoff.clone()));
+    let mut running = Browser::default();
+    running.receive_cli(handoff.unwrap());
+    assert!(!running.can_receive_cli());
+    assert_link_confirmation(running);
+}
+
+#[test]
+fn incoming_link_waits_for_manual_source_entry() {
+    let mut browser = Browser {
+        panel: Some(Panel {
+            input: "draft".into(),
+            ..Panel::default()
+        }),
+        ..Browser::default()
+    };
+    assert!(!browser.can_receive_cli());
+    browser.panel = None;
+    assert!(browser.can_receive_cli());
+    browser.removal = Some(Removal {
+        repo: Repo::try_from("Community/CodeMods".to_owned()).unwrap(),
+        mods: Vec::new(),
+    });
+    assert!(!browser.can_receive_cli());
+    browser.removal = None;
+    assert!(browser.can_receive_cli());
+}
+
+fn assert_link_confirmation(mut browser: Browser) {
     let ctx = egui::Context::default();
     let home = EngineHome::new(
         std::env::temp_dir().join(format!("nvf-codemod-ui-{}", uuid::Uuid::new_v4())),
@@ -1353,7 +1381,7 @@ fn the_details_of_a_hand_copied_mod_have_its_permissions_and_button() {
         "Copied in by hand",
         "Keeps data in your saves (changes your game or saves)",
         "Required code mods",
-        "dep-mod (^1)",
+        "dep-mod (any 1.x release)",
         "Turn on",
     ] {
         assert!(shows(&words, text), "{text} in {words:?}");
