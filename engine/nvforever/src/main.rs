@@ -2001,7 +2001,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The plugins left out, told to the player over the main menu (left_out.rs, #9500).
     let left_out_notice = left_out::notice(
         left_out::Run {
-            unattended: nvf_play::test_aid::Unattended::from_env().0,
+            unattended: std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)),
             automatic: benchmark.is_some() || !args.pilot.is_empty() || args.pilot_follow || args.pilot_batch.is_some() || args.screenshot.is_some() || args.timelapse.is_some(),
             player_two: std::env::var_os(split::P2_ENV).is_some(),
         },

@@ -29,7 +29,7 @@ pub fn add_refused(out: &mut Vec<LeftOut>, refused: &[DroppedPlugin]) {
 /// What a run is, for whether a player is there to be told.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Run {
-    /// A test aid drives it (`nvf_play::test_aid::Unattended`).
+    /// A test aid drives it (`nvf_play::drives_run`).
     pub unattended: bool,
     /// A benchmark, a pilot run, or one that only saves pictures.
     pub automatic: bool,

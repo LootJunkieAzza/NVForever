@@ -125,7 +125,7 @@ fn short(name: &str) -> String {
 /// The line of one plugin: its name, why, and the master.
 fn line(l: &LeftOut) -> String {
     let plugin = short(&l.plugin);
-    let with = |text: &str, master: &str| trf(text, &[("plugin", &plugin), ("master", &short(master))]);
+    let with = |text: &'static str, master: &str| trf(text, &[("plugin", &plugin), ("master", &short(master))]);
     match &l.why {
         Why::Missing { master } => with("{plugin}: needs {master}, which is not installed or not turned on.", master),
         Why::Later { master } => with("{plugin}: needs {master}, which loads after it.", master),

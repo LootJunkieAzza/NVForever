@@ -526,9 +526,9 @@ pub fn menu_keys(
     hud: Res<ScriptHud>,
     mut panel: ResMut<MessagePanel>,
     mut script: ResMut<ScriptState>,
-    creator: Option<Res<crate::creator::CreatorData>>,
+    (creator, form): (Option<Res<crate::creator::CreatorData>>, Option<Res<crate::pause::FormOver>>),
     taken: Option<ResMut<crate::pipboy::KeysTaken>>,
-    (tile_click, tiles, form): (Option<ResMut<crate::tiles::input::MessageClick>>, Option<Res<crate::tiles::vanilla::TileMenus>>, Option<Res<crate::pause::FormOver>>),
+    (tile_click, tiles): (Option<ResMut<crate::tiles::input::MessageClick>>, Option<Res<crate::tiles::vanilla::TileMenus>>),
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
