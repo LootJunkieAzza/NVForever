@@ -28,6 +28,16 @@
 //!   abilities'; docs/spec-notes/crippled-limbs.md §2].
 
 use crate::game::Game;
+
+/// The keys of the session's cached actor-effect lists (`OtherState::jip8.actor_effects`,
+/// `OtherState::generic` code 6), by the source each resolves to: a plugin form's key
+/// under itself and its template chain's end; clone keys apart, resolved on each use
+/// ([`Game::note_splo_key`]). Not saved, as the lists are not.
+#[derive(Debug, Default)]
+pub(crate) struct SploKeys {
+    pub(crate) by_source: std::collections::HashMap<FormId, Vec<FormId>>,
+    pub(crate) clones: Vec<FormId>,
+}
 use fnv_sim::form::{FormId, FormMap};
 use std::collections::BTreeSet;
 
@@ -206,38 +216,53 @@ impl Game<'_> {
     /// Persist `spell` (`SPEL`) into `FormChanges::base_spells[src]` (deduplicated) and
     /// keep any cached session SPLO lists (`other.jip8.actor_effects`, `other.generic[(6, ..)]`)
     /// resolving to `src` synchronized in the same session.
+    ///
+    /// The cached lists that resolve to `src` are found through their index
+    /// (`OtherState::splo_keys`, [`Game::note_splo_key`]), not by resolving every cached
+    /// key's template chain on each call: with 13,431 cached keys that walk cost 2.3 ms a
+    /// call, 1.6-2.2 s over the first 45 s of play in a 250-plugin load order whose quest
+    /// script gives an ability to every actor in range [observed: Tracy and the script
+    /// profiler, AddSpell 950 calls].
     pub(crate) fn record_base_spell(&mut self, src: FormId, spell: FormId) {
         let list = self.forms.base_spells.entry(src).or_default();
         if !list.contains(&spell) {
             list.push(spell);
         }
-        let matching_jip8: Vec<FormId> = self
-            .other
-            .jip8
-            .actor_effects
-            .keys()
-            .copied()
-            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
-            .collect();
-        for k in matching_jip8 {
+        let index = &self.other.splo_keys;
+        let mut keys: Vec<FormId> = index.by_source.get(&src).cloned().unwrap_or_default();
+        keys.extend(index.clones.iter().copied().filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src));
+        for k in keys {
             if let Some(cached) = self.other.jip8.actor_effects.get_mut(&k) {
                 if !cached.contains(&spell) {
                     cached.push(spell);
                 }
             }
-        }
-        let matching_generic: Vec<FormId> = self
-            .other
-            .generic
-            .keys()
-            .filter_map(|&(code, k)| (code == 6).then_some(k))
-            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
-            .collect();
-        for k in matching_generic {
             if let Some(cached) = self.other.generic.get_mut(&(6, k)) {
                 if !cached.contains(&spell) {
                     cached.push(spell);
                 }
+            }
+        }
+    }
+
+    /// Index a key just inserted into `other.jip8.actor_effects` or `other.generic` code 6,
+    /// for [`Game::record_base_spell`]: under itself and under the source of its "Actor
+    /// Effect List" (its template chain's end), which no plugin form changes in a session.
+    /// A clone's original can change (a clone deleted and its ID given to a new one), so a
+    /// clone key is kept apart and resolved again on each call, as every key was before.
+    pub(crate) fn note_splo_key(&mut self, k: FormId) {
+        if self.clones.contains_key(&k) {
+            let clones = &mut self.other.splo_keys.clones;
+            if !clones.contains(&k) {
+                clones.push(k);
+            }
+            return;
+        }
+        let source = self.data.base_template_source(k, |d| d.template_spells);
+        for s in [k, source] {
+            let keys = self.other.splo_keys.by_source.entry(s).or_default();
+            if !keys.contains(&k) {
+                keys.push(k);
             }
         }
     }

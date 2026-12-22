@@ -123,6 +123,9 @@ impl Game<'_> {
             }
             _ => {
                 self.other.generic.insert((code, target), list);
+                if code == 6 {
+                    self.note_splo_key(target);
+                }
             }
         }
     }

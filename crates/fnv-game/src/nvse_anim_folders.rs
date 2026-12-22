@@ -212,6 +212,10 @@ impl std::ops::DerefMut for FolderEntries {
 #[derive(Debug)]
 pub struct AnimFolders {
     loaded: bool,
+    /// The folders being read on a thread of their own ([`Game::prefetch_anim_folders`]),
+    /// with the roots' revision they are read under: taken by the first use when the roots
+    /// are still the same, else that use reads them again.
+    pending: Option<(u64, std::thread::JoinHandle<Vec<FolderEntry>>)>,
     pub entries: FolderEntries,
     /// Indices into `entries` of non-polled (`!poll_condition`) entries that matched each
     /// actor at the last full `REFRESH_FRAMES` (or `refresh_anim_folders_for`) evaluation,
@@ -246,6 +250,7 @@ impl AnimFolders {
     pub(crate) fn with_seed(seed: u64) -> Self {
         Self {
             loaded: false,
+            pending: None,
             entries: FolderEntries::default(),
             cached_non_polled: HashMap::new(),
             active: HashMap::new(),
@@ -738,7 +743,7 @@ struct RawEntry {
 /// plugin's forms ([`FolderEntry::plugins`]) [observed: NVAO Melee's `Rock_Fists.json`,
 /// the bare-hands entry `{"mod": "FalloutNV.esm", "folder": "Rock_Fists", "condition":
 /// "!(GetEquippedObject 5)"}`; hypothesis: the README's "a mod's forms", #8613].
-fn load(g: &Game) -> Vec<FolderEntry> {
+fn load(load_order: &[String]) -> Vec<FolderEntry> {
     let root = format!("meshes\\{ROOT}");
     let files: Vec<String> = crate::mod_files::files_in(&root).into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".json")).collect();
     // Pass 1: parse JSON entries and collect every referenced `folder` path so child sets
@@ -780,7 +785,7 @@ fn load(g: &Game) -> Vec<FolderEntry> {
             let mut plugins = Vec::new();
             let forms = match it.get("mod").and_then(Json::as_str) {
                 Some(m) => {
-                    let Some(index) = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(m)) else {
+                    let Some(index) = load_order.iter().position(|p| p.eq_ignore_ascii_case(m)) else {
                         tracing::debug!("AnimGroupOverride: {file}: {m} is not loaded");
                         continue;
                     };
@@ -809,7 +814,7 @@ fn load(g: &Game) -> Vec<FolderEntry> {
     let top = crate::mod_files::entries_in(&root);
     let list = |plugin: &str| crate::mod_files::entries_in(&format!("{root}\\{plugin}"));
     let mut by_plugin = Vec::new();
-    for (folder, form) in form_folders(&top, &g.data.load_order, list) {
+    for (folder, form) in form_folders(&top, load_order, list) {
         let key = norm_folder(&folder);
         if named.contains(&key) {
             continue;
@@ -934,11 +939,40 @@ impl Game<'_> {
         self.refresh_due_anim_folders(self.frame % REFRESH_FRAMES);
     }
 
-    /// Read the folders, once the Data folder is known.
+    /// Read the folders, once the Data folder is known: the read
+    /// [`Game::prefetch_anim_folders`] started, when the roots are still the ones it read,
+    /// else here.
     fn load_anim_folders(&mut self) {
         if !self.anim_folders.loaded && crate::mod_files::data_dir().is_some() {
             self.anim_folders.loaded = true;
-            self.anim_folders.entries = FolderEntries { entries: load(self), index: None };
+            let read = self
+                .anim_folders
+                .pending
+                .take()
+                .filter(|(roots, _)| *roots == crate::mod_files::roots_generation())
+                .and_then(|(_, job)| job.join().ok());
+            let entries = read.unwrap_or_else(|| load(&self.data.load_order));
+            self.anim_folders.entries = FolderEntries { entries, index: None };
+        }
+    }
+
+    /// Start reading the folders on a thread of their own, so that the first use (the
+    /// first frame's RefreshAnimData, or the first tick) takes them read instead of
+    /// reading them then: with a few hundred mods the walk and the JSON files took 0.66 s
+    /// of that frame [observed: the script profiler, a 250-plugin Mod Organizer 2 list,
+    /// RefreshAnimData 1 call 658-740 ms, all of it the read]. The engine calls this once
+    /// the Data folder's roots are set, under the loading screen. Nothing happens before
+    /// the Data folder is known, once the folders are read, or while a read under the same
+    /// roots runs (a read under older roots is left to end on its own and replaced).
+    pub fn prefetch_anim_folders(&mut self) {
+        let roots = crate::mod_files::roots_generation();
+        if self.anim_folders.loaded || self.anim_folders.pending.as_ref().is_some_and(|(r, _)| *r == roots) || crate::mod_files::data_dir().is_none() {
+            return;
+        }
+        let load_order = self.data.load_order.clone();
+        let job = std::thread::Builder::new().name("anim-folders".into()).spawn(move || load(&load_order));
+        if let Ok(job) = job {
+            self.anim_folders.pending = Some((roots, job));
         }
     }
 

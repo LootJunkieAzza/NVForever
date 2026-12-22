@@ -147,6 +147,20 @@ condition formula, and the Pip-Boy's DAM figure does not read the damage vector.
 | SetWeaponItemModValue2 `weapon slot value` | the slot's second value [documented]; read by GetWeaponItemModValue2 |
 | GetWeaponScopeEffectShader, SetWeaponScopeEffectShader | WEAP `EFSD` "Scope Effect" [documented: the Layer 1 schema]; the setter takes an EFSH [hypothesis: anything else refused] |
 
-**Follow-up (engine)**: the engine's combat reads the records' ammo effects and weapon mod
-effects (`fnv_combat::data`), not these session changes, and One111's new effect types
-(Mod DT, Ignore DR/DT …) are not applied.
+**In combat (#9205)**: combat takes a script's change to an ammunition effect's type,
+operation or value (SetAmmoEffectTraitNumericAlt, and JIP LN's SetAmmoEffectTraitNumeric)
+and to a weapon mod slot's effect, value A or value B (SetWeaponItemModEffectAlt,
+SetWeaponItemModValue2, JIP LN's SetWeaponItemModEffect and SetWeaponItemModValue), and
+the record's figures for everything a script left alone (`Game::ammo_effect_change`,
+`Game::weapon_mod_changes`, read by `nvf-play` `combat::session_effects`) [hypothesis: the
+setters change the form, which the original's combat reads; observer check
+9205-ammo-and-mod-effect-changes-in-combat]. Where: a shot's or blow's damage and fatigue,
+the shot's spread and crosshair, the wear a shot puts on the weapon, the player's fire and
+swing figures. A mod effect code is named by the schema's WeaponModEffect list (0–16)
+[documented: the Layer 1 schema]. The player's other weapon figures read without a game
+(`Combat::player_stats`: the zoom, the Pip-Boy and the wheel) and `combat::ammo_fatigue`
+still read the records.
+
+**Follow-up (engine)**: One111's new effect types (ammo effects 6–9, mod effects 17–26:
+Mod DT, Ignore DR/DT …) are not applied; combat leaves them out [hypothesis: what each code
+does is not written down here].

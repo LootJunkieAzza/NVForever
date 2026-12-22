@@ -85,6 +85,7 @@ const HIGH_HP_NPC: u32 = 0x89C;
 const STIM_ETYP11: u32 = 0x87A;
 const FOOD_ETYP_NONE: u32 = 0x87B;
 const DIRTY_WATER: u32 = 0x87C;
+const ADDICTIONS: u32 = 0x87D;
 
 const P: FormId = FormId::PLAYER_REF;
 const STRENGTH: u16 = 5;
@@ -311,6 +312,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"MGEF", &mgefs),
         top(b"SPEL", &spels),
         top(b"ALCH", &alchs),
+        top(b"FLST", &record(b"FLST", 0, ADDICTIONS, &[sub(b"EDID", z("TestAddictions")), sub(b"LNAM", u32s(&[WITHDRAWAL])), sub(b"LNAM", u32s(&[WITHDRAWAL_HELD]))])),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
     ]
     .concat()
@@ -349,6 +351,9 @@ fn game(f: &Fixture) -> Game<'_> {
 fn av(g: &mut Game, code: u16) -> f64 {
     actor_value(g, P, code).unwrap()
 }
+
+#[path = "aid/health_endurance.rs"]
+mod health_endurance;
 
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
@@ -713,6 +718,47 @@ fn addiction_follows_usage_and_is_cured() {
     assert!(g.addictions(P).is_empty());
     assert_eq!(av(&mut g, STRENGTH), 5.0);
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::AddictionCured { .. })));
+}
+
+/// A cure that walks a form list of addictions and Dispels each, as Tale of Two
+/// Wastelands' doctors do (#9321): the addictions, their effects and what they took are
+/// gone and stay gone, also once a chem that sated one has run out; a disease, an ability
+/// and the chem's own effect are left (aid-items.md §5.4).
+#[test]
+fn dispel_of_each_addiction_in_a_list_cures_them() {
+    let f = fixture();
+    let mut g = game(&f);
+    for s in [WITHDRAWAL, WITHDRAWAL_HELD, THIRST1, ABILITY] {
+        call(&mut g, 0x101C, &[form(s)]);
+    }
+    let on = |g: &Game, s: u32| g.effects.iter().any(|e| e.target == P && e.source == FormId(s));
+    // Three points of Strength taken, one given; the chem sates one addiction and gives 2.
+    assert_eq!(str_end(&mut g), (3.0, 4.0));
+    g.ingest(P, FormId(BUFF));
+    g.frames(1);
+    assert_eq!(str_end(&mut g), (6.0, 4.0));
+    g.run_query(
+        "int iLeft\nref rAddiction\nBegin Function {}\nlet iLeft := ListGetCount TestAddictions\nwhile (iLeft -= 1) >= 0\nlet rAddiction := ListGetNthForm TestAddictions iLeft\nPlayerREF.Dispel rAddiction\nloop\nEnd\n",
+        Default::default(),
+    )
+    .unwrap();
+    assert!(g.addictions(P).is_empty());
+    assert!(!on(&g, WITHDRAWAL) && !on(&g, WITHDRAWAL_HELD));
+    assert!(on(&g, THIRST1) && on(&g, ABILITY) && on(&g, BUFF));
+    assert_eq!(str_end(&mut g), (7.0, 5.0));
+    // No withdrawal comes back when the chem ends.
+    chem_runs_out(&mut g);
+    assert_eq!(str_end(&mut g), (5.0, 5.0));
+    // Another permanent spell's effects stay on a Dispel; one more on an addiction that is
+    // not there does nothing.
+    call(&mut g, 0x1142, &[form(THIRST1)]);
+    call(&mut g, 0x1142, &[form(WITHDRAWAL)]);
+    g.frames(90);
+    assert!(on(&g, THIRST1));
+    assert_eq!(str_end(&mut g), (5.0, 5.0));
+    // An addiction met again takes hold as before.
+    call(&mut g, 0x101C, &[form(WITHDRAWAL)]);
+    assert_eq!((g.addictions(P), str_end(&mut g)), (vec![FormId(WITHDRAWAL)], (4.0, 5.0)));
 }
 
 /// Strength and Endurance, the two values the conditional withdrawal takes.
@@ -1112,6 +1158,31 @@ fn god_mode_keeps_damaging_effects_off_the_player() {
     g.toggles.god_mode = false;
     g.ingest(P, FormId(NUKA));
     assert!(near(av(&mut g, RAD_LEVEL), 10.0));
+}
+
+/// #9272 (player report: a Hardcore Doctor's Bag's card read "Head +54"): a Limb
+/// Condition effect, which names no actor value and restores every limb, gets a line of
+/// its own on the card, not the first limb's (Perception Condition, whose AVIF short name
+/// is "Head"); its amount is the potency's, as the use gives every limb.
+#[test]
+fn a_limb_condition_effect_reads_as_every_limb_on_the_card() {
+    use fnv_game::item_text::{ALL_LIMBS, ALL_LIMBS_LABEL};
+    let f = fixture();
+    let mut g = game(&f);
+    // Medicine 15: potency 1.3, floor(36 * 1.3) = 46.
+    assert_eq!(g.aid_preview(P, FormId(DRBAG)), vec![(ALL_LIMBS, 46.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(DRBAG)), format!("{ALL_LIMBS_LABEL} +46"));
+    // Hydra: 10 a second for 6 seconds, no Medicine flag.
+    assert_eq!(g.aid_preview(P, FormId(HYDRA)), vec![(ALL_LIMBS, 60.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(HYDRA)), format!("{ALL_LIMBS_LABEL} +60"));
+    // The use restores every limb by what the card said.
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        add_actor_value_damage(&mut g, P, limb, 100.0);
+    }
+    g.ingest(P, FormId(DRBAG));
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        assert!(near(av(&mut g, limb), 46.0), "limb {limb}");
+    }
 }
 
 /// The card writes a value that grows the way it moves (#6599, player report R-8E5EREHW):

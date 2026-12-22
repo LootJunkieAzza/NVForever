@@ -373,6 +373,12 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Disarming a mine you put down yourself gives no XP, Mines Disarmed or challenge
+  progress (#9239).** [hypothesis; player report R-PX6P2Z7Q] Placing a Bottlecap Mine,
+  disarming it and picking it up again farmed XP and the Disarming Personality challenge.
+  Mines an NPC or a plugin placed still give all three. Ruling otherwise: drop the placer
+  check in `Game::run_default_activation`. Observer check 9239-own-mine-disarm-xp asks the
+  original ([experience §2](spec-notes/experience.md)).
 - **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
   (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
   is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
@@ -387,9 +393,10 @@ the bullet and note the ruling in the spec it links to.
   at 300 units/s; not again for 3 s; put on the marker, or 64 units beside it when taken.
   A Guard that continues during combat, a creature that cannot open doors, a fleeing or
   Alert/Lost actor stays behind. Rule otherwise and the delay, the reach or who is
-  eligible changes; e.g. only melee fighters, or no follower past a short reach. Across a
-  seamless door (the NVF row) fighters still stay behind, as smoke `seamless-door-chase`
-  holds: should they follow there too?
+  eligible changes; e.g. only melee fighters, or no follower past a short reach. Seamless
+  doors (the NVF row) now follow the same pursuit rule as classic load doors (moving the
+  pursuer out of the staged place into the current place, cancelling immediately if you
+  step back before it crosses).
   ([combat-door-pursuit.md](spec-notes/combat-door-pursuit.md) §2).
 - **A save made inside a trigger does not enter the trigger again on load (#7353).**
   [design] Ours keeps who is inside each trigger with the save
