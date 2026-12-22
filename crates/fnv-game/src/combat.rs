@@ -6,13 +6,13 @@
 //! - **Level** [documented: GECK wiki Stats Tab pages]: ACBS level, or with "PC Level
 //!   Mult" the player's level × the multiplier, kept within the calculated minimum and
 //!   maximum (a maximum of 0 is none).
-//! - **Maximum health** (the base of Health, code 16; `crate::actor_values` has the
-//!   other values), from permanent Endurance:
-//!   - player: `fAVDHealthEnduranceOffset` + Endurance × `fAVDHealthEnduranceMult` +
-//!     (level − 1) × `fAVDHealthLevelMult` + its NPC_ Base Health;
+//! - **Maximum health** (the natural base of Health, code 16):
+//!   - player: `fAVDHealthEnduranceOffset` + permanent Endurance × `fAVDHealthEnduranceMult`
+//!     + (level − 1) × `fAVDHealthLevelMult` + its NPC_ Base Health;
 //!   - NPC: Base Health + (Endurance − 1) × `fAVDNPCHealthEnduranceMult`, plus (level
-//!     − 1) × `fAVDNPCHealthLevelMult` when its stats are auto-calculated ("Auto-calc
-//!     stats"); a hand-set NPC's level adds nothing;
+//!     − 1) × `fAVDNPCHealthLevelMult` on the auto-calculated path. That path uses the
+//!     Stats supplier's unmodified Endurance; hand-set NPCs use permanent Endurance
+//!     and no level term [observed: docs/spec-notes/npc-natural-health.md];
 //!   - creature: its DATA Health.
 //!
 //!   [documented: the settings' names and values are in the masters, combat-data.md §3,
@@ -75,8 +75,15 @@ pub enum CombatRequest {
     Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
     /// carrying the script caller as `source` for explosion-ref queries and
-    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`.
-    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId> },
+    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`. `placed` is the
+    /// reference PlaceAtMe returned: the engine makes it the blast's own
+    /// ([`Game::placed_explosion_goes_off`]), or removes it when the blast is dropped
+    /// ([`Game::remove_placed_explosion`]).
+    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId>, placed: FormId },
+    /// A turret died (`by` its killer): it blows up and is removed
+    /// (docs/spec-notes/turret-death.md, `crate::turret_death`). The engine sets off the
+    /// explosion, throws the debris, then calls [`Game::remove_blown_up`].
+    BlowUp { actor: FormId, by: Option<FormId> },
 }
 
 /// A vetoed KillActor with a limb argument. The host decides whether the named
@@ -220,6 +227,13 @@ pub struct HitInfo {
     pub hit_dir: Option<[f32; 3]>,
     /// The body part's limb damage, when the hit is on a part with a condition.
     pub limb: Option<LimbHit>,
+    /// The ammunition the shot was loaded with (`AMMO`), when the hit is a shot's and
+    /// the engine knows it. No script function reads it: co-op carries it to the host,
+    /// whose world gives the hit what that ammunition does [design].
+    pub ammo: Option<FormId>,
+    /// The explosion (`EXPL`) whose blast this hit is (`explosion`), when the engine
+    /// knows it; carried to a co-op host as `ammo` is [design].
+    pub blast: Option<FormId>,
 }
 
 fn finite_vec3(v: [f32; 3]) -> Option<[f32; 3]> {
@@ -372,7 +386,11 @@ impl Game<'_> {
         }
         let Some((id, d)) = self.stats_source(r) else { return 1.0 };
         if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) {
-            let l = (self.player_level() * d.level_raw as f64 / 1000.0).round().max(d.calc_min as f64);
+            // The fraction is cut off, then the calculated bounds apply [observed: capture
+            // jobs o47a_lv30/lv14/lv50_8386, 2026-12-20: ED-E, Rex and Lily (× 0.75) read
+            // level 22 at player level 30, 10 at 14, 37 at 50; observer check
+            // 8386-creature-level-health, #9255].
+            let l = (self.player_level() * d.level_raw as f64 / 1000.0).floor().max(d.calc_min as f64);
             if d.calc_max > 0 {
                 l.min(d.calc_max as f64)
             } else {
@@ -384,23 +402,36 @@ impl Game<'_> {
         }
     }
 
-    /// Maximum health before any script changed it (see the module notes).
+    /// Natural maximum Health, before overrides and Health modifiers (see the module notes).
     pub fn max_health(&self, r: FormId) -> f64 {
+        use crate::actor_values::{acbs, ENDURANCE, STRENGTH};
+
+        // A co-op guest: the host's figure for a hurt actor (its level is the host's).
+        if let Some(v) = self.coop_vitals.get(&r).filter(|v| v.full > 0.0) {
+            return f64::from(v.full);
+        }
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
-        // The permanent value, as before the other actor values were read
-        // [hypothesis: whether damage to Endurance lowers the maximum].
-        let end = actor::inspect_permanent_actor_value(self, r, crate::actor_values::ENDURANCE);
+        let permanent_end = || actor::inspect_permanent_actor_value(self, r, ENDURANCE);
         if r == FormId::PLAYER_REF {
             return setting(self, "fAVDHealthEnduranceOffset", 0.0)
-                + end * setting(self, "fAVDHealthEnduranceMult", 20.0)
+                + permanent_end() * setting(self, "fAVDHealthEnduranceMult", 20.0)
                 + (level - 1.0).max(0.0) * setting(self, "fAVDHealthLevelMult", 5.0)
                 + d.base_health as f64;
         }
         if &d.sig == b"CREA" {
-            return (d.base_health as f64).max(1.0);
+            // A creature whose level follows the player's (ACBS "PC Level Mult") holds its
+            // Health per level: ED-E's 18 is 180 at level 10 [observed: capture jobs
+            // o47a_*_8386, 2026-12-20: ED-E, Rex and Lily read exactly DATA Health × their
+            // level at player levels 2 to 50; docs/spec-notes/combat-rules.md §9; observer
+            // check 8386-creature-level-health]. A fixed-level creature keeps its DATA
+            // Health.
+            let per_level = if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) { level } else { 1.0 };
+            return (d.base_health as f64 * per_level).max(1.0);
         }
-        let autocalc = self.acbs_flag(id, d, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc);
+        let autocalc = self.acbs_flag(id, d, acbs::AUTOCALC, |d| d.autocalc);
+        // The ordinary base AV can include SetAV. Read the resolved Stats data instead.
+        let end = d.attributes.filter(|_| autocalc).map(|a| f64::from(a[(ENDURANCE - STRENGTH) as usize])).unwrap_or_else(permanent_end);
         let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
         (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
     }
@@ -662,6 +693,8 @@ impl Game<'_> {
             e.furniture = None;
         }
         self.deaths.push(r);
+        // A turret blows up and is gone (`crate::turret_death`, #8149).
+        self.blow_up_if_turret(r, killer);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);
@@ -843,7 +876,7 @@ impl Game<'_> {
 
     /// [`Game::apply_hit_effect`] with no hit to come: a Script effect's damage kills at once.
     pub(crate) fn start_hit_effect(&mut self, target: FormId, item: FormId, caster: Option<FormId>) -> Vec<crate::aid::Applied> {
-        if self.is_dead(target) || self.is_immune(target) {
+        if self.coop_blocks_hit(caster, target) || self.is_dead(target) || self.is_immune(target) {
             return Vec::new();
         }
         let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
@@ -1256,7 +1289,7 @@ impl Game<'_> {
     /// Do No Damage, so the scene goes on only if such a hit runs it (#2433); hypothesis:
     /// that is what the original does, observer check 134.]
     pub fn harmless_hit(&mut self, target: FormId, info: HitInfo) -> bool {
-        self.hit_object(target, info)
+        !self.coop_blocks_hit(info.attacker, target) && self.hit_object(target, info)
     }
 
     /// Tell the rules which weapon the animating side draws for `actor`

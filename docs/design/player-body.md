@@ -94,7 +94,11 @@ step; the pace is `FIRST_PERSON_PISTOL_WALK_PACE` 1.23 walking and
 1.94 steps a second walking forward, 2.17 back, 2.05 sideways and 2.86 running, against
 the original's 1.94, 2.18, 1.88–2.06 and 2.81–2.91 [observed: animation.md §9.5; the
 reporter's video of 2026-11-29, 1.88 walking and 2.73–2.93 running]; the ground-speed match
-gave 1.68 and 2.38. A slower or faster player (armour, a sprint) steps in proportion. The
+gave 1.68 and 2.38. A slower or faster player (armour, perks) steps in proportion; over a
+sprint, `movement_rate` eases the rate out by `StanceMotion::sprint_share` from
+`first_person_pace` to the ground-speed match (`speed / expected_speed`, clamped to
+0.25–2.5), so the original's run pace does not multiply on top of the sprint's speed
+(#8380; at full sprint the pistol steps about 3.45 a second instead of 4.15). The
 constants are a fit [design]. The original's own ground speed with the pistol out is lower
 than ours and differs by direction (76.8 forward, 83.1 back, 62.3 sideways, 309.1 running,
 physics.md §6.3), but its step rates go as the clips' cycles in every direction. So at full
@@ -138,7 +142,13 @@ point].
   too) while the keys keep their meaning (`keys_for_body`), and once within half a degree
   the camera is behind the player again; while a special idle plays on the player (the
   game's IsIdlePlaying, `Game::idle_playing`) and Pause 360 during special idles is on (the
-  default), the body keeps its heading and moves the way the keys push. First person or the
+  default), the body keeps its heading and moves the way the keys push. Firing with the
+  weapon out (Use held: shots, melee swings and throws) turns it to the camera's heading the
+  same way, whatever the rows, while the trigger is held and for 2 s after it is let go
+  (`FIRE_HOLD`, `control::fire_hold`; a held automatic counts from its last frame held, and a
+  new pull restarts the 2 s), then 360-degree movement resumes, so with 360 with the weapon
+  out on a shot from the hip goes where the crosshair points [design: owner 2026-12-16,
+  #8374]. First person or the
   switch off turns the player to the camera's heading at once. The crosshair follows the
   camera's line meanwhile. The log says `detached camera: …` when what it does changes, how
   long each turn to the camera took, and an exit summary (`detached camera summary: …`)
@@ -770,7 +780,11 @@ by eye; the speed and the AP rate the request's in #3000].
 - **First person**: the gun goes into a sprint pose by the share (`sprint_view::pose`: the
   Lower Weapon pose's kind, further: 14° down, 16° in, 14° of cant, 1.5 units lower; rifles
   0.8 of it, heavy weapons and launchers 0.35, fists 0.5), faded through its own 0.3 s spring
-  under the Pip-Boy or an idle. The head bob grows to 1.4 × the run's (Camera Motion) and the
+  under the Pip-Boy or an idle. Upright melee weapons (`1hm`, `2hm`) take it, and the Lower
+  Weapon pose near a wall, without the turn in (`weapon_lower::turns_in`, #8382): the clip
+  holds the machete upright on the right, and the turn carried its blade across the middle
+  of the view (from about 0.35 right of the middle to 0; without it, about 0.2–0.4 right,
+  next to a wall too) [design; `2hm` held the same way: hypothesis until looked at in game]. The head bob grows to 1.4 × the run's (Camera Motion) and the
   gun's bob to 1.6 × (Weapon Inertia).
 - **Side sway** (the request in #3000: "make the camera shake/rotate to the sides also but only
   a little"; Camera Motion): the first-person view rolls up to 0.6° each way once a stride,
@@ -882,7 +896,7 @@ by eye]), the wiring `player_body.rs` [design throughout]:
 | Key | Row | Default | What it does |
 |---|---|---|---|
 | `third-person-motion` | Third-person body motion | off | Everything below; off, the body and the camera are as before, exactly, once its 0.2 s fade is over |
-| `third-person-head-look` | Head follows the view | Always | With the weapon away the head tilts with the view's pitch (at most 45°), always or only while moving; with it out the chest leads a quick look up or down instead (at most 10°) |
+| `third-person-head-look` | Head follows the view | Always | With the weapon away the head tilts with the view's pitch (at most 45°) and turns toward where the camera looks off the body's heading (the Detached camera, Toggle POV circling: at most 60°, held to 100° off, back to ahead by 140°, so a camera come round to the face lets the head go; #7805), always or only while moving; with it out the chest leads a quick look up or down instead (at most 10°) |
 | `third-person-diagonal` | Diagonal body turn | on | Running forward at an angle the hips turn into the run (at most 40°) and the spine turns back, so the upper body faces the aim |
 | `third-person-lean` | Body lean | 100 % | The body tips toward where it goes: about 6° ahead at a full run, less to the side (0–200 %, at most 12°) |
 | `third-person-lag` | Movement lag | 100 % | The body trails its movement (at most 12 units) and the camera trails a rise or a fall (at most 10 units) |
@@ -895,7 +909,8 @@ by eye]), the wiring `player_body.rs` [design throughout]:
   root takes the lean, the diagonal turn and the sway after the heading's turn and the
   sprint's lean (`sprint_view::lean`), about the feet, and the lag in the heading's frame;
   `pose_rig` turns `Bip01 Spine` (the diagonal's counter-turn), `Bip01 Spine2` (the chest's
-  lead) and `Bip01 Neck1` (the sway's counter-turn, the view's pitch) on top of the posed
+  lead) and `Bip01 Neck1` (the sway's counter-turn, the turn toward the view, and the view's pitch
+  about the right of the head so turned, so it nods without rolling) on top of the posed
   clips and of the turn back to the sights' facing (`keep_sights_facing`), each turn taken
   into the bone's parent's frame from the posed chain as `head_look.rs` turns heads
   (`turn_upper_body`); the third-person pivot (`BodyView::pivot`) takes the camera's

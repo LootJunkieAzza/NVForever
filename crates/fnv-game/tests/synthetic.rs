@@ -172,6 +172,9 @@ const TRIG_REF: u32 = 0x301;
 const NPC_REF: u32 = 0x320;
 const NPC_AUTO_REF: u32 = 0x321;
 const PATROL_REF: u32 = 0x330;
+/// #6018: an NPC placed Initially Disabled (record flag 0x800), to pin that a disabled
+/// actor runs no OnLoad at the cell load.
+const VET_REF: u32 = 0x332;
 const OTHER_REF: u32 = 0x331;
 const TELEPORT_DOOR: u32 = 0x940;
 const DOOR_REF: u32 = 0x340;
@@ -396,6 +399,14 @@ fn plugin_bytes() -> Vec<u8> {
         NPC_REF,
         &[sub(b"EDID", z("TestNpcREF")), sub(b"NAME", NPC.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])],
     );
+    // #6018: the same NPC base, placed Initially Disabled (record flag 0x800). Its cell
+    // load must not run its OnLoad; Enable does (#6018).
+    let vet = record(
+        b"ACHR",
+        0x800,
+        VET_REF,
+        &[sub(b"EDID", z("TestVeteranREF")), sub(b"NAME", NPC.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])],
+    );
     // An NPC with "Auto-calc stats" (ACBS flag bit 4), level 5, Base Health 10, Endurance
     // 5: the NCR troopers' template (NCRTrooperAAMTEMPLATE).
     let npc_auto = record(
@@ -451,7 +462,7 @@ fn plugin_bytes() -> Vec<u8> {
     let dest_door = record(b"REFR", 0, DEST_DOOR_REF, &[
         sub(b"NAME", TELEPORT_DOOR.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24]),
     ]);
-    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[refr, trig_ref, achr, achr_auto, patrol_ref, door_ref].concat()));
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[refr, trig_ref, achr, achr_auto, patrol_ref, door_ref, vet].concat()));
     // A second cell, with one unscripted reference to move things to.
     let other_cell = record(b"CELL", 0, OTHER_CELL, &[sub(b"EDID", z("TestOtherCell"))]);
     let other_ref = record(b"REFR", 0, OTHER_REF, &[sub(b"EDID", z("TestOtherREF")), sub(b"NAME", MARKER.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
@@ -528,7 +539,7 @@ fn data_reads_quest_stages_conditions_and_units() {
     assert_eq!(s.raw, 0);
     assert_eq!(s.var_index("bRun"), Some(2));
     assert_eq!(d.script_of_base(FormId(ACTIVATOR)), Some(FormId(ACT_SCRIPT)));
-    assert_eq!(d.scripted_by_cell[&FormId(CELL)], vec![FormId(ACT_REF), FormId(TRIG_REF), FormId(NPC_REF)]);
+    assert_eq!(d.scripted_by_cell[&FormId(CELL)], vec![FormId(ACT_REF), FormId(TRIG_REF), FormId(NPC_REF), FormId(VET_REF)]);
     assert_eq!(d.messages[&FormId(MESSAGE)].buttons, vec!["Yes", "No"]);
 }
 
@@ -672,7 +683,6 @@ fn get_seconds_passed_counts_frames_in_a_trigger_script_without_game_mode() {
     let elapsed = g.time - first;
     let Value::Num(sum) = g.var(InstKey::Ref { reference: t }, 1) else { panic!("fSum is not a number") };
     assert!(elapsed > 0.5, "{elapsed}");
-    // The clock is read in 1/64 s steps.
     assert!((sum - elapsed).abs() <= 2.0 / 64.0, "sum {sum}, elapsed {elapsed}");
 }
 
@@ -999,7 +1009,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
-    let fields = ["\"character_id\"", "\"claims\"", "\"coop_presence\""];
+    let fields = ["\"character_id\"", "\"claims\"", "\"coop_presence\"", "\"coop_places\""];
     let solo = g.snapshot();
     let text = serde_json::to_string(&solo).unwrap();
     assert!(fields.iter().all(|f| !text.contains(f)), "a solo save");
@@ -1013,6 +1023,8 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     g.player.claims.stages.entry(FormId(QUEST)).or_default().push(ClaimedStage { stage: 10, line: None });
     g.player.claims.markers.insert(FormId(0x0000_1234));
     g.coop_presence.stages.entry(FormId(QUEST)).or_default().entry(10).or_default().insert(id);
+    let place = fnv_game::coop_joint::SavedPlace { interior: true, cell: 0x0010_4C2B, feet: [10.5, -20.0, 30.0], yaw: 1.5 };
+    assert!(g.coop_places.remember(id, place));
     let s = g.snapshot();
     let text = serde_json::to_string(&s).unwrap();
     assert!(fields.iter().all(|f| text.contains(f)));
@@ -1023,6 +1035,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     assert_eq!(h.player.character_id, id);
     assert_eq!(h.player.claims, g.player.claims);
     assert!(h.coop_presence.was_there(FormId(QUEST), 10, id));
+    assert_eq!(h.coop_places.get(id), Some(place), "the host's save keeps where the character was");
 }
 
 /// A co-op guest's save: its own game as it was when it joined, with the
@@ -1278,6 +1291,53 @@ fn menus_and_loading_screens_stop_game_time_for_scripts() {
     assert!(g.quest_state(q()).stages_done.contains(&20));
 }
 
+/// #5766: a quest that counts seconds of play across its GameMode runs goes on through a
+/// wait (the Strip's street-light show was stopped part-way and left its beams on by
+/// day). Each waited hour runs the running quests' GameMode once, GetSecondsPassed being
+/// the hour's seconds of play; object scripts and the game clock stay as in any menu.
+#[test]
+fn a_waited_hour_runs_the_quests_game_mode_with_the_hours_seconds() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    load_only(&mut g, CELL);
+    // The quest timer of the_quest_timer_runs_at_the_quest_delay_and_sets_the_complete_stage,
+    // counting: its script has run, and 1 s is far from over.
+    g.set_stage(q(), 10);
+    g.frames(30);
+    let quest = InstKey::Quest { quest: q() };
+    let act = InstKey::Ref { reference: FormId(ACT_REF) };
+    assert!(!g.quest_state(q()).stages_done.contains(&20));
+    assert_eq!(g.var(quest, 2), Value::Num(1.0));
+    let Value::Num(timer) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    let frames = g.var(act, 3);
+    assert_ne!(frames, Value::Num(0.0), "the activator's GameMode runs in play");
+    let t0 = g.time;
+    g.menu = Some(1012);
+    // The menu is open, but no hours are passing: nothing runs.
+    g.run_quests_for_waited_hour(120.0);
+    assert_eq!(g.var(quest, 1), Value::Num(timer));
+    // An hour passes (TimeScale 30: 120 s of play).
+    g.begin_rest(false, 2);
+    g.run_quests_for_waited_hour(120.0);
+    let Value::Num(after) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    assert!((after - (timer - 120.0)).abs() < 1e-6, "GetSecondsPassed was the hour's seconds: {timer} → {after}");
+    let s = g.quest_state(q());
+    assert!(s.stages_done.contains(&20), "the timer ran out during the wait");
+    assert_eq!(g.var(quest, 2), Value::Num(0.0));
+    // Only quests ran, and the game clock stood still.
+    assert_eq!(g.var(act, 3), frames);
+    assert_eq!(g.time, t0);
+    // Back in play, the next run counts one frame, not the hour again.
+    g.rest.end();
+    g.menu = None;
+    g.store(quest, Some(FormId(QUEST_SCRIPT)), 1, Value::Num(1.0), "test", true);
+    g.store(quest, Some(FormId(QUEST_SCRIPT)), 2, Value::Num(1.0), "test", true);
+    g.frames(40);
+    let Value::Num(left) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    assert!(left > 0.0 && left < 1.0, "fTimer counts play time after the wait: {left}");
+}
+
 #[test]
 fn only_the_script_that_showed_a_message_box_gets_its_button() {
     use fnv_game::functions::Ctx;
@@ -1441,6 +1501,44 @@ fn a_disabled_reference_runs_on_load_when_its_cell_loads() {
     assert_eq!(loads(&g), 2.0);
     g.tick();
     assert_eq!(loads(&g), 2.0);
+}
+
+/// #6018: a disabled actor runs no `OnLoad` when its cell loads; an enabled one does, and
+/// enabling the disabled one runs its `OnLoad` then. The cell load is `Game::set_loaded`,
+/// so the enabled NPC's `nOnLoad` is already 1 here and the initially-disabled one's is 0.
+#[test]
+fn a_disabled_actor_runs_no_onload_at_the_cell_load() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.set_loaded([FormId(CELL)].into_iter().collect());
+    // The enabled NPC ran its OnLoad at the cell load.
+    assert_eq!(on_loads(&g, FormId(NPC_REF)), 1.0, "the enabled actor runs OnLoad at the load");
+    // The initially disabled actor did not.
+    assert_eq!(on_loads(&g, FormId(VET_REF)), 0.0, "a disabled actor runs no OnLoad at the load");
+    // Enabling it runs the OnLoad it missed (Game::note_enabled queues it, the next tick
+    // runs it).
+    call_on(&mut g, 0x1021, VET_REF, &[]);
+    g.tick();
+    assert_eq!(on_loads(&g, FormId(VET_REF)), 1.0, "Enable runs the missed OnLoad");
+}
+
+/// #6018: an actor disabled through its enable parent runs no `OnLoad` at the cell
+/// load; enabling the parent queues the missed `OnLoad` for the child.
+#[test]
+fn a_disabled_actor_under_an_enable_parent_runs_onload_when_the_parent_enables() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.world.set_enabled(FormId(PATROL_REF), false).unwrap();
+    g.world.set_enable_parent(FormId(VET_REF), Some(FormId(PATROL_REF)));
+    g.set_loaded([FormId(CELL)].into_iter().collect());
+    assert_eq!(on_loads(&g, FormId(NPC_REF)), 1.0);
+    assert_eq!(on_loads(&g, FormId(VET_REF)), 0.0, "disabled through its parent at the load");
+    g.run_source("TestPatrolPointREF.Enable 0\n", Default::default()).unwrap();
+    assert_eq!(on_loads(&g, FormId(VET_REF)), 0.0, "not inside Enable");
+    g.tick();
+    assert_eq!(on_loads(&g, FormId(VET_REF)), 1.0, "the parent's Enable queues the child's OnLoad");
 }
 
 /// How many times `r`'s OnLoad block has run (the fixture scripts' nOnLoad).
@@ -5258,6 +5356,28 @@ fn console_functions_run_their_commands() {
     assert_eq!(g.console_out, ["fDefaultFOV:Display = 80"]);
     q(&mut g, "con_RefreshINI\ncon_SaveINI").unwrap();
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
+}
+
+/// #9048: the console's own GetINISetting / SetINISetting use the INI store the
+/// extender's `con_` functions use: Get, Set, then Get again shows the new value.
+#[test]
+fn console_ini_setting_commands_use_the_ini_store() {
+    use fnv_game::functions::console::{lookup, ConsoleCtx};
+    let mut f = udf_fixture();
+    f.data.ini_texts = vec!["[Display]\niSize W=1280\n".into()];
+    let mut g = game(&f);
+    let ctx = ConsoleCtx::default();
+    let words = |ws: &[&str]| ws.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let get = lookup("GetINISetting").expect("GetINISetting registered");
+    let set = lookup("SetINISetting").expect("SetINISetting registered");
+    assert_eq!(get(&mut g, &ctx, &words(&["\"iSize W:Display\""])), Ok(vec!["iSize W:Display = 1280".to_string()]));
+    assert_eq!(set(&mut g, &ctx, &words(&["\"iSize W:Display\"", "1920"])), Ok(Vec::new()));
+    assert_eq!(get(&mut g, &ctx, &words(&["\"iSize W:Display\""])), Ok(vec!["iSize W:Display = 1920".to_string()]));
+    // The same store the extender's line reads.
+    g.run_query("Begin Function { }\nSetConsoleEcho 1\ncon_GetINISetting \"iSize W:Display\"\nEnd\n", fnv_game::game::RunCtx::default()).unwrap();
+    assert_eq!(g.console_out, ["iSize W:Display = 1920"]);
+    assert_eq!(get(&mut g, &ctx, &words(&["\"fNoSuch:Display\""])), Ok(vec!["No INI setting fNoSuch:Display".to_string()]));
+    assert!(set(&mut g, &ctx, &words(&["\"iSize W:Display\""])).is_err(), "a value is needed");
 }
 
 /// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy

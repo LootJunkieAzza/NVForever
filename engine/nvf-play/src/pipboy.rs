@@ -318,10 +318,23 @@ pub fn frame_for(on_screen: bool, wears_pipboy: bool) -> Frame {
 /// bit as `fnv_actor::resolve::slot::PIPBOY`, which the body draws on the arm].
 const PIPBOY_SLOT: u32 = 1 << 6;
 
+/// Whether `id` belongs to the Pip-Boy body slot: uses the live session slot override when
+/// non-zero (`SetEquipmentSlotsMask`), falling back to the authored ESM slot mask when the
+/// live mask was temporarily zeroed (`SetEquipmentSlotsMask 0`, e.g. Power Armor Pip-Boy
+/// hiding/holo-panel mods that restore bit 6 on open) [design].
+fn is_pipboy_slot(sim: &crate::sim::SimState, id: fnv_sim::FormId) -> bool {
+    let slots = sim
+        .world
+        .effective_slots(id)
+        .filter(|&s| s != 0)
+        .or_else(|| sim.forms.item(id).and_then(|i| i.slots));
+    slots.is_some_and(|s| s & PIPBOY_SLOT != 0)
+}
+
 /// Whether the player wears a Pip-Boy: an equipped item in the Pip-Boy's body slot.
 pub fn wears_pipboy(sim: &crate::sim::SimState) -> bool {
     let Some(inv) = sim.world.peek(fnv_sim::FormId::PLAYER_REF).and_then(|r| r.inventory.as_ref()) else { return false };
-    inv.equipped().into_iter().any(|id| sim.forms.item(id).and_then(|i| i.slots).is_some_and(|s| s & PIPBOY_SLOT != 0))
+    inv.equipped().into_iter().any(|id| is_pipboy_slot(sim, id))
 }
 
 /// Where the Pip-Boy is.
@@ -416,6 +429,12 @@ impl PipBoy {
     /// [design: this file] A real opening reports its page and accepts Close during a hold.
     pub fn opening(&self) -> bool {
         !self.manual_pose && matches!(self.phase, Phase::Raising | Phase::Up) && !self.warming.as_ref().is_some_and(|w| w.covered)
+    }
+
+    /// The menu-open callback can run during the held raise. Preserve its
+    /// capture until lowering, excluding hidden startup warm-up.
+    fn app_open(&self) -> bool {
+        !self.live && self.opening() && self.on_arm()
     }
 
     /// Whether to draw the device on the arm, including hidden warming [design: this file].
@@ -635,6 +654,53 @@ impl KeysTaken {
     }
 }
 
+/// [design] Frame-local capture only. Leave the exit keys with the engine even
+/// when an app has captured navigation or stops responding.
+#[allow(clippy::too_many_arguments)]
+fn route_app_input(
+    bridge: Option<Res<crate::codemod_p3c::Phase3cBridge>>,
+    pip: Res<PipBoy>,
+    keys: crate::pad::PageKeys,
+    scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
+    mut taken: ResMut<KeysTaken>,
+    mut script: ResMut<crate::script::ScriptState>,
+    mut sim: ResMut<crate::sim::SimState>,
+    mut menu: MessageWriter<crate::menu::MenuInput>,
+) {
+    let Some(bridge) = bridge else { return };
+    let Some(owner) = bridge.captured_owner(pip.app_open()) else { return };
+    let Some(rt) = script.rt.as_mut() else { return };
+    if box_holds_keys(Some(&rt.game), None) { return; }
+    let keys = keys.snapshot();
+    use KeyCode::*;
+    if keys.any_just_pressed([Tab, Escape]) {
+        bridge.captured_owner(false);
+        menu.write(crate::menu::MenuInput(crate::menu::model::Command::Close));
+        taken.take();
+        return;
+    }
+    let Some(host) = rt.codemods.as_ref().and_then(|s| s.host.clone()) else { return };
+    let Ok(mut host) = host.try_lock() else { return };
+    taken.hold_for_message();
+    let wheel = scroll.as_ref().map_or(0.0, |s| s.delta.y);
+    let inputs = [
+        (keys.any_just_pressed([ArrowUp, KeyW]), "up"),
+        (keys.any_just_pressed([ArrowDown, KeyS]), "down"),
+        (keys.any_just_pressed([ArrowLeft, KeyA]), "left"),
+        (keys.any_just_pressed([ArrowRight, KeyD]), "right"),
+        (keys.any_just_pressed([Enter, Space, KeyE]), "accept"),
+        (keys.just_pressed(Backspace), "back"),
+        (wheel > 0.0, "scroll-up"), (wheel < 0.0, "scroll-down"),
+        (keys.any_just_pressed([PageUp, KeyQ]), "prev-tab"),
+        (keys.any_just_pressed([PageDown, KeyR]), "next-tab"),
+    ];
+    for (pressed, action) in inputs {
+        if pressed && bridge.captured_owner(true).as_ref() == Some(&owner) {
+            crate::script::with_world(rt, &mut sim, |rt| host.pipboy_input(&mut rt.game, &owner, action));
+        }
+    }
+}
+
 /// [design, #2553] First runs once per frame, before any Update key handler.
 pub(crate) fn clear_keys_taken(mut taken: ResMut<KeysTaken>) {
     *taken = KeysTaken::default();
@@ -642,12 +708,14 @@ pub(crate) fn clear_keys_taken(mut taken: ResMut<KeysTaken>) {
 
 impl Plugin for PipBoyPlugin {
     fn build(&self, app: &mut App) {
+        crate::ScriptStep::PipBoy.configure(app);
         gesture::install(app);
         app.add_plugins(touch_scroll::TouchPointerPlugin);
         touch_presentation::install(app);
         app.init_resource::<scrollbar::ItemsScroll>().add_plugins(scrollbar::ScrollbarPlugin);
         app.init_resource::<PipBoy>()
             .init_resource::<KeysTaken>()
+            .init_resource::<crate::ui_sounds::HoverSoundGap>()
             .init_resource::<UsePipBoy>()
             .init_resource::<PipBoyAid>()
             .init_resource::<PointerMoved>()
@@ -674,13 +742,15 @@ impl Plugin for PipBoyPlugin {
             .init_resource::<data::WaveScope>()
             .init_resource::<script_toggle::UnshownHold>()
             .add_systems(Startup, setup_screen)
+            .add_systems(Update, route_app_input.before(crate::menu::MenuSystems)
+                .before(PlaySet::Input).before(PointerSet).before(PlaySet::Ui).run_if(crate::codemods::host_active))
             .add_systems(First, clear_keys_taken)
             // Before the menus open this frame's requests (`crate::menu::open_menus`).
             // The scripts' requests in the frame they were made, before the menus act on
             // them: unordered, it could run before the scripts and act a frame late (#6113).
-            .add_systems(Update, script_toggle::scripts_toggle.after(crate::script::run_scripts).before(crate::menu::MenuSystems))
-            .add_systems(Update, sync_pipboy_lowering_before_scripts.before(crate::script::run_scripts).in_set(PlaySet::Scripts))
-            .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
+            .add_systems(Update, script_toggle::scripts_toggle.after(crate::script::run_scripts).after(PlaySet::Scripts).before(crate::menu::MenuSystems))
+            .add_systems(Update, sync_pipboy_lowering_before_scripts.in_set(crate::ScriptStep::PipBoy).before(crate::script::run_scripts))
+            .add_systems(Update, hotkey_panel::controller.after(PlaySet::Physics).before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
             .add_systems(
                 Update,
                 (
@@ -695,7 +765,7 @@ impl Plugin for PipBoyPlugin {
                     (report_menu, advance, sync_pipboy_mode).chain(),
                     script_toggle::drop_unshown,
                     camera_on,
-                    (image_scale, flat_screen),
+                    (image_scale, flat_screen).chain(),
                     // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
                     // decisions and the frame (`data::prepare`); off, it does nothing.
                     (stats::prepare, data::prepare).chain(),
@@ -788,10 +858,24 @@ fn report_menu(
     mut sim: Option<ResMut<crate::sim::SimState>>,
     script: Option<ResMut<crate::script::ScriptState>>,
 ) {
+    let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    // The regular menus already emit through Game::open_menu / set_pipboy_menu.
+    // A live glance bypasses MenuMode, so report only its real visible page edges
+    // to Code Mods without pausing gameplay or firing script menu handlers.
+    if let Some(mods) = rt.codemods.as_mut() {
+        let page = (pip.live && pip.open()).then(|| menu_code(pip.page, repair.is_open(), modding.is_open()));
+        if page != mods.live_pipboy_page {
+            for (code, open) in [(mods.live_pipboy_page, false), (page, true)] {
+                if let Some(code) = code {
+                    rt.game.queue_code_mod_event(fnv_game::code_mod::Event::Menu { code, open });
+                }
+            }
+            mods.live_pipboy_page = page;
+        }
+    }
     if !pip.opening() || pip.live {
         return;
     }
-    let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     crate::menu::publish_pipboy_sub_menu_picks(&mut rt.game, Some(&repair), Some(&modding), false);
     let code = menu_code(pip.page, repair.is_open(), modding.is_open());
     if rt.game.menu != Some(code) {
@@ -1084,7 +1168,7 @@ fn apply_use(mut use_pipboy: ResMut<UsePipBoy>, mut pip: ResMut<PipBoy>, sim: Op
     }
     let worn = inv.equipped();
     let carried: Vec<fnv_sim::FormId> = if use_pipboy.on { inv.iter().filter(|&(_, n)| n > 0).map(|(id, _)| id).collect() } else { Vec::new() };
-    let changes = use_changes(use_pipboy.on, changed, &worn, &carried, |id| sim.forms.item(id).and_then(|i| i.slots).is_some_and(|s| s & PIPBOY_SLOT != 0));
+    let changes = use_changes(use_pipboy.on, changed, &worn, &carried, |id| is_pipboy_slot(&sim, id));
     if changed {
         refused.clear();
     }
@@ -1202,7 +1286,11 @@ pub(crate) fn keys(keys: crate::pad::PageKeys, prompt: Res<crate::menu::PromptKe
     }
 }
 
-pub(crate) fn apply_input(mut input: MessageReader<PipBoyInput>, mut pip: ResMut<PipBoy>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, mut hud: Option<ResMut<crate::activate::HudMessage>>) {
+pub(crate) fn apply_input(bridge: Option<Res<crate::codemod_p3c::Phase3cBridge>>, mut input: MessageReader<PipBoyInput>, mut pip: ResMut<PipBoy>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, mut hud: Option<ResMut<crate::activate::HudMessage>>) {
+    if bridge.is_some_and(|b| b.captured_owner(pip.app_open()).is_some()) {
+        input.clear();
+        return;
+    }
     for &i in input.read() {
         // The player's tweak: a click on the ITEMS tab already open changes the list's
         // order [design: docs/design/tweaks.md].
@@ -1344,49 +1432,47 @@ pub fn flat_screen(
     let dimensions = wanted.dimensions;
     let safe = wanted.safe;
     let padding = window.map_or(UiRect::ZERO, |s| UiRect { left: Val::Vw(100.0 * safe.left / s.x), right: Val::Vw(100.0 * safe.right / s.x), top: Val::Vh(100.0 * safe.top / s.y), bottom: Val::Vh(100.0 * safe.bottom / s.y) });
-    let stale = flat.crops.iter().next().is_some_and(|crop| *crop != wanted);
-    match (want && wanted.valid() && !stale, flat.crops.iter().next()) {
-        (true, None) => {
-            for e in &flat.shades {
-                commands.entity(e).despawn();
-            }
-            // The world blacked out; in it, the canvas's image, centred.
-            let shade = Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                padding,
-                ..default()
-            };
-            let crop = Rect::new(0.0, 0.0, SCREEN_CROP.x * screen.scale, SCREEN_CROP.y * screen.scale);
-            // The live Pip-Boy with no arm to show it on (third person, the free camera): small in the lower left
-            // over the world, which is not darkened, as the glance's screen sits in first person [design].
-            let (shade, backdrop) = if wanted.small {
-                let shade = Node { align_items: AlignItems::FlexStart, justify_content: JustifyContent::FlexEnd, padding: UiRect { left: Val::Vw(GLANCE_FLAT_AT.x), bottom: Val::Vh(GLANCE_FLAT_AT.y), ..padding }, ..shade };
-                info!("pipboy glance: the screen small in the lower left ({:.0} x {:.0} of the window's height in hundredths), the world not darkened", dimensions.x, dimensions.y);
-                (shade, Color::NONE)
-            } else {
-                (shade, Color::BLACK.with_alpha(SHADE))
-            };
-            commands.spawn((ScreenShade, shade, BackgroundColor(backdrop), GlobalZIndex(90), Pickable::IGNORE, Name::new("Pip-Boy screen menu"))).with_children(|s| {
-                let mut image = s.spawn((FlatScreen, wanted, Node { width: Val::Vh(dimensions.x), height: Val::Vh(dimensions.y), flex_shrink: 0.0, ..default() }, ImageNode { rect: Some(crop), ..ImageNode::new(screen.image.clone()) }));
-                // The live Pip-Boy's small screen has no device beside it whose page buttons the mouse could
-                // click: a row of them stands over it (#6622).
-                if wanted.small {
-                    image.with_children(|i| glance::spawn_page_buttons(i, dimensions.y));
-                }
-            });
+    if !want || !wanted.valid() {
+        for e in &flat.shades {
+            commands.entity(e).despawn();
         }
-        (false, Some(_)) => {
-            for e in &flat.shades {
-                commands.entity(e).despawn();
-            }
-        }
-        (true, Some(_)) | (false, None) => {}
+        return;
     }
+    if flat.crops.iter().next() == Some(&wanted) {
+        return;
+    }
+    for e in &flat.shades {
+        commands.entity(e).despawn();
+    }
+    // The world blacked out; in it, the canvas's image, centred.
+    let shade = Node {
+        position_type: PositionType::Absolute,
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        padding,
+        ..default()
+    };
+    let crop = Rect::new(0.0, 0.0, SCREEN_CROP.x * screen.scale, SCREEN_CROP.y * screen.scale);
+    // The live Pip-Boy with no arm to show it on (third person, the free camera): small in the lower left
+    // over the world, which is not darkened, as the glance's screen sits in first person [design].
+    let (shade, backdrop) = if wanted.small {
+        let shade = Node { align_items: AlignItems::FlexStart, justify_content: JustifyContent::FlexEnd, padding: UiRect { left: Val::Vw(GLANCE_FLAT_AT.x), bottom: Val::Vh(GLANCE_FLAT_AT.y), ..padding }, ..shade };
+        info!("pipboy glance: the screen small in the lower left ({:.0} x {:.0} of the window's height in hundredths), the world not darkened", dimensions.x, dimensions.y);
+        (shade, Color::NONE)
+    } else {
+        (shade, Color::BLACK.with_alpha(SHADE))
+    };
+    commands.spawn((ScreenShade, shade, BackgroundColor(backdrop), GlobalZIndex(90), Pickable::IGNORE, Name::new("Pip-Boy screen menu"))).with_children(|s| {
+        let mut image = s.spawn((FlatScreen, wanted, Node { width: Val::Vh(dimensions.x), height: Val::Vh(dimensions.y), flex_shrink: 0.0, ..default() }, ImageNode { rect: Some(crop), ..ImageNode::new(screen.image.clone()) }));
+        // The live Pip-Boy's small screen has no device beside it whose page buttons the mouse could
+        // click: a row of them stands over it (#6622).
+        if wanted.small {
+            image.with_children(|i| glance::spawn_page_buttons(i, dimensions.y));
+        }
+    });
 }
 
 /// Where a cursor in physical pixels lies on the canvas shown in a node of `size` around
@@ -1648,6 +1734,20 @@ mod tests {
         assert_eq!((p.phase, p.clip_time, p.saved_pov), (Phase::Down, 0.0, None));
         p.warming = None;
         assert!(!p.shown() && !p.on_arm());
+    }
+
+    #[test]
+    fn capture_survives_the_real_held_raise_but_not_lowering_or_startup() {
+        let mut pip = PipBoy { phase: Phase::Raising, frame: Frame::Device, warming: Some(warming(false, true)), ..default() };
+        assert!(!pip.open());
+        assert!(pip.app_open());
+        pip.warming = None;
+        assert!(pip.app_open());
+        pip.lower();
+        assert!(!pip.app_open());
+        pip.phase = Phase::Raising;
+        pip.warming = Some(warming(true, true));
+        assert!(!pip.app_open());
     }
 
     #[test]
@@ -2161,6 +2261,69 @@ mod tests {
         assert!(events.iter().any(|p|p.pointer_id==PIPBOY_POINTER && matches!(p.action,PointerAction::Press(PointerButton::Secondary))));
         assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW));
         assert!(!app.world().resource::<touch_items::TouchItems>().busy());
+    }
+
+    #[test]
+    fn flat_screen_rebuilds_crop_in_same_frame_after_window_resize() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .insert_resource(PipBoy { phase: Phase::Up, frame: Frame::Screen, ..default() })
+            .add_systems(Startup, setup_screen)
+            .add_systems(Update, (image_scale, flat_screen).chain());
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(1360, 768),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        app.update();
+
+        let screen_scale = app.world().resource::<PipBoyScreen>().scale;
+        assert_eq!(screen_scale, 1.0);
+        {
+            let mut q = app.world_mut().query_filtered::<(&FlatCrop, &ImageNode), With<FlatScreen>>();
+            let (crop, img) = q.single(app.world()).expect("initial FlatScreen spawned");
+            assert_eq!(crop.scale, 1.0);
+            assert_eq!(img.rect, Some(Rect::new(0.0, 0.0, SCREEN_CROP.x, SCREEN_CROP.y)));
+        }
+
+        // Resize from 1360x768 windowed to 3440x1369: image_scale updates to 1.625 and
+        // flat_screen must replace the stale FlatScreen in the same frame without dropping out.
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set(3440.0, 1369.0);
+        app.update();
+
+        let screen = app.world().resource::<PipBoyScreen>();
+        assert_eq!(screen.scale, 1.625);
+        let expected_extent = Extent3d {
+            width: (TARGET.x as f32 * 1.625).round() as u32,
+            height: (TARGET.y as f32 * 1.625).round() as u32,
+            depth_or_array_layers: 1,
+        };
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().get(&screen.image).unwrap().texture_descriptor.size,
+            expected_extent
+        );
+        {
+            let mut q = app.world_mut().query_filtered::<(&FlatCrop, &ImageNode), With<FlatScreen>>();
+            let (crop, img) = q.single(app.world()).expect("FlatScreen rebuilt in same frame on resize");
+            assert_eq!(crop.scale, 1.625);
+            assert_eq!(
+                img.rect,
+                Some(Rect::new(0.0, 0.0, SCREEN_CROP.x * 1.625, SCREEN_CROP.y * 1.625))
+            );
+        }
+        {
+            let mut shades = app.world_mut().query_filtered::<Entity, With<ScreenShade>>();
+            assert_eq!(shades.iter(app.world()).count(), 1, "stale ScreenShade despawned cleanly");
+        }
     }
 
 }

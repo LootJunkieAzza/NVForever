@@ -1364,6 +1364,30 @@ fn destroyed_activator_refuses_activation() {
     assert_eq!(activations(&g), 2);
 }
 
+/// A co-op guest's copy of an activator the host destroyed refuses activation as the host's
+/// does, though its own scripts never destroyed it, and works again when the host's world
+/// has it whole.
+#[test]
+fn a_guest_follows_the_hosts_destroyed_activator() {
+    use fnv_game::game::ActMode;
+    let f = fixture();
+    let mut g = game(&f);
+    let acti = FormId(ACTI_REF);
+    let activations = |g: &Game| g.events.iter().filter(|e| matches!(e.kind, EventKind::Activated { reference, .. } if reference == acti)).count();
+    assert!(g.destroyed_refs().is_empty());
+    assert!(g.follow_host_destroyed(acti, true));
+    assert!(!g.follow_host_destroyed(acti, true), "told twice: nothing changes");
+    assert!(g.activation_refused(acti));
+    assert!(g.destroyed_refs().contains(&acti));
+    let v = g.activate(FormId(PLAYER), acti, ActMode::Hand).unwrap();
+    assert_eq!(v["result"], "destroyed");
+    assert_eq!(activations(&g), 0);
+    assert!(g.follow_host_destroyed(acti, false));
+    assert!(g.destroyed_refs().is_empty());
+    g.activate(FormId(PLAYER), acti, ActMode::Hand).unwrap();
+    assert_eq!(activations(&g), 1);
+}
+
 /// Image space modifiers (docs/spec-notes/image-modifiers.md §3): an animatable one
 /// ends by itself after its duration, the other stays until removed; menus hold their
 /// time; a snapshot keeps them.
@@ -2279,6 +2303,15 @@ fn animation_state_told_by_the_engine() {
     assert_eq!(call(&mut g, 0x1070, Some(ADULT_REF), &[]), 0.0);
     g.set_furniture_use(adult, Some(FurnitureUse { reference: FormId(CONT_REF), marker_id: 11, state: 3 }));
     assert_eq!(call(&mut g, 0x1070, Some(ADULT_REF), &[]), 1.0);
+    // On a work spot (marker 22), GetSitting reads 4, as Gomorrah's bartenders did on
+    // their BarKeep spots (#5550); getting on still reads 2, and a seat 3.
+    assert_eq!(call(&mut g, 0x109F, Some(ADULT_REF), &[]), 3.0);
+    g.set_furniture_use(adult, Some(FurnitureUse { reference: FormId(CONT_REF), marker_id: 22, state: 2 }));
+    assert_eq!(call(&mut g, 0x109F, Some(ADULT_REF), &[]), 2.0);
+    g.set_furniture_use(adult, Some(FurnitureUse { reference: FormId(CONT_REF), marker_id: 22, state: 3 }));
+    assert_eq!(call(&mut g, 0x109F, Some(ADULT_REF), &[]), 4.0);
+    assert_eq!(call(&mut g, 0x10A0, Some(ADULT_REF), &[]), 22.0);
+    assert_eq!(call(&mut g, 0x1031, Some(ADULT_REF), &[]), 0.0);
     // An idle the engine reports playing is the SpecialIdle group (#7636: Montgomery's
     // vent jump in Operation Anchorage); the body's own group still answers for itself.
     g.set_furniture_use(adult, None);
@@ -2664,6 +2697,30 @@ fn kill_challenges_count_the_players_kills() {
     assert_eq!(g.player.challenges[&FormId(CHAL_ROBOTS)].progress, 2);
 }
 
+/// #8448: a "hit an enemy" challenge with an SNAM counts only hits on that form, the
+/// reference itself or its base (as a kill of a specific form does); one without counts
+/// every enemy hit. Made-up challenges on the fixture's actors.
+#[test]
+fn hit_challenges_with_a_victim_count_only_hits_on_it() {
+    use fnv_game::challenges::{kind, ChallengeDef, HIT_ANY};
+    use fnv_game::combat::HitInfo;
+    let (by_base, by_ref, any) = (FormId(0x9C0), FormId(0x9C1), FormId(0x9C2));
+    let mut f = fixture();
+    for (c, form1) in [(by_base, Some(FormId(NPC_ADULT))), (by_ref, Some(FormId(ADULT_REF))), (any, None)] {
+        let def = ChallengeDef { form: c, kind: kind::HIT_ENEMY, threshold: 100, flags: 0, interval: 0, value1: 0, value2: HIT_ANY, value3: 0, form1, form2: None, name: None, description: None };
+        f.data.challenge_defs.insert(c, def);
+    }
+    let mut g = game(&f);
+    let by_player = || HitInfo { attacker: Some(FormId::PLAYER_REF), ..HitInfo::default() };
+    let progress = |g: &Game, c: FormId| g.player.challenges.get(&c).map_or(0, |s| s.progress);
+    // Another actor (the fixture's creature): only the challenge without a victim moves.
+    assert!(g.hit(FormId(CREA_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (0, 0, 1));
+    // The named one: by its base and by the reference itself.
+    assert!(g.hit(FormId(ADULT_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (1, 1, 2));
+}
+
 /// The last stubs (script-stubs.md §4): GetForceHitReaction from the engine's body state,
 /// GetVATSTargetHeight from the shot leaving, SetVatsTarget over the base's DEST flag,
 /// IsWaterObject from what the actor activates.
@@ -2821,6 +2878,14 @@ fn fallout_3_functions_cells_screen_and_faces() {
     call(&mut g, 0x1205, None, &[n(10.0)]);
     assert_eq!(g.ui.hit_shaders, [1.0, 4.0]);
     assert_eq!(g.ui.sfx_fades, [4.0]);
+    // Both queues keep only the newest calls when nothing takes them (#9206).
+    for i in 0..1000 {
+        call(&mut g, 0x1144, None, &[n(i as f64)]);
+        call(&mut g, 0x1227, None, &[n(i as f64)]);
+    }
+    let newest: Vec<f32> = (1000 - fnv_game::bounded_queue::MAX_QUEUED..1000).map(|i| i as f32).collect();
+    assert_eq!(g.ui.hit_shaders, newest);
+    assert_eq!(g.ui.sfx_fades, newest);
     assert_eq!(g.ui.splatter.triggers.iter().map(|t| t.count).collect::<Vec<_>>(), [10]);
     // GetLastPlayerAction: nothing done.
     assert_eq!(call(&mut g, 0x116F, None, &[]), 0.0);

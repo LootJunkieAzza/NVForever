@@ -157,8 +157,7 @@ pub struct Social {
     pub invites: Invites,
     /// A guest the host's story talk waits for: the host's name, while it is offered a
     /// teleport to the host (set by `nvforever::coop::scene::story_offer`, only while this
-    /// player plays and the host waits for it; an invitation goes first). It neither lapses
-    /// nor can be declined.
+    /// player plays and the host waits for it; an invitation goes first). It ends with the wait.
     pub story: Option<String>,
     /// The story offer's key was held long enough: taken by `nvforever::coop::scene::story_offer`.
     pub story_accepted: bool,
@@ -318,6 +317,7 @@ pub struct CoopSocialPlugin;
 
 impl Plugin for CoopSocialPlugin {
     fn build(&self, app: &mut App) {
+        crate::player::MoveStep::SocialHold.configure(app);
         app.init_resource::<Social>()
             .init_resource::<Tables>()
             .init_resource::<SocialMates>()
@@ -326,7 +326,7 @@ impl Plugin for CoopSocialPlugin {
             .add_systems(Update, sweep_shots)
             .add_systems(Update, social_aid_trigger.in_set(PlaySet::Input).after(crate::control::read_controls))
             .add_systems(Update, input.in_set(PlaySet::Input).after(crate::weapon_wheel::WheelRead).after(crate::flashlight::menu_key).before(crate::control::read_controls))
-            .add_systems(Update, hold.after(crate::control::enforce_locks).after(PlaySet::Input).before(PlaySet::Physics))
+            .add_systems(Update, hold.in_set(crate::player::MoveStep::SocialHold).after(crate::control::enforce_locks))
             .add_systems(Update, target.in_set(PlaySet::Activation).after(crate::activate::find_target).before(crate::activate::activate))
             .add_systems(Update, (talk, duel_step, trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
             .add_systems(Update, trade_screen.in_set(PlaySet::Ui).after(crate::menu::MenuSystems).after(trade_step))
@@ -621,8 +621,9 @@ fn social_aid(
                 info!("test aid: social face {} at ({:.0}, {:.0}, {:.0}): heading {:.1}", m.name, m.feet[0], m.feet[1], m.feet[2], player.heading.to_degrees().rem_euclid(360.0));
             }
             AidStep::Teleport => {
-                info!("test aid: social teleport: {}", if social.story.is_some() { "taken" } else { "no offer shown" });
-                social.story_accepted = social.story.is_some();
+                let shown = story_shown(&social, true);
+                info!("test aid: social teleport: {}", if shown { "taken" } else { "no offer shown" });
+                social.story_accepted = shown;
             }
             AidStep::Pick(kind) => match social.wheel.as_mut() {
                 Some(w) => {
@@ -1490,7 +1491,7 @@ mod tests {
     fn gun_sim() -> SimState {
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item, ItemKind, WeaponTraits};
         let item = |kind, traits| {
-            BaseData::Item(Item { kind, value: Some(100), money: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
+            BaseData::Item(Item { kind, value: Some(100), money: None, auto_worth: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
         };
         let mut forms = fnv_sim::forms::FormStore::default();
         let traits = WeaponTraits { mods: [Some(FormId(GUN_MOD)), None, None], ..Default::default() };
@@ -1716,6 +1717,7 @@ mod tests {
     fn the_social_aid_reads_its_steps() {
         assert_eq!(aid_steps("3:face, 4.5:pick=trade, 6:drawface, 7:turnback, 8:drawshoot").unwrap(), vec![(3.0, AidStep::Face), (4.5, AidStep::Pick(Kind::Trade)), (6.0, AidStep::DrawFace), (7.0, AidStep::TurnBack), (8.0, AidStep::DrawShoot)]);
         assert_eq!(aid_steps("4:pick=caravan").unwrap(), vec![(4.0, AidStep::Pick(Kind::Caravan))]);
+        assert_eq!(aid_steps("3:teleport").unwrap(), vec![(3.0, AidStep::Teleport)]);
         assert!(aid_steps("3:wave").is_err());
     }
 
@@ -1757,7 +1759,7 @@ mod caravan_link_tests {
         let rt = script.rt.as_ref().unwrap();
         let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
         let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
-        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false };
+        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, ..Mate::default() };
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
             .init_resource::<Social>()

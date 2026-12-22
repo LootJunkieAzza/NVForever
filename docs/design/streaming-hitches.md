@@ -858,16 +858,22 @@ kept about 3,990 at the end; mean 17.5 ms against 17.2, 1 % low 43.7 ms against 
 one 432 ms frame, actors drawn 1.4 s against 0.8 s. Still not measured on an idle
 machine, or with a real 2 GB card, which pages rather than pressing.
 
-Texture streaming, a first version (nvforever `texture_streaming.rs`) [design]: to try it,
-turn on the Graphics row Texture streaming (Detail and Distance, after Texture size; off by
-default) and start again, as for Texture size, or set the test aid `NVF_TEXTURE_STREAMING`
-for a run (`1` on, `0` off), which wins over the row; the start's line `texture streaming:
-on (...)` or `off (...)` says which decided. A benchmark never reads the row, and it stays
+Texture streaming, a first version (nvforever `texture_streaming.rs`) [design]: the Graphics
+row Texture streaming (Detail and Distance, after Texture size) is on by default (the owner,
+2026-12-15, #8266; off by default from #7502 until then; a saved `0` stays); turning it off
+or on applies at the next start, as for Texture size. The test aid `NVF_TEXTURE_STREAMING`
+(`1` on, `0` off) wins over the row for a run; the start's line `texture streaming:
+on (...)` or `off (...)` says which decided (`setting`, `default` or the test aid). A
+benchmark never reads the row and stays off whatever its default, and it stays
 off while `NVF_PLAY_TEST_TEXTURE_SWAP` is set. What it does: a texture a world model
 asks for first loads two levels blurrier than the Texture size setting allows (at most down
 to its last three levels), a sixteenth of the memory; every round of the drawn NIF shapes
 gives each of its textures the level its object's size on screen calls for (two texels of
-the file's largest side per pixel of the bounding sphere, a deliberately crude rule), and
+the file's largest side per pixel of the bounding sphere, a deliberately crude rule; the
+largest size over the 3D views that draw the shape, the player's camera and any other
+active one, such as a game table's or the 3D scope lens's, but not the water mirror's or
+the scene cube's, which draw the main view's world for it; without the player's view,
+a minimised window for one, nothing is sized, #9019), and
 `TextureCache::reload_at` reloads it straight to that level once it has been wanted for
 0.5 s, at most 4 reloads in flight and 2 started a frame, none behind a loading screen. A
 texture goes one level blurrier only while the caches are pressed or the texture cache's

@@ -135,6 +135,13 @@ pub(super) struct Shared {
     free_since: Option<f32>,
 }
 
+impl Shared {
+    pub(super) fn clear_story(&mut self) {
+        self.waiting = None;
+        self.took = None;
+    }
+}
+
 /// The groups held, as [`SceneView::locks`] bits.
 pub(super) fn lock_bits(locks: [bool; 7]) -> u8 {
     locks.iter().enumerate().filter(|(_, l)| **l).fold(0, |b, (i, _)| b | 1 << i)
@@ -152,16 +159,42 @@ fn held_here(bits: u8, with_host: bool) -> [bool; 7] {
     if with_host { locks_of(bits) } else { [false; 7] }
 }
 
+/// The longest a modifier may play and still be a brief effect that a guest shows while the
+/// host holds nothing [observed: the game's script-applied IMADs, scanned 2026-12-20 across
+/// FalloutNV.esm and the DLCs: the animated ones end 0.2 to 9.0 s (GetHit 0x162 0.4 s,
+/// ExplosionInFace 0x166 4 s, FadeToBlackISFX 0x269C4 4 s, Addiction01ISFX 0x58677 6 s,
+/// CGCameraFlashISFX 0xBB288 8 s, FadeToBlack9sISFX 0x173904 9 s) and the next ones are 10 s
+/// and over: the lingering states scripts put back or remove (VCG01PlayerStrainISFX
+/// 0x120E96 10 s, HeliosLightFX 0xA0E58 15 s, FadeToBlackPermanent 0x174411 16 s,
+/// PoisonLoopISFX 0x64EF2 20 s, MegatonNukeISFX 0x20A14 30 s). Nothing lies between 9 and 10 s].
+const BRIEF_SECONDS: f32 = 10.0;
+
+/// Whether a modifier is brief: it plays out and ends by itself in under [`BRIEF_SECONDS`].
+fn is_brief(animatable: bool, duration: f32) -> bool {
+    animatable && duration < BRIEF_SECONDS
+}
+
+/// The image space modifiers a host's scene sends, `(IMAD, seconds elapsed)`, at most
+/// [`net::SCENE_MODS_MAX`]. `active` is the host's screen, `script` the ones its scripts put
+/// there, `animated` whether a modifier is brief ([`is_brief`]). Outside a hold only a script's
+/// brief ones go: a lingering fade (Dead Money's FadeToBlackPermanent) would leave the guest's
+/// screen black for as long as the host's script puts it back.
+fn shared_modifiers(held: bool, active: &[(FormId, f64)], script: &std::collections::BTreeSet<FormId>, animated: impl Fn(FormId) -> bool) -> Vec<(u32, f32)> {
+    active.iter().filter(|(m, _)| held || (script.contains(m) && animated(*m))).map(|(m, t)| (m.0, *t as f32)).take(net::SCENE_MODS_MAX).collect()
+}
+
 /// A host's scene now: its scripts' locks, and its screen's modifiers while one is held.
 /// (A host holds nothing for another: `coop_host_locks` is clear.)
 pub(super) fn scene_view(g: &fnv_game::Game, waiting: Option<(u32, Vec<u8>)>) -> SceneView {
     // Its scripts' locks only [design]: the host's own menus and the things it uses hold
     // the host alone. (On a host `coop_host_locks` is clear, so these are its own.)
     let locks = lock_bits(g.controls_locked());
-    // Held: every modifier on its screen; else those its scripts put there (the
-    // REPCONN launch's RepconLaunch, RepRocketLaunch and RepconSwoop flashes, with the
-    // players free), which the guests in the host's place show.
-    let mods = g.image_modifiers.iter().filter(|m| locks != 0 || g.script_image_modifiers.contains(&m.modifier)).map(|m| (m.modifier.0, m.elapsed as f32)).take(net::SCENE_MODS_MAX).collect();
+    // Held: every modifier on its screen; else those its scripts put there that end by
+    // themselves (the REPCONN launch's RepconLaunch, RepRocketLaunch and RepconSwoop
+    // flashes, with the players free), which the guests in the host's place show.
+    let active: Vec<(FormId, f64)> = g.image_modifiers.iter().map(|m| (m.modifier, m.elapsed)).collect();
+    let animated = |m: FormId| g.data.image_modifiers.get(&m).is_some_and(|d| is_brief(d.animatable, d.duration));
+    let mods = shared_modifiers(locks != 0, &active, &g.script_image_modifiers, animated);
     // Story gear is the progress side's (piece 3): none sent.
     let worn = Vec::new();
     let swaps = if locks == 0 { Vec::new() } else { scene_swaps(&g.texture_swaps) };
@@ -200,7 +233,8 @@ fn story_step(scene: &mut Shared, now: f32, me: Option<u8>, playing: bool, accep
     }
     let heard = scene.waiting.as_ref().filter(|(_, at)| now - at < STALE).map(|(w, _)| w);
     let far = scene.took.is_none() && offered(heard, me, true);
-    let take = accepted && far;
+    // Loading can start between the input system and this update.
+    let take = playing && accepted && far;
     if take {
         (scene.waiting, scene.took) = (None, Some(now));
     }
@@ -217,6 +251,12 @@ fn summon_to(place: Place, feet: [f32; 3], yaw: f32) -> (u32, u32, [f32; 3], f32
     }
 }
 
+// A welcome and wait can precede the host's first position or the guest's own
+// save. Do not offer a trip that leash cannot take, or one into a closing lobby.
+fn story_ready(coop: &Coop, kept: bool, typing: bool) -> bool {
+    kept && !typing && coop.host.is_some() && !coop.ended && !coop.parting && matches!(coop.leaving, super::leave::Leaving::No)
+}
+
 /// A guest's story offer on the screen (`nvf_play::coop_social::Social::story`) and its
 /// answer: while the host waits for this guest, the banner says so with a key to teleport;
 /// taking it summons the guest to the host as a host script's move does. Shown only to a
@@ -228,22 +268,23 @@ pub(super) fn story_offer(
     time: Res<Time>,
     social: Option<ResMut<nvf_play::coop_social::Social>>,
     play: Option<Res<State<nvf_play::PlayState>>>,
+    (solo, chat): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<nvf_play::coop_chat::ChatLine>>),
     loading: Option<Res<Loading>>,
     mut told: Local<bool>,
 ) {
     let Some(mut social) = social else { return };
     let now = time.elapsed_secs();
-    let playing = play.as_ref().is_none_or(|p| *p.get() == nvf_play::PlayState::Playing) && !loading.as_ref().is_some_and(|l| l.active());
-    let me = coop.link.as_ref().and_then(|l| l.story_guest());
-    if me.is_none() || coop.host_lost {
-        coop.scene.waiting = None;
+    let playing = play.as_ref().is_some_and(|p| *p.get() == nvf_play::PlayState::Playing)
+        && !loading.as_ref().is_some_and(|l| l.active())
+        && story_ready(&coop, solo.is_some(), chat.is_some_and(|line| line.open));
+    let me = coop.link.as_ref().and_then(|l| l.story_guest()).filter(|_| !coop.host_lost && !coop.ended);
+    if me.is_none() {
+        coop.scene.clear_story();
     }
-    let accepted = std::mem::take(&mut social.story_accepted) && social.story.is_some() && coop.host.is_some();
-    let me = me.filter(|_| coop.is_guest());
+    let accepted = std::mem::take(&mut social.story_accepted) && social.story.is_some();
     let (far, take) = story_step(&mut coop.scene, now, me, playing, accepted);
     let shown = far && playing;
-    let host = coop.peers.get(&0).map(|p| super::label(0, &p.name)).unwrap_or_else(|| tr("The host").into());
-    let want = shown.then_some(host);
+    let want = shown.then(|| coop.peers.get(&0).map(|p| super::label(0, &p.name)).unwrap_or_else(|| tr("The host").into()));
     if social.story != want {
         social.story = want;
     }
@@ -365,6 +406,9 @@ pub(super) fn share_scene(
         }
         return;
     }
+    // Closing a hosted lobby keeps the game. A new lobby opened within
+    // STORY_WAIT_LIVE must not offer its guests the previous lobby's talk.
+    rt.game.coop_story_wait = None;
     let (guest, lost) = (coop.is_guest(), coop.host_lost);
     // In the host's place (its interior, or its worldspace): a script's modifiers on the
     // host's screen show here too while nobody is held.
@@ -755,6 +799,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_host_not_holding_shares_only_the_modifiers_that_end_by_themselves() {
+        use std::collections::BTreeSet;
+        let flash = FormId(0x0001_0001); // animated: ends by itself
+        let fade = FormId(0x0001_0002); // not animated: stays until removed
+        let own = FormId(0x0001_0003); // not a script's: the host's own screen
+        let active = [(flash, 0.5), (fade, 2.0), (own, 1.0)];
+        let script: BTreeSet<FormId> = [flash, fade].into();
+        let animated = |m: FormId| m == flash;
+        // A brief effect ends by itself soon; one that lingers 10 s or more, or never ends, is not.
+        assert!(is_brief(true, 0.4) && is_brief(true, 9.0));
+        assert!(!is_brief(true, 10.0) && !is_brief(true, 16.0) && !is_brief(false, 0.4));
+        // Nothing held: the animated script flash only; the permanent fade stays the host's.
+        assert_eq!(shared_modifiers(false, &active, &script, animated), vec![(flash.0, 0.5)]);
+        // Held: every modifier on the host's screen.
+        assert_eq!(shared_modifiers(true, &active, &script, animated), vec![(flash.0, 0.5), (fade.0, 2.0), (own.0, 1.0)]);
+    }
+
+    #[test]
     fn a_player_on_the_hosts_feet_stands_in_its_body() {
         let host = [2257.0, 2318.0, 7360.0];
         // Both new games start on one spot (Doc Mitchell's house).
@@ -850,6 +912,51 @@ mod tests {
         assert!(offered(Some(&wait), Some(2), true), "back when it closes");
         assert!(!offered(None, Some(2), true), "the wait ended");
         assert!(!offered(Some(&(0x0100_9E7C, Vec::new())), Some(2), true), "no one waited for");
+    }
+
+    #[test]
+    fn closing_a_hosted_lobby_forgets_the_previous_talk() {
+        use nvf_play::script::ScriptState;
+        let mut script = ScriptState::over_plugins(&[]);
+        script.rt.as_mut().unwrap().game.coop_story_wait = Some(fnv_game::coop::StoryWait {
+            actor: FormId(7), far: vec![FormId(8)], at: 0.0, since: 0.0, by_npc: false,
+        });
+        let mut app = App::new();
+        app.insert_resource(Coop::new(String::new()))
+            .insert_resource(script)
+            .init_resource::<Time>()
+            .add_message::<TravelRequest>()
+            .add_systems(Update, share_scene);
+        app.update();
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.coop_story_wait.is_none());
+    }
+
+    #[test]
+    fn story_offer_waits_for_join_and_typing_and_stops_on_leave() {
+        let mut guest = Coop::new(String::new());
+        assert!(!story_ready(&guest, true, false), "no destination yet");
+        guest.host = Some(net::PlayerState::at(Place::Interior(7), [0.0; 3], 0.0));
+        assert!(!story_ready(&guest, false, false), "own game still being kept");
+        assert!(!story_ready(&guest, true, true), "already typing when a wait arrives");
+        assert!(story_ready(&guest, true, false));
+        guest.parting = true;
+        assert!(!story_ready(&guest, true, false));
+    }
+
+    #[test]
+    fn loading_cancels_a_pending_accept_and_a_lost_clear_expires() {
+        let mut scene = Shared { waiting: Some(((7, vec![1]), 0.0)), ..Shared::default() };
+        assert_eq!(story_step(&mut scene, 0.1, Some(1), false, true), (true, false));
+        assert_eq!(story_step(&mut scene, 0.2, Some(1), true, false), (true, false));
+        assert_eq!(story_step(&mut scene, STALE, Some(1), true, true), (false, false));
+    }
+
+    #[test]
+    fn a_new_session_does_not_inherit_the_previous_teleports_cooldown() {
+        let mut scene = Shared { took: Some(0.0), ..Shared::default() };
+        scene.clear_story();
+        scene.waiting = Some(((7, vec![1]), 0.1));
+        assert_eq!(story_step(&mut scene, 0.2, Some(1), true, false), (true, false));
     }
 
     /// Review on #6240: the wait as heard stayed after the guest took the teleport, so

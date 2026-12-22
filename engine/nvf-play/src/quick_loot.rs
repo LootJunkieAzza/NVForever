@@ -13,7 +13,8 @@
 //!   E while sneaking, which picks it past an OnActivate block (#6530).
 //! - **Keys** (the player's bindings): Activate (E) takes the selected stack, Ready Item (R)
 //!   takes everything (not from a pocket: each item is its own roll), Wait (T) opens the
-//!   full container or pickpocket menu as Activate would without Quick Loot, and the mouse
+//!   full container or pickpocket menu as Activate would without Quick Loot (so does
+//!   Activate on an empty list [design, #9163]: [`press`]), and the mouse
 //!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. With a
 //!   controller, Hotkey 1 and Hotkey 3 (the D-pad's up and down) move it [design, #5904:
 //!   the wheel has no button there]. While the list shows, those keys do nothing else:
@@ -189,6 +190,11 @@ pub struct Shown {
 }
 
 impl Shown {
+    fn take(&mut self, sim: &mut SimState, script: Option<&mut crate::script::ScriptState>, cmd: Command) -> crate::menu::model::Applied {
+        self.model.focus = Side::Container;
+        crate::menu::apply_in_play(&mut self.model, sim, script, cmd)
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.model.list(Side::Container).rows
     }
@@ -222,7 +228,7 @@ pub struct Spec {
     pub more_up: bool,
     pub more_down: bool,
     pub columns: Columns,
-    /// The keys' lines ("[E] Take").
+    /// The keys' lines ("E) Take").
     pub prompts: Vec<String>,
     pub crime: bool,
 }
@@ -795,6 +801,19 @@ fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut 
     }
 }
 
+/// A take from a container or a body is the player's activation of it, without the menu:
+/// the extender's OnActivate and ShowOff:OnPreActivate run as for E's full menu, so a mod that
+/// plays a loot animation on them (B42 Loot) hears each take [design, #9036;
+/// `fnv_game::Game::quick_loot_activation`]. `false`: a pre-activation handler vetoed it.
+/// A pocket's take sends none, as E's pickpocket menu sends none (`activate::activate` opens
+/// it before any script runs).
+fn take_allowed(kind: Kind, target: u32, sim: &mut SimState, rt: Option<&mut crate::script::Runtime>) -> bool {
+    match rt {
+        Some(rt) if kind != Kind::Pocket => crate::script::with_world(rt, sim, |rt| rt.game.quick_loot_activation(FormId(target))),
+        _ => true,
+    }
+}
+
 type Overlays<'w> = (
     Option<Res<'w, crate::weapon_wheel::WeaponWheel>>,
     Option<Res<'w, crate::vats_mode::VatsMode>>,
@@ -812,6 +831,46 @@ type Out<'w> = (
     MessageWriter<'w, crate::ui_sounds::UiSound>,
 );
 
+/// Whether a scripted HUD quick-loot mod is actively showing its own overlay [design].
+///
+/// Checks Just Assorted Mods' Just Loot Menu (`JustAssortedMods.esp` /
+/// `menus/prefabs/JLM/JLM.xml`, injected into `HUDMainMenu/JLM`; no DLL/source consulted):
+/// returns `true` when `HUDMainMenu/JLM/_JLMVisible > 0`, or when `Control::Rest` is
+/// script-blocked (`DisableKey`) while `HUDMainMenu/JLM/_JLMExists > 0` (closing the
+/// one-frame window between `JLMCrosshairEventHandler` calling `DisableKey` and
+/// `JLMMainLoopEventHandler` setting `_JLMVisible = 1`, while keeping NVForever Quick Loot
+/// working normally whenever JLM is absent or disabled in MCM).
+pub(crate) fn mod_quick_loot_active(ui: &fnv_ui::Ui, rest_blocked: bool) -> bool {
+    if ui.get_float("HUDMainMenu/JLM/_JLMVisible").is_some_and(|v| v > 0.0) {
+        return true;
+    }
+    rest_blocked && ui.get_float("HUDMainMenu/JLM/_JLMExists").is_some_and(|v| v > 0.0)
+}
+
+/// What a key pressed while the list shows does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// A take through the list (`Command::Stack` or `Command::TakeAll`).
+    Take(Command),
+    /// The full container or pickpocket menu, activated as Activate would ([`FULL`]).
+    Full,
+}
+
+/// What the keys pressed this frame do with the list on a `kind` holding nothing (`empty`)
+/// or something. Activate takes the selected stack; on an empty list it opens the full
+/// menu instead, as Activate does without Quick Loot, so an empty dresser does not look
+/// like one that cannot be opened [design, #9163]. Ready Item takes everything (not from
+/// a pocket, and nothing on an empty list); Wait opens the full menu [design, #2933].
+fn press(activate: bool, ready_item: bool, rest: bool, kind: Kind, empty: bool) -> Option<Press> {
+    if activate {
+        Some(if empty { Press::Full } else { Press::Take(Command::Stack) })
+    } else if ready_item && kind != Kind::Pocket {
+        (!empty).then_some(Press::Take(Command::TakeAll))
+    } else {
+        rest.then_some(Press::Full)
+    }
+}
+
 /// Follows the target, reads the keys: in `PlaySet::Activation`, after the target is found
 /// and before `crate::activate::activate` reads Activate.
 #[allow(clippy::too_many_arguments)]
@@ -827,6 +886,15 @@ pub(crate) fn follow(
     (mut taken, mut stolen, mut changed, mut sounds): Out,
 ) {
     let mut script = script;
+    let rest_binding = input.bindings.get(Control::Rest);
+    let rest_blocked = input.blocked.as_deref().is_some_and(|b| {
+        rest_binding.key.is_some_and(|k| b.keys.contains(&k))
+            || rest_binding.mouse.is_some_and(|m| b.mouse.contains(&m))
+    });
+    let mod_loot = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .is_some_and(|rt| mod_quick_loot_active(&rt.game.ui_tree, rest_blocked));
     let busy = wheel.is_some_and(|w| w.holds_input())
         || vats.is_some_and(|v| v.holds_input() || v.selected().is_some() || v.playing_back())
         || creator.is_some_and(|c| c.is_open())
@@ -834,7 +902,8 @@ pub(crate) fn follow(
         || kill_cam.is_some_and(|k| k.active())
         || locks.is_some_and(|l| l.rollover || l.movement)
         // Not drawn, so not holding the keys either (module notes).
-        || hud_hidden.is_some_and(|h| h.on);
+        || hud_hidden.is_some_and(|h| h.on)
+        || mod_loot;
     let t = target.0.as_ref().filter(|_| ON.load(Ordering::Relaxed) && !busy);
     if ql.closed_on.is_some() && t.map(|t| t.form_id) != ql.closed_on {
         ql.closed_on = None;
@@ -859,6 +928,9 @@ pub(crate) fn follow(
     }
     let shown_now = ql.shown.is_some();
     HOLDS.store(shown_now, Ordering::Relaxed);
+    if !shown_now {
+        FULL.store(false, Ordering::Relaxed);
+    }
     let Some(s) = ql.shown.as_mut() else { return };
     // The frame a list opens, its keys are not read: the systems that read them before
     // `PlaySet::Activation` (Ready Item, the wheel) saw no list and may have used them.
@@ -884,23 +956,28 @@ pub(crate) fn follow(
         s.model.apply(&mut sim.world, Command::Scroll(steps));
         info!("quick loot: the controller moves the selection {} to row {}", if steps < 0 { "up" } else { "down" }, s.selected() + 1);
     }
-    let cmd = if input.just_pressed(Control::Activate) {
-        Some(Command::Stack)
-    } else if input.just_pressed(Control::ReadyItem) && s.kind != Kind::Pocket {
-        Some(Command::TakeAll)
-    } else {
-        if input.just_pressed(Control::Rest) {
-            info!("quick loot: the full menu on 0x{:08X} \"{}\"", s.target, s.title);
+    let pressed = press(
+        input.just_pressed(Control::Activate),
+        input.just_pressed(Control::ReadyItem),
+        input.just_pressed(Control::Rest),
+        s.kind,
+        s.rows().is_empty(),
+    );
+    let cmd = match pressed {
+        None => return,
+        Some(Press::Full) => {
+            let why = if input.just_pressed(Control::Activate) { " (Activate on an empty list)" } else { "" };
+            info!("quick loot: the full menu on 0x{:08X} \"{}\"{why}", s.target, s.title);
             FULL.store(true, Ordering::Relaxed);
+            return;
         }
-        None
+        Some(Press::Take(cmd)) => cmd,
     };
-    let Some(cmd) = cmd else { return };
-    if s.rows().is_empty() {
+    if !take_allowed(s.kind, s.target, &mut sim, script.as_mut().and_then(|st| st.rt.as_mut())) {
+        info!("quick loot: {cmd:?} on 0x{:08X} \"{}\": the activation was prevented", s.target, s.title);
         return;
     }
-    s.model.focus = Side::Container;
-    let a = s.model.apply(&mut sim.world, cmd);
+    let a = s.take(&mut sim, script.as_deref_mut(), cmd);
     if !a.taken.is_empty() || !a.picked.is_empty() {
         TOOK.store(true, Ordering::Relaxed);
     }
@@ -1237,6 +1314,29 @@ mod tests {
         assert!(!combined.has_write(corner) && !combined.has_read(corner), "Quick Loot's take path touches the corner messages");
     }
 
+    /// #9163: Activate on an empty list opens the full menu (as without Quick Loot);
+    /// on a list with rows it takes the selected stack as before.
+    #[test]
+    fn activate_on_an_empty_list_opens_the_full_menu() {
+        for kind in [Kind::Container, Kind::Body, Kind::Pocket] {
+            assert_eq!(press(true, false, false, kind, true), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(true, false, false, kind, false), Some(Press::Take(Command::Stack)), "{kind:?}");
+            // Activate wins over the other keys pressed in the same frame.
+            assert_eq!(press(true, true, true, kind, false), Some(Press::Take(Command::Stack)), "{kind:?}");
+            assert_eq!(press(true, true, true, kind, true), Some(Press::Full), "{kind:?}");
+            // Wait opens the full menu, empty or not.
+            assert_eq!(press(false, false, true, kind, true), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(false, false, true, kind, false), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(false, false, false, kind, true), None, "{kind:?}");
+        }
+        // Ready Item takes everything, but nothing from an empty list and never from a pocket.
+        assert_eq!(press(false, true, false, Kind::Container, false), Some(Press::Take(Command::TakeAll)));
+        assert_eq!(press(false, true, false, Kind::Body, false), Some(Press::Take(Command::TakeAll)));
+        assert_eq!(press(false, true, false, Kind::Container, true), None);
+        assert_eq!(press(false, true, false, Kind::Pocket, false), None);
+        assert_eq!(press(false, true, true, Kind::Pocket, false), Some(Press::Full));
+    }
+
     #[test]
     fn the_dpad_up_and_down_move_the_selection() {
         assert_eq!(scroll_of(Control::Hotkey1), Some(-1));
@@ -1247,16 +1347,61 @@ mod tests {
         assert!(!holds_hotkey(Control::Hotkey1, false));
     }
 
+    fn jlm_hud(exists: Option<f64>, visible: Option<f64>) -> fnv_ui::Ui {
+        let mut ui = fnv_ui::Ui::default();
+        let exists_xml = exists.map_or_else(String::new, |v| format!("<_JLMExists>{v}</_JLMExists>"));
+        let visible_xml = visible.map_or_else(String::new, |v| format!("<_JLMVisible>{v}</_JLMVisible>"));
+        let xml = format!(r#"<menu name="HUDMainMenu"><rect name="JLM">{exists_xml}{visible_xml}</rect></menu>"#);
+        let src = fnv_ui::MemSource::default().with("hud.xml", &xml);
+        ui.load_menu(&src, "hud.xml").unwrap();
+        ui
+    }
+
+    #[test]
+    fn mod_quick_loot_active_suppresses_builtin_when_jlm_visible() {
+        let ui = jlm_hud(Some(1.0), Some(1.0));
+        assert!(mod_quick_loot_active(&ui, false));
+        assert!(mod_quick_loot_active(&ui, true));
+    }
+
+    #[test]
+    fn mod_quick_loot_active_stays_off_when_jlm_disabled_in_mcm() {
+        let ui = jlm_hud(Some(1.0), Some(0.0));
+        assert!(!mod_quick_loot_active(&ui, false));
+
+        let ui_missing_exists = jlm_hud(Some(0.0), Some(0.0));
+        assert!(!mod_quick_loot_active(&ui_missing_exists, false));
+        assert!(!mod_quick_loot_active(&ui_missing_exists, true));
+    }
+
+    #[test]
+    fn mod_quick_loot_active_catches_first_frame_disable_key() {
+        let ui = jlm_hud(Some(1.0), Some(0.0));
+        assert!(mod_quick_loot_active(&ui, true));
+    }
+
+    #[test]
+    fn mod_quick_loot_active_stays_off_without_jlm_even_when_rest_blocked() {
+        let mut vanilla_hud = fnv_ui::Ui::default();
+        let src = fnv_ui::MemSource::default().with("hud.xml", r#"<menu name="HUDMainMenu"/>"#);
+        vanilla_hud.load_menu(&src, "hud.xml").unwrap();
+        assert!(!mod_quick_loot_active(&vanilla_hud, false));
+        assert!(!mod_quick_loot_active(&vanilla_hud, true));
+
+        let empty_ui = fnv_ui::Ui::default();
+        assert!(!mod_quick_loot_active(&empty_ui, true));
+    }
+
     fn row(name: &str, count: i32, selected: bool) -> RowSpec {
         RowSpec { name: name.into(), count, weight: Some(3.0), value: Some(225), chance: None, selected }
     }
 
     fn spec(columns: Columns, rows: Vec<RowSpec>) -> Spec {
-        let mut prompts = vec!["[E] Take".to_string()];
+        let mut prompts = vec!["E) Take".to_string()];
         if !columns.chance {
-            prompts.push("[R] Take All".into());
+            prompts.push("R) Take All".into());
         }
-        prompts.push("[T] Search".into());
+        prompts.push("T) Search".into());
         Spec { title: "Footlocker".into(), position: "3/8".into(), more_up: true, more_down: true, rows, columns, prompts, crime: false }
     }
 
@@ -1269,6 +1414,46 @@ mod tests {
             row("Sunset Sarsaparilla Star Bottle Cap", 1057, false),
             row("Scrap Metal", 1, false),
         ]
+    }
+
+    #[test]
+    fn itr_pre_pickup_quick_loot_honors_allow_and_veto() {
+        use crate::script::ScriptState;
+        use crate::sim::test_world::{item_base, placed, sim};
+        use fnv_sim::forms::Container;
+
+        let item = FormId(0x810);
+        let holder = FormId(0x811);
+        for cmd in [Command::Stack, Command::TakeAll] {
+            for allow in [false, true] {
+                let mut base = item_base(0x812);
+                base.sig = *b"CONT";
+                base.data = BaseData::Container(Container { entries: Vec::new(), respawns: false });
+                let mut loot = item_base(item.0);
+                loot.name = Some("Loot".into());
+                let mut sim = sim(vec![base, loot], vec![placed(holder.0, 0x812)]);
+                sim.world.add_item(holder, item, 2).unwrap();
+                let mut script = ScriptState::over_no_plugins();
+                let rt = script.rt.as_mut().unwrap();
+                rt.game.run_source(&format!(r#"SetEventHandler "ITR:OnPrePickUp" (Begin Function {{ref baseItem, ref itemRef}}
+ref actor
+let actor := GetSelf
+PrintC "%i|%i|%i" baseItem itemRef actor
+SetFunctionValue {}
+End)"#, u8::from(allow)), Default::default()).unwrap();
+                let target = crate::activate::Targeted {
+                    form_id: holder.0, name: "Box".into(), action: Action::Open, distance: 50.0,
+                    source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None,
+                };
+                let mut shown = open(&target, Kind::Container, &mut sim, rt).unwrap();
+                let applied = shown.take(&mut sim, Some(&mut script), cmd);
+                let count = if allow { 2 } else { 0 };
+                assert_eq!(applied.changed, allow);
+                assert_eq!(sim.world.item_count(FormId::PLAYER_REF, item).unwrap(), count);
+                assert_eq!(sim.world.item_count(holder, item).unwrap(), 2 - count);
+                assert_eq!(script.rt.as_ref().unwrap().game.console_out, ["00000810|00000000|00000014"]);
+            }
+        }
     }
 
     /// The faces the list is drawn in: the stand-ins of the game's fonts 7 and 3, and the
@@ -1400,6 +1585,42 @@ End");
         assert_eq!(plain, Some(Kind::Container));
     }
 
+    /// #9036: a take through the list is the player's activation of the container, so a
+    /// loot-animation mod's handlers (B42 Loot) hear it: the extender's OnActivate with the
+    /// container and the player, then ShowOff:OnPreActivate, whose veto stops the take. A
+    /// pocket's take sends neither, as E's pickpocket menu does not.
+    #[test]
+    fn a_take_sends_the_players_activation_events() {
+        use crate::script::ScriptState;
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let text = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
+        let play = play_over(&[
+            top(b"NPC_", &[record(b"NPC_", 0, 7, &[text(b"EDID", "Player")]), record(b"NPC_", 0, 0x811, &[text(b"EDID", "QuickLootMark")])].concat()),
+            top(b"CONT", &record(b"CONT", 0, 0x810, &[text(b"EDID", "QuickLootLootTrunk")])),
+        ]);
+        let mut scripts = ScriptState::over_plugins(play.lo.plugins);
+        let mut sim = SimState::new(play.lo, play.schema, play.index);
+        let rt = scripts.rt.as_mut().unwrap();
+        let query = |rt: &mut crate::script::Runtime, sim: &mut SimState, body: &str| crate::script::with_world(rt, sim, |rt| rt.game.run_query(&format!("ref r\nBegin Function {{}}\n{body}\nEnd"), default()).unwrap());
+        let XVal::Ref(trunk) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootLootTrunk\nSetFunctionValue r") else { panic!("trunk") };
+        let XVal::Ref(mark) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootMark\nSetFunctionValue r") else { panic!("mark") };
+        // The handlers a loot-animation mod would register (its idle stood in by a record).
+        query(rt, &mut sim, "SetEventHandler \"OnActivate\" (Begin Function {ref object, ref actor}\nSetModLocalData \"loot.object\" object\nSetModLocalData \"loot.actor\" actor\nSetModLocalData \"loot.heard\" ((GetModLocalData \"loot.heard\") + 1)\nEnd)\nSetEventHandlerAlt \"ShowOff:OnPreActivate\" (Begin Function {ref actor, int allowed}\nSetModLocalData \"loot.pre\" ThisAlt\nif ThisAlt == (GetModLocalData \"loot.veto\")\nSetFunctionValue 0\nendif\nEnd)");
+        let read = |rt: &mut crate::script::Runtime, sim: &mut SimState, key: &str| query(rt, sim, &format!("SetFunctionValue (GetModLocalData \"{key}\")"));
+        assert!(take_allowed(Kind::Container, trunk, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.object"), XVal::Ref(trunk));
+        assert_eq!(read(rt, &mut sim, "loot.actor"), XVal::Ref(FormId::PLAYER_REF.0));
+        assert_eq!(read(rt, &mut sim, "loot.pre"), XVal::Ref(trunk));
+        // A pocket's take sends nothing.
+        assert!(take_allowed(Kind::Pocket, mark, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(1.0));
+        // A veto stops the take; the activation was still heard.
+        query(rt, &mut sim, "SetModLocalData \"loot.veto\" (GetModLocalData \"loot.pre\")");
+        assert!(!take_allowed(Kind::Body, trunk, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(2.0));
+    }
+
     #[test]
     fn nothing_overlaps_in_either_font_with_any_columns() {
         assert_eq!(both_fonts().len(), 2, "the sharp font's metrics read");
@@ -1423,12 +1644,12 @@ End");
         for (font, fonts) in both_fonts() {
             let short = Spec { title: "Box".into(), rows: vec![row("Gum", 1, true)], ..spec(Columns::default(), Vec::new()) };
             for (what, l) in [("short", layout(&short, &fonts, room())), ("wide", layout(&spec(ALL, rows()), &fonts, room()))] {
-                let (first, last) = (find(&l, "[E] Take"), find(&l, "[T] Search"));
+                let (first, last) = (find(&l, "E) Take"), find(&l, "T) Search"));
                 let (before, after) = (first.x, l.size.x - (last.x + last.width));
                 assert!((before - after).abs() < 0.01, "{font}, {what}: {before} before the keys, {after} after");
             }
             let l = layout(&short, &fonts, room());
-            let (title, key) = (find(&l, "Box"), find(&l, "[E] Take"));
+            let (title, key) = (find(&l, "Box"), find(&l, "E) Take"));
             assert!((key.x - title.x).abs() < 0.01, "{font}: the narrowest box has the words' room before E: {} and {}", key.x, title.x);
         }
     }
@@ -1550,7 +1771,7 @@ End");
         for (font, fonts) in both_fonts() {
             let room_at = |s: f32| widest(480.0 * 5.0 / 4.0 / s, crate::hud::RIGHT_EDGE_IN / s);
             let mut wide = spec(ALL, rows());
-            wide.prompts = vec!["[E] Tout prendre ici".into(), "[R] Tout voler partout".into(), "[T] Fouiller le conteneur".into()];
+            wide.prompts = vec!["E) Tout prendre ici".into(), "R) Tout voler partout".into(), "T) Fouiller le conteneur".into()];
             let l = layout(&wide, &fonts, room_at(1.0));
             assert!(l.size.x > room_at(1.0) + 0.01, "{font}: the case is too wide at 100% ({} in {})", l.size.x, room_at(1.0));
             let s = fitted_scale(room_at(1.0), l.size.x, 1.0);

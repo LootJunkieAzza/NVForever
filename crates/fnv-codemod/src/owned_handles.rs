@@ -63,6 +63,7 @@ pub enum HandleKind {
     Terminal,
     StatusEffect,
     VehicleJoint,
+    ReplicatedEntity,
     InteriorCell,
     DoorPortal,
     NavmeshRegion,
@@ -75,10 +76,27 @@ pub enum HandleKind {
     PoseClaim,
     MovementClaim,
     PhysicalRig,
+    RadioStation,
+    MusicStems,
+    VatsPart,
+    Cutscene,
+    Destructible,
+    DynamicTexture,
+    ProceduralMesh,
+    WebSocket,
+    Worldspace,
+    WorldCell,
+    StaticChunk,
+    Heightfield,
+    LightingVolume,
+    StaticBatch,
+    ReflectionProbe,
+    RigHitProxy,
+    DialogueScene,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 59] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -108,6 +126,7 @@ impl HandleKind {
         Self::Terminal,
         Self::StatusEffect,
         Self::VehicleJoint,
+        Self::ReplicatedEntity,
         Self::InteriorCell,
         Self::DoorPortal,
         Self::NavmeshRegion,
@@ -120,6 +139,23 @@ impl HandleKind {
         Self::PoseClaim,
         Self::MovementClaim,
         Self::PhysicalRig,
+        Self::RadioStation,
+        Self::MusicStems,
+        Self::VatsPart,
+        Self::Cutscene,
+        Self::Destructible,
+        Self::DynamicTexture,
+        Self::ProceduralMesh,
+        Self::WebSocket,
+        Self::Worldspace,
+        Self::WorldCell,
+        Self::StaticChunk,
+        Self::Heightfield,
+        Self::LightingVolume,
+        Self::StaticBatch,
+        Self::ReflectionProbe,
+        Self::RigHitProxy,
+        Self::DialogueScene,
     ];
 
     /// WIT spelling.
@@ -154,6 +190,7 @@ impl HandleKind {
             Self::Terminal => "terminal",
             Self::StatusEffect => "status-effect",
             Self::VehicleJoint => "vehicle-joint",
+            Self::ReplicatedEntity => "replicated-entity",
             Self::InteriorCell => "interior-cell",
             Self::DoorPortal => "door-portal",
             Self::NavmeshRegion => "navmesh-region",
@@ -166,6 +203,23 @@ impl HandleKind {
             Self::PoseClaim => "pose-claim",
             Self::MovementClaim => "movement-claim",
             Self::PhysicalRig => "physical-rig",
+            Self::RadioStation => "radio-station",
+            Self::MusicStems => "music-stems",
+            Self::VatsPart => "vats-part",
+            Self::Cutscene => "cutscene",
+            Self::Destructible => "destructible",
+            Self::DynamicTexture => "dynamic-texture",
+            Self::ProceduralMesh => "procedural-mesh",
+            Self::WebSocket => "web-socket",
+            Self::Worldspace => "worldspace",
+            Self::WorldCell => "world-cell",
+            Self::StaticChunk => "static-chunk",
+            Self::Heightfield => "heightfield",
+            Self::LightingVolume => "lighting-volume",
+            Self::StaticBatch => "static-batch",
+            Self::ReflectionProbe => "reflection-probe",
+            Self::RigHitProxy => "rig-hit-proxy",
+            Self::DialogueScene => "dialogue-scene",
         }
     }
 
@@ -177,10 +231,12 @@ impl HandleKind {
     pub const fn domain(self) -> CleanupDomain {
         match self {
             Self::Light | Self::Beam | Self::Rope | Self::ParticleEmitter | Self::Decal
-            | Self::MeshInstance | Self::PostShader | Self::RenderCamera | Self::HudRtt => CleanupDomain::Render,
-            Self::Sound => CleanupDomain::Audio,
-            Self::InputBinding => CleanupDomain::Input,
-            Self::Tether => CleanupDomain::Physics,
+            | Self::MeshInstance | Self::PostShader | Self::RenderCamera | Self::HudRtt
+            | Self::DynamicTexture | Self::ProceduralMesh | Self::StaticBatch
+            | Self::ReflectionProbe => CleanupDomain::Render,
+            Self::Sound | Self::RadioStation | Self::MusicStems => CleanupDomain::Audio,
+            Self::InputBinding | Self::Cutscene => CleanupDomain::Input,
+            Self::Tether | Self::Destructible => CleanupDomain::Physics,
             Self::RuntimeForm
             | Self::WorldReference
             | Self::LeveledListInjection
@@ -195,16 +251,25 @@ impl HandleKind {
             | Self::SkinnedRig
             | Self::PoseClaim
             | Self::MovementClaim
-            | Self::PhysicalRig => CleanupDomain::Animation,
+            | Self::PhysicalRig
+            | Self::RigHitProxy => CleanupDomain::Animation,
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
-            Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
+            Self::DialogueTree | Self::ActivatorPrompt | Self::DialogueScene => {
+                CleanupDomain::Dialogue
+            }
             Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
             Self::HudElement | Self::Terminal | Self::UiPanel => CleanupDomain::Ui,
-            Self::Projectile => CleanupDomain::Combat,
-            Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
-                CleanupDomain::WorldBuilder
-            }
-            Self::SimAgent => CleanupDomain::Gameplay,
+            Self::Projectile | Self::VatsPart => CleanupDomain::Combat,
+            Self::ReplicatedEntity => CleanupDomain::CoopNet,
+            Self::InteriorCell
+            | Self::DoorPortal
+            | Self::NavmeshRegion
+            | Self::Worldspace
+            | Self::WorldCell
+            | Self::StaticChunk
+            | Self::Heightfield
+            | Self::LightingVolume => CleanupDomain::WorldBuilder,
+            Self::SimAgent | Self::WebSocket => CleanupDomain::Gameplay,
         }
     }
 }
@@ -229,6 +294,7 @@ pub enum CleanupDomain {
     Vehicle,
     Ui,
     Combat,
+    CoopNet,
     WorldBuilder,
     Gameplay,
 }
@@ -805,7 +871,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 41);
+        assert_eq!(HandleKind::ALL.len(), 59);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

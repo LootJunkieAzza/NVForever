@@ -59,7 +59,8 @@ pub fn on() -> bool {
     bevy::render::view::window::NVF_HDR_SURFACE.load(Relaxed) || std::env::var("NVF_HDR").is_ok_and(|v| v.trim() == "1")
 }
 
-/// The tests that set or read `on` (one flag for the process) run one after another.
+/// The tests that set or read `on` or the calibration (peak, paper white: values for the
+/// whole process) run one after another.
 #[cfg(test)]
 pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -75,7 +76,7 @@ fn set_wanted(on: bool) {
 
 /// The window system the game window belongs to, as its handle says (#6667).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WindowSystem {
+pub(crate) enum WindowSystem {
     Windows,
     Wayland,
     /// An X11 window: an X11 desktop, or XWayland on a Wayland one.
@@ -84,7 +85,7 @@ enum WindowSystem {
 }
 
 impl WindowSystem {
-    fn of(handle: &bevy::window::RawHandleWrapper) -> Self {
+    pub(crate) fn of(handle: &bevy::window::RawHandleWrapper) -> Self {
         use wgpu::rwh::RawWindowHandle as H;
         match handle.get_window_handle() {
             H::Win32(_) | H::WinRt(_) => Self::Windows,
@@ -590,6 +591,7 @@ mod tests {
 
     #[test]
     fn peak_auto_then_the_calibration() {
+        let _lock = test_lock();
         set_peak_nits(0);
         AUTO_PEAK.store(0, Relaxed);
         assert_eq!(peak_nits(), FALLBACK_PEAK);
@@ -600,14 +602,17 @@ mod tests {
         set_peak_nits(9000);
         assert_eq!(peak_nits(), PEAK_MAX);
         set_peak_nits(0);
+        AUTO_PEAK.store(0, Relaxed);
     }
 
     #[test]
     fn brightness_moves_paper_white_and_the_hud_together() {
+        let _lock = test_lock();
         set_paper_nits(250);
         assert_eq!((paper_nits(), bevy::core_pipeline::upscaling::NVF_HDR_HUD_NITS.load(Relaxed)), (250, 250));
         set_paper_nits(9000);
         assert_eq!(paper_nits(), PAPER_MAX);
+        set_paper_nits(200);
     }
 
     #[test]

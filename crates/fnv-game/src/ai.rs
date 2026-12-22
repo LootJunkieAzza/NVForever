@@ -213,7 +213,9 @@ impl<'a> Game<'a> {
             }
         }
         let target = self.package_target(actor, def);
-        let pass = self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(package), &def.conditions);
+        let pass = self.conditions_pass(&conds, Some(actor), target, &format!("PACK {package}"));
         // 6. A Dialogue package whose conversation is over is not chosen again while its
         // conditions hold; once they fail it may be taken up afresh later
         // ([`Game::let_go_talked_package`], #6807).
@@ -234,7 +236,8 @@ impl<'a> Game<'a> {
     pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
         let Some(def) = self.package_def(&package) else { return false };
         let target = self.package_target(actor, def);
-        self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"))
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(package), &def.conditions);
+        self.conditions_pass(&conds, Some(actor), target, &format!("PACK {package}"))
     }
 
     /// The package an actor runs when it evaluates its packages.
@@ -358,6 +361,17 @@ impl<'a> Game<'a> {
                         self.restart_package_or_hold(actor, p);
                     }
                 }
+            } else if let Some(p) = package.filter(|&p| self.use_weapon_fires_again(actor, p)) {
+                // A list Use Weapon package whose volleys are spent, chosen again: it fires
+                // again, begun afresh (`Game::use_weapon_fires_again`, #5449).
+                if let Some(e) = self.extra.get_mut(&actor) {
+                    e.package_goal_met = false;
+                    e.package_relocated = false;
+                    e.package_reached = false;
+                    e.ai_reset = true;
+                }
+                tracing::info!("use weapon: {} {actor} takes up {} again, its volleys spent", self.data.name(actor), self.data.name(p));
+                self.restart_package_or_hold(actor, p);
             }
             return;
         }

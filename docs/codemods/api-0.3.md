@@ -1,7 +1,7 @@
 # Code Mods API 0.3 authoring guide
 
 Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly
-Component Model platform (`0.1` + `0.2`) with new local authoring and runtime features. API `0.1` is
+Component Model platform (`0.1` + `0.2`) across eight pillars. API `0.1` is
 frozen; APIs `0.2` and `0.3` are unstable until a named release freezes them and
 may still change between releases. Retaining binary and behavioral compatibility
 with `0.1` and `0.2` packages is a design goal [design, #6723]. Full
@@ -21,6 +21,7 @@ The shader members require API 0.3.1.
 
 | Capability token | WIT interface (`nvforever:api@0.3.0`) | Purpose |
 | --- | --- | --- |
+| `net.sync` | `coop-net` | Co-op messaging, host-authoritative KV state, replicated entities |
 | `world.build` | `world-builder` | Zero-ESP interior cells, door portals, runtime navmesh, terrain sculpts |
 | `render.rtt` | `render-fx` camera members | RTT cameras and HUD/mesh image bindings |
 | `render.material` | `render-fx` material members | PBR material layers |
@@ -32,6 +33,8 @@ The shader members require API 0.3.1.
 | `world.sim` | `world-sim` | Off-screen A-Life simulation agents and spatial I3DL2 reverb zones |
 | `events` *(0.1+)* | `events-v03` | Subscribe to `0.3` events (`on-event-v03`) |
 | `input.bind` *(0.2+)* | `pad-input` | Trigger pressure, both sticks, every stick reading of the frame |
+| `physics.write` *(0.2+)* | `player-facing` | Hold the player's heading while a mod moves the player |
+| `visual.bones` *(0.1+)* | `visual-share` | Hand the visual tick what gameplay decided |
 
 API 0.3 and 0.3.1 manifests support semantic-versioned `[dependencies]` (resolved
 via Kahn topological sort with lexicographical `mod_id` tie-breaking):
@@ -60,6 +63,7 @@ Validate dependency graphs offline with `fnvtool codemod check-graph`.
 
 | WIT interface (`0.3.0`) | Luau global (`runtime = "luau"`) | Rust SDK (`nvforever_codemod::v03`) |
 | --- | --- | --- |
+| `coop-net` | `coop_net` | `v03::coop_net` |
 | `world-builder` | `world_builder` | `v03::world_builder` |
 | `render-fx` | `render_fx` | `v03::render_fx` |
 | `mod-interop` | `mod_interop` | `v03::mod_interop` |
@@ -68,6 +72,8 @@ Validate dependency graphs offline with `fnvtool codemod check-graph`.
 | `world-sim` | `world_sim` | `v03::world_sim` |
 | `events-v03` | `events_v03` | `v03::events_v03` |
 | `pad-input` | not yet (needs a Luau host rebuild) | `v03::pad_input` |
+| `player-facing` | not yet (needs a Luau host rebuild) | `v03::player_facing` |
+| `visual-share` | not yet (needs a Luau host rebuild) | `v03::visual_share` |
 
 API `0.3` adds two guest exports:
 - **Events (`events-v03`):** `on_event_v03(kind, data)` in Luau and
@@ -75,11 +81,28 @@ API `0.3` adds two guest exports:
 - **Interop RPC (`mod-interop`):** `on_interop_call(caller_mod_id, fn_name, payload)`
   in Luau and `CodeModV03::on_interop_call` in Rust.
 
-## API 0.3 features
+## The eight API 0.3 pillars
 
-### 1. Reserved multiplayer sync
+### 1. Co-op & multiplayer mod sync (`coop-net`, `net.sync`)
 
-Code Mod multiplayer sync is tracked in #6661. The host rejects `net.sync` grants and requirements and callable `coop-net` imports. Luau has no `coop_net` global. The reserved WIT types preserve component compatibility for local `events-v03`, including portals, interop, menus and simulation. Ordinary co-op uses the standard game protocol.
+A network operation requires an approved `net.sync` grant and an installed
+co-op bridge. Without the grant, mutations return `denied`. With the grant but
+without the bridge, mutations return `failed` with a backend diagnostic.
+Lobby and replication queries return their disconnected or empty values in
+either case. Network event subscriptions and delivery also require `events`.
+
+- Inspect peers and deterministic SHA-256 package digests via
+  `get-lobby-status()`.
+- Send bounded binary payloads via `send-to-peer`, `send-to-host`, and
+  `broadcast` (`<= 8192` B reliable, `<= 1200` B unreliable, per-mod rate limit
+  `<= 64` msgs/s and `<= 65_536` B/s).
+- Mutate host-authoritative replicated KV tables (`set-replicated-state`,
+  `delete-replicated-state`, `get-replicated-state`, `list-replicated-keys`) and
+  replicated entities (`register-replicated-entity`, `update-replicated-entity`,
+  `remove-replicated-entity`, `get-replicated-entity`,
+  `list-replicated-entities`). Non-host mutation attempts return `denied`.
+- Subscribe via `events-v03` to `net-message`, `replicated-state-changed`,
+  `replicated-entity-updated`, `peer-joined`, and `peer-left`.
 
 ### 2. World builder (`world-builder`, `world.build`)
 - **Zero-ESP interior cells:** `define-interior-cell` (`<= 16`/mod) creates a
@@ -88,6 +111,13 @@ Code Mod multiplayer sync is tracked in #6661. The host rejects `net.sync` grant
 - **Door portals:** `register-door-portal` (`<= 64`/mod) adds interactive
   `[E]` portals emitting `events-v03::portal-traversed`; `teleport-to-interior`
   and `exit-interior` support scripted transitions.
+- **Shell and door scale [design]:** Export `define_interior_cell`'s
+  `shell_asset` and `register_door_portal`'s `visual_asset` at **70 game units
+  per metre**. The shell uses `Transform::IDENTITY`. The portal applies only
+  translation to `src_pos`. Both keep unit scale. For metre-sized source
+  geometry, apply the factor of 70 in Blender before exporting. Only a
+  separate `vfx.spawn_mesh_instance` can supply `transform.scale = 70.0`
+  instead. See [Blender scale settings](blender-glb-workflow.md#scale--axis-conventions).
 - **Runtime navmesh baking:** `bake-navmesh-region` / `clear-navmesh-region`
   (`<= 16`/mod, `<= 4096` tris/region) combines explicit `navmesh-quad`
   surfaces with walkable `.glb` triangles.
@@ -158,6 +188,15 @@ and the [Render FX design](../design/code-mods-0.3.md) for the budgets and
   (`Profiler`, `Registries`, `REPL`, `Gizmos`, `Logs`). Any control
   bound to `F8` in Controls takes precedence.
 - Pressing `Escape` closes DevTools before opening the Pause menu.
+- **Changes made outside the game** (a mod switched on or off, updated or newly
+  installed in the home's `codemods/` folder): press **Refresh code mods** in the
+  panel, or your refresh key (none until you set one; not `F8`, and ignored
+  while you type in the console or a text field). A refresh restarts all code
+  mods: saved storage is kept, but what they made while running (quests,
+  markers, orders) goes. It never asks for permissions again.
+- The launcher's Code Mods page has "Developer mode" (Play then passes
+  `--codemod-dev`) and "Developer options…" (the refresh key, "Reload when files
+  change"). Starting with `--codemod-dev` by hand skips the launcher's pop-up.
 
 ### 8. Off-screen world simulation & spatial reverb (`world-sim`, `world.sim`)
 - Step off-screen A-Life agents along waypoint routes with `register-sim-agent`
@@ -190,6 +229,42 @@ and the [Render FX design](../design/code-mods-0.3.md) for the budgets and
   (`PadLeftThumb`/`PadRightThumb`), `PadStart` and `PadBack` (`PadSelect`).
   Case, `-`, `_` and spaces are ignored. `PadLeftTrigger`/`PadRightTrigger` keep
   their old meaning: the bumpers.
+
+### 10. The player's heading (`player-facing`, `physics.write`)
+For a mod that moves the player itself (a board, a rail, a scripted dash) with
+`physics-movement.set-velocity`: the look input turns the player otherwise.
+- `hold-facing(yaw-rad)`: for the next frame the player faces `yaw-rad` (compass
+  radians: 0 north, pi/2 east), set after the look input and before physics; the
+  camera behind the player follows. Call it every frame to hold the heading; when
+  the calls stop, the look input turns the player again. Non-finite values are
+  refused.
+- `release-facing()`: let go at once of this mod's own hold (another mod's stays).
+- `put-weapon-away()`: holster the player's weapon as the Holster Weapon key does
+  (the holster clip plays); nothing when it is away. To keep it away, consume
+  `Attack` and `ReadyItem` each frame (`input-camera.consume-control`).
+
+### 11. Gameplay to the visual tick (`visual-share`, `visual.bones`)
+A mod's gameplay and visual instances share no memory: `init` runs on each, and the
+visual tick may call no gameplay API. This hands the visual tick what gameplay
+decided this frame (a pose's inputs, say), as bytes the mod encodes itself.
+- `publish(data)`: gameplay tier only; at most 4096 bytes, replacing the last
+  (empty is allowed). Refused on the visual tier and in hooks.
+- `latest()`: either tier; the bytes gameplay last published, none before the first
+  (and none again after a reload). The gameplay tick runs before the frame's visual
+  tick, so the visual tick reads this frame's bytes.
+- `init` runs on both instances: call gameplay APIs there only when they succeed
+  (the visual instance's calls return `wrong-stage`).
+
+## Dialogue actions and exits
+
+> **Warning [design]:** In `dialogue-audio`, `choice.goodbye = true` closes
+> the conversation immediately and skips `on_dialogue_choice`. Reserve it
+> for exits that have no side effects.
+
+For an action such as accepting a quest, set `goodbye = false` on the choice.
+Perform the action in `on_dialogue_choice` and return `{ close = true }`.
+If the response includes a timed line, the dialogue closes after the line.
+See [the choice handler](../../engine/nvf-play/src/codemod_p2c.rs#L2312-L2364).
 
 ## Live session & input ergonomics
 
@@ -240,6 +315,12 @@ and the [Render FX design](../design/code-mods-0.3.md) for the budgets and
   take priority. Subscribe to `interactable-activated` with `events` to receive handle,
   key, player and position. Remove with `unregister_interactable(handle)`. Up to
   128 registrations per owner.
+  [design] For a zero-ESP interior, use `world = 0, interior = 0` and the key
+  `"@cell/bunker/switch"` for a prompt named `switch` in your cell with
+  `cell_key = "bunker"`. The last slash separates the prompt name. The full
+  key is returned in the event. The engine matches only the registering owner's
+  live cell, even when you register before the cell definition is committed.
+  Ordinary interior FormIDs and exterior registrations are unchanged.
 - **Motion** (`anim.rig`): `anim_ik.move_rig_to(rig, destination, speed, ground)`
   takes game units per second; pass false for direct motion or true for ground
   checks (18 up, 32 down). `motion_status(ticket)` returns moving, arrived,

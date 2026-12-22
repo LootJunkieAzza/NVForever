@@ -292,6 +292,88 @@ pub(crate) fn change_effect_modifier(
     });
 }
 
+/// Read native END before an eligible one-slot release. Positive HP is required
+/// before the write, not after it (aid-endurance-release.md).
+pub(crate) fn endurance_before_aid_release(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    let stats = g.stats_def(actor)?;
+    if g.coop_guest
+        || g.world_logic_off
+        || g.as_player(actor) == FormId::PLAYER_REF
+        || &stats.sig != b"NPC_"
+        || stats.base_health <= 0
+        || stats.attributes.is_none()
+        || !g.present(actor)
+        || g.is_dead(actor)
+        || g.is_out_cold(actor)
+        || g.is_teammate(actor)
+        || essential(g, actor)
+        || g.is_ghost(actor)
+        || g.actor_race(actor)
+            .is_some_and(|race| g.data.child_races.contains(&race))
+        || damage(g, actor, ENDURANCE) != 0.0
+        || damage(g, actor, HEALTH) <= 0.0
+        || [HEALTH, ENDURANCE].into_iter().any(|code| {
+            let key = (actor, code);
+            g.codemod_av_temporary.contains_key(&key) || g.codemod_av_layers.contains_key(&key)
+        })
+    {
+        return None;
+    }
+    let hp = inspect_actor_value(g, actor, HEALTH).ok()?;
+    let end = inspect_actor_value(g, actor, ENDURANCE).ok()?;
+    (hp.is_finite() && hp > 0.0 && end.fract() == 0.0).then_some(end)
+}
+
+/// The repair comparison pool uses natural Health, without the base override
+/// (aid-endurance-release.md [hypothesis]).
+pub(crate) fn aid_release_health_pool(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::HEALTH;
+    let permanent = modifier(g, actor, HEALTH);
+    let held = g
+        .extra
+        .get(&actor)
+        .and_then(|e| e.av_temporary.get(&HEALTH))
+        .copied()
+        .unwrap_or(0.0);
+    if permanent < 0.0 || held < 0.0 || permanent.fract() != 0.0 || held.fract() != 0.0 {
+        return None;
+    }
+    let pool = g.max_health(actor) + permanent + held;
+    (pool.is_finite() && pool >= 1.0).then_some(pool)
+}
+
+/// Repair damage without a new healing notification, only after END actually fell.
+pub(crate) fn repair_health_after_endurance_release(g: &mut Game, actor: FormId, before: f64) {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    if !inspect_actor_value(g, actor, ENDURANCE).is_ok_and(|end| end.fract() == 0.0 && end < before)
+    {
+        return;
+    }
+    let Some(pool) = aid_release_health_pool(g, actor) else {
+        return;
+    };
+    let d = damage(g, actor, HEALTH);
+    if d.is_finite() && d > pool {
+        set_damage_untold(g, actor, HEALTH, pool - 1.0);
+    }
+}
+
+/// Inside `change_effect_modifier`, after the full bonus is gone. Only repair a
+/// crossing of zero, without telling handlers of an intermediate value. Use native
+/// pools, not a guest's readback. The NPC fallback is a design choice (aid-items.md §3).
+pub(crate) fn keep_health_on_release(g: &mut Game, actor: FormId, applied: f64) {
+    use crate::actor_values::HEALTH;
+    if acting_value(g, actor, HEALTH).is_some() {
+        return;
+    }
+    let Ok(after) = underlying_current(g, actor, HEALTH) else { return };
+    let before = after + applied;
+    if before > 0.0 && after <= 0.0 {
+        set_damage_untold(g, actor, HEALTH, damage(g, actor, HEALTH) + after - before.min(1.0));
+    }
+}
+
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
     let e = g.extra.entry(actor).or_default();
     let m = e.av_temporary.get(&code).copied().unwrap_or(0.0) + d;
@@ -324,6 +406,12 @@ fn underlying_current(g: &mut Game, actor: FormId, code: u16) -> Result<f64, Str
 fn current_value(g: &mut Game, actor: FormId, code: u16, include_codemods: bool) -> Result<f64, String> {
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
+    }
+    // A co-op guest: the host's word on a hurt actor's Health (`Game::coop_vitals`).
+    if code == crate::combat::HEALTH {
+        if let Some(v) = g.coop_vitals.get(&actor) {
+            return Ok(f64::from(v.health));
+        }
     }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
@@ -366,6 +454,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -1022,6 +1111,15 @@ pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     yes(g.traits_class(r) == Some(a.form(0)?))
 }
 
+/// `GetPCIsClass class`: 1 when the player's class is `class` [documented:
+/// schemas/script/functions.json, condition 129, summary from the GECK wiki page
+/// GetPCIsClass, "Returns 1 if the player's class matches the given class form"]. The
+/// player's side of [`get_is_class`] whatever the calling reference, as GetPCIsSex and
+/// GetPCInFaction (#9047); the class as GetIsClass reads it, SetClass's included.
+pub fn get_pc_is_class(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(g.traits_class(FormId::PLAYER_REF) == Some(a.form(0)?))
+}
+
 macro_rules! flag {
     ($set:ident, $get:ident, $field:ident) => {
         pub fn $set(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -1413,11 +1511,17 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
 /// A flagged faction's own reaction does not count: a crime among the player's friends
 /// stays a crime.
 pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) -> bool {
+    player_enemy_of_factions_by(g, mine, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`player_enemy_of_factions`] with the faction reactions read by `react` (another
+/// player's own disguises, `crate::coop_standing::reaction_wearing`).
+pub fn player_enemy_of_factions_by(g: &Game, mine: &[FormId], theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> bool {
     let enemy_of = &g.player.enemy_of;
     if enemy_of.is_empty() || !mine.iter().any(|f| enemy_of.contains(f)) {
         return false;
     }
-    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| reaction(g, x, y) == want);
+    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| react(x, y) == want);
     if mine.iter().any(|&x| !enemy_of.contains(&x) && towards(x, 2)) {
         return false;
     }
@@ -1435,7 +1539,13 @@ pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) ->
 /// [`factions_relation`] with `o`'s factions given (`theirs`): reads no kept factions, so
 /// it takes no lock (a detection round's pairs on several threads, #1799).
 pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId]) -> i64 {
-    if o == FormId::PLAYER_REF && player_enemy_of_factions(g, mine, theirs) {
+    factions_between_by(g, mine, o, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`factions_between`] with the faction reactions read by `react` (another player's own
+/// disguises, `crate::coop_standing::reaction_wearing`).
+pub fn factions_between_by(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> i64 {
+    if o == FormId::PLAYER_REF && player_enemy_of_factions_by(g, mine, theirs, react) {
         return 1;
     }
     // Ally (2) outranks Friend (3) when an actor has both reactions toward the target
@@ -1444,7 +1554,7 @@ pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId])
     let mut best = 0;
     for &x in mine {
         for &y in theirs {
-            match reaction(g, x, y) {
+            match react(x, y) {
                 2 => return 2,
                 3 => best = 3,
                 1 if best == 0 => best = 1,
@@ -1832,6 +1942,41 @@ pub fn same_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let Some(other) = a.opt_form(0) else { return yes(false) };
     let mine = factions_of(g, r);
     yes(factions_of(g, other).iter().any(|f| mine.contains(f)))
+}
+
+/// `actor.SameFactionAsPC`: 1 when the calling actor is in a faction the player is in too
+/// [documented: GECK wiki SameFactionAsPC, "Returns 1 if the calling actor is in the same
+/// faction as the player"]; as [`same_faction`] with the player as the other actor (#8788).
+pub fn same_faction_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let mine = factions_of(g, r);
+    yes(factions_of(g, FormId::PLAYER_REF).iter().any(|f| mine.contains(f)))
+}
+
+/// Whether `a` and `b` have the same race now, as GetIsRace reads each (the creator's
+/// choice, MatchRace's and ITR's changes included); two actors without a race are not
+/// the same race [hypothesis].
+fn same_race_of(g: &Game, a: FormId, b: FormId) -> bool {
+    g.actor_race(a).is_some_and(|race| g.actor_race(b) == Some(race))
+}
+
+/// `actor.SameRace other`: 1 when the calling actor and `other` share a race
+/// [documented: schemas/script/functions.json, condition 43, summary from the GECK wiki
+/// page SameRace, "Yields 1 when the calling actor and the target actor share a race"]
+/// (#9047).
+pub fn same_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let Some(other) = a.opt_form(0) else { return yes(false) };
+    yes(same_race_of(g, r, other))
+}
+
+/// `actor.SameRaceAsPC`: 1 when the calling actor has the player's race [documented:
+/// schemas/script/functions.json, condition 134, summary from the GECK wiki page
+/// SameRaceAsPC, "Returns 1 if the calling actor has the same race as the player"]; as
+/// [`same_race`] with the player as the other actor (#9047).
+pub fn same_race_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(same_race_of(g, r, FormId::PLAYER_REF))
 }
 
 /// `actor.SameSex other`: 1 when the calling actor is the same sex as `other`

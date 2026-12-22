@@ -43,10 +43,12 @@ pub fn enable_ref(g: &mut Game, r: FormId, fade: bool) -> Result<Value, String> 
         g.enable_event_active.remove(&r);
     }
     let still_disabled = !g.world.get(r).map_err(|e| e.to_string())?.enabled();
+    let descendants = g.enable_descendants(r);
     g.world.set_enabled(r, true).map_err(|e| e.to_string())?;
     if still_disabled {
         g.emit(EventKind::RefEnabled { reference: r, fade });
         g.note_enabled(r);
+        g.note_newly_enabled(&descendants);
     }
     none()
 }
@@ -68,6 +70,9 @@ pub const FADE_OUT_HOLD: f64 = 2.0;
 /// `ScriptLooks::disabled_after_fade`). A plain Disable during the hold disables at once.
 pub fn disable(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    if g.spend_perk_trigger(r) {
+        return none();
+    }
     if has_enable_parent(g, r) {
         return none();
     }
@@ -340,9 +345,10 @@ pub fn get_is_reference(_g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Str
 /// catalogue summary].
 ///
 /// A co-op random encounter's `player.GetInCell`: whether any player is there
-/// (`crate::coop`, the encounter notes).
+/// (`crate::coop`, the encounter notes). A co-op Party-mode guest's talk on the host: the
+/// player's cell is the guest's (`Game::party_place_of`).
 pub fn get_in_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+    let r = g.party_place_of(ctx.in_condition, ctx.subject()?);
     let want = a.form(0)?;
     if r == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
         return yes(g.any_player(|g, p| in_cell(g, p, want)));
@@ -360,7 +366,7 @@ fn in_cell(g: &Game, r: FormId, want: FormId) -> bool {
 }
 
 pub fn get_in_worldspace(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+    let r = g.party_place_of(ctx.in_condition, ctx.subject()?);
     let ws = a.form(0)?;
     let cell = g.cell_of(r);
     yes(cell.and_then(|c| g.world.placed.world_of(c)) == Some(ws))
@@ -373,7 +379,7 @@ pub fn get_in_worldspace(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Str
 /// `SetWorldspaceEncounterZone` / WRLD XEZN; docs/spec-notes/encounter-zones.md §1)
 /// [hypothesis: a reference's own XEZN does not count; the wiki speaks of cells].
 pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+    let r = g.party_place_of(ctx.in_condition, ctx.subject()?);
     let zone = a.form(0)?;
     yes(g.cell_of(r).and_then(|c| g.world.cell_zone_of(c)) == Some(zone))
 }
@@ -381,6 +387,9 @@ pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
+    // A co-op Party-mode guest's talk on the host: the player's place is the guest's
+    // (`Game::party_place_of`).
+    let (r, t) = (g.party_place_of(ctx.in_condition, r), g.party_place_of(ctx.in_condition, t));
     // A companion a co-op guest leads is with its leader, not the host: the followers
     // quest's own wait-dismissal ("a waiting companion left in another cell from the
     // player") asks about the host, and the roster's grace is what lets such a companion
@@ -393,7 +402,7 @@ pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
 }
 
 pub fn is_in_interior(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+    let r = g.party_place_of(ctx.in_condition, ctx.subject()?);
     let cell = g.cell_of(r);
     yes(cell.is_some_and(|c| g.world.placed.world_of(c).is_none()))
 }
@@ -412,6 +421,9 @@ pub fn get_distance(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
             return Ok(Value::Num(d as f64));
         }
     }
+    // A co-op Party-mode guest's talk on the host: the player's place is the guest's
+    // (`Game::party_place_of`).
+    let (r, t) = (g.party_place_of(ctx.in_condition, r), g.party_place_of(ctx.in_condition, t));
     let (c1, p1, _) = place(g, r)?;
     let (c2, p2, _) = place(g, t)?;
     let space = |c: Option<FormId>| c.map(|c| g.world.placed.world_of(c).unwrap_or(c));
@@ -565,6 +577,9 @@ pub fn get_parent_ref(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
 /// The reference is removed (the engine removes it a few frames later; here at once
 /// [hypothesis]).
 pub fn mark_for_delete(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    if ctx.subject().is_ok_and(|r| g.spend_perk_trigger(r)) {
+        return none();
+    }
     let r = ctx.subject()?;
     g.extra.entry(r).or_default().marked_for_delete = true;
     g.world.set_deleted(r, true).map_err(|e| e.to_string())?;
