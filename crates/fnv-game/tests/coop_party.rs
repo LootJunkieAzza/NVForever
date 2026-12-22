@@ -1322,7 +1322,7 @@ fn intro_fixture(intro_needs_key: bool) -> Fixture {
 }
 
 fn stage(g: &Game) -> i32 {
-    g.quests.get(&FormId(QC)).map(|q| q.stage()).unwrap_or(0) as i32
+    g.quests.get(&FormId(QC)).map(|q| q.stage()).unwrap_or(0)
 }
 
 #[test]
