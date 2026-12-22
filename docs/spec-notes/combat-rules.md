@@ -715,12 +715,32 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     auto-calculated END input is unmodified; the hand-set input includes SetAV and
     the permanent modifier [observed: [NPC natural Health](npc-natural-health.md),
     #8400]. This is about the computed base, not when current Health refreshes.
-  - Creature: its DATA Health.
+  - Creature: its DATA Health; for a creature whose ACBS has "PC Level Mult", its DATA
+    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [observed: capture jobs
+    o47a_*_8386, 2026-12-20: ED-E, Rex and Lily at player levels 2, 14, 20, 30 and 50 read
+    exactly DATA Health × their level; fixed-level geckos and rats their DATA Health;
+    observer check 8386-creature-level-health. The earlier lead, #8386: the
+    45 such creatures in FalloutNV.esm hold about a tenth of the fixed-level ones of their
+    kind (the Black Mountain nightkin 18 at levels 14 to 18, the fixed nightkin 175, 250
+    and 360 at levels 6, 9 and 12; BMRoadblock1Mutant 20 at 10 to 16), and one companion
+    guide's figures for Lily (240, 528, 888 at levels 10, 22, 37) are 24 × the level each
+    time; the GECK wiki's Stats Tab - Creatures calls Health "the amount of health the
+    creature has" and names no level; the caravan brahmin (100 at levels 5 to 15, ordinary
+    brahmin 40) fit less well; observer check 8386-creature-level-health]. A Health of 0
+    stays a corpse on spawn. Until #8386 every creature had its DATA Health as it stood,
+    so ED-E had 18 at every level. Health's damage is kept apart from the maximum, so a save
+    from before has a creature at full health at the new full health.
   - Player: `fAVDHealthEnduranceOffset` + Endurance × 20 + (level − 1) × 5 + Base
     Health [hypothesis until captured].
   - The settings' names and values are observed (combat-data.md §3).
   - Level comes from ACBS, or for "PC Level Mult" the player's level × the multiplier
-    within the calculated bounds [documented: Stats Tab pages].
+    within the calculated bounds [documented: Stats Tab pages], **the fraction cut off**,
+    not rounded [observed: capture jobs o47a_lv30, o47a_lv14, o47a_lv50 (2026-12-20): 0.75 ×
+    30, 14 and 50 gave levels 22, 10 and 37 for ED-E, Rex and Lily; at player level 2 each
+    read its record's minimum; observer check 8386-creature-level-health]. `Game::actor_level`
+    cuts it off since #9255 (it rounded to the nearest before); every levelled actor's
+    level, and so its Health and XP, uses it. NPCs with "PC Level Mult" were not read
+    [hypothesis: the same rule, the level code being shared].
   - A template with the "Stats" flag supplies the stats.
 - **A hit** (`Game::hit`):
   - Health's damage part grows (as `DamageAV`).
@@ -1293,18 +1313,34 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
   "floor projectiles like mines do not get triggered"]: cazadors, bloatflies, eyebots and
   Mister Gutsies, ED-E among them, the flag read through a leveled list's pick or a "Use
   Model/Animation" template (`Game::flies`; `functions::sets_off_mine`, #7360).
-- **Fuse** [owner 2026-10-19: the player's Explosives skill sets how long you have, about
-  3 s nominal]: the PROJ timer × (0.35 + 0.65 × the Explosives of whoever set it off ÷
-  100), never below `fMinesDelayMin` [design, #1659]. For the frag mine (timer 3) that is
-  1.05 s at Explosives 0, 1.44 s at 20, 2.03 s at 50 and 3 s at 100.
-  - Why: the curve before, timer × Explosives ÷ 100 [hypothesis: linear], gave a starting
-    character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light: less than a
-    human reaction and a step back, so a mine could not be escaped or disarmed once it
-    beeped. A third of the timer at 0 gives about a second; the skill still adds the rest,
-    up to the whole timer at 100. How the original scales it is not known.
+- **Fuse**: the curve depends on who set the mine off (#6156; `fnv_combat::mine::MineRules::fuse_by`).
+  - **An NPC**: `fMinesDelayMin` + the PROJ timer × its Explosives ÷ 100 [documented: GECK
+    wiki, Projectile, Alt. Trigger > Timer: "If Proximity is > 0, the timer will be modified
+    by the triggering actor's skill in Explosives: FMinesDelayMin + (Timer * Explosives
+    skill / 100)"]. For the frag mine (timer 3, `fMinesDelayMin` 0.2): 0.2 s at Explosives
+    0, 0.65 s at 15, 1.7 s at 50 and 3.2 s at 100.
+  - **A creature**: the same with Explosives 0, so `fMinesDelayMin` alone (0.2 s) [documented:
+    the same page, "the game considers creatures to have no skill score for this"]. This is
+    the mine timer only: elsewhere a creature's Combat Skill stands for its Explosives
+    (`fnv_game::actor_values`). A player report from the original agrees:
+    enemies walking onto a frag mine blew up "nearly instantly regardless of skill level".
+  - **The player** (and a co-op guest's stand-in) [owner 2026-10-19: the player's Explosives
+    skill sets how long you have, about 3 s nominal]: the PROJ timer × (0.35 + 0.65 × the
+    player's Explosives ÷ 100), never below `fMinesDelayMin` [design, #1659; kept for the
+    player only by #6156]. For the frag mine that is 1.05 s at Explosives 0, 1.44 s at 20,
+    2.03 s at 50 and 3 s at 100. Under the documented formula the player would have 0.2 s
+    at 0 and 3.2 s at 100; whether the original's player takes that formula too is
+    observer check 6156-mine-fuse-by-who-sets-it-off.
+  - Why the player's curve: the linear timer × Explosives ÷ 100 [hypothesis] it replaced
+    gave a starting character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light:
+    less than a human reaction and a step back, so a mine could not be escaped or disarmed
+    once it beeped. A third of the timer at 0 gives about a second; the skill adds the rest,
+    up to the whole timer at 100. That reason is about the player's reaction, so it does
+    not apply to NPCs or creatures.
   - The capture `cl_d_mines_live` (simulation.md §1), where a mine went off between 0.5
-    and 1.5 s after the player stepped on it, still fits at Explosives up to 23. That
-    save's Explosives was not recorded.
+    and 1.5 s after the player stepped on it, fits the player's curve at Explosives up to
+    23, and the documented formula at Explosives 10 to 43. That save's Explosives was not
+    recorded.
   - Once started, the fuse burns even if the actor leaves [design], and the light blinks
     and the countdown ticks for all of it.
 - **Tick and light** [owner 2026-10-19: live mines show the red-orange light; it blinks
@@ -1799,7 +1835,7 @@ animation.md §9.9.
   §2; the green laser's and pulse gun's alpha fades are shaped as the beam's own short
   life), each material controller on its own cycle (`OwnCycle`), so the beams' looping
   scrolls keep scrolling while the beam shows; a texture offset moves the texture by its
-  value (`uv + offset`, as for placed models, activators.md §2). The game stretches the
+  value, as for placed models (nif.md §6 "Texture scroll direction", #9072). The game stretches the
   beam's model as we do, so the texture and its scroll along the beam stretch with it (a
   500-unit beam shows the same 1.9 repeats as a 2048-unit one, and scrolls 0.24 times as
   fast in units per second); whether the game rescales the UVs to keep the texture's
@@ -1956,10 +1992,11 @@ docs/spec-notes/particles.md.
   own sound (a bullet passing), impact decals (the IPCT's texture set), the animations
   inside impact models (they grow and fade), explosion models, casings hitting the
   ground with a sound.
-- **NPCs' shots** are not built and cannot be on their own: NPCs do not attack yet (no
-  combat packages, detection or combat styles; docs/design/combat.md §8). What a shot
-  shows and sounds like is ready to be used by them: the messages carry places, not
-  the player.
+- **NPCs' shots** are built since: nvforever's `npc_combat` sends `ActorFire`, which
+  `nvf_play::combat::actor_attacks` turns into projectiles by the same rules as the
+  player's, drawn from the weapon's muzzle where it has one
+  (`engine/nvforever/src/npc_combat.rs`, `engine/nvf-play/src/combat.rs`). The messages
+  carry places, not the player.
 
 ## 17. Item condition: wear, armour, broken weapons
 
@@ -1985,7 +2022,14 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   two we use are read by `Rules` like the other settings.
 - **Weapon wear.** Each attack takes `fDamageToWeaponValue` health points, or the
   record's Damage to Weapon Mult in its place when its override flag is set, with the
-  ammunition's Weapon Condition effects applied (`condition::weapon_wear`).
+  ammunition's Weapon Condition effects applied (`condition::weapon_wear`). A script's
+  SetWeaponDegradationMult for the weapon's base takes the place of both (since
+  2026-12-20, #9157; `condition::weapon_wear_with`, `Game::pp_degradation_override`)
+  [documented: the page, it "overrides the fDamageToWeaponValue"; hypothesis: that it
+  also wins over the record's override, and that the ammunition's effects still scale it;
+  docs/handoff/observer-checks/9157-weapon-degradation-mult.md]. It changes how much a
+  weapon wears, not whether an NPC's weapon wears at all, which the record still decides
+  (below) [hypothesis].
   - [documented: GECK wiki SetWeaponDegradationMult (ppNVSE): the record's value
     "overrides the fDamageToWeaponValue when calculating the per shot degradation", and
     its example's 0.5 "will degrade 0.5 per shot".] Until 2026-10-20 ours multiplied the
@@ -2190,7 +2234,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
     12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
     NPCs' armour no longer wears).
-- **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
+- (Repair is built since: [repair](repair.md).) **Not built:** NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's
   lower value; armour worn to zero coming off; the per-class and VATS multipliers.
@@ -2400,3 +2444,12 @@ PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=
 [design] After difficulty, immunity and conversation checks, before health and hit
 processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
 base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.
+
+### Held projectile weapons without ammunition (#8891)
+
+[design] Use the same thrown and laid animation families as
+`Combat::player_weapon_is_throwable` and `fnv_sim::forms::THROWN_ANIM_TYPES`
+when deciding whether a player's shot spends the weapon itself. An empty set
+of ammunition choices alone cannot distinguish a grenade from a held launcher
+whose special ammunition is unavailable. Keep the latter on the normal empty
+magazine path. This safeguard does not implement junk selection or loading.

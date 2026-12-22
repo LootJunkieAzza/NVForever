@@ -485,8 +485,9 @@ impl TargetPicker<'_,'_,'_>{
     let mut through = None;
     // The first water surface the view meets in reach (#8372): a placed water's reference,
     // else the cell water's type (cell water has no reference).
+    // Its reach is counted across the ground ([`water_in_reach`], #9450).
     let water = phys.as_deref().and_then(|p| {
-        let (distance, receiver) = p.world.water_on_ray(eye, dir, REACH)?;
+        let (distance, receiver) = p.world.water_on_ray(eye, dir, WATER_REACH).filter(|&(d, _)| water_in_reach(dir, d))?;
         let id = match receiver {
             0 => crate::radiation::cell_water_type(p, play.index, eye[0] + dir[0] * distance, eye[1] + dir[1] * distance)?,
             r => r,
@@ -806,6 +807,24 @@ impl TargetPicker<'_,'_,'_>{
     }
     (chosen, note)
     }
+}
+
+/// How far along the view open water can be met at all ([`water_in_reach`]): twice the
+/// activation reach [design, #9450].
+const WATER_REACH: f32 = 2.0 * REACH;
+
+/// Whether open water met `distance` along the view (`dir`, a unit vector) is in reach:
+/// the point met lies within the activation reach across the ground, and within
+/// [`WATER_REACH`] along the view. The eye stands about 120 units over the feet, so
+/// water at the player's feet is more than the reach of 150 away at an ordinary downward
+/// look [observed #9450: wading in Megaton's bomb pool (TTW, MegatonPlaza XCLW 11674),
+/// the eye 110.8 above the surface met it 156.7 along a 45° look, so Drink was never
+/// offered unless looking almost straight down]. Counted across the ground, water
+/// at the feet is in reach, and the far shore of a pool is not [hypothesis: the original
+/// offers Drink on water the player stands at; its reach rule for water is not observed].
+fn water_in_reach(dir: [f32; 3], distance: f32) -> bool {
+    let across = distance * dir[0].hypot(dir[1]);
+    across <= REACH && distance <= WATER_REACH
 }
 
 /// The crosshair's target on open water `id` (a placed water's reference, or a water type
@@ -1189,7 +1208,7 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
 /// The seamless doors' state, the place the player is in, the staged place's physics world,
 /// the crossing's clock, real time, and its hold on the controls (`crate::seamless`; absent
 /// in tests that build without them).
-type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>);
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>, Option<Res<'w, crate::control::IdleHold>>);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1214,7 +1233,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player), mut bottles, mut sips, (mut staged, location, staged_phys, real, crossing_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>), Option<MessageWriter<crate::drink_world::BottleUsed>>, Local<SipPace>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player), mut bottles, mut sips, (mut staged, location, staged_phys, real, crossing_hold, idle_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>), Option<MessageWriter<crate::drink_world::BottleUsed>>, Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1323,7 +1342,7 @@ pub(crate) fn activate(
     // [documented: GECK wiki DisablePlayerControls, MovementFlag]. The crossing's hold may
     // outlast it by a frame; that is the crossing's, not a script's (#5771).
     if locks.is_some_and(|l| l.movement) {
-        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), crate::control::group::MOVEMENT);
+        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), idle_hold.as_deref(), crate::control::group::MOVEMENT);
         info!("activate: ignored, {} (movement)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;
@@ -1337,6 +1356,11 @@ pub(crate) fn activate(
         seat.leave |= seat.hold.is_some() && !crate::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed);
         return;
     };
+    // A code mod's own prompt (a mod vehicle's seat or trunk): no reference to activate,
+    // the mod takes the key itself.
+    if t.source == Source::Mod {
+        return;
+    }
     // E pressed on something the player can hold: a tap activates it when E comes up,
     // a hold picks it up (`crate::grab`, docs/spec-notes/grab.md §2).
     // With a controller and Grab (Hold) on a binding of its own (`crate::bindings::SPLITS`),

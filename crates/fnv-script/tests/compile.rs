@@ -1303,6 +1303,29 @@ end",
 }
 
 #[test]
+fn itr_nvse_reports_installed_at_its_observed_version() {
+    // #9040: Trooper Uncut asks for ITR NVSE 2.1.5 or newer; ITR's functions and events
+    // are built, so it is reported as the original names it [observed, operator report:
+    // itr230, `itr-nvse` 20300].
+    let h = run(
+        "float i_itr
+float i_up
+float v_itr
+float new_enough
+begin GameMode
+let i_itr := IsPluginInstalled \"itr-nvse\"
+let i_up := IsPluginInstalled \"ITR-NVSE\"
+let v_itr := GetPluginVersion \"itr-nvse\"
+let new_enough := GetPluginVersion \"itr-nvse\" >= 20105
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(20300.0));
+    assert_eq!(h.0[&4], Value::Num(1.0));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(

@@ -143,6 +143,7 @@ The summary's fields:
 | `loads` | count and p50/p95 of load times (new game, save load, door, fast travel) | loading regressions |
 | `warnings` | counts of warning/error log lines grouped by their message with numbers stripped (top 50 groups, each with one example line, redacted) | the most common problems without the whole log |
 | `script_stubs` | names of unimplemented script functions/commands called, with counts | what mods and quests still need |
+| `script_misses` | what the scripts asked for and did not get (#7896, `fnv_game::script_misses`, schema `nvf.script-misses/1`): `not_built_calls` and `not_built_functions` with `not_built` (calls by function name, the 100 most called: the dispatcher's unhandled functions and the extender calls the script VM skipped as "not built yet"), `fell_back_units` with `fell_back` (the first 50 unit keys whose source did not compile, which kept their extender bytes); absent before the scripts run. The same object ends the log's `scripts: at exit:` line | a release that raises them is visible (#6809: `script_loop` rose with no known cause) |
 
 | `events` | the flight recorder's anomaly events of the session (§4.4), up to 500, each with time, cell, position and its context snapshot | soft bugs that never crash: stuck actors, falls through the world, stalled quests |
 | `log` | the whole run log, redacted, zstd-compressed, as a separate part (cap 2 MiB compressed; when its gzip is over that, the first 500 and last 5,000 lines, each cut to 4 KiB, then fewer last lines until the gzip fits, #8617) | the owner wants as much as helps (2026-11-10); the log is the richest source we have |
@@ -203,6 +204,12 @@ collection is still attempted when writing the text fails.
   dxgi.dll (stands in for Windows' own), OptiScaler\libxess.dll, …`;
   `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
   overlay mod in its folder is told apart at once.
+
+  When those frames are only a graphics driver's and Windows' own modules (NVIDIA's
+  `nvoglv64.dll`, `KERNEL32.DLL`, `ntdll.dll`), the line says it crashed in the graphics
+  driver and gives the driver advice instead, as a driver's worker thread runs no NVForever
+  code by design; it points at the `foreign modules` line only when that line was written
+  in the run (#9503, `crash.rs` `GPU_DRIVER_MODULES`).
 
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
