@@ -89,9 +89,11 @@ original has no voice chat, and nothing here is read from it.
   of clipped flat. Frames go out one frame late with their edges shaped (`talk::GateEdges`,
   #7470): when the gate opens, the frame before it goes first, faded in over its length (so the
   start of a word is not cut); when it closes, the frame that closed it goes last, faded out. A
-  gate that reopens at once fades its first frame in over 5 ms. [design]
+  gate that reopens at once fades its first frame in over 5 ms. Changing input devices clears
+  the held frame and the gate's hang time. [design]
 - **Jitter buffer** (`jitter.rs`), one per remote player: it holds 4 frames (80 ms) before it starts
-  and plays one frame a 20 ms tick. A frame that arrives after its tick is late and dropped; a
+  and can start with fewer after 80 ms without another packet, so a short Push to Talk press
+  can play on its own. A frame that arrives after its 20 ms tick is dropped; a
   missing frame is rebuilt from the next frame's in-band redundancy when that is held (Opus FEC),
   else concealed by the decoder (PLC), at most 4 in a row, then the speech is over. More than 8
   frames held (160 ms behind) skips the oldest to catch up. A frame 32 or more ahead of the next
@@ -102,7 +104,8 @@ original has no voice chat, and nothing here is read from it.
   plays what the tick decoded. While that sound plays, its ring is kept 40 ms full (the ticks
   follow the audio device's clock, not the game's), and the audio thread never steps the wave
   (#7470): it takes the ring in blocks of 20 ms (a lock about every 15 ms), so the game thread filling it never puts a zero in; it
-  starts once 40 ms are queued, ramping in over 5 ms; and it ramps out over the last 5 ms it holds
+  starts once 40 ms are queued, checking the sample count without locking while waiting and ramping
+  in over 5 ms; and it ramps out over the last 5 ms it holds
   when nothing follows, then waits for 40 ms again. The ring's 40 ms come out of the jitter
   buffer's 80, which leaves it the slack it had before. The ticks that fill it are paced: time is owed only while the ring is below its 40 ms, a missing frame (conceal or recover) costs only time that has really passed, and a frame already in hand may refill a low ring at most once per game frame, so a hitch cannot burn the jitter buffer's conceal budget in one frame. So it goes through `audio_out` like any world sound: panned for the
   listener (`sfx::pan_gains`, the second listener of split screen too), through the room's reverb
@@ -111,8 +114,11 @@ original has no voice chat, and nothing here is read from it.
   distance falloff (full within 10% of the range, then a squared line to nothing at the range)
   times Voice Volume; a muted player is not played and its frames are not kept. The head is the
   puppet's head bone when known, else the feet and 125 units. A player in another cell or
-  worldspace is not heard. A sound ends 1 s after its speaker stops or goes out of range.
-  Voice does not pass through walls differently: only distance and reverb shape it. [design]
+  worldspace is not heard. A sound retires when its speaker becomes inaudible, leaves, the room
+  changes, or it has been unwanted for 1 s. Its replacement gets a fresh line so the old decoder
+  can finish its fade independently. Packets that precede the first pose are kept for up to 1 s
+  after the last arrival. Voice does not pass through walls differently: only distance and reverb
+  shape it. [design]
 - **Speaking icon** (`icon.rs`): three amber bars over the head of a player who played a frame in
   the last 0.3 s, and in a corner of your own HUD while you send. [design]
 - **Test aid** `NVF_PLAY_TEST_VOICE=<file.wav>`: the file (any rate and channels, looped) is sent in

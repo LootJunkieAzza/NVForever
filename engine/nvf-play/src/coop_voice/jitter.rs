@@ -165,6 +165,13 @@ impl JitterBuffer {
         ready && matches!(self.slots.front(), Some(Some(_)))
     }
 
+    /// Start a partially filled run after a gap in incoming packets.
+    pub(super) fn release_short_run(&mut self) {
+        if self.state == State::Filling {
+            self.state = State::Playing;
+        }
+    }
+
     /// One 20 ms tick of playout.
     pub fn pop(&mut self) -> Playout {
         match self.state {

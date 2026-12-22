@@ -161,9 +161,11 @@ impl Iterator for VoiceStreamDecoder {
     fn next(&mut self) -> Option<Sample> {
         let target = self.line.gain();
         self.gain += (target - self.gain).clamp(-GAIN_EASE, GAIN_EASE);
-        // Keep at least a release's worth in hand, so the end is always seen coming; and
-        // while waiting for the preroll, look at the ring every sample, as what it holds
-        // grows while the block stands full.
+        // A silent source can check the sample count without locking until it can play.
+        if !self.playing && self.line.queued() < PREROLL {
+            return Some(0.0);
+        }
+        // Keep at least a release's worth in hand, so the end is always seen coming.
         if self.block.len() <= RELEASE || !self.playing {
             self.top_up();
         }
@@ -297,14 +299,13 @@ mod tests {
         let mut d = VoiceStream(line.clone()).decoder();
         full_gain(&line, &mut d);
         line.push(&tone(0, 10 * BLOCK));
-        let n = 5 * BLOCK;
+        let n = 5 * super::super::codec::FRAME;
         let before = d.locks;
         for _ in 0..n {
             d.next();
         }
         let locks = d.locks - before;
-        let most = (n / (BLOCK - RELEASE) + 2) as u32;
-        assert!(locks <= most, "{locks} locks over {n} samples, at most {most}");
+        assert!(locks <= 10, "{locks} locks over 100 ms of steady playback");
     }
 
     #[test]
@@ -312,8 +313,9 @@ mod tests {
         let line = VoiceLine::default();
         let mut d = VoiceStream(line.clone()).decoder();
         line.push(&[1.0; BLOCK]);
-        assert_eq!(d.next(), Some(0.0));
-        assert_eq!(line.queued(), BLOCK, "prefetch during preroll does not play samples");
+        assert!((0..BLOCK).all(|_| d.next() == Some(0.0)));
+        assert_eq!(d.locks, 0, "waiting for preroll does not lock the ring");
+        assert_eq!(line.queued(), BLOCK, "waiting for preroll does not play samples");
         line.push(&[1.0; PREROLL - BLOCK]);
         d.next();
         assert_eq!(line.queued(), PREROLL - 1);

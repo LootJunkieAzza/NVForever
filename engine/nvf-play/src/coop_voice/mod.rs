@@ -180,7 +180,10 @@ const SPEAKING_HOLD: f32 = 0.3;
 const STOP_AFTER: f32 = 1.0;
 /// Most 20 ms ticks played in one game frame, so a stall does not decode a burst [design].
 const MAX_TICKS: u32 = 5;
+/// Duration of one codec frame [design].
 const TICK_SECS: f32 = codec::FRAME as f32 / codec::RATE as f32;
+/// Release a short run after one jitter target's worth of quiet [design].
+const SHORT_RUN_WAIT: f32 = jitter::TARGET as f32 * TICK_SECS;
 
 /// What the next 20 ms playout tick may do.
 #[derive(Debug, PartialEq, Eq)]
@@ -282,6 +285,14 @@ struct Sender {
     announced: bool,
 }
 
+impl Sender {
+    /// The delayed frame and Open Mic hang belong to the input that produced them.
+    fn reset_gate(&mut self) {
+        self.gate = Gate::default();
+        self.edges = GateEdges::default();
+    }
+}
+
 /// Microphone to [`VoiceOut`].
 #[allow(clippy::too_many_arguments)]
 fn send(
@@ -299,8 +310,7 @@ fn send(
     if !active {
         if s.capture.is_some() || status.sending || status.meter > 0.0 {
             s.capture = None;
-            s.gate = Gate::default();
-            s.edges = GateEdges::default();
+            s.reset_gate();
             *status = VoiceStatus { speaking: std::mem::take(&mut status.speaking), ..default() };
             info!("co-op voice: microphone closed");
         }
@@ -334,6 +344,8 @@ fn send(
         if s.capture.is_some() && s.opened_for != chat.device {
             s.capture = None;
             s.retry_at = 0.0;
+            s.reset_gate();
+            status.sending = false;
             status.device = None;
             info!("co-op voice: input device changed");
         }
@@ -364,6 +376,8 @@ fn send(
                 status.error = Some(e);
                 status.device = None;
                 s.capture = None;
+                s.reset_gate();
+                status.sending = false;
                 s.retry_at = now + 5.0;
             }
             _ => {}
@@ -409,6 +423,10 @@ struct Remote {
     line: VoiceLine,
     /// Real seconds not yet played out in 20 ms ticks.
     owed: f32,
+    /// When a packet last arrived (real seconds).
+    received_at: f32,
+    /// Whether this speaker has appeared in the session roster.
+    was_present: bool,
     /// When a frame last played (real seconds).
     heard_at: f32,
     /// The sound at the speaker's head.
@@ -419,6 +437,19 @@ struct Remote {
     unwanted_since: Option<f32>,
     frames: u64,
     announced: bool,
+}
+
+impl Remote {
+    /// A replacement needs a fresh line while the old decoder finishes its fade.
+    fn retire_sound(&mut self, commands: &mut Commands, id: u8, reason: &str) {
+        if let Some(e) = self.entity.take() {
+            self.line.set_gain(0.0);
+            info!("co-op voice: player {id} {reason} ({} frames heard in all); its sound ran dry {} times since it started", self.frames, self.line.dry_runs());
+            stop_sound(commands, e, StopReason::Voice);
+            self.line = VoiceLine::default();
+            self.owed = 0.0;
+        }
+    }
 }
 
 /// Every remote player's voice.
@@ -466,33 +497,54 @@ fn hear(
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 let Ok(decoder) = codec::Decoder::new() else { continue };
-                v.insert(Remote { jitter: JitterBuffer::new(), decoder, line: VoiceLine::default(), owed: 0.0, heard_at: f32::MIN, entity: None, room: None, unwanted_since: None, frames: 0, announced: false })
+                v.insert(Remote { jitter: JitterBuffer::new(), decoder, line: VoiceLine::default(), owed: 0.0, received_at: now, was_present: false, heard_at: f32::MIN, entity: None, room: None, unwanted_since: None, frames: 0, announced: false })
             }
         };
         r.jitter.push(m.seq, m.data.clone());
+        r.received_at = now;
     }
+    // A packet can precede the first pose. Keep it briefly, but drop a departed speaker's
+    // state immediately so a reused slot cannot inherit their decoder or PCM.
+    remotes.by_player.retain(|&id, r| {
+        let there = mates.mates.iter().any(|m| m.id == id);
+        let waiting = !r.was_present && now - r.received_at < STOP_AFTER;
+        let keep = mates.me.is_some() && (there || waiting);
+        if !keep {
+            r.retire_sound(&mut commands, id, "left");
+        }
+        keep
+    });
     let eye = player.as_deref().map(Player::eye);
     let range = VoiceRange::of(lobby.as_deref()).units();
     let mut speaking = BTreeSet::new();
     let preset = room.as_deref().and_then(|r| r.preset.as_ref());
     let reverb_on = sfx.as_deref().is_none_or(|s| s.reverb);
     for (&id, r) in remotes.by_player.iter_mut() {
-        let mate = mates.mates.iter().find(|m| m.id == id);
+        let Some(mate) = mates.mates.iter().find(|m| m.id == id) else { continue };
+        r.was_present = true;
         let muted = chat.muted.contains(&id);
         // Where the voice is, and how loud it is here.
-        let at = mate.map(|m| heads.as_deref().and_then(|h| h.0.get(&m.reference)).copied().unwrap_or([m.feet[0], m.feet[1], m.feet[2] + HEAD_ABOVE_FEET]));
-        let here = mate.is_some_and(|m| m.here && !m.lost);
-        let gain = match (at, eye) {
-            (Some(at), Some(eye)) if here && !muted && listening => {
+        let at = heads.as_deref().and_then(|h| h.0.get(&mate.reference)).copied()
+            .unwrap_or([mate.feet[0], mate.feet[1], mate.feet[2] + HEAD_ABOVE_FEET]);
+        let here = mate.here && !mate.lost;
+        let gain = match eye {
+            Some(eye) if here && !muted && listening => {
                 let d = crate::sfx::heard_distance(eye, second.as_deref(), at);
                 distance_gain(d, range) * chat.voice_volume.clamp(0.0, 1.0)
             }
             _ => 0.0,
         };
+        let room_name = preset.filter(|_| reverb_on).map(|p| p.name);
+        let buffering = gain > 0.0;
+        if !buffering || r.room != room_name {
+            r.retire_sound(&mut commands, id, "voice stopped");
+        }
+        if now - r.received_at >= SHORT_RUN_WAIT {
+            r.jitter.release_short_run();
+        }
         // Queue audible PCM even before the entity exists so its first frame can be heard.
         // An empty line can take a full preroll of ready frames immediately. After that,
         // a low line gets at most one early frame per update to follow the audio device.
-        let buffering = r.entity.is_some() || gain > 0.0;
         let queued = r.line.queued();
         let free_limit = if queued == 0 { stream::PREROLL / codec::FRAME } else { 1 };
         let mut ticks = 0;
@@ -539,10 +591,9 @@ fn hear(
         } else if r.unwanted_since.is_none() {
             r.unwanted_since = Some(now);
         }
-        let room_name = preset.filter(|_| reverb_on).map(|p| p.name);
         match r.entity {
             None if wanted => {
-                let (Some(at), Some(p)) = (at, player.as_deref()) else { continue };
+                let Some(p) = player.as_deref() else { continue };
                 let place = SoundAt::new(at, Some(p), second.as_deref());
                 let send = crate::reverb::for_voice(preset, reverb_on, true, true);
                 let handle = assets.add(Panned { inner: VoiceStream(r.line.clone()), pan: place.pan.clone(), reverb: send, voice_filter: false, intercom_eq: false });
@@ -551,45 +602,25 @@ fn hear(
                 r.room = room_name;
                 if !std::mem::replace(&mut r.announced, true) {
                     info!(
-                        "co-op voice: hearing player {id}{} at {:.0} units (range {:.0}), gain {gain:.2}, reverb {}",
-                        mate.map(|m| format!(" ({})", m.name)).unwrap_or_default(),
+                        "co-op voice: hearing player {id} ({}) at {:.0} units (range {:.0}), gain {gain:.2}, reverb {}",
+                        mate.name,
                         eye.map(|e| crate::sfx::heard_distance(e, second.as_deref(), at)).unwrap_or(0.0),
                         range,
                         room_name.unwrap_or("none")
                     );
                 }
             }
+            Some(_) if r.unwanted_since.is_some_and(|t| now - t > STOP_AFTER) => {
+                r.retire_sound(&mut commands, id, "voice stopped");
+            }
             Some(e) => {
-                if let (Some(at), Ok(mut s)) = (at, sounds.get_mut(e)) {
+                if let Ok(mut s) = sounds.get_mut(e) {
                     s.at = at;
-                }
-                // The room changed under a long speech: start again in the new one.
-                let stale = r.room != room_name;
-                let gone = r.unwanted_since.is_some_and(|t| now - t > STOP_AFTER);
-                if stale || gone {
-                    stop_sound(&mut commands, e, StopReason::Voice);
-                    r.entity = None;
-                    r.line.set_gain(0.0);
-                    if gone {
-                        info!("co-op voice: player {id}: voice stopped ({} frames heard in all); its sound ran dry {} times since it started", r.frames, r.line.dry_runs());
-                        r.line = VoiceLine::default();
-                    }
                 }
             }
             None => {}
         }
     }
-    // A player who left the game is forgotten with its sound.
-    remotes.by_player.retain(|id, r| {
-        let there = mates.mates.iter().any(|m| m.id == *id);
-        if !there {
-            if let Some(e) = r.entity.take() {
-                info!("co-op voice: player {id} left ({} frames heard in all); its sound ran dry {} times since it started", r.frames, r.line.dry_runs());
-                stop_sound(&mut commands, e, StopReason::Voice);
-            }
-        }
-        there || r.jitter.active()
-    });
     if status.speaking != speaking {
         status.speaking = speaking;
     }
@@ -652,6 +683,145 @@ mod tests {
     }
 
     use super::*;
+
+    fn hear_only() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<VoiceChat>()
+            .init_resource::<VoiceStatus>()
+            .init_resource::<Remotes>()
+            .init_resource::<SocialMates>()
+            .init_resource::<Assets<Panned<VoiceStream>>>()
+            .add_message::<VoiceIn>()
+            .add_systems(Update, hear);
+        app.world_mut().resource_mut::<VoiceChat>().enabled = true;
+        app.world_mut().resource_mut::<SocialMates>().me = Some(0);
+        app
+    }
+
+    fn add_listener(app: &mut App) {
+        app.insert_resource(Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: HEAD_ABOVE_FEET,
+            feet: [0.0; 3],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        });
+        app.world_mut().resource_mut::<SocialMates>().mates.push(crate::coop_mates::Mate { id: 1, here: true, ..default() });
+    }
+
+    fn packet(app: &mut App, seq: u16, data: Vec<u8>) {
+        app.world_mut().write_message(VoiceIn { player: 1, seq, data });
+    }
+
+    #[test]
+    fn startup_queues_the_lead_in_before_the_sound_exists() {
+        let mut app = hear_only();
+        add_listener(&mut app);
+        let mut encoder = codec::Encoder::new().unwrap();
+        for seq in 0..jitter::TARGET as u16 {
+            packet(&mut app, seq, encoder.encode(&codec::tests::tone(seq as usize)).unwrap());
+        }
+        app.update();
+        let remote = &app.world().resource::<Remotes>().by_player[&1];
+        assert!(remote.entity.is_some());
+        assert_eq!(remote.frames, 2, "only the preroll is taken");
+        assert_eq!(remote.line.queued(), stream::PREROLL);
+        assert!(remote.jitter.frame_ready(), "other frames still provide jitter slack");
+    }
+
+    #[test]
+    fn a_short_push_to_talk_run_is_released_without_a_fourth_packet() {
+        let mut app = hear_only();
+        let mut encoder = codec::Encoder::new().unwrap();
+        app.world_mut().resource_mut::<SocialMates>().mates.push(crate::coop_mates::Mate { id: 1, ..default() });
+        for seq in 0..3 {
+            packet(&mut app, seq, encoder.encode(&codec::tests::tone(seq as usize)).unwrap());
+        }
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(20));
+        app.update();
+        assert_eq!(app.world().resource::<Remotes>().by_player[&1].frames, 0);
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(100));
+        app.update();
+        let remote = &app.world().resource::<Remotes>().by_player[&1];
+        assert_eq!(remote.frames - u64::from(remote.jitter.stats.concealed), 3);
+    }
+
+    #[test]
+    fn a_departed_speaker_does_not_leave_a_filling_buffer_in_its_slot() {
+        let mut app = hear_only();
+        packet(&mut app, 5, vec![1]);
+        app.update();
+        assert!(app.world().resource::<Remotes>().by_player[&1].jitter.active());
+        app.world_mut().resource_mut::<SocialMates>().mates.push(crate::coop_mates::Mate { id: 1, ..default() });
+        app.update();
+        app.world_mut().resource_mut::<SocialMates>().mates.clear();
+        app.update();
+        assert!(app.world().resource::<Remotes>().by_player.is_empty());
+    }
+
+    #[test]
+    fn a_room_change_replaces_the_sound_on_a_separate_line() {
+        let mut app = hear_only();
+        add_listener(&mut app);
+        let mut encoder = codec::Encoder::new().unwrap();
+        for seq in 0..jitter::TARGET as u16 {
+            packet(&mut app, seq, encoder.encode(&codec::tests::tone(seq as usize)).unwrap());
+        }
+        app.update();
+
+        let (old_entity, old_line) = {
+            let mut remotes = app.world_mut().resource_mut::<Remotes>();
+            let remote = remotes.by_player.get_mut(&1).unwrap();
+            remote.room = Some("previous room");
+            (remote.entity.unwrap(), remote.line.clone())
+        };
+        app.update();
+        let remote = &app.world().resource::<Remotes>().by_player[&1];
+        assert_ne!(remote.entity.unwrap(), old_entity);
+        assert_eq!(remote.line.queued(), stream::PREROLL);
+        remote.line.push(&[0.5; codec::FRAME]);
+        assert_eq!(old_line.queued(), stream::PREROLL);
+        assert_eq!(old_line.gain(), 0.0);
+    }
+
+    #[test]
+    fn becoming_inaudible_retires_the_sound_and_leaves_its_pcm_on_the_old_line() {
+        let mut app = hear_only();
+        app.world_mut().resource_mut::<SocialMates>().mates.push(crate::coop_mates::Mate { id: 1, ..default() });
+        packet(&mut app, 5, vec![1]);
+        app.update();
+
+        let entity = app.world_mut().spawn(VoiceSound { player: 1 }).id();
+        let old_line = {
+            let mut remotes = app.world_mut().resource_mut::<Remotes>();
+            let remote = remotes.by_player.get_mut(&1).unwrap();
+            remote.entity = Some(entity);
+            remote.line.set_gain(1.0);
+            remote.line.push(&[1.0; codec::FRAME]);
+            remote.line.clone()
+        };
+        // No listener while loading. The old decoder may finish fading on its old line.
+        app.update();
+        let remote = &app.world().resource::<Remotes>().by_player[&1];
+        assert!(remote.entity.is_none());
+        assert_eq!(remote.line.queued(), 0);
+        remote.line.push(&[0.5; codec::FRAME]);
+        assert_eq!(old_line.gain(), 0.0);
+        assert_eq!(old_line.queued(), codec::FRAME);
+    }
+
+    #[test]
+    fn resetting_the_input_drops_the_delayed_frame_and_open_mic_hang() {
+        let mut sender = Sender::default();
+        assert!(sender.gate.open(TalkMode::OpenMic, 1.0, 0.2, false));
+        sender.edges.feed(vec![1.0; codec::FRAME], true, |_| {});
+        sender.reset_gate();
+        assert!(!sender.gate.open(TalkMode::OpenMic, 0.0, 0.2, false));
+        sender.edges.feed(vec![0.5; codec::FRAME], true, |_| panic!("frame from the previous input"));
+    }
 
     #[test]
     fn voice_chat_is_off_by_default_with_plain_values() {
