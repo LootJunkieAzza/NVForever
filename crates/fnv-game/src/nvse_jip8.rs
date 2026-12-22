@@ -494,6 +494,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             }
             g.other.jip8.actor_effects.insert(a, list);
             g.other.generic.insert((6, a), xlist);
+            g.note_splo_key(a);
             zero
         }
         // `creature bpd`: CREA PNAM [documented: SetBodyPartData; the field: xEdit CREA].

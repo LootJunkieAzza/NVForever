@@ -3543,6 +3543,9 @@ pub(crate) fn run_scripts(
                 if crate::mod_log::on() {
                     st.mod_log = Some(crate::mod_log::start(&mut rt.game));
                 }
+                // The AnimGroupOverride folders, read on a thread of their own from now on
+                // (when the Data folder's roots are set; else once they are, `mod_file_roots`).
+                rt.game.prefetch_anim_folders();
                 st.rt = Some(rt);
             }
         }
