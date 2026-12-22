@@ -17,6 +17,8 @@ pub(crate) struct FieldOverrides {
     weapon_model_keys: std::collections::HashSet<(FormId, String)>,
     weapon_model_stamp_dirty: std::sync::atomic::AtomicBool,
     weapon_model_stamp_cache: std::sync::atomic::AtomicU64,
+    /// [`next_revision`] at the last insert or removal of a weapon-model key; 0 before any.
+    weapon_model_rev: u64,
 }
 
 impl Default for FieldOverrides {
@@ -26,8 +28,17 @@ impl Default for FieldOverrides {
             weapon_model_keys: std::collections::HashSet::new(),
             weapon_model_stamp_dirty: std::sync::atomic::AtomicBool::new(false),
             weapon_model_stamp_cache: std::sync::atomic::AtomicU64::new(0),
+            weapon_model_rev: 0,
         }
     }
+}
+
+/// A number no earlier call in this process returned (never 0), for the revisions per-frame
+/// readers compare instead of rebuilding what they read: one from another `Game` of the
+/// same process never matches, and a later change is always the largest yet [design].
+pub(crate) fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl FieldOverrides {
@@ -54,6 +65,7 @@ impl FieldOverrides {
         let prev = self.map.insert(k, v);
         if is_wm {
             self.weapon_model_stamp_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.weapon_model_rev = next_revision();
         }
         prev
     }
@@ -63,8 +75,16 @@ impl FieldOverrides {
         if prev.is_some() && Self::is_weapon_model_key(&k.1) {
             self.weapon_model_keys.remove(k);
             self.weapon_model_stamp_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.weapon_model_rev = next_revision();
         }
         prev
+    }
+
+    /// The revision of the weapon-model keys (`MODL/` among them): 0 while none was ever
+    /// set, else a [`next_revision`] taken at their last change.
+    #[inline]
+    pub(crate) fn weapon_model_rev(&self) -> u64 {
+        self.weapon_model_rev
     }
 
     pub(crate) fn weapon_model_keys(&self) -> impl Iterator<Item = (&(FormId, String), &XVal)> {

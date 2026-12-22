@@ -1298,7 +1298,7 @@ pub fn read_controls(
     let wheel = switches.is_none_or(|s| s.vanity_wheel);
     // The player's tweak: the wheel moves the camera only with Toggle View held [design: docs/design/tweaks.md].
     let wheel = wheel && !(tweaks.as_ref().is_some_and(|t| t.camera_wheel_needs_pov) && !input.pressed(Control::TogglePov));
-    if wheel && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
+    if wheel && !input.wheel_consumed(scroll.delta.y) && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
         c.distance = zoom(c.distance, scroll.delta.y);
     }
     // The player's tweak: drawing goes to first person, holstering to third [design: docs/design/tweaks.md].
@@ -1874,7 +1874,7 @@ pub(crate) fn add_detached_camera(app: &mut App) {
         switch(
             "detached-camera-weapon-out",
             "360 with the weapon out",
-            "Experimental. On: with your weapon out you turn to run whichever way you push too, and face the camera's way to aim or fire. Off: you face where the camera looks.",
+            "Experimental. On: weapon out, you run the way you push and face the camera's way to aim or fire. Off: you face where the camera looks.",
             |w| w.resource::<DetachedCamera>().weapon_out,
             |w, on| w.resource_mut::<DetachedCamera>().weapon_out = on,
         ),

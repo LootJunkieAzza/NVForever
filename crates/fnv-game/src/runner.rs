@@ -521,12 +521,14 @@ fn save_and_load(g: &mut Game) -> Result<usize, String> {
     let body = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
     let bytes = fnv_save::encode(&fnv_save::SaveHeader::new(fnv_save::SaveKind::Quick), &[], &body);
     let file = fnv_save::decode(std::path::Path::new("runner save"), &bytes, true).map_err(|e| e.to_string())?;
-    let back: crate::game::GameSnapshot = serde_json::from_slice(&file.body).map_err(|e| e.to_string())?;
+    let mut back: crate::game::GameSnapshot = serde_json::from_slice(&file.body).map_err(|e| e.to_string())?;
+    back.drop_explosions(g.world.forms);
     let world = World::restore(g.world.forms, g.world.placed, &back.sim)?;
     let mut n = Game::restore(g.data, world, g.cfg, &back)?;
     n.world.put_session(g.world.take_session());
     n.put_session(g.take_session());
     n.set_code_mod_runtime(g.code_mod_runtime.take());
+    n.code_mods_may_attach = g.code_mods_may_attach;
     n.voice = g.voice.take();
     n.coverage = g.coverage.take();
     n.events = std::mem::take(&mut g.events);

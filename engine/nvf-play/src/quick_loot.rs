@@ -190,6 +190,11 @@ pub struct Shown {
 }
 
 impl Shown {
+    fn take(&mut self, sim: &mut SimState, script: Option<&mut crate::script::ScriptState>, cmd: Command) -> crate::menu::model::Applied {
+        self.model.focus = Side::Container;
+        crate::menu::apply_in_play(&mut self.model, sim, script, cmd)
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.model.list(Side::Container).rows
     }
@@ -972,8 +977,7 @@ pub(crate) fn follow(
         info!("quick loot: {cmd:?} on 0x{:08X} \"{}\": the activation was prevented", s.target, s.title);
         return;
     }
-    s.model.focus = Side::Container;
-    let a = s.model.apply(&mut sim.world, cmd);
+    let a = s.take(&mut sim, script.as_deref_mut(), cmd);
     if !a.taken.is_empty() || !a.picked.is_empty() {
         TOOK.store(true, Ordering::Relaxed);
     }
@@ -1410,6 +1414,85 @@ mod tests {
             row("Sunset Sarsaparilla Star Bottle Cap", 1057, false),
             row("Scrap Metal", 1, false),
         ]
+    }
+
+    /// #9520: an Omerta thug's body listed its ambient light. An entry that is no item has
+    /// no row and is not in the "1/2" of the heading, on a body, a container and a pocket.
+    #[test]
+    fn an_entry_that_is_no_item_has_no_row_and_no_count() {
+        use crate::sim::test_world::{item_base, placed, sim};
+        use fnv_sim::forms::Container;
+
+        let (holder, loot, lamp, unknown) = (FormId(0x811), FormId(0x810), FormId(0x813), FormId(0xABC));
+        let mut base = item_base(0x812);
+        base.sig = *b"CONT";
+        base.data = BaseData::Container(Container { entries: Vec::new(), respawns: false });
+        let mut named = item_base(loot.0);
+        named.name = Some("Loot".into());
+        let mut sim = sim(vec![base, named], vec![placed(holder.0, 0x812)]);
+        // As the store has a light that cannot be carried: its signature and no base form.
+        let mut forms = fnv_sim::FormStore::default();
+        forms.bases = sim.forms.bases.clone();
+        forms.sigs = sim.forms.sigs.clone();
+        forms.sigs.insert(lamp, *b"LIGH");
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        sim = SimState { forms, refs: sim.refs, world: fnv_sim::World::new(forms, sim.refs, fnv_sim::SimConfig::default()) };
+        for item in [loot, lamp, unknown] {
+            sim.world.inventory_mut(holder).unwrap().add(item, 1);
+        }
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        let rt = script.rt.as_mut().unwrap();
+        for (kind, action) in [(Kind::Body, Action::Search), (Kind::Container, Action::Open), (Kind::Pocket, Action::Steal)] {
+            let target = crate::activate::Targeted {
+                form_id: holder.0, name: "Thug".into(), action, distance: 50.0,
+                source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None,
+            };
+            let shown = open(&target, kind, &mut sim, rt).unwrap();
+            let spec = Spec::of(&shown, Columns::default(), |_| "E".into());
+            let names: Vec<&str> = spec.rows.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, [unknown.to_string().as_str(), "Loot"], "{kind:?}");
+            assert_eq!(spec.position, "1/2", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn itr_pre_pickup_quick_loot_honors_allow_and_veto() {
+        use crate::script::ScriptState;
+        use crate::sim::test_world::{item_base, placed, sim};
+        use fnv_sim::forms::Container;
+
+        let item = FormId(0x810);
+        let holder = FormId(0x811);
+        for cmd in [Command::Stack, Command::TakeAll] {
+            for allow in [false, true] {
+                let mut base = item_base(0x812);
+                base.sig = *b"CONT";
+                base.data = BaseData::Container(Container { entries: Vec::new(), respawns: false });
+                let mut loot = item_base(item.0);
+                loot.name = Some("Loot".into());
+                let mut sim = sim(vec![base, loot], vec![placed(holder.0, 0x812)]);
+                sim.world.add_item(holder, item, 2).unwrap();
+                let mut script = ScriptState::over_no_plugins();
+                let rt = script.rt.as_mut().unwrap();
+                rt.game.run_source(&format!(r#"SetEventHandler "ITR:OnPrePickUp" (Begin Function {{ref baseItem, ref itemRef}}
+ref actor
+let actor := GetSelf
+PrintC "%i|%i|%i" baseItem itemRef actor
+SetFunctionValue {}
+End)"#, u8::from(allow)), Default::default()).unwrap();
+                let target = crate::activate::Targeted {
+                    form_id: holder.0, name: "Box".into(), action: Action::Open, distance: 50.0,
+                    source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None,
+                };
+                let mut shown = open(&target, Kind::Container, &mut sim, rt).unwrap();
+                let applied = shown.take(&mut sim, Some(&mut script), cmd);
+                let count = if allow { 2 } else { 0 };
+                assert_eq!(applied.changed, allow);
+                assert_eq!(sim.world.item_count(FormId::PLAYER_REF, item).unwrap(), count);
+                assert_eq!(sim.world.item_count(holder, item).unwrap(), 2 - count);
+                assert_eq!(script.rt.as_ref().unwrap().game.console_out, ["00000810|00000000|00000014"]);
+            }
+        }
     }
 
     /// The faces the list is drawn in: the stand-ins of the game's fonts 7 and 3, and the
