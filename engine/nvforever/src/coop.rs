@@ -1057,6 +1057,7 @@ impl Coop {
                 info!("co-op: {host} is loading a save: waiting for the host's new run");
                 self.host_lost = true;
                 self.host_restarting = true;
+                self.repl.drop_old_world();
                 Some(trf("{host} is loading a save: waiting for their game", &[("host", &host)]))
             }
             Event::HostLost => {
@@ -1073,6 +1074,7 @@ impl Coop {
                     self.host = None;
                     self.host_place = None;
                     self.forget_host_npcs();
+                    self.repl.forget_host_actors();
                     Some(trf("Reconnected to {host}: back in their game", &[("host", &host)]))
                 } else {
                     Some(tr("Reconnected to the host").into())
@@ -1336,6 +1338,8 @@ impl Coop {
         self.host_lost = false;
         self.forget_peers();
         self.forget_host_npcs();
+        // Not `forget_host_actors`: `replicate` puts the rest of `Repl` back once it sees them.
+        self.repl.inbox.clear();
         self.progress.reset();
         self.story = Default::default();
     }
@@ -6879,11 +6883,14 @@ mod tests {
             coop.repl.enabled_heard.insert(NPC, 1.0);
             coop.presence.hear(1, 0, 1, vec![(NPC, false)]);
             coop.npcs.insert(NPC + 1, NpcTrack::default());
+            // Heard in the same update as what follows, not applied yet.
+            coop.repl.inbox.push(Event::Actors { ms: 10, here_ms: 20, poses: Vec::new() });
 
             if host_loaded {
                 let _ = coop.host_event(&Event::HostLost);
                 let _ = coop.host_event(&Event::HostBack);
                 assert!(coop.host_disabled.current.contains(&NPC), "a reconnect to the same run keeps its flags");
+                assert_eq!(coop.repl.inbox.len(), 1, "and what it said");
                 let _ = coop.host_event(&Event::HostRestarting);
                 let _ = coop.host_event(&Event::HostBack);
             } else {
@@ -6893,6 +6900,7 @@ mod tests {
             assert!(coop.host_disabled.current.is_empty());
             assert!(coop.host_disabled.pending.is_empty());
             assert!(coop.repl.enabled_heard.is_empty());
+            assert!(coop.repl.inbox.is_empty());
             assert!(coop.presence.fresh.is_empty() && !coop.presence.complete);
             assert!(coop.npcs.is_empty());
         }
