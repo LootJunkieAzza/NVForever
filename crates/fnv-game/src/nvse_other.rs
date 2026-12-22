@@ -130,6 +130,10 @@ pub struct OtherState {
     pub lev_actors: HashMap<FormId, crate::nvse_leveled::LevList>,
     /// Generic*Form's changed lists, by (list code, form) (`Game::generic_list`).
     pub generic: HashMap<(i64, FormId), Vec<FormId>>,
+    /// The keys of the session's cached actor-effect lists (`jip8.actor_effects`,
+    /// `generic` code 6) by the source they resolve to (`Game::note_splo_key`), so that
+    /// `Game::record_base_spell` visits the matching lists only.
+    pub(crate) splo_keys: crate::abilities::SploKeys,
     /// SetOwningFactionRequiredRank's ranks, by reference (over the record's XRNK), read
     /// through `Game::owner_rank` / `Game::ownership_in` and carried across same-run loads
     /// in `Game::Session`.

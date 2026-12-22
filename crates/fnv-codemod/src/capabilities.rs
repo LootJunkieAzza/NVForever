@@ -130,8 +130,12 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v01("visual.nif-data", "Read model metadata", &["nif-data"]),
     v01("visual.world", "Query the visible world", &["world-query"]),
     v02("weather.write", "Change weather and sky", &["weather-sky"]),
-    v02("vfx.draw", "Draw lights and effects", &["vfx-render", "render-ext"]),
-    v02("audio.play", "Play sounds and music", &["audio-3d", "audio-3d-ext"]),
+    v02("vfx.draw", "Draw lights and effects", &["vfx-render", "vfx-render-v04", "render-ext"]),
+    v02(
+        "audio.play",
+        "Play sounds and music",
+        &["audio-3d", "audio-3d-ext"],
+    ),
     v02(
         "physics.write",
         "Change movement and physics",
@@ -165,7 +169,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v03(
         "world.build",
         "Build interior cells, door portals, navmesh regions, and terrain sculpts",
-        &["world-builder", "world-builder-ext"],
+        &["world-builder", "world-builder-ext", "world-builder-v04"],
     ),
     v03(
         "render.rtt",
@@ -175,7 +179,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v03(
         "render.material",
         "Override material properties",
-        &["render-fx"],
+        &["render-fx", "vfx-render-v04"],
     ),
     v03(
         "interop.export",
@@ -190,7 +194,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v03(
         "anim.rig",
         "Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends",
-        &["anim-ik", "anim-ik-ext"],
+        &["anim-ik", "anim-ik-ext", "anim-ik-v04"],
     ),
     v03(
         "ui.menus",
@@ -211,7 +215,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v031(
         "assets.preload",
         "Preload code-mod assets in the background and inspect per-mod asset budgets",
-        &["assets"],
+        &["assets", "vfx-render-v04"],
     ),
     v031(
         "audio.control",
@@ -251,7 +255,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v04(
         "combat.vats",
         "Register custom VATS weakpoints on actors, vehicles, and glTF rigs",
-        &["combat-vats"],
+        &["combat-vats", "anim-ik-v04"],
     ),
     v04(
         "camera.cinematic",
@@ -277,6 +281,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "net.http",
         "Make outbound HTTP and WebSocket requests to approved hosts (off by default)",
         &["external-bridge"],
+    ),
+    v04(
+        "dialogue.scene",
+        "Open authored modal dialogue scenes with choices and voice lip-sync",
+        &["dialogue-v04"],
     ),
 ];
 
@@ -413,6 +422,10 @@ const V04_GATED: &[&str] = &[
     "world-destruct",
     "procedural-gfx",
     "external-bridge",
+    "world-builder-v04",
+    "vfx-render-v04",
+    "anim-ik-v04",
+    "dialogue-v04",
     "events-v04",
 ];
 
@@ -596,6 +609,17 @@ pub(crate) fn import_any_permissions(
             Some("telemetry-broadcast") => &["net.localhost"],
             _ => &["net.localhost", "net.http"],
         },
+        "world-builder-v04" => &["world.build"],
+        "vfx-render-v04" => match function {
+            Some("register-reflection-probe") => &["render.material"],
+            Some("texture-capabilities") => &["assets.preload", "vfx.draw", "render.material"],
+            _ => &["vfx.draw"],
+        },
+        "anim-ik-v04" => match function {
+            Some("attach-rig-proxy") => &["anim.rig", "combat.vats"],
+            _ => &["anim.rig"],
+        },
+        "dialogue-v04" => &["dialogue.scene"],
         "events-v04" => &["events"],
         _ => &[],
     }
@@ -694,6 +718,7 @@ mod tests {
                 "vfx.procedural",
                 "net.localhost",
                 "net.http",
+                "dialogue.scene",
             ]
         );
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();

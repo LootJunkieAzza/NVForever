@@ -1177,6 +1177,10 @@ impl Runtime {
                 *pos = p.wrapping_add(jump).to_string();
             }
         }
+        let blasts = s.drop_explosions(sim.forms);
+        if blasts > 0 {
+            info!("load: {blasts} references of explosions long over left out");
+        }
         let world = World::restore(sim.forms, sim.refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
         // references are redrawn too, changed by the save or not.
@@ -3543,6 +3547,9 @@ pub(crate) fn run_scripts(
                 if crate::mod_log::on() {
                     st.mod_log = Some(crate::mod_log::start(&mut rt.game));
                 }
+                // The AnimGroupOverride folders, read on a thread of their own from now on
+                // (when the Data folder's roots are set; else once they are, `mod_file_roots`).
+                rt.game.prefetch_anim_folders();
                 st.rt = Some(rt);
             }
         }

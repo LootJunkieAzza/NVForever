@@ -124,6 +124,12 @@ The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/M
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
 
+The upstream examples (`examples/`) are left out too, with their `[[example]]` entries and
+the dev-dependencies only they use (eframe, egui_plot, env_logger and the like): cargo
+refuses to test a crate outside the workspace that has dev-dependencies, and CI runs this
+crate's unit tests with `cargo test --release --locked -p gilrs --lib` in `engine/`
+(#8773). When the crate is upgraded, drop them again.
+
 Source: crates.io `gilrs` 0.11.2, archive SHA-256
 `902fb00d3f6398e635be22e5c837b303c501835cca7ac11a47bba138f7aafdd8`.
 
@@ -2017,8 +2023,16 @@ each part marked by a comment starting `NVForever`:
   modules is handed over, else the task builds it and the list keeps the recipe.
   `process_queue` feeds the list's recipes whose shaders have loaded (only those asked in
   the last `REBUILD_RUNS` runs, at most `MAX_REBUILT`) to a pool of its own
-  (`nvf_list_pool`, half the compile pool's default threads), which builds each inside a
-  validation error scope. For the JSON of the recipes the crate depends on `serde` and
+  (`nvf_list_pool`), which builds each inside a validation error scope.
+  [design] To finish more recipes before loading ends, the list pool matches the
+  compile pool's default budget (a quarter of logical cores, clamped to 2-8 workers).
+  [observed #8550] On a 10-core/20-thread desktop, the earlier build with lower
+  worker priority and 2 to 5 workers increased builds from the list from 280 to 364
+  in TTW and 109 to 189 on the Strip. TTW early 1% low went from 849.6 to 785.4 ms.
+  With sizing alone (1 to 2 workers) on a busy 4-core/8-thread i7-7700HQ, two warm
+  Goodsprings runs per build averaged 16.825 vs 15.795 s to screen down and 54.5 vs
+  105.5 builds from the list. Peak foreground lock wait rose from 1.6 to 38.2 ms.
+  For the JSON of the recipes the crate depends on `serde` and
   `serde_json` and on `wgpu-types` with `serde` (all already in the build).
   Recipes that need ray queries (`Recipe::needs_ray_queries`: an acceleration structure in a
   layout, or a stage def beginning `RAY_QUERY_DEF_PREFIX`, `NVF_RT_`) are held at load and
@@ -2202,8 +2216,10 @@ make the module), and the composer orders a module's declarations differently fr
 run, which hands the driver new SPIR-V. At a Novac start, with NVIDIA's cache warm, the
 screen's wait for pipelines went from 3.8 to 2.3 s and the 45 pipelines asked in the first
 seconds after it from 6.3 s to 1.2 s (asked to ready, all together) [observed, nvforever
-`pipeline_disk_cache.rs`]. Composing on several threads instead was tried and is slower
-(wesl 0.6's identifiers share reference counts). The test `composed_store_skips_compositions_of_unchanged_sources`
+`pipeline_disk_cache.rs`]. Composing distinct WESL modules concurrently off the shader cache lock is faster
+(on head `76ac8aa77`, paired ABAB 255-plugin TTW loading on a 10-core CPU: cache
+lock wait 26.2 s -> 0.01 s, composing thread time -53%, loading screen 26.1 s ->
+19.0 s [observed, nvforever `pipeline_disk_cache.rs`]). The test `composed_store_skips_compositions_of_unchanged_sources`
 checks a second cache composes nothing the first kept and composes again after a change.
 In `src/nvf_composed.rs` (`#4785`, `[design]`): entries hold `Arc<str>` WGSL and
 `Arc<[(String, Option<u64>)]>` deps so `to_bytes` snapshots handles under the mutex and
@@ -2212,20 +2228,29 @@ tracks newly inserted compositions separately from cache-hit `used` touches so c
 throttle mid-session rewrites.
 Drop it when Bevy caches compositions itself.
 
-`NVForever modules off the lock` (`src/shader_cache.rs`): `get` is split into `prepare`
-(compose under the lock; returns `ModuleStep::Ready`, `Build` with the composed source, or
-`Wait` on the `ModuleSlot` of the thread making the same module) and `finish` (keep the
-module made, unless the shader was replaced meanwhile: each shader's data has a
-`generation` that `clear` bumps, and `clear` drops the slots being made). A `ModuleBuild`
-dropped unfinished (its maker panicked or stopped early) fills its slot with
-`ShaderImportNotYetAvailable`, an error the pipeline cache retries, so a waiter's pipeline
-is queued again rather than failed for the run. `get` is
-`prepare`, the module made holding the lock, and `finish`, as before. `ShaderCacheError` is
-`Clone` for the waiters. For the pipeline list (bevy_render above): `shader_path`,
-`shader_by_path` (a path two shaders share is neither) and `shaders_set`, and `prepare`
-takes the pipeline as an `Option` (`None` for the list's builds, which are not compiled
-again when a shader changes). Tests: `a_module_asked_twice_at_once_is_made_once_and_a_stale_one_is_not_kept`,
-`a_build_dropped_unfinished_wakes_its_waiters`, `shaders_are_found_by_a_path_only_they_have`.
+`NVForever modules off the lock` (`src/shader_cache.rs`): `get` is split into
+`prepare_deferred` (reserves the `ModuleSlot` under the lock and snapshots copy-on-write
+`Arc` resolver maps + the `shaders_set` revision, returning `ModuleStep::Ready`,
+`Compose(PreparedModule)` for WESL, `Build` with the composed source, or `Wait` on the
+`ModuleSlot` of the thread making the same module), `PreparedModule::compose` (runs WESL
+composition outside the shader cache lock), and `commit` / `finish` (publishes the
+composed WGSL and module only if the `shaders_set` revision and per-shader `generation`
+still match; a mismatch rejects publication before touching the composed store or module
+slot, while `clear` bumps `generation` and drops in-flight slots). A `ModuleBuild` or
+`PreparedModule` dropped unfinished (its maker panicked or stopped early) fills its slot
+with `ShaderImportNotYetAvailable`, an error the pipeline cache retries, so a waiter's
+pipeline is queued again rather than failed for the run. `get` runs `prepare_deferred`,
+composes/builds, and commits/finishes as before. `ShaderCacheError` is `Clone` for the
+waiters. For the pipeline list (bevy_render above): `shader_path`, `shader_by_path` (a
+path two shaders share is neither) and `shaders_set`, and `prepare_deferred` takes the
+pipeline as an `Option` (`None` for the list's builds, which are not compiled again when
+a shader changes). Tests:
+`a_module_asked_twice_at_once_is_made_once_and_a_stale_one_is_not_kept`,
+`a_build_dropped_unfinished_wakes_its_waiters`,
+`shaders_are_found_by_a_path_only_they_have`,
+`distinct_compositions_overlap_and_identical_requests_share_one_module`,
+`compiler_panic_releases_waiters_and_allows_retry`,
+`changed_resolver_rejects_composition_before_store_and_module_publication`.
 
 ## bevy_transform 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

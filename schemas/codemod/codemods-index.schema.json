@@ -145,7 +145,8 @@
               "world.destruct",
               "vfx.procedural",
               "net.localhost",
-              "net.http"
+              "net.http",
+              "dialogue.scene"
             ]
           }
         },
@@ -220,7 +221,8 @@
               "world.destruct",
               "vfx.procedural",
               "net.localhost",
-              "net.http"
+              "net.http",
+              "dialogue.scene"
             ]
           },
           "uniqueItems": true

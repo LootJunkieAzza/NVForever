@@ -221,6 +221,27 @@ fn folder_overrides_follow_the_weapon_and_the_condition() {
     assert!(g.anim_folders.entries.iter().filter(|e| e.forms.contains(&FormId(WEAPON))).all(|e| e.forms.contains(&FormId(OTHER_GUN))));
 }
 
+/// The folders read ahead on their own thread are the folders read at the first use: the
+/// same entries, in the same order, with the same files.
+#[test]
+fn folders_read_ahead_are_the_folders_read_at_first_use() {
+    files();
+    let f = fixture();
+    let read = |prefetch: bool| {
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        if prefetch {
+            g.prefetch_anim_folders();
+            g.prefetch_anim_folders(); // a second call while the read runs starts none
+        }
+        g.player_entered(Some(FormId(ROOM)));
+        g.tick();
+        g.anim_folders.entries.iter().map(|e| format!("{} {:?} {:?} {:?} {:?}", e.folder, e.forms, e.condition, e.first, e.third)).collect::<Vec<_>>()
+    };
+    let at_use = read(false);
+    assert!(!at_use.is_empty());
+    assert_eq!(read(true), at_use);
+}
+
 /// SetActorAnimationPath takes a folder (its KF files) and a condition function: the
 /// path applies only while the condition holds [documented: SetActorAnimationPath].
 #[test]

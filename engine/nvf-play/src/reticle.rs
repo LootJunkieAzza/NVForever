@@ -1460,6 +1460,7 @@ mod tests {
             sneak: None, sneak_warning: false,
             prompt_key: None,
             prompt_verb: None,
+            target_crime: false,
             frame: Default::default(),
         };
         let shown = fnv_game::ui_hud::Shown { root: true, corners: true, reticle: true, info: true, ..Default::default() };
@@ -1515,6 +1516,7 @@ mod tests {
             sneak: None, sneak_warning: false,
             prompt_key: None,
             prompt_verb: None,
+            target_crime: false,
             frame: Default::default(),
         };
         let aiming = fnv_game::ui_hud::Shown { root: true, corners: true, reticle: true, aiming: true, ..Default::default() };

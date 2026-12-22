@@ -1247,6 +1247,19 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground an opaque 100/255 (same shots); the hand-built row drew 255 and a quarter-alpha
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
+- [documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair or the activation
+  prompt"; reticle.md §6] The prompt over something another owns (the verb "Steal") and the
+  crosshair over it are the crime colour, the HUD's alternative colour, as they are over a
+  hostile. With the HUD drawn from its tiles the colour is written as the tiles'
+  `systemcolor`: 2 (`&hudalt;`) over such a target, 1 (`&hudmain;`) otherwise, on every tile
+  of the prompt box (`Info/justify_center_hotrect` with its `button_text` and
+  `PCShortcutLabel`, and the code-made `info_seperator`, `justify_left_text:0/1`,
+  `justify_right_text:0/1` and `justify_center_text:0/1/2`) and on
+  `ReticleCenter/reticle_center`, matching the one colour the hand-built prompt draws the
+  whole box in. The box's colour is written only while a prompt shows and is kept with the
+  strings after it goes (§14.2) (#9093). [hypothesis] That the original says it in this
+  trait, rather than in a colour outside the traits, is not captured: observer check
+  9093-steal-prompt-systemcolor.
 - [design] Differences still to compare: the crosshair does not spread (the original's
   look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).

@@ -1029,6 +1029,8 @@ pub(super) fn base_colour(ui: &Ui, id: TileId, own: [f32; 3]) -> [f32; 3] {
 }
 
 #[cfg(test)]
+mod prompt_crime_colour_tests;
+#[cfg(test)]
 mod systemcolor_inheritance_tests;
 #[cfg(test)]
 mod sneak_word_colour_tests;

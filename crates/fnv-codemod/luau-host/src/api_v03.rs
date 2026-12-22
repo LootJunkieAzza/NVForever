@@ -1338,7 +1338,7 @@ pub fn install(lua: &Lua) -> Result<()> {
         lua.create_function(
             |lua, (cam_val, mesh_val, part_val): (Value, Value, Value)| {
                 let cam = extract_render_fx_handle(&cam_val)?;
-                if crate::is_v031() && matches!(&mesh_val, Value::String(s) if s.as_bytes().as_ref() == b"pipboy-screen") {
+                if crate::is_v031_or_newer() && matches!(&mesh_val, Value::String(s) if s.as_bytes().as_ref() == b"pipboy-screen") {
                     return match nvforever_codemod::v031::render_ext::bind_render_camera_to_pipboy(cam) {
                         Ok(()) => multi_ok_unit(),
                         Err(e) => multi_err(lua, e),
