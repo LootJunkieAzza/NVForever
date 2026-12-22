@@ -50,6 +50,8 @@ mod picture_loader;
 #[cfg(feature = "desktop")]
 mod reports;
 #[cfg(feature = "desktop")]
+mod skin;
+#[cfg(feature = "desktop")]
 pub mod skin_geometry;
 pub mod start;
 #[cfg(feature = "desktop")]

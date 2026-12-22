@@ -1700,9 +1700,10 @@ impl App {
                 self.code_mods.set_running(true);
                 self.code_mods.set_started_developer(extra.iter().any(|a| a == "--codemod-dev"));
                 // The game started: a picture decode cut short from here on is not the picture's
-                // fault (docs/design/install-layout.md, picture-loading).
+                // fault (docs/design/install-layout.md, picture-loading and style-loading).
                 if let Some(h) = &self.home {
                     crate::picture_loader::clear_marker(&h.root);
+                    crate::skin::clear_marker(&h.root);
                 }
                 if !listed_message {
                     self.message = Some((STARTING.into(), false));
@@ -2042,10 +2043,11 @@ fn bench_scenes_line(ttw: bool) -> String {
 }
 
 impl eframe::App for App {
-    /// A decode cut short by closing is not a crash: the background picture's marker goes.
+    /// A decode cut short by closing is not a crash: the markers of the background picture and of the style go.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(h) = &self.home {
             crate::picture_loader::clear_marker(&h.root);
+            crate::skin::clear_marker(&h.root);
         }
     }
 
