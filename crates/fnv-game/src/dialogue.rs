@@ -2142,11 +2142,11 @@ impl<'a> Game<'a> {
     /// that are played between two actors"]. When `speaker == target`, it is a speech:
     /// the speaker says the topic's line aloud to nobody in particular (holding nobody,
     /// as SayTo to self does, [`Game::in_actor_conversation`]) and goes on through its
-    /// follow-ups and linked topics as any actor conversation does [hypothesis: observer
-    /// check 300]. The speaker says the line of `topic` it can say to the target
-    /// ([`Game::select_line`], the target as the conditions' target), HELLO when `topic`
-    /// is none [hypothesis, from the Conversation Tab: random conversations start with
-    /// HELLO]. Returns the line.
+    /// follow-ups and linked topics as any actor conversation does [design, observer check
+    /// 8646-self-targeted-start-conversation]. The speaker says the line of `topic` it can
+    /// say to the target ([`Game::select_line`], the target as the conditions' target),
+    /// HELLO when `topic` is none [hypothesis, from the Conversation Tab: random
+    /// conversations start with HELLO]. Returns the line.
     ///
     /// The lines are said in the world as SayTo lines are ([`Game::say_line`],
     /// [`LineKind::Conversation`]): no menu, nothing paused, the player stays free
@@ -2263,7 +2263,8 @@ impl<'a> Game<'a> {
 
     /// Whether an actor is saying, or listening to, a line of a conversation between two
     /// actors. A self-targeted speech (`speaker == target`) holds nobody, as a SayTo line
-    /// to self does ([`Game::in_say_to_between_actors`]) [design, observer check 300].
+    /// to self does ([`Game::in_say_to_between_actors`]) [design, observer check
+    /// 8646-self-targeted-start-conversation].
     pub fn in_actor_conversation(&self, actor: FormId) -> bool {
         self.speech
             .iter()

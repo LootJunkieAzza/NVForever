@@ -1151,20 +1151,29 @@ stage +1), and only Tom's answer from that topic (INFO 0A0574FE, Goodbye, at atr
 stage 1) sets the stage 3 his CG04TomHoldenDeathRun needs; before, Tom never answered
 and never ran].
 
-**A self-targeted `StartConversation` (`X.StartConversation X <topic>`) is a speech**
-(`Game::start_actor_conversation`, `Game::in_actor_conversation`) [hypothesis: the
-original's behaviour is not checked; observer check 300]. The speaker says the topic's
-line aloud in the world to nobody in particular — with the speaker itself as the
-conditions' target, the same Conversation-line (`between_actors`) and HELLO rules, and
-the same disabled/dead/already-in-conversation/no-line refusals — and goes on through
-its follow-ups and linked topics (`Game::next_conversation_line`) without holding anyone
-in place or turning anyone (`Game::in_actor_conversation` excludes self-targeted
-speeches, as `Game::in_say_to_between_actors` excludes SayTo-to-self). Eleven calls in
-the game data name the speaker as its own target: PACK end scripts `0x0008D407`
-(`JasonBrightRocketExodusPACKAGE`, `JasonBright.StartConversation JasonBright
-JasonBrightSpeech1`), `0x00129689`, `0x00127D99`, `0x000DA4F5`, and SCPT `0x0008D41A`,
-`0x0008D40F`, `0x0017A848`, `0x00105960`, `0x001009F2` (for `JasonBright` and actors
-`0x0011F9C1`, `0x0011F9BF`, `0x00104893`, `0x000FF267`, `0x0008D501`).
+**A self-targeted `StartConversation` is a speech in NVForever** [design, observer check
+8646-self-targeted-start-conversation]. The speaker says the topic aloud and follows its
+links and follow-ups. Line selection keeps the speaker as the conditions' target and
+uses the existing Conversation-line and HELLO rules. A disabled, dead, absent or busy
+speaker, or one with no eligible line, still refuses. The script wrapper logs non-player
+refusals at debug level. The speech holds and turns nobody, and sets no movement
+permission for a later conversation.
+
+The package `JasonBrightRocketExodusPACKAGE` (PACK `0x0008D407`) starts
+`JasonBrightSpeech1` with Jason Bright as both speaker and target. FalloutNV.esm has
+eleven such calls [observed: FalloutNV.esm, a script that walks the records and searches
+the script source text (SCTX) for a speaker named as its own target]. The PACK records are
+`0x0008D407`, `0x00129689`, `0x00127D99`, and `0x000DA4F5`. The SCPT records are
+`0x0017A848` and `0x00105960` (two calls each), plus `0x001009F2`, `0x0008D41A`, and
+`0x0008D40F`. The Festus case uses the reference `0x00104893` and topic `0x0010592B`.
+
+The exodus route and trigger are described in [packages.md §11](packages.md#11-package-places-no-walk-reaches-the-five-actors-of-issue-2405).
+Jason Bright (reference `JasonBright` `0x000834C0`, base `GhoulJasonBright`
+`0x001428ED`) has No Low Level Processing [observed: FalloutNV.esm, the same script,
+the base's ACBS flags, bit 0x200].
+An unloaded actor with that flag does not advance its package here [hypothesis,
+packages.md §3]. The original game's behaviour when the player goes down ahead of
+Jason Bright remains open in observer check 8646-jason-bright-player-below.
 
 ### 5.2 Actors who talk on their own (`fnv_ai::social`)
 
