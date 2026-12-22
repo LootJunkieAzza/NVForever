@@ -82,3 +82,20 @@ fn a_guest_checked_by_its_own_line_gets_its_weapons_back_once_at_the_way_out() {
     g.activate(FormId::PLAYER_REF, FRISK, ActMode::Block).unwrap();
     assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 1, "and back again, never two");
 }
+
+/// The host's verdict at a door is read from the played world, not the script runtime's game
+/// (its own world is a stand-in while the engine's systems hold the played one): a locker
+/// that holds the host's pistol there means the host is checked.
+#[test]
+fn the_host_is_checked_by_the_played_worlds_locker_not_the_games_stand_in_world() {
+    let Some(dir) = nvf_test_data::data_dir() else { return };
+    let l = load(&dir);
+    let mut g = guest(&l);
+    g.coop_guest = false;
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let mut played = World::new(&l.forms, &l.refs, SimConfig::default());
+    played.add_item(LOCKER, pistol, 1).unwrap();
+    assert!(!g.coop_host_checked(LOCKER), "the game's own stand-in world holds nothing");
+    assert!(g.coop_host_checked_in(&played, LOCKER), "the played world's locker holds the host's weapon");
+    assert!(g.coop_checkpoint_holds.contains(&LOCKER), "recorded, so the door out gives the guests theirs");
+}

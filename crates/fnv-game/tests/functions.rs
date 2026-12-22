@@ -2697,6 +2697,30 @@ fn kill_challenges_count_the_players_kills() {
     assert_eq!(g.player.challenges[&FormId(CHAL_ROBOTS)].progress, 2);
 }
 
+/// #8448: a "hit an enemy" challenge with an SNAM counts only hits on that form, the
+/// reference itself or its base (as a kill of a specific form does); one without counts
+/// every enemy hit. Made-up challenges on the fixture's actors.
+#[test]
+fn hit_challenges_with_a_victim_count_only_hits_on_it() {
+    use fnv_game::challenges::{kind, ChallengeDef, HIT_ANY};
+    use fnv_game::combat::HitInfo;
+    let (by_base, by_ref, any) = (FormId(0x9C0), FormId(0x9C1), FormId(0x9C2));
+    let mut f = fixture();
+    for (c, form1) in [(by_base, Some(FormId(NPC_ADULT))), (by_ref, Some(FormId(ADULT_REF))), (any, None)] {
+        let def = ChallengeDef { form: c, kind: kind::HIT_ENEMY, threshold: 100, flags: 0, interval: 0, value1: 0, value2: HIT_ANY, value3: 0, form1, form2: None, name: None, description: None };
+        f.data.challenge_defs.insert(c, def);
+    }
+    let mut g = game(&f);
+    let by_player = || HitInfo { attacker: Some(FormId::PLAYER_REF), ..HitInfo::default() };
+    let progress = |g: &Game, c: FormId| g.player.challenges.get(&c).map_or(0, |s| s.progress);
+    // Another actor (the fixture's creature): only the challenge without a victim moves.
+    assert!(g.hit(FormId(CREA_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (0, 0, 1));
+    // The named one: by its base and by the reference itself.
+    assert!(g.hit(FormId(ADULT_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (1, 1, 2));
+}
+
 /// The last stubs (script-stubs.md §4): GetForceHitReaction from the engine's body state,
 /// GetVATSTargetHeight from the shot leaving, SetVatsTarget over the base's DEST flag,
 /// IsWaterObject from what the actor activates.
@@ -2854,6 +2878,14 @@ fn fallout_3_functions_cells_screen_and_faces() {
     call(&mut g, 0x1205, None, &[n(10.0)]);
     assert_eq!(g.ui.hit_shaders, [1.0, 4.0]);
     assert_eq!(g.ui.sfx_fades, [4.0]);
+    // Both queues keep only the newest calls when nothing takes them (#9206).
+    for i in 0..1000 {
+        call(&mut g, 0x1144, None, &[n(i as f64)]);
+        call(&mut g, 0x1227, None, &[n(i as f64)]);
+    }
+    let newest: Vec<f32> = (1000 - fnv_game::bounded_queue::MAX_QUEUED..1000).map(|i| i as f32).collect();
+    assert_eq!(g.ui.hit_shaders, newest);
+    assert_eq!(g.ui.sfx_fades, newest);
     assert_eq!(g.ui.splatter.triggers.iter().map(|t| t.count).collect::<Vec<_>>(), [10]);
     // GetLastPlayerAction: nothing done.
     assert_eq!(call(&mut g, 0x116F, None, &[]), 0.0);

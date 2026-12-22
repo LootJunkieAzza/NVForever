@@ -363,6 +363,14 @@ pub(super) fn skip_host_part(held: bool, from_host: bool) -> bool {
     held && !from_host
 }
 
+/// Whether a frame of [`guest_checkout`] has nothing to look at: no weapon hold in the game,
+/// nothing kept of the holds (`held_typed`), and, for a game that is no guest, no verdict of
+/// the host's kept (`host_held`, which such a game drops). A player that is no guest (a host,
+/// or a solo game) with nothing held does nothing and says nothing, frame after frame.
+pub(super) fn nothing_held(guest: bool, weapon_holds: usize, held_typed: usize, host_held: usize) -> bool {
+    weapon_holds == 0 && held_typed == 0 && (guest || host_held == 0)
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player is not a guest any more.
@@ -370,14 +378,14 @@ pub(super) fn guest_checkout(mut coop: ResMut<Coop>, loc: Option<Res<Location>>,
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     let guest = coop.is_guest();
     // Only weapon holds: Dead Money's strip containers give their own back (their story's).
-    let checked: Vec<u32> = if guest { rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect() } else { Vec::new() };
-    if guest && checked.is_empty() && coop.repl.held_typed.is_empty() {
+    let checked: Vec<u32> = rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect();
+    if nothing_held(guest, checked.len(), coop.repl.held_typed.len(), coop.repl.host_held.len()) {
         return;
     }
     match back_due(&mut coop.repl.held_typed, guest, &checked, loc.interior.is_some()) {
         Back::All => {
             coop.repl.host_held.clear();
-            if !rt.game.coop_checked.is_empty() {
+            if !checked.is_empty() {
                 let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_all());
                 info!("co-op: this player is not a guest any more: every checkpoint gives its own back: {n} item(s)");
             }
@@ -438,7 +446,7 @@ pub(super) fn guest_door(
                 let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_weapon_check_in(check));
                 info!("co-op: this player enters a place with a weapon check ({c}), on the host's verdict: {n} item(s) handed over, kept for it");
                 coop.repl.held_typed.insert(container, Held::Indoors);
-                if let Some(m) = corner.as_mut() {
+                if let (Some(m), true) = (corner.as_mut(), n > 0) {
                     m.push(fnv_util::words::tr("Your weapons are held until you leave.").into());
                 }
             }
@@ -456,6 +464,21 @@ mod tests {
 
     fn ids(v: &[(u8, Effect)]) -> Vec<u8> {
         v.iter().map(|(i, _)| *i).collect()
+    }
+
+    #[test]
+    fn a_player_that_is_no_guest_with_nothing_held_has_nothing_to_do_each_frame() {
+        // A host or solo game: no weapon hold, nothing kept: quiet (no log line per frame).
+        assert!(nothing_held(false, 0, 0, 0));
+        // Dead Money's strip alone is no weapon hold (the caller counts weapon holds only).
+        assert!(nothing_held(false, 0, 0, 0));
+        // A verdict of the host's still kept by a game that is no guest: dropped once.
+        assert!(!nothing_held(false, 0, 0, 1));
+        assert!(!nothing_held(false, 0, 1, 0));
+        assert!(!nothing_held(false, 1, 0, 0));
+        // A guest keeps its own bookkeeping across frames: its host verdicts alone are no work.
+        assert!(nothing_held(true, 0, 0, 3));
+        assert!(!nothing_held(true, 1, 0, 0));
     }
 
     #[test]
