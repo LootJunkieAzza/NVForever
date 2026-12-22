@@ -557,20 +557,21 @@ pub fn validate_asset_path(path: &str, field: &str) -> Result<(), String> {
     crate::phase2a::validate_path_segments(rest, field)
 }
 
-/// A destructible's mesh: `.glb`/`.gltf` only for now; `.nif` models are
-/// tracked in #8779.
+/// A destructible's mesh: the rule of the glTF loader that reads it
+/// (`assets/...` or `game:/...`, `.glb`/`.gltf`), so a path that could never
+/// load is refused at the call; `.nif` models are tracked in #8779.
 fn validate_gltf_asset(path: &str, field: &str) -> Result<(), String> {
-    validate_asset_path(path, field)?;
-    let lower = path.to_ascii_lowercase();
-    if !(lower.ends_with(".glb") || lower.ends_with(".gltf")) {
+    if path.to_ascii_lowercase().ends_with(".nif") {
         return Err(format!(
             "{field} must be a .glb or .gltf asset (.nif models are not loaded yet, #8779)"
         ));
     }
-    Ok(())
+    crate::phase2a::validate_asset_path(path, &[".glb", ".gltf"], false, field)
 }
 
-fn validate_audio_asset(path: &str, field: &str) -> Result<(), String> {
+/// An audio path of this phase (radio, music stems, cutscenes, fracture
+/// sounds): package-relative or `game:/...`, `.ogg`/`.wav` only.
+pub fn validate_audio_asset(path: &str, field: &str) -> Result<(), String> {
     validate_asset_path(path, field)?;
     let lower = path.to_ascii_lowercase();
     if !(lower.ends_with(".ogg") || lower.ends_with(".wav")) {

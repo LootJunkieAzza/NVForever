@@ -229,11 +229,12 @@ impl Phase4bBridge {
         self.game_capable.read().unwrap_or_else(PoisonError::into_inner).contains(mod_id)
     }
 
-    /// Read an asset: a package-relative path confined to `mod_id`'s package
-    /// via `AnchoredDir`, or a `game:/...` path from the player's game data
-    /// for an api 0.4.1+ mod (#8192). Strict byte cap either way.
+    /// Read an audio asset (`.ogg`/`.wav`, the only files this bridge reads): a
+    /// package-relative path confined to `mod_id`'s package via `AnchoredDir`,
+    /// or a `game:/...` path from the player's game data for an api 0.4.1+ mod
+    /// (#8192). Strict byte cap either way.
     pub fn read_mod_asset(&self, mod_id: &str, rel_path: &str) -> Result<Vec<u8>, String> {
-        fnv_codemod::phase4b::validate_asset_path(rel_path, "asset")?;
+        fnv_codemod::phase4b::validate_audio_asset(rel_path, "asset")?;
         if let Some(rest) = fnv_codemod::phase2a::game_asset_path(rel_path) {
             if !self.is_game_capable(mod_id) {
                 return Err(format!(
@@ -1896,6 +1897,13 @@ mod tests {
         );
         assert!(bridge.read_mod_asset("mod.dj", "game:/sound/absent.wav").is_err());
         assert!(bridge.read_mod_asset("mod.dj", "game:/../escape.wav").is_err());
+        // Audio only: files that are there and readable, but are not audio, are refused.
+        std::fs::write(game.path().join("sound/theme.esm"), b"TES4").unwrap();
+        std::fs::write(tmp.path().join("audio/notes.txt"), b"text").unwrap();
+        for not_audio in ["game:/sound/theme.esm", "audio/notes.txt"] {
+            let err = bridge.read_mod_asset("mod.dj", not_audio).unwrap_err();
+            assert!(err.contains(".ogg or .wav"), "{not_audio}: {err}");
+        }
     }
 
     #[test]

@@ -182,20 +182,20 @@ fn validate_vats_cutscene_and_destructible_bounds() {
         stages: vec![
             FractureStage {
                 hp_threshold: 100.0,
-                replacement_asset: Some("meshes/barricade_cracked.glb".into()),
+                replacement_asset: Some("assets/meshes/barricade_cracked.glb".into()),
                 sound_asset: Some("audio/wood_crack.wav".into()),
                 vfx_id: Some("dust_puff".into()),
             },
             FractureStage {
                 hp_threshold: 0.0,
-                replacement_asset: Some("meshes/barricade_ruined.glb".into()),
+                replacement_asset: Some("assets/meshes/barricade_ruined.glb".into()),
                 sound_asset: Some("audio/wood_break.wav".into()),
                 vfx_id: Some("splinters".into()),
             },
         ],
         debris: Some(DebrisSpec {
             chunk_count: 8,
-            chunk_asset: Some("meshes/plank_chunk.glb".into()),
+            chunk_asset: Some("assets/meshes/plank_chunk.glb".into()),
             impulse_scale: 1.2,
             lifetime_secs: 10.0,
         }),
@@ -408,9 +408,14 @@ fn destructible_meshes_are_gltf_only_and_take_game_paths() {
         ("game:/meshes/a.nif", "assets/m/c.glb"),
         ("assets/m/a.glb", "game:/meshes/c.nif"),
         ("assets/m/a.glb", "assets/m/c.nif"),
+        // Not under `assets/` or `game:/`: the glTF loader reads neither.
+        ("m/a.glb", "assets/m/c.glb"),
+        ("assets/m/a.glb", "m/c.glb"),
     ] {
         assert!(phase4b::validate_destructible(&spec(r, c)).is_err(), "{r} {c}");
     }
+    let e = phase4b::validate_destructible(&spec("game:/meshes/a.nif", "assets/m/c.glb")).unwrap_err();
+    assert!(e.contains("8779"), "{e}");
 }
 
 /// #8192: the `game:/` gate holds at the real host boundaries (a loaded mod's

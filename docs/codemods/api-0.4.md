@@ -11,21 +11,24 @@ gameplay/world extensions usable from both Rust/WebAssembly and Luau mods
 any asset path that takes `assets/...` (textures, icons, `.kf` clips, audio,
 glTF models), a `game:/...` path instead names a file in the player's own game
 data, read from the game archives and loose `Data` files and never copied into
-the mod. The same segment and extension rules validate both prefixes, there is
-no new permission, and bone-prop meshes (`anim.attach_prop_to_bone`) stay
-package-only (`assets/...`) as in #7980. An older build refuses a `0.4.1`
-manifest outright, so a mod using `game:/` fails at load there rather than
-mid-play; a `0.4` or older manifest that passes a `game:/` path is refused at
-the call.
+the mod. The same segment and extension rules validate both prefixes, and there
+is no new permission. Bone-prop meshes (`anim.attach_prop_to_bone`) stay
+package-only (`assets/...`) as in #7980, and so do the asset paths of
+`world-builder-v04`, `vfx-render-v04` and `dialogue-v04`, which refuse `game:/`
+at every API. An older build refuses a `0.4.1` manifest outright, so a mod using
+`game:/` fails at load there rather than mid-play; a `0.4` or older manifest
+that passes a `game:/` path is refused at the call.
 
 - **Full `Data/`-relative paths.** A `game:/` path is the whole path under
   `Data/`: `game:/meshes/...`, `game:/textures/...`, `game:/sound/...`. The host
   does not prepend `meshes\` (or any folder) to it.
 - **`.nif` scope.** `game:/...nif` loads only in `combat.spawn_projectile`
-  today. Content forms (`content`), `vehicles`, `world.destruct`, `vfx`,
-  `world-builder`, `ui-menus` and `assets.preload` refuse it with an error that
-  points to a glTF asset; runtime `.nif` loading for them is tracked in #8779.
-  `world.destruct` meshes are `.glb`/`.gltf` (`assets/...` or `game:/...`).
+  today. Content forms (`content`), `vehicles` and `world.destruct` refuse it
+  with an error that points to a glTF asset and to #8779, where runtime `.nif`
+  loading is tracked; `vfx`, `world-builder`, `ui-menus` and `assets.preload`
+  refuse it with an error that lists the extensions they take.
+  `world.destruct` meshes are `.glb`/`.gltf` under `assets/` or `game:/`; any
+  other path is refused at the call, as the loader could not read it.
   Existing `assets/...nif` and `meshes\...nif` paths are unchanged.
 - **A missing game file.** `assets.preload` reports `AssetState::Failed` for it.
   Commands that are queued and drained later (audio, vfx, hud, content,
