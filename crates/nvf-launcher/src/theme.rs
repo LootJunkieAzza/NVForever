@@ -1341,10 +1341,17 @@ impl ThemedButton<'_> {
         if self.small {
             b = b.small();
         }
-        if let Some(v) = self.min_size {
+        let padding = ui.spacing().button_padding;
+        let mut size = self.min_size;
+        if let Some((wider, height)) = crate::button_look::room(&look, padding, self.small) {
+            ui.spacing_mut().button_padding = wider;
+            size = Some(size.unwrap_or_default().max(egui::vec2(0.0, height)));
+        }
+        if let Some(v) = size {
             b = b.min_size(v);
         }
         let r = add(b, ui);
+        ui.spacing_mut().button_padding = padding;
         let state = look_state(&r, on);
         let shapes = crate::button_look::shapes(&look, state, r.rect, plate, ink, ui.pixels_per_point());
         ui.painter().set(slot, egui::Shape::Vec(shapes));

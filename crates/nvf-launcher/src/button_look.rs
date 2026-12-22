@@ -111,6 +111,26 @@ pub const TEXT_RATIO: f32 = 4.5;
 pub const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
 /// How far inside the button the plate starts, in points.
 const LABEL_EDGE: f32 = 3.0;
+/// How far a label stays from the frame of a cut picture, in points.
+const LABEL_GAP: f32 = 3.0;
+/// The least height of a button in a cut picture, and of a small one: a frame needs room to show.
+const CUT_HEIGHT: f32 = 34.0;
+const CUT_HEIGHT_SMALL: f32 = 28.0;
+
+/// The space beside the label and the least height of a button wearing `look`, for one that has
+/// `padding` without it. `None`: they stay as they are (a whole picture is stretched to any size).
+pub fn room(look: &Look, padding: egui::Vec2, small: bool) -> Option<(egui::Vec2, f32)> {
+    let slice = look.normal.slice?;
+    let points = |pixels: u32| pixels as f32 / if slice.density == 2 { 2.0 } else { 1.0 };
+    let frame = points(slice.insets.left.max(slice.insets.right)) + LABEL_GAP;
+    let height = match (small, padding.y < 2.0) {
+        (true, _) => CUT_HEIGHT_SMALL,
+        // Its page made it fit a low row.
+        (false, true) => 0.0,
+        (false, false) => CUT_HEIGHT,
+    };
+    Some((egui::vec2(padding.x.max(frame), padding.y), height))
+}
 
 /// The picture drawn in `state`, and what the drawing still has to show of that state: `Normal`
 /// when the theme gave the state a picture of its own.
@@ -640,6 +660,61 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         count
+    }
+
+    /// The size of what `add` puts into a panel whose buttons wear `look`.
+    fn sized(look: Option<Look>, add: impl Fn(&mut egui::Ui) -> egui::Response) -> egui::Vec2 {
+        let got = Cell::new(egui::Vec2::ZERO);
+        set([look; 3]);
+        frame(false, |ui| {
+            // The launcher's own (theme::apply).
+            ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+            got.set(add(ui).rect.size());
+        });
+        set([None; 3]);
+        got.get()
+    }
+
+    #[test]
+    fn a_label_keeps_clear_of_the_frame_of_a_cut_picture() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let pic = cut(7, range(20, 20));
+        let framed = |pixels: u32, density: u8| {
+            let slice = Slice { size: [200, 120], insets: Insets::new(pixels, 12, pixels, 12), density, ..pic.slice.expect("cut") };
+            Some(only(Pic { slice: Some(slice), ..pic }))
+        };
+        let label = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label"));
+        let more = |ui: &mut egui::Ui| theme::menu_button(ui, "Label", |_| ());
+        let words = sized(None, |ui| ui.label(egui::RichText::new("Label").text_style(egui::TextStyle::Button))).x;
+        for add in [&label as &dyn Fn(&mut egui::Ui) -> egui::Response, &more] {
+            for (look, frame) in [(framed(20, 1), 20.0), (framed(40, 2), 20.0), (framed(30, 1), 30.0)] {
+                let width = sized(look, add).x;
+                assert!(width >= words + 2.0 * (frame + 2.0) && width <= words + 2.0 * (frame + 5.0), "{width} around {words} in a frame of {frame}");
+            }
+            // One with room enough already, and a whole picture, stay as wide as they were.
+            let plain = sized(None, add).x;
+            assert!((sized(framed(4, 1), add).x - plain).abs() <= 2.0);
+            assert!((sized(Some(only(whole(7, range(20, 20)))), add).x - plain).abs() <= 2.0);
+        }
+    }
+
+    #[test]
+    fn a_cut_picture_is_never_flat() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let look = Some(only(cut(7, range(20, 20))));
+        let small = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label").small());
+        let normal = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label"));
+        assert_eq!((sized(look, small).y, sized(look, normal).y), (28.0, 34.0));
+        // One that asked for more keeps it; one squeezed into a low row by its page stays low.
+        assert_eq!(sized(look, |ui| ui.add(theme::button(Kind::Tab, "Label").min_size(egui::vec2(90.0, 42.0)))).y, 42.0);
+        let squeezed = |ui: &mut egui::Ui| {
+            ui.spacing_mut().button_padding.y = 1.0;
+            normal(ui)
+        };
+        assert!(sized(look, squeezed).y <= 22.0);
+        // A player's own whole picture leaves the sizes alone.
+        let whole = Some(only(whole(7, range(20, 20))));
+        assert_eq!((sized(whole, small).y, sized(whole, normal).y), (sized(None, small).y, sized(None, normal).y));
     }
 
     #[test]
