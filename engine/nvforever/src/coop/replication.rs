@@ -633,6 +633,33 @@ fn follow_scene(game: &mut fnv_game::Game, host: FormId, scene: &repl::Scene) ->
     Some(rf)
 }
 
+/// A guest: the host's word on one of its scene clones. What this game's physics carries
+/// keeps its own place until it is put down, as an ordinary object does: the host only
+/// says where this guest last had it. The clone's other fields still follow.
+fn heard_scene(r: &mut Repl, moved: &mut Vec<u32>, game: &mut fnv_game::Game, host: FormId, scene: &repl::Scene, now: f32) {
+    let carried = game.guest_scene_ref(host).filter(|local| r.carrying.is_some_and(|(id, _)| id == local.0));
+    let own_place = carried.and_then(|local| game.world.peek(local)).map(|s| repl::Scene {
+        cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot, ..scene.clone()
+    });
+    let Some(local) = follow_scene(game, host, own_place.as_ref().unwrap_or(scene)) else { return };
+    r.applied += 1;
+    r.enabled_heard.insert(local.0, now);
+    r.refreshed.push(local.0);
+    if carried.is_none() {
+        moved.push(local.0);
+    }
+}
+
+/// The reference a grip holds, while this game's world has it. A scene clone the host took
+/// away is forgotten at once, but the grab keeps its body until the collision goes too: its
+/// number is only this guest's, and must not go to the host as something carried.
+fn held_reference(on: fnv_phys::GripOn, world: &fnv_sim::World) -> Option<u32> {
+    match on {
+        fnv_phys::GripOn::Ref(id) => (world.peek(FormId(id)).is_some() || world.placed.get(FormId(id)).is_some()).then_some(id),
+        fnv_phys::GripOn::Ragdoll(_) => None,
+    }
+}
+
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
 /// none. `None` for a reference neither has.
@@ -1038,10 +1065,7 @@ pub(super) fn replicate(
 fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: Option<&nvf_play::phys::PhysState>, now: f32, world: &fnv_sim::World, game: Option<&fnv_game::Game>) {
     let (Some(link), Some(phys)) = (coop.link.as_ref(), phys) else { return };
     let r = &mut coop.repl;
-    let held = grab.and_then(|g| g.held.as_ref()).and_then(|h| match h.on {
-        fnv_phys::GripOn::Ref(id) => Some(id),
-        fnv_phys::GripOn::Ragdoll(_) => None,
-    });
+    let held = grab.and_then(|g| g.held.as_ref()).and_then(|h| held_reference(h.on, world));
     match (held, r.carrying) {
         (Some(id), Some((was, _))) if id == was => r.carrying = Some((id, None)),
         (Some(id), _) => {
@@ -1688,12 +1712,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             rt.game.coop_scene_partition = true;
                             let host = FormId(c.reference);
                             if let Value::Scene(scene) = &c.value {
-                                if let Some(local) = in_world(&mut rt.game, &mut sim.world, |g| follow_scene(g, host, scene)) {
-                                    r.applied += 1;
-                                    r.enabled_heard.insert(local.0, now);
-                                    r.refreshed.push(local.0);
-                                    moved.push(local.0);
-                                }
+                                in_world(&mut rt.game, &mut sim.world, |g| heard_scene(r, &mut moved, g, host, scene, now));
                             } else if c.reference == 0 {
                                 for id in in_world(&mut rt.game, &mut sim.world, |g| g.leave_guest_scenes()) {
                                     scene_removed(r, &mut moved, id);
@@ -3605,6 +3624,117 @@ mod tests {
         assert_eq!(g.leave_guest_scenes().len(), 2);
         assert_eq!(g.world.deleted_base(retired), Some(base));
         assert!(g.clones().is_empty());
+    }
+
+    /// A host's scene clone and a guest that has it: the host's game, its reference, the
+    /// host's stream to the guest, the guest's game and its own reference.
+    fn shared_scene() -> (fnv_game::Game<'static>, FormId, SceneShadow, fnv_game::Game<'static>, FormId) {
+        use fnv_script::vm::XVal;
+        let original = FormId(0x433C);
+        let mut host = crate::outfits::tests::game(two_worlds().0.world);
+        host.data.upsert_runtime_form_meta(original, *b"MISC", None, None, None);
+        let args = [XVal::Ref(original.0), XVal::Num(1.0)];
+        let made = fnv_game::nvse::call(&mut host, &Default::default(), "tempcloneform", None, &args).unwrap().unwrap();
+        let XVal::Ref(alias) = made else { panic!("expected a temporary alias") };
+        let descriptor = fnv_sim::world::TemporarySceneBase { original, model_override: None };
+        let id = host.world.place_temporary_scene_base(FormId(alias), descriptor, None, [1.0; 3], [0.0; 3], 1).unwrap();
+        let (mut shadow, mut guest) = (SceneShadow::default(), scene_guest());
+        guest.world.number_created_from(GUEST_CREATED);
+        let mut r = Repl::default();
+        let first = scene_echo(&host, id, &mut shadow).expect("a new clone is sent");
+        heard_scene(&mut r, &mut Vec::new(), &mut guest, id, &first, 0.0);
+        let local = guest.guest_scene_ref(id).unwrap();
+        assert_ne!(local, id);
+        (host, id, shadow, guest, local)
+    }
+
+    /// What the host sends of its scene clone `id` now, if it changed since the last time.
+    fn scene_echo(host: &fnv_game::Game, id: FormId, shadow: &mut SceneShadow) -> Option<repl::Scene> {
+        let changes = shadow.changes(&[id], false, |rf| describe_scene(&host.world, rf, host));
+        changes.into_iter().find_map(|c| match c.value {
+            Value::Scene(s) => Some(*s),
+            _ => None,
+        })
+    }
+
+    /// The guest's physics has its clone at `pos`, `rot`, and the host puts its own there.
+    fn guest_carries(host: &mut fnv_game::Game, guest: &mut fnv_game::Game, local: FormId, pos: [f32; 3], rot: [f32; 3], done: bool) {
+        let st = guest.world.get(local).unwrap();
+        (st.pos, st.rot) = (pos, rot);
+        let reference = guest.host_scene_ref(local).unwrap().0;
+        let c = repl::unpack_carry(&repl::pack_carry(&repl::Carry { reference, pos, rot, done })).unwrap();
+        let st = host.world.get(FormId(c.reference)).unwrap();
+        (st.pos, st.rot) = (c.pos, c.rot);
+    }
+
+    #[test]
+    fn a_carried_scene_clone_is_not_moved_by_the_hosts_echo() {
+        let (mut host, id, mut shadow, mut guest, local) = shared_scene();
+        let (mut r, mut moved) = (Repl { carrying: Some((local.0, None)), ..Repl::default() }, Vec::new());
+        guest_carries(&mut host, &mut guest, local, [5.0; 3], [0.5; 3], false);
+        // The host changes another field while the echo is on its way.
+        let st = host.world.get(id).unwrap();
+        (st.count, st.scale) = (3, Some(2.0));
+        host.world.set_enabled(id, false).unwrap();
+        let echo = scene_echo(&host, id, &mut shadow).unwrap();
+        assert_eq!(echo.pos, [5.0; 3]);
+        // By now the guest has carried it further.
+        guest_carries(&mut host, &mut guest, local, [9.0; 3], [1.0; 3], false);
+        heard_scene(&mut r, &mut moved, &mut guest, id, &echo, 1.0);
+        let st = guest.world.peek(local).unwrap();
+        assert_eq!((st.pos, st.rot), ([9.0; 3], [1.0; 3]), "still where the guest holds it");
+        assert_eq!((st.count, st.scale, st.enabled()), (3, Some(2.0), false), "the rest follows the host");
+        assert!(moved.is_empty(), "its body is not put back either");
+        assert_eq!(r.refreshed, [local.0]);
+    }
+
+    #[test]
+    fn a_scene_clone_let_go_ends_at_its_last_pose_and_follows_the_host_again() {
+        let (mut host, id, mut shadow, mut guest, local) = shared_scene();
+        let (mut r, mut moved) = (Repl { carrying: Some((local.0, None)), ..Repl::default() }, Vec::new());
+        guest_carries(&mut host, &mut guest, local, [5.0; 3], [0.5; 3], false);
+        let echo = scene_echo(&host, id, &mut shadow).unwrap();
+        // Let go and falling: still this game's, until its body rests.
+        r.carrying = Some((local.0, Some(1.0)));
+        guest_carries(&mut host, &mut guest, local, [6.0; 3], [0.0; 3], false);
+        heard_scene(&mut r, &mut moved, &mut guest, id, &echo, 1.1);
+        assert_eq!(guest.world.peek(local).unwrap().pos, [6.0; 3]);
+        assert!(moved.is_empty());
+        // At rest: the last pose reaches the host, and its word on it is taken here.
+        guest_carries(&mut host, &mut guest, local, [7.0; 3], [0.25; 3], true);
+        r.carrying = None;
+        assert_eq!(host.world.peek(id).unwrap().pos, [7.0; 3]);
+        let last = scene_echo(&host, id, &mut shadow).unwrap();
+        heard_scene(&mut r, &mut moved, &mut guest, id, &last, 2.0);
+        let st = guest.world.peek(local).unwrap();
+        assert_eq!((st.pos, st.rot), ([7.0; 3], [0.25; 3]));
+        assert!(scene_echo(&host, id, &mut shadow).is_none(), "nothing more to send");
+        // The host carries it now, while this guest holds something else.
+        r.carrying = Some((local.0 + 1, None));
+        moved.clear();
+        host.world.get(id).unwrap().pos = [20.0; 3];
+        let theirs = scene_echo(&host, id, &mut shadow).unwrap();
+        heard_scene(&mut r, &mut moved, &mut guest, id, &theirs, 3.0);
+        assert_eq!(guest.world.peek(local).unwrap().pos, [20.0; 3]);
+        assert_eq!(moved, [local.0]);
+    }
+
+    #[test]
+    fn a_scene_clone_deleted_while_carried_is_dropped_and_not_sent_again() {
+        let (mut host, id, mut shadow, mut guest, local) = shared_scene();
+        let (mut r, mut moved) = (Repl { carrying: Some((local.0, None)), ..Repl::default() }, Vec::new());
+        let grip = fnv_phys::GripOn::Ref(local.0);
+        assert_eq!(held_reference(grip, &guest.world), Some(local.0));
+        host.world.set_deleted(id, true).unwrap();
+        let changes = shadow.changes(&[id], false, |rf| describe_scene(&host.world, rf, &host));
+        assert_eq!(changes, [Change { reference: id.0, value: Value::SceneGone }]);
+        let gone = guest.forget_guest_scene(id).unwrap();
+        scene_removed(&mut r, &mut moved, gone);
+        assert_eq!(gone, local);
+        assert_eq!(r.carrying, None);
+        assert_eq!((moved, r.refreshed), (vec![local.0], vec![local.0]), "its collision goes, and the grab with it");
+        // The grab can hold the body a frame longer: that is no new carry.
+        assert_eq!(held_reference(grip, &guest.world), None);
     }
 
     #[test]
