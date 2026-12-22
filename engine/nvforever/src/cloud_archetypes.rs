@@ -876,8 +876,8 @@ const MARCH_SHADER_HANDLE: Handle<Shader> = uuid_handle!("e4a7c812-3f91-4b6e-9d2
 const SHADOW_SHADER_HANDLE: Handle<Shader> = uuid_handle!("b7c3e904-2d18-4f5a-8e31-9a40d6f2c1b8");
 
 /// Uniform uploaded to `@group(2) @binding(0)` of `medium_trace.wesl` (via
-/// `cloud_archetype_march.wesl`) under Physical lighting. Layout: 576 bytes (36 × vec4: 14
-/// the look's, 22 the lab's).
+/// `cloud_archetype_march.wesl`) under Physical lighting. Layout: 592 bytes (37 × vec4: 14
+/// the look's, 23 the lab's).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct CloudArchetypeUniform {
     pub weights: Vec4,
@@ -5053,10 +5053,10 @@ mod tests {
     }
 
     #[test]
-    fn march_shader_is_valid_wgsl_and_uniform_is_36_vec4() {
+    fn march_shader_is_valid_wgsl_and_uniform_is_37_vec4() {
         use bevy::render::render_resource::ShaderSize;
         use wgpu::naga;
-        assert_eq!(CloudArchetypeUniform::SHADER_SIZE.get(), 36 * 16);
+        assert_eq!(CloudArchetypeUniform::SHADER_SIZE.get(), 37 * 16);
         for (name, source) in [
             ("cloud_archetype_march.wesl", include_str!("cloud_archetype_march.wesl")),
             ("cloud_shadow_field.wesl", include_str!("cloud_shadow_field.wesl")),
