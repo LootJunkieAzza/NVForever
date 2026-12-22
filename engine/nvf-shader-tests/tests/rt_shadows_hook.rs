@@ -248,13 +248,15 @@ fn faithful_keeps_its_composed_text() {
     // NVF_SOFT_FADE, so `placed_soft_distance` itself is stripped from the hashed text; what moves the hashes is `soft_fade`'s new
     // signature, its call and the four constants SOFT_DISTANCE, SOFT_SIZE_SHARE, SOFT_SCALE_SAME, SOFT_SCALE_UNIFORM where the composer keeps unused
     // constants (the soft-fade variant is compiled
-    // by `blended_discard.rs`)), with the four sets of definitions
+    // by `blended_discard.rs`), and for #5883, whose first-person arms shade light adds the
+    // `NvfArmsShade` skip to `pbr_functions.wesl` and its flag to `mesh_view_types.wesl` and
+    // `light.rs`, with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0x9c6e_9ec6_d6bb_11e4u64), (true, false, 0x09fe_ed55_f496_5324),
-        (false, true, 0x0601_6ff0_f438_945c), (true, true, 0xffc7_bfb9_46f8_49d0),
+        (false, false, 0x13b6_9f50_c3a8_7165u64), (true, false, 0xa006_ea1e_6f70_16f7),
+        (false, true, 0x1e3c_f11e_6f32_2d2b), (true, true, 0xac2c_6d41_3902_b329),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }
