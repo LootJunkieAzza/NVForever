@@ -22,6 +22,11 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   [observed: FalloutNV.esm script records]. A player opening a strip container that holds its
   own gets it back there too, so a guest whose host reloaded or never opened it is not stuck
   [design].
+- Dead Money's own trap and the host's strip use the same per-player hold. When either has
+  set up that hold, the other leaves subsequently acquired gear with the guest. A guest's
+  scripted return reads only its own hold even if the host's return has already emptied it.
+  These rules keep the host's items in the host's container and the guest's items with the
+  guest [design].
 - A solo load of a guest's save made after Hidden Valley's strip keeps it (it comes back at the
   footlocker) only when the character shared quest progress in Still in the Dark, its own world
   is past the strip (VMS55 stage 1 or 2 done) and can open the footlocker (it is enabled, or
@@ -54,11 +59,15 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   (the items come back at the way out, as in the base game) only when the character shared quest
   progress there and its own world is at that state: NVDLC01MQ01 stage 5 done, NVDLC01MQ03
   stage 100 not done. Otherwise its own world has no way out to play, so that load gives
-  everything back, the add-on's gear off, and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
+  the items held by that checkpoint back and removes its story gear. A different strip is
+  evaluated separately, even when both containers are in add-ons
+  [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
 - The run a load starts while its carried join is not answered yet gets nothing back, and the run
   that handed its lobby to it neither; a run whose join failed is treated as a solo load
   [design].
-- Single player is unchanged: this runs only with the co-op effects set (the host in a session).
+- The host only creates a strip party after a successful inventory transfer with co-op
+  effects enabled. A solo game can return a retained guest hold when its player opens the
+  strip container [design].
 - The wire part (the door verdict, `Effect::DoorCheck` tag 13, and the state bit `more_flag::JOINING`)
   is the required negotiated feature 5189 (the issue #5467 fixes) revision 1 (`engine/nvf-coop/features/casino-weapon-check.wire`),
   so a game without it cannot join a lobby that has it, and the net version is not touched

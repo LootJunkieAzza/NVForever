@@ -651,7 +651,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
 }
 
 #[test]
-fn checking_out_addons_leaves_the_base_game_strip_held() {
+fn a_solo_load_returning_dead_money_gear_keeps_the_hidden_valley_strip() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
     let footlocker = FormId(0x000E_3669);
@@ -677,7 +677,9 @@ fn checking_out_addons_leaves_the_base_game_strip_held() {
     }
     assert!(held(&mut guest, collar) > 0);
 
-    assert!(guest.coop_check_out_addons() > 0);
+    let valley = l.data.by_edid("VMS55").unwrap();
+    guest.player.claims.done.entry(valley).or_default().insert(1);
+    assert!(guest.coop_check_out_on_solo_load() > 0);
     assert_eq!(held(&mut guest, pistol), 2);
     assert_eq!(held(&mut guest, collar), 0);
     assert!(!guest.coop_checked.contains_key(&DM_CHECKPOINT));
@@ -686,6 +688,91 @@ fn checking_out_addons_leaves_the_base_game_strip_held() {
     assert!(guest.coop_check_out_all() > 0);
     assert_eq!(held(&mut guest, pistol), 3);
     assert!(guest.coop_checked.is_empty());
+}
+
+#[test]
+fn another_addon_strip_returns_without_releasing_dead_moneys_gear() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut guest = game(&l);
+    let other = FormId(0x0700_FFFF);
+    let same_addon = FormId(0x0100_FFFF);
+    let pistol = FormId(0x000E_3778);
+    let mq01 = l.data.by_edid("NVDLC01MQ01").unwrap();
+    guest.player.claims.done.entry(mq01).or_default().insert(5);
+    guest.quest(mq01).stages_done.insert(5);
+    guest.strip_containers = Some([DM_CHECKPOINT, other, same_addon].into_iter().collect());
+    for (container, count) in [(DM_CHECKPOINT, 1), (other, 2), (same_addon, 3)] {
+        guest.world.add_item(FormId::PLAYER_REF, pistol, count).unwrap();
+        assert_eq!(guest.coop_check_in(container, -1, None), count);
+    }
+
+    let mut host = game(&l);
+    host.coop_rewards.on = true;
+    host.set_stage(mq01, 5);
+    guest.follow_story_gear(&host.story_gear());
+    let mut last = None;
+    for gift in &host.coop_rewards.gifts {
+        guest.take_coop_gift(gift, &mut last).unwrap();
+    }
+    let collar = FormId(0x0100_6E8F);
+    assert!(guest.coop_checkpoint_gear.contains_key(&DM_CHECKPOINT));
+    assert_eq!(guest.coop_check_out_on_solo_load(), 5);
+    assert_eq!(held(&mut guest, pistol), 5);
+    assert_eq!(held(&mut guest, collar), 1);
+    assert!(guest.coop_checked.contains_key(&DM_CHECKPOINT));
+    assert!(guest.coop_checkpoint_gear.contains_key(&DM_CHECKPOINT));
+    assert!(!guest.coop_checked.contains_key(&other));
+    assert!(!guest.coop_checked.contains_key(&same_addon));
+
+    // The host's story has handed this guest more than its pistols by now.
+    let handed_over = guest.coop_check_in(other, -1, None);
+    assert!(handed_over >= 5);
+    assert_eq!(guest.coop_check_out_on_leave(), (handed_over, true));
+    assert_eq!(held(&mut guest, pistol), 5);
+    assert_eq!(held(&mut guest, collar), 1);
+    assert!(guest.coop_checked.contains_key(&DM_CHECKPOINT));
+}
+
+#[test]
+fn dead_moneys_local_trap_and_host_strip_use_one_guest_hold() {
+    use fnv_game::functions::{lookup_name, Args, Ctx, Kind};
+    use fnv_script::vm::{ArgValue, Value};
+
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let pistol = FormId(0x000E_3778);
+    let ctx = Ctx { unit: "test".into(), opcode: 0x10AD, on: Some(FormId::PLAYER_REF), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+    let Some(Kind::Impl(remove_all_items)) = lookup_name("RemoveAllItems") else { panic!("missing RemoveAllItems") };
+    let args = [ArgValue::Value(Value::Ref(DM_CHECKPOINT.0))];
+
+    for host_first in [true, false] {
+        let mut guest = game(&l);
+        guest.coop_guest = true;
+        let before = guest.world.item_count(DM_CHECKPOINT, pistol).unwrap();
+        guest.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+        if host_first {
+            assert_eq!(guest.coop_check_in(DM_CHECKPOINT, -1, None), 1);
+            guest.world.add_item(FormId::PLAYER_REF, pistol, 2).unwrap();
+        }
+        remove_all_items(&mut guest, &ctx, &Args(&args)).unwrap();
+        assert!(guest.coop_checked.contains_key(&DM_CHECKPOINT), "a host strip arriving after the trap sees an existing hold");
+        assert_eq!(guest.world.item_count(DM_CHECKPOINT, pistol).unwrap(), before);
+        let remaining = if host_first { 2 } else { 0 };
+        assert_eq!(held(&mut guest, pistol), remaining);
+        assert_eq!(guest.coop_check_out(DM_CHECKPOINT), 1);
+        assert_eq!(guest.coop_check_out(DM_CHECKPOINT), 0);
+        assert_eq!(held(&mut guest, pistol), remaining + 1);
+
+        // The host's return already arrived, but the guest's local script can still run
+        // before the next update of the host's locker inventory.
+        guest.world.add_item(DM_CHECKPOINT, pistol, 1).unwrap();
+        let return_ctx = Ctx { on: Some(DM_CHECKPOINT), ..ctx.clone() };
+        let return_args = [ArgValue::Value(Value::Ref(FormId::PLAYER_REF.0))];
+        remove_all_items(&mut guest, &return_ctx, &Args(&return_args)).unwrap();
+        assert_eq!(held(&mut guest, pistol), remaining + 1);
+        assert_eq!(guest.world.item_count(DM_CHECKPOINT, pistol).unwrap(), before + 1);
+    }
 }
 
 /// The Hidden Valley bunker's strip (bug 217): its container is found from the scripts, a

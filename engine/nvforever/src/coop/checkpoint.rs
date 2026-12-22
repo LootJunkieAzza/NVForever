@@ -448,12 +448,6 @@ pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Run
     }
 }
 
-fn solo_load_returns(lost: &[FormId]) -> (bool, Vec<FormId>) {
-    let addons = lost.iter().any(|c| c.0 >> 24 != 0);
-    let base_game = lost.iter().copied().filter(|c| c.0 >> 24 == 0).collect();
-    (addons, base_game)
-}
-
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
@@ -485,25 +479,12 @@ pub(super) fn guest_checkout(
             NotGuestBack::Weapons => {
                 coop.repl.held_typed.clear();
                 coop.repl.host_held.clear();
-                if rt.game.coop_checked.is_empty() {
+                if rt.game.coop_checked.is_empty() && rt.game.coop_checkpoint_gear.is_empty() {
                     return;
                 }
-                let weapons = rt.game.coop_weapon_holds();
-                // The strips this world cannot play the way out of (no shared progression at
-                // that quest state): given back now, so nobody is soft-locked.
-                let lost: Vec<FormId> = rt.game.coop_checked.keys().copied().filter(|c| !weapons.contains(c) && !rt.game.coop_strip_held_on_solo_load(*c)).collect();
-                let (addons, base_game) = solo_load_returns(&lost);
-                if addons {
-                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_addons());
-                    info!("co-op: a guest's save from inside an add-on's strip, loaded with no shared progression at that quest state: add-on strips give their own back ({n} item(s)); base-game strips are decided separately");
-                }
-                for container in base_game {
-                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(container));
-                    info!("co-op: a guest's save from after a strip ({container}), loaded with no shared progression at that quest state: it gives its own back: {n} item(s)");
-                }
-                for container in weapons {
-                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(container));
-                    info!("co-op: this game is no guest in a host's game: the weapon check {container} gives its own back: {n} item(s)");
+                let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_on_solo_load());
+                if n > 0 {
+                    info!("co-op: solo load returned {n} item(s) from checkpoints this world cannot play out");
                 }
             }
         }
@@ -633,14 +614,6 @@ mod tests {
         // gear stay for the way out only with shared progression at that quest state
         // (`Game::coop_strip_kept_on_solo_load`, tested in fnv-game).
         assert_eq!(not_guest_back(false, false, false), NotGuestBack::Weapons);
-    }
-
-    #[test]
-    fn a_solo_load_returns_only_the_base_game_strips_it_loses() {
-        let addon = FormId(0x0100_EFCC);
-        let footlocker = FormId(0x000E_3669);
-        assert_eq!(solo_load_returns(&[addon, footlocker]), (true, vec![footlocker]));
-        assert_eq!(solo_load_returns(&[addon]), (true, vec![]));
     }
 
     #[test]

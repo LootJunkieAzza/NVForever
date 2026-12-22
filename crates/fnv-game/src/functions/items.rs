@@ -195,8 +195,8 @@ fn no_hand_out(g: &mut Game, to_player: bool, f: impl FnOnce(&mut Game) -> Resul
 
 /// The Tops trigger (SCPT 0x001287E2) returns the player's locker 0x00127D84
 /// with RemoveAllItems. Its typed companion returns can also target the player.
-/// On a guest, consume only a local check and leave every checkpoint locker alone,
-/// even on a repeat activation after the check is gone.
+/// On a guest, consume only its personal check or strip and leave checkpoint lockers
+/// alone, even if the host has already returned that player's gear.
 fn guest_checkpoint_return(g: &mut Game, ctx: &Ctx, from: FormId) -> bool {
     if !g.coop_guest {
         return false;
@@ -205,7 +205,7 @@ fn guest_checkpoint_return(g: &mut Game, ctx: &Ctx, from: FormId) -> bool {
         g.coop_check_out(from);
         return true;
     }
-    ctx.self_ref.and_then(|r| g.ref_script(r)).is_some_and(|s| g.coop_services().checkpoints.contains(&s))
+    g.is_strip_container(from) || ctx.self_ref.and_then(|r| g.ref_script(r)).is_some_and(|s| g.coop_services().checkpoints.contains(&s))
 }
 
 fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -218,20 +218,26 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
             if to == FormId::PLAYER_REF && guest_checkpoint_return(g, ctx, from) {
                 return none();
             }
+            if from == FormId::PLAYER_REF && to != from && g.coop_guest && g.is_strip_container(to) {
+                // The guest's own trap and the host's checkpoint use the same personal hold.
+                // If the host got there first, leave the items the story has since handed out.
+                if !g.coop_checked.contains_key(&to) {
+                    g.world.inventory_mut(to).map_err(|e| e.to_string())?;
+                    g.coop_check_in(to, -1, None);
+                }
+                return none();
+            }
+            let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
                 g.coop_checkpoints.push((from, -1, None, true));
             }
-            // Co-op: the player's whole gear put away (`player.RemoveAllItems <container>`: the
-            // Hidden Valley bunker's and Dead Money's strips, found by scanning the data,
-            // `fnv_game::coop::strip_containers_of`). It is no weapon check: only the guests
-            // that share quest progress with the host hand over theirs with it, and get them
-            // back with the host's (the engine's party, `coop::checkpoint`) [design, owner
-            // 2026-12-11: with shared progression a guest is stripped with the host].
-            if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF && !g.coop_guest && g.coop_effects.is_some() {
+            // The host announces every successful player.RemoveAllItems <target>. The scan
+            // in strip_containers_of finds the same call when the player and target are literal
+            // forms, including the Hidden Valley and Dead Money containers.
+            if from == FormId::PLAYER_REF && to != from && !g.coop_guest && g.coop_effects.is_some() {
                 g.coop_checkpoints.push((to, -1, None, false));
                 g.coop_checkpoint_holds.insert(to);
             }
-            let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
                 added.push((to, item));
@@ -854,6 +860,21 @@ mod add_item_to_leveled_list_tests {
 
     fn game(f: &Fixture) -> Game<'_> {
         Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() })
+    }
+
+    #[test]
+    fn a_failed_host_strip_does_not_queue_a_guest_checkpoint() {
+        use fnv_script::vm::ArgValue;
+
+        let f = fixture();
+        let mut g = game(&f);
+        g.coop_effects = Some(Vec::new());
+        let target = FormId(0x0BAD);
+        let ctx = Ctx { unit: "test".into(), opcode: 0x10AD, on: Some(FormId::PLAYER_REF), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+        let args = [ArgValue::Value(Value::Ref(target.0))];
+        assert!(remove_all_items(&mut g, &ctx, &Args(&args)).is_err());
+        assert!(g.coop_checkpoints.is_empty());
+        assert!(!g.coop_checkpoint_holds.contains(&target));
     }
 
     #[test]
