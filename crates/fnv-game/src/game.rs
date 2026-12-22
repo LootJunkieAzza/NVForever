@@ -2925,6 +2925,13 @@ pub struct Game<'a> {
     /// guest's own, left on when the host's player no longer wears it [design: taken off, the guest's Pip-Boy fell back to the
     /// screen-only frame]. Not saved.
     pub coop_story_kept: BTreeSet<FormId>,
+    /// A co-op guest's: weapons and armour it just took as hand-outs, with the game time,
+    /// until the host's word says whether a script put them on the host's player too
+    /// ([`Game::coop_wear_hand_outs`]). Not saved.
+    pub coop_hand_outs_new: BTreeMap<FormId, f64>,
+    /// A co-op guest's: hand-outs locked on as they are on the host's player, with the game
+    /// time the host's word last named each ([`Game::coop_wear_hand_outs`]). Not saved.
+    pub coop_hand_outs_locked: BTreeMap<FormId, f64>,
     /// A co-op guest's: the gear of an add-on's checkpoint it was handed while that
     /// checkpoint held its items, by the checkpoint's container, taken away again when the
     /// checkpoint gives its items back (`Game::coop_checkpoint_of`). Saved.
@@ -4615,6 +4622,8 @@ impl<'a> Game<'a> {
             script_worn: BTreeMap::new(),
             coop_story_gear: BTreeMap::new(),
             coop_story_kept: BTreeSet::new(),
+            coop_hand_outs_new: BTreeMap::new(),
+            coop_hand_outs_locked: BTreeMap::new(),
             coop_checkpoint_gear: BTreeMap::new(),
             strip_containers: None,
             coop_session: false,

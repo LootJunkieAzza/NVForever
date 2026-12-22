@@ -43,6 +43,9 @@
 //! - anything else, quest items included, only if it has none of it yet (no second rifle,
 //!   no second key).
 //!
+//! A weapon or armour piece taken this way that the host's script also equipped on its
+//! player is equipped here too, locked on if it is there ([`Game::coop_wear_hand_outs`]).
+//!
 //! A quest's own script (its GameMode and other blocks) and an object's script that
 //! names a quest hand out too (a fresh guest gets every
 //! quest item, also those a quest's script gives) [design]: [`RewardLedger::open_script`]
@@ -577,6 +580,10 @@ impl Game<'_> {
         }
         if let Some(c) = held_in {
             self.coop_checkpoint_gear.entry(c).or_default().push((item, n));
+        }
+        // The host's script may have put it on too: the host's word says so.
+        if matches!(kind, Some(ItemKind::Weapon | ItemKind::Armor)) {
+            self.coop_hand_outs_new.insert(item, self.time);
         }
         Ok(n)
     }

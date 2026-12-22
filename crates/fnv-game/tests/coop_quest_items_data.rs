@@ -23,6 +23,7 @@ use fnv_game::game::{Game, GameConfig, RunCtx};
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
 use fnv_sim::forms::ItemKind;
+use fnv_sim::world::EquipLock;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -565,6 +566,66 @@ fn losing_weapon_checks_returns_only_the_casino_hold_until_the_guest_leaves() {
     assert_eq!(held(&mut g, pistol), 2);
     assert_eq!(held(&mut g, collar), 0);
     assert_eq!(g.coop_check_out_all(), 0);
+}
+
+/// The bunker stage equips the jumpsuit and locks the collar on the host's player: a stripped
+/// guest that took them wears them the same way. The collar comes off with the rest when the
+/// guest leaves with nothing shared, stays locked for its own way out when it claimed the
+/// stage, and goes at the host's way out.
+#[test]
+fn a_guest_wears_the_bunker_stages_gear_until_it_leaves_or_walks_out() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let (mq01, collar, jumpsuit) = (FormId(0x0100_0FBF), FormId(0x0100_6E8F), FormId(0x0100_F3A4));
+    let mut host = game(&l);
+    host.coop_rewards.on = true;
+    host.set_stage(mq01, 5);
+    let gifts = std::mem::take(&mut host.coop_rewards.gifts);
+    let gear = host.story_gear();
+    assert!(gear.contains(&(collar, true)) && gear.contains(&(jumpsuit, false)), "{gear:?}");
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let worn = |g: &Game, i: FormId| g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.is_equipped(i));
+    let lock = |g: &Game, i: FormId| g.world.equip_lock(FormId::PLAYER_REF, i);
+    // `claimed`: a guest that shares quest progress; without the claim a unique reward among
+    // the hand-outs does not come (`coop_uniques`), the collar does.
+    let stripped = |claimed: bool| {
+        let mut g = game(&l);
+        g.coop_guest = true;
+        if claimed {
+            g.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
+        }
+        g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+        g.run_query(BUNKER_STRIP, RunCtx::default()).unwrap();
+        let mut last = None;
+        for gift in &gifts {
+            g.take_coop_gift(gift, &mut last).unwrap();
+        }
+        g.coop_wear_hand_outs(&gear);
+        assert!(worn(&g, collar));
+        assert_eq!(worn(&g, jumpsuit), held(&mut g, jumpsuit) > 0);
+        assert_eq!((lock(&g, collar), lock(&g, jumpsuit)), (Some(EquipLock::NoUnequip), None));
+        g
+    };
+
+    // Left with nothing shared: the collar goes, its own pistol is back.
+    let mut plain = stripped(false);
+    assert!(!plain.coop_check_out_on_leave().1);
+    assert_eq!((held(&mut plain, collar), lock(&plain, collar), held(&mut plain, pistol)), (0, None, 1));
+
+    // Left with the stage claimed: the save keeps the collar locked for its own way out.
+    let mut sharer = stripped(true);
+    assert!(sharer.coop_check_out_on_leave().1);
+    let mut save = sharer.snapshot();
+    sharer.coop_story_to_undo().undo_on(&mut save);
+    let me = &save.sim.refs[&FormId::PLAYER_REF];
+    assert!(me.inventory.as_ref().is_some_and(|i| i.is_equipped(collar)));
+    assert_eq!(me.equip_locks.get(&collar), Some(&EquipLock::NoUnequip));
+
+    // The host's way out: the collar gone, the jumpsuit its own, nothing locked.
+    let mut out = stripped(true);
+    assert_eq!(out.coop_check_out_at_way_out(DM_CHECKPOINT), 1);
+    assert_eq!((held(&mut out, collar), held(&mut out, jumpsuit), held(&mut out, pistol)), (0, 1, 1));
+    assert_eq!((lock(&out, collar), lock(&out, jumpsuit)), (None, None));
 }
 
 /// Dead Money's gear lives in the Sierra Madre only [design]: the

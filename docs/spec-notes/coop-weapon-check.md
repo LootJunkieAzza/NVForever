@@ -55,6 +55,16 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   host then tells every agreeing guest, since a host that loaded a save has no record of
   who was stripped. A guest that holds gear loses the collar and gets the gear back. One
   that holds nothing gets nothing.
+- [observed: DeadMoney.esm QUST 0x01000FBF stage 5; pair run p5990-leave, 2026-12-22, build
+  6456e8f671] The stage also equips the jumpsuit, the collar (NoUnequipFlag 1) and the
+  Holorifle on the player. The guest was handed them and wore none. [design] The host tells
+  its guests what its scripts put on it and it still wears (`SceneView::worn`, a field the
+  message already had and sent empty). A guest equips those of them it took as hand-outs in
+  the last 10 game seconds, with the same lock. One it refused, had already or does not share
+  is left alone. A locked one comes off when the host's script takes the host's off.
+- [design] The gear below follows the strip's own rules on leave and load. Any other locked
+  hand-out is unlocked and taken off in the guest's own save. If the guest claimed the stage,
+  the replay equips it again as its own story does.
 - [design] Hidden Valley's strip is not told to guests. The player empties that container by
   hand, so no script gives a guest's gear back.
 - [observed: DeadMoney.esm SCPT 0x01001D1D] A lost ending puts the player's weapons into the

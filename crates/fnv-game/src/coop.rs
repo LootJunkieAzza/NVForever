@@ -24,6 +24,13 @@ pub const FIRST_COOP_SLOT: u8 = 2;
 /// the host" ([`Game::host_holds_talk`]) [design: a story's scripts ask again every few
 /// seconds while their talk waits; a minute after the last ask it is forgotten].
 pub const HOST_TALK_HOLD: f64 = 60.0;
+/// How long (game seconds) a hand-out waits for the host's word that a script put it on the
+/// host's player ([`Game::coop_wear_hand_outs`]) [design: the word goes out at least twice a
+/// second, so some lost packets do not matter; an equip long after is another script's].
+const HAND_OUT_WORN_WAIT: f64 = 10.0;
+/// A locked hand-out comes off once the host's word has left it out for this long (game
+/// seconds) [design: the word is not ordered, so one older packet must not take it off].
+const HAND_OUT_GONE: f64 = 3.0;
 
 /// ShowBarterMenu and ShowCaravanMenu (`crate::functions`).
 const SHOW_BARTER_MENU: u16 = 0x1173;
@@ -1358,7 +1365,13 @@ impl Game<'_> {
     /// What scripts put on the player that it still wears ([`Game::script_worn`]), with
     /// whether locked on: a co-op host's story gear, for the guests to wear too.
     pub fn story_gear(&self) -> Vec<(FormId, bool)> {
-        let worn = |item: FormId| self.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item));
+        self.story_gear_in(&self.world)
+    }
+
+    /// [`Game::story_gear`] with the player as it is in `world`: the engine's played world,
+    /// which this game holds only while its scripts run.
+    pub fn story_gear_in(&self, world: &fnv_sim::World<'_>) -> Vec<(FormId, bool)> {
+        let worn = |item: FormId| world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item));
         self.script_worn.iter().filter(|(item, _)| worn(**item)).map(|(item, locked)| (*item, *locked)).collect()
     }
 
@@ -1438,6 +1451,63 @@ impl Game<'_> {
             self.sync_actor_effects(me);
         }
         (on, gone)
+    }
+
+    /// Whether [`Game::coop_wear_hand_outs`] has anything to do.
+    pub fn coop_hand_outs_wait(&self) -> bool {
+        !self.coop_hand_outs_new.is_empty() || !self.coop_hand_outs_locked.is_empty()
+    }
+
+    /// A co-op guest equips the hand-outs it just took that a script also equipped on the
+    /// host's player, locked on where the host's is (Dead Money's collar, QUST 0x01000FBF
+    /// stage 5 [observed: DeadMoney.esm]). `host` is the host's [`Game::story_gear`], heard
+    /// again and again. Only a hand-out this guest took counts: what it refused, had already
+    /// or does not share is left alone. A locked one comes off here once the host's script
+    /// has taken it off there, and never stays locked in the guest's own save
+    /// (`crate::coop_story::CoopStory::locked`) [design].
+    pub fn coop_wear_hand_outs(&mut self, host: &[(FormId, bool)]) {
+        use crate::functions::{items, Args, Ctx};
+        use fnv_script::vm::{ArgValue, Value};
+        use fnv_sim::world::EquipLock;
+        let me = FormId::PLAYER_REF;
+        let now = self.time;
+        self.coop_hand_outs_new.retain(|_, at| (now - *at).abs() <= HAND_OUT_WORN_WAIT);
+        let ctx = Ctx { unit: "co-op: worn hand-out".into(), opcode: 0, on: Some(me), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+        for &(item, locked) in host {
+            if let Some(at) = self.coop_hand_outs_locked.get_mut(&item) {
+                *at = now;
+            }
+            if self.coop_hand_outs_new.remove(&item).is_none() {
+                continue;
+            }
+            let args = [ArgValue::Value(Value::Ref(item.0)), ArgValue::Value(Value::Num(if locked { 1.0 } else { 0.0 }))];
+            if let Err(e) = items::equip_item(self, &ctx, &Args(&args)) {
+                tracing::warn!("co-op: the hand-out {} could not be put on as on the host: {e}", self.data.name(item));
+                continue;
+            }
+            let on = self.world.peek(me).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item));
+            let held = on && self.world.equip_lock(me, item) == Some(EquipLock::NoUnequip);
+            tracing::info!("co-op: the hand-out {} {}", self.data.name(item), if held { "is locked on this player, as on the host's" } else if on { "is put on this player, as on the host's" } else { "could not be put on this player" });
+            if held {
+                self.coop_hand_outs_locked.insert(item, now);
+                if !self.coop_checkpoint_gear.values().flatten().any(|(gear, _)| *gear == item) {
+                    self.coop_story.locked.insert(item);
+                }
+            }
+        }
+        let gone: Vec<FormId> = self.coop_hand_outs_locked.iter().filter(|(_, at)| (now - **at).abs() > HAND_OUT_GONE).map(|(item, _)| *item).collect();
+        for item in gone {
+            self.coop_hand_outs_locked.remove(&item);
+            self.coop_story.locked.remove(&item);
+            // Let go already (the checkpoint gave this player's things back).
+            if self.world.equip_lock(me, item) != Some(EquipLock::NoUnequip) {
+                continue;
+            }
+            match items::unequip_item(self, &ctx, &Args(&[ArgValue::Value(Value::Ref(item.0))])) {
+                Ok(_) => tracing::info!("co-op: the hand-out {} comes off: the host's story took its own off", self.data.name(item)),
+                Err(e) => tracing::warn!("co-op: the hand-out {} could not be taken off: {e}", self.data.name(item)),
+            }
+        }
     }
 
     /// Whether `actor` is a story NPC: one with a line of a story quest not yet completed
@@ -1798,7 +1868,9 @@ impl Game<'_> {
         // back is its own now, as the original leaves it with the host.
         let gear = self.coop_checkpoint_gear.remove(&container).unwrap_or_default();
         for (item, _) in gear {
-            if self.coop_story_gear.remove(&item).is_some() {
+            // Its own now: on a guest no lock of the host's story stays on it
+            // ([`Game::coop_wear_hand_outs`]).
+            if self.coop_story_gear.remove(&item).is_some() || self.coop_guest {
                 let _ = self.world.lock_equip(me, item, None);
             }
             if self.world.item_count(me, item).unwrap_or(0) > 0 {

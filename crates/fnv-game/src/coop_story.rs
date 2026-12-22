@@ -71,6 +71,11 @@ pub struct CoopStory {
     /// Items the story put on the player (equipped, maybe locked on) that the guest
     /// carried before: only taken off and unlocked in the guest's save ([`CoopStory::story_gear`]).
     pub unequip: BTreeSet<FormId>,
+    /// Hand-outs the host's story locked on this guest ([`Game::coop_wear_hand_outs`]):
+    /// taken off and unlocked in the guest's save, also one it keeps. Its own world locks
+    /// it on again if its story does. An add-on checkpoint's gear is not listed: the
+    /// checkpoint's rules decide on it.
+    pub locked: BTreeSet<FormId>,
     /// Test aid: the console's lines count as the story's.
     pub console_counts: bool,
 }
@@ -96,7 +101,7 @@ fn add_group(list: &mut Vec<(FormId, Extra, i32)>, item: FormId, extra: Extra, n
 
 impl CoopStory {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.perks.is_empty() && self.spells.is_empty() && self.unequip.is_empty() && self.hand_outs.is_empty()
+        self.items.is_empty() && self.perks.is_empty() && self.spells.is_empty() && self.unequip.is_empty() && self.locked.is_empty() && self.hand_outs.is_empty()
     }
 
     /// Record a hand-out this guest took.
@@ -185,7 +190,7 @@ impl CoopStory {
         let p = FormId::PLAYER_REF;
         let mut done = Vec::new();
         if let Some(r) = s.sim.refs.get_mut(&p) {
-            for item in self.unequip.iter().chain(self.items.iter().filter(|g| g.2 > 0).map(|g| &g.0)) {
+            for item in self.unequip.iter().chain(&self.locked).chain(self.items.iter().filter(|g| g.2 > 0).map(|g| &g.0)) {
                 r.equip_locks.remove(item);
                 if let Some(inv) = r.inventory.as_mut() {
                     let n = inv.count(*item);
@@ -196,6 +201,9 @@ impl CoopStory {
             }
             if !self.unequip.is_empty() {
                 done.push(format!("{} story items taken off", self.unequip.len()));
+            }
+            if !self.locked.is_empty() {
+                done.push(format!("{} locked hand-outs taken off", self.locked.len()));
             }
         }
         if let Some(inv) = s.sim.refs.get_mut(&p).and_then(|r| r.inventory.as_mut()) {
