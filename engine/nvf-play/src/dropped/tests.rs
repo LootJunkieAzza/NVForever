@@ -251,9 +251,13 @@ fn a_dynamic_drop_falls_settles_and_is_written_back() {
     // When it came to rest is kept (`phys::sinking`, #2753); no terrain here, so no sinking.
     assert!(phys.created[&DROPPED].rested_at.is_some_and(|r| r > 0.0));
     assert!(!phys.created[&DROPPED].sank);
-    // At rest nothing more is written.
+    // At rest nothing more is written, and the created items' change count
+    // (`World::non_actor_created_gen`, what `sync_drawn` keys its plan on) stays: a pose
+    // compared each frame is no change.
+    let gen = sim.non_actor_created_gen();
     phys.world.step();
     assert!(phys.settle_created(&ix, WORLD, &mut sim).is_empty());
+    assert_eq!(sim.non_actor_created_gen(), gen, "a resting item is not counted as changed");
     // A snapshot keeps where it came to rest.
     let again = World::restore(sim.forms, sim.placed, &sim.snapshot()).unwrap();
     assert_eq!(again.peek(FormId(DROPPED)).unwrap().pos, s.pos);

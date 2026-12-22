@@ -205,7 +205,20 @@ fn guest_checkpoint_return(g: &mut Game, ctx: &Ctx, from: FormId) -> bool {
         g.coop_check_out(from);
         return true;
     }
+    if skip_guest_strip(g, from) {
+        return true;
+    }
     ctx.self_ref.and_then(|r| g.ref_script(r)).is_some_and(|s| g.coop_services().checkpoints.contains(&s))
+}
+
+/// A local line on a mixed link must neither strand a guest's gear in a host
+/// locker nor take the host's copy on the way out. Existing holds return above.
+fn skip_guest_strip(g: &mut Game, container: FormId) -> bool {
+    if !g.coop_guest || !g.coop_skip_weapon_checks {
+        return false;
+    }
+    let data = g.data;
+    g.strip_containers.get_or_insert_with(|| crate::coop::strip_containers_of(data)).contains(&container)
 }
 
 fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -215,6 +228,9 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     let mut added = Vec::new();
     let stacks = match a.opt_form(0) {
         Some(to) => {
+            if from == FormId::PLAYER_REF && skip_guest_strip(g, to) {
+                return none();
+            }
             if to == FormId::PLAYER_REF && guest_checkpoint_return(g, ctx, from) {
                 return none();
             }
@@ -508,6 +524,9 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let except_list = a.opt_form(4);
     if g.coop_guest {
         if let Some(container) = to.filter(|_| from == FormId::PLAYER_REF && code != 0) {
+            if code == -1 && g.coop_skip_weapon_checks {
+                return none();
+            }
             g.coop_check_in(container, code, except_list);
             return none();
         }

@@ -397,6 +397,92 @@ fn quest_objects_scripts_hand_out_for_their_quest() {
 /// NVDLC01PlayerEquipmentContainerRef (SCPT 0x0100C59E) [observed: the data].
 const DM_CHECKPOINT: FormId = FormId(0x0100_EFCC);
 
+// [observed: FalloutNV.esm SCPT 0x0015E57A and INFO 0x000E2849, strip_containers_of].
+const VALLEY_CHECKPOINT: FormId = FormId(0x000E_3669);
+
+#[test]
+fn a_guest_on_an_old_host_keeps_its_gear_and_leaves_both_bunker_lockers_alone() {
+    let Some(dir) = data_dir() else { return };
+    let mut l = load(&dir);
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    for locker in [DM_CHECKPOINT, VALLEY_CHECKPOINT] {
+        l.data.edids.insert("testlocker".into(), locker);
+        let mut g = game(&l);
+        g.coop_guest = true;
+        g.coop_skip_weapon_checks = true;
+        g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+        g.world.add_item(locker, pistol, 2).unwrap();
+        let before = g.world.item_count(locker, pistol).unwrap();
+        for line in ["player.RemoveAllItems TestLocker", "player.RemoveAllTypedItems TestLocker 1 1", "TestLocker.RemoveAllItems player"] {
+            g.run_query(&format!("Begin Function {{ }}\n{line}\nEnd\n"), RunCtx::default()).unwrap();
+            assert_eq!(held(&mut g, pistol), 1, "{locker} {line}");
+            assert_eq!(g.world.item_count(locker, pistol).unwrap(), before);
+            assert!(g.coop_checked.is_empty());
+        }
+        assert_eq!(g.coop_checkpoint_of(FormId(0x0100_0FBF)), CheckpointGear::Out);
+        assert!(g.follow_story_gear(&[(FormId(0x0100_6E8F), true)]).0.is_empty());
+    }
+}
+
+#[test]
+fn a_dead_money_claim_cannot_keep_a_hidden_valley_strip() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = game(&l);
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let bunker = l.data.by_edid("NVDLC01MQ01").unwrap();
+    g.player.claims.done.entry(bunker).or_default().insert(5);
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.coop_check_in(VALLEY_CHECKPOINT, -1, None);
+    assert_eq!(held(&mut g, pistol), 0);
+    assert!(g.coop_weapon_holds().is_empty());
+    assert!(g.coop_dead_money_hold().is_none());
+    g.coop_check_out_on_leave();
+    assert_eq!(held(&mut g, pistol), 1);
+    assert!(g.coop_checked.is_empty());
+    assert_eq!(g.coop_check_out_except_dead_money(), 0);
+
+    // With both holds present, only the bunker can keep anything for the solo exit.
+    g.coop_check_in(DM_CHECKPOINT, -1, None);
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.coop_check_in(VALLEY_CHECKPOINT, -1, None);
+    assert_eq!(g.coop_check_out_on_leave(), (1, true));
+    assert_eq!(held(&mut g, pistol), 1);
+    assert_eq!(g.coop_dead_money_hold(), Some(DM_CHECKPOINT));
+    assert!(!g.coop_checked.contains_key(&VALLEY_CHECKPOINT));
+    g.coop_check_out(DM_CHECKPOINT);
+    assert_eq!(held(&mut g, pistol), 2);
+}
+
+#[test]
+fn losing_weapon_checks_returns_only_the_casino_hold_until_the_guest_leaves() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = game(&l);
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let casino = FormId(0x0012_7D84); // [observed: Tops locker, coop_weapon_check_data.rs]
+    let collar = FormId(0x0100_6E8F);
+    g.coop_guest = true;
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.coop_check_in(casino, 40, None);
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.coop_check_in(DM_CHECKPOINT, -1, None);
+    g.world.add_item(FormId::PLAYER_REF, collar, 1).unwrap();
+    g.coop_checkpoint_gear.entry(DM_CHECKPOINT).or_default().push((collar, 1));
+    g.coop_skip_weapon_checks = true;
+    assert_eq!(held(&mut g, pistol), 0);
+    for c in g.coop_weapon_holds() {
+        g.coop_check_out(c);
+    }
+    assert_eq!(held(&mut g, pistol), 1);
+    assert_eq!(held(&mut g, collar), 1);
+    assert_eq!(g.coop_dead_money_hold(), Some(DM_CHECKPOINT));
+    g.coop_check_out_on_leave();
+    assert_eq!(held(&mut g, pistol), 2);
+    assert_eq!(held(&mut g, collar), 0);
+    assert_eq!(g.coop_check_out_all(), 0);
+}
+
 /// Dead Money's gear lives in the Sierra Madre only [design]: the
 /// collar, jumpsuit, holorifle and cells NVDLC01MQ01 stage 5 gives the host reach a
 /// guest only while Dead Money's checkpoint holds that guest's items, as hand-outs and as

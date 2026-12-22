@@ -1643,7 +1643,8 @@ impl Game<'_> {
     /// Hand over this player's items of form type `code` (-1: all), but those in
     /// `except` (a form list), to checkpoint `container`; what it took, counted.
     pub fn coop_check_in(&mut self, container: FormId, code: i32, except: Option<FormId>) -> i32 {
-        if code == 0 {
+        // A local checkpoint can take several types. Leave whole-gear strips (-1) alone.
+        if code == 0 || (self.coop_guest && self.coop_skip_weapon_checks && code > 0) {
             return 0;
         }
         let except = except.map(|l| crate::functions::refs::list_members(self, l)).unwrap_or_default();
@@ -1751,16 +1752,39 @@ impl Game<'_> {
     /// under [`Game::coop_strip_kept_on_leave`]; otherwise everything comes back
     /// ([`Game::coop_check_out_all`]).
     pub fn coop_check_out_on_leave(&mut self) -> (i32, bool) {
-        if !self.coop_strip_kept_on_leave() {
+        if !self.coop_strip_kept_on_leave() || self.coop_dead_money_hold().is_none() {
             return (self.coop_check_out_all(), false);
         }
-        let weapons = self.coop_weapon_holds();
-        (weapons.into_iter().map(|c| self.coop_check_out(c)).sum(), true)
+        (self.coop_check_out_except_dead_money(), true)
+    }
+
+    /// Only Dead Money's own strip has a way out in the replayed bunker quest.
+    /// A Hidden Valley hold must neither follow it to the Villa nor send the player there.
+    pub fn coop_dead_money_hold(&mut self) -> Option<FormId> {
+        if self.coop_checked.is_empty() {
+            return None;
+        }
+        let bunker = self.data.by_edid("NVDLC01MQ01")?;
+        match self.coop_checkpoint_of(bunker) {
+            CheckpointGear::In(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Return every other checkpoint on leave or solo load with the bunker stage shared.
+    pub fn coop_check_out_except_dead_money(&mut self) -> i32 {
+        let keep = self.coop_dead_money_hold();
+        let due: Vec<_> = self.coop_checked.keys().copied().filter(|&c| Some(c) != keep).collect();
+        due.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
 
     /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
     /// containers ([`strip_containers_of`]), whose story gives its own back.
     pub fn coop_weapon_holds(&mut self) -> Vec<FormId> {
+        // Asked every frame, in solo too: the scripts are not scanned for a game that holds nothing.
+        if self.coop_checked.is_empty() {
+            return Vec::new();
+        }
         let data = self.data;
         let strip = self.strip_containers.get_or_insert_with(|| strip_containers_of(data));
         self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
@@ -1918,19 +1942,36 @@ pub fn host_checked_at(recorded: bool, held: impl IntoIterator<Item = (Option<i3
     recorded || held.into_iter().any(|(code, n)| n > 0 && code == Some(WEAPON_TYPE))
 }
 
+/// What `container` holds in `world`: each stack's form type code and count.
+fn held_stacks(world: &fnv_sim::World<'_>, container: FormId) -> Vec<(Option<i32>, i32)> {
+    let forms = world.forms;
+    world
+        .peek(container)
+        .and_then(|s| s.inventory.as_ref())
+        .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
+        .unwrap_or_default()
+}
+
 impl Game<'_> {
     /// The host's: whether its player handed over its weapons at checkpoint `container` and
     /// has not got them back ([`host_checked_at`]). A hold read from the container alone (a
     /// loaded save's) is recorded, so the door out tells the guests of its give-back as after
-    /// a check this run saw. The caller supplies the live simulation world.
-    pub fn coop_host_checked(&mut self, container: FormId, world: &fnv_sim::World<'_>) -> bool {
+    /// a check this run saw.
+    pub fn coop_host_checked(&mut self, container: FormId) -> bool {
+        let held = held_stacks(&self.world, container);
+        self.coop_host_checked_held(container, held)
+    }
+
+    /// [`Game::coop_host_checked`] read from `world`, the played world, when this game's own
+    /// world is not in place (the engine's systems hold the played world apart from the
+    /// script runtime's game and swap it in only for a script's run).
+    pub fn coop_host_checked_in(&mut self, world: &fnv_sim::World<'_>, container: FormId) -> bool {
+        let held = held_stacks(world, container);
+        self.coop_host_checked_held(container, held)
+    }
+
+    fn coop_host_checked_held(&mut self, container: FormId, held: Vec<(Option<i32>, i32)>) -> bool {
         let recorded = self.coop_checkpoint_holds.contains(&container);
-        let forms = world.forms;
-        let held: Vec<(Option<i32>, i32)> = world
-            .peek(container)
-            .and_then(|s| s.inventory.as_ref())
-            .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
-            .unwrap_or_default();
         let checked = host_checked_at(recorded, held);
         if checked && !recorded {
             self.coop_checkpoint_holds.insert(container);

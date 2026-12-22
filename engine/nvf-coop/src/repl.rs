@@ -956,8 +956,7 @@ pub enum Effect {
     AnimReset { on: u32 },
     /// A checkpoint took the host's player's items of form type `code` (40: weapons) into
     /// `container`, all but those in form list `except` (0: none) (a Strip casino's
-    /// weapon check): each guest hands over its own the same; `back`: the container gave
-    /// them back to the host's player, and each guest gets its own back.
+    /// weapon check). Only guests that agreed to checks take part. `back` ends the party.
     Checkpoint { container: u32, code: i32, except: u32, back: bool },
     /// The host's verdict at a door: this guest was heard coming into interior `cell`, whose
     /// weapon check keeps its takings in `container`, while the host's player was not there nor
@@ -1122,6 +1121,17 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
         out.push(cur);
     }
     out
+}
+
+/// Keep unrelated effects in the same reliable item on a link without weapon checks.
+pub(crate) fn without_weapon_checks(item: Vec<u8>) -> Option<Vec<u8>> {
+    let mut effects = unpack_effects(&item)?;
+    let count = effects.len();
+    effects.retain(|e| !matches!(e, Effect::Checkpoint { .. } | Effect::DoorCheck { .. }));
+    if effects.len() == count {
+        return Some(item);
+    }
+    pack_effects(&effects, item.len()).pop()
 }
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not

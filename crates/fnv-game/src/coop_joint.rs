@@ -543,9 +543,7 @@ impl Game<'_> {
         // Only a character that left stripped: one that was elsewhere while its host set
         // the stage holds no strip, stays where its own game was and gets the stage's
         // items at its own fountain ([`Game::coop_pay_owed`]).
-        let weapons = self.coop_weapon_holds();
-        let stripped = !self.coop_checkpoint_gear.is_empty() || self.coop_checked.keys().any(|c| !weapons.contains(c));
-        if !stripped {
+        if self.coop_checkpoint_gear.is_empty() && self.coop_dead_money_hold().is_none() {
             return;
         }
         // Collared and in its gear already: the fountain's SetStage owes it nothing.
