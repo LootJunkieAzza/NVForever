@@ -15,7 +15,7 @@ pub const SKIN_FORMAT: u64 = 1;
 pub const MAX_SKIN_AUTHOR: usize = 60;
 
 /// Recognised `skin.icons.<key>` names matching the launcher's navigation pages and links (`[design]`).
-pub const ICON_KEYS: [&str; 9] = [
+pub const ICON_KEYS: [&str; 10] = [
     "home",
     "settings",
     "mods",
@@ -25,6 +25,7 @@ pub const ICON_KEYS: [&str; 9] = [
     "benchmark",
     "website",
     "github",
+    "introduction",
 ];
 
 /// Minimum height (in points) reserved for the content interior inside `content_margin` (`[design]`).
@@ -85,16 +86,20 @@ const WARNING_PADDING_MAX: f32 = 16.0;
 pub enum EdgeMode {
     #[default]
     Stretch,
+    /// The four edges repeat, the centre is stretched.
     Tile,
+    /// The four edges and the centre repeat: a bar of any length keeps its texture's size.
+    Repeat,
 }
 
 impl EdgeMode {
-    pub const ALL: [EdgeMode; 2] = [EdgeMode::Stretch, EdgeMode::Tile];
+    pub const ALL: [EdgeMode; 3] = [EdgeMode::Stretch, EdgeMode::Tile, EdgeMode::Repeat];
 
     pub fn key(self) -> &'static str {
         match self {
             EdgeMode::Stretch => "stretch",
             EdgeMode::Tile => "tile",
+            EdgeMode::Repeat => "repeat",
         }
     }
 
@@ -102,6 +107,7 @@ impl EdgeMode {
         match key {
             "stretch" => Some(EdgeMode::Stretch),
             "tile" => Some(EdgeMode::Tile),
+            "repeat" => Some(EdgeMode::Repeat),
             _ => None,
         }
     }
@@ -337,20 +343,26 @@ impl SkinPart {
     /// Nine-slice insets `[left, top, right, bottom]` as whole numbers `>= 0`.
     /// Missing or malformed entries read as [`Insets::ZERO`].
     pub fn insets(&self) -> Insets {
-        let Some(arr) = self.0.get("insets").and_then(Value::as_array) else {
-            return Insets::ZERO;
-        };
+        self.sides("insets").unwrap_or(Insets::ZERO)
+    }
+
+    /// How far in from each side the text on the picture stands, in source pixels: a wide frame can hold
+    /// its text further in, or nearer, than it is cut. Missing or malformed reads as [`SkinPart::insets`].
+    pub fn text(&self) -> Insets {
+        self.sides("text").unwrap_or_else(|| self.insets())
+    }
+
+    /// Four whole numbers `>= 0` under `key`: left, top, right, bottom.
+    fn sides(&self, key: &str) -> Option<Insets> {
+        let arr = self.0.get(key).and_then(Value::as_array)?;
         if arr.len() != 4 {
-            return Insets::ZERO;
+            return None;
         }
         let mut out = [0_u32; 4];
         for (dst, val) in out.iter_mut().zip(arr.iter()) {
-            let Some(n) = val.as_u64() else {
-                return Insets::ZERO;
-            };
-            *dst = u32::try_from(n).unwrap_or(u32::MAX);
+            *dst = u32::try_from(val.as_u64()?).unwrap_or(u32::MAX);
         }
-        Insets::new(out[0], out[1], out[2], out[3])
+        Some(Insets::new(out[0], out[1], out[2], out[3]))
     }
 
     pub fn set_insets(&mut self, insets: Insets) {
@@ -961,8 +973,9 @@ fn collect_files_in_value(val: &Value, out: &mut BTreeSet<String>) {
 /// - Scales insets proportionally when `left + right > width` or `top + bottom > height`.
 /// - Applies a half-texel UV inset (`0.5 / tex_dim`) at interior cuts per axis only when that axis
 ///   is not drawn 1:1.
-/// - Supports [`EdgeMode::Stretch`] (up to 9 quads) and [`EdgeMode::Tile`] (clamped per-tile UVs,
-///   growing tile size if a tile count would pass [`MAX_TILES_PER_EDGE`]).
+/// - Supports [`EdgeMode::Stretch`] (up to 9 quads), [`EdgeMode::Tile`] (clamped per-tile UVs,
+///   growing tile size if a tile count would pass [`MAX_TILES_PER_EDGE`]) and [`EdgeMode::Repeat`]
+///   (the same, and the centre is tiled both ways).
 pub fn nine_slice(
     dest: Rect,
     tex_size: [u32; 2],
@@ -1089,10 +1102,44 @@ pub fn nine_slice(
                 continue;
             }
 
-            let tile_x = edge == EdgeMode::Tile && col == 1 && (row == 0 || row == 2);
-            let tile_y = edge == EdgeMode::Tile && row == 1 && (col == 0 || col == 2);
+            let tiled = edge != EdgeMode::Stretch;
+            let tile_x = tiled && col == 1 && (row == 0 || row == 2);
+            let tile_y = tiled && row == 1 && (col == 0 || col == 2);
 
-            if tile_x {
+            if edge == EdgeMode::Repeat && row == 1 && col == 1 {
+                emit_tiled_span(
+                    y_px[1],
+                    y_px[2],
+                    tex_y_spans[1],
+                    px_per_texel,
+                    v_bounds[1],
+                    v_bounds[2],
+                    true,
+                    true,
+                    tex_h,
+                    ppp,
+                    |ya, yb, va, vb| {
+                        emit_tiled_span(
+                            x_px[1],
+                            x_px[2],
+                            tex_x_spans[1],
+                            px_per_texel,
+                            u_bounds[1],
+                            u_bounds[2],
+                            true,
+                            true,
+                            tex_w,
+                            ppp,
+                            |xa, xb, ua, ub| {
+                                quads.push(SliceQuad {
+                                    rect: Rect::from_min_max(pos2(xa, ya), pos2(xb, yb)),
+                                    uv: Rect::from_min_max(pos2(ua, va), pos2(ub, vb)),
+                                });
+                            },
+                        );
+                    },
+                );
+            } else if tile_x {
                 let (v0, v1) = segment_uv(
                     v_bounds[row],
                     v_bounds[row + 1],
@@ -1690,6 +1737,56 @@ mod tests {
         let strip_quads = tiles(strip, [4, 40], 1, 1.0);
         assert_eq!(strip_quads.len(), MAX_TILES_PER_EDGE);
         assert_quads_valid(&strip_quads, strip, 1.0);
+    }
+
+    #[test]
+    fn repeat_tiles_the_centre_too() {
+        let dest = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 20.0));
+        let sliced = |edge| nine_slice(dest, [40, 20], Insets::new(10, 0, 10, 0), (1.0, 1.0), 1, 1.0, edge);
+        let centre = |quads: &[SliceQuad]| {
+            let mut c: Vec<Rect> = quads
+                .iter()
+                .map(|q| q.rect)
+                .filter(|r| r.min.x >= 10.0 && r.max.x <= 90.0)
+                .collect();
+            c.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            c
+        };
+        assert_eq!(centre(&sliced(EdgeMode::Tile)).len(), 1, "Tile stretches the centre");
+
+        let quads = sliced(EdgeMode::Repeat);
+        assert_quads_valid(&quads, dest, 1.0);
+        let c = centre(&quads);
+        assert!(c.iter().all(|r| r.width() <= 20.0), "no wider than the picture's own middle: {c:?}");
+        assert_eq!((c[0].min.x, c[c.len() - 1].max.x), (10.0, 90.0));
+        for pair in c.windows(2) {
+            assert_eq!(pair[0].max.x.to_bits(), pair[1].min.x.to_bits(), "no gap and no overlap");
+        }
+
+        // Both ways at once, and with insets all round.
+        let tall = Rect::from_min_size(pos2(3.0, 5.0), vec2(170.0, 130.0));
+        let quads = nine_slice(tall, [40, 40], Insets::new(10, 10, 10, 10), (1.0, 1.0), 1, 1.5, EdgeMode::Repeat);
+        assert_quads_valid(&quads, tall, 1.5);
+        assert!(quads.iter().all(|q| q.rect.width() <= 20.7 && q.rect.height() <= 20.7));
+        assert_eq!(EdgeMode::from_key("repeat"), Some(EdgeMode::Repeat));
+        assert!(EdgeMode::ALL.iter().all(|e| EdgeMode::from_key(e.key()) == Some(*e)));
+    }
+
+    #[test]
+    fn text_area_defaults_to_the_insets() {
+        let part = |json: &str| SkinPart(serde_json::from_str(json).unwrap());
+        let insets = Insets::new(12, 4, 9, 5);
+        assert_eq!(part(r#"{"insets":[12,4,9,5]}"#).text(), insets);
+        assert_eq!(part(r#"{"insets":[12,4,9,5],"text":[1,2,3]}"#).text(), insets);
+        assert_eq!(part(r#"{"insets":[12,4,9,5],"text":[1,2,"3",4]}"#).text(), insets);
+        assert_eq!(part(r#"{"insets":[12,4,9,5],"text":[20,6,30,7]}"#).text(), Insets::new(20, 6, 30, 7));
+        assert_eq!(part("{}").text(), Insets::ZERO);
+    }
+
+    #[test]
+    fn the_introduction_has_an_icon_key() {
+        assert_eq!(ICON_KEYS.len(), 10);
+        assert!(ICON_KEYS.contains(&"introduction"));
     }
 
     #[test]
