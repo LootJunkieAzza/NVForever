@@ -464,6 +464,33 @@ impl Awareness {
         }
     }
 
+    /// Every time this awareness counts by moves `seconds` into the past: its state,
+    /// alarms and targets are as old as they would be after `seconds` of play
+    /// ([`Game::pass_awareness_time`], #8958).
+    pub fn age(&mut self, seconds: f64) {
+        self.since -= seconds;
+        self.fighting_since -= seconds;
+        for t in [&mut self.next_idle_bark, &mut self.combat_began].into_iter().flatten() {
+            *t -= seconds;
+        }
+        for a in &mut self.alarms {
+            a.raised -= seconds;
+            a.refreshed -= seconds;
+            a.expires -= seconds;
+            if let Some(h) = &mut a.hidden_since {
+                *h -= seconds;
+            }
+        }
+        for x in self.targets.values_mut() {
+            for t in [&mut x.detected, &mut x.hidden_since].into_iter().flatten() {
+                *t -= seconds;
+            }
+        }
+        for s in self.shared.values_mut() {
+            *s -= seconds;
+        }
+    }
+
     /// A Lost actor out of the loaded area, where the AI carries out no search (`fnv_ai`
     /// process.rs), gives each target up once it has been hidden for
     /// [`Timers::forget_target`], as outside an active search [design, #3390: the search's
@@ -755,6 +782,23 @@ pub struct Awarenesses {
 }
 
 impl Awarenesses {
+    /// The time stamps kept beside the actors' own move `seconds` into the past, as
+    /// [`Awareness::age`] moves theirs ([`Game::pass_awareness_time`], #8958): the
+    /// unreachable suppressions, the Detection lines said (their group cooldown,
+    /// [`Timers::bark_cooldown`]) and the player's last hit (`player.GetCombatTarget`'s
+    /// [`PLAYER_HIT_TARGET_SECONDS`]), so none of them outlasts the waited time.
+    pub fn age_kept(&mut self, seconds: f64) {
+        for until in self.unreachable_noticed.values_mut() {
+            *until -= seconds;
+        }
+        for s in &mut self.said {
+            s.time -= seconds;
+        }
+        if let Some((_, at)) = &mut self.player_hit_target {
+            *at -= seconds;
+        }
+    }
+
     /// The share of the running speed `actor` keeps ([`Self::pace`]).
     pub fn pace_of(&self, actor: FormId) -> f32 {
         self.pace.get(&actor).copied().unwrap_or(1.0)
@@ -1568,6 +1612,61 @@ impl Game<'_> {
         }
     }
 
+    /// `seconds` of play passed while a menu held the game (an hour of a wait or a sleep,
+    /// `fnv_ai::Ai::pass_time`; `Game::time` stands still meanwhile): every actor's
+    /// awareness ages by them, with nothing measured in between, before the actors walk
+    /// [hypothesis, #8958: what the original's detection does during a wait is not
+    /// documented; observer check 8958-alert-through-a-wait]. So an alarm older than
+    /// [`Timers::alarm`] has run out and its Alert ends; a fighter whose targets stayed
+    /// undetected goes Lost, and a Lost search gives up as out of the loaded area
+    /// ([`Awareness::give_up_search`]: the hour's walk carries out no search). Without
+    /// it, the clock that times alarms stood still while the searchers walked for the
+    /// hour to the spot they searched, where the player waited, and fought at once when
+    /// the menu closed. Left as they are: actors with their AI off, a target a script's
+    /// StartCombat gave and not measured since ([`Awareness::lose_unmeasured`]), and the
+    /// player while nobody's sight of it is measured (`tdetect`). The changes are told as
+    /// any settle's; the Detection lines are not said in a menu ([`Game::detection_bark`]).
+    pub fn pass_awareness_time(&mut self, seconds: f64) {
+        if seconds <= 0.0 {
+            return;
+        }
+        self.awareness.age_kept(seconds);
+        if self.awareness.actors.is_empty() {
+            return;
+        }
+        let now = self.time;
+        let t = self.awareness_timers();
+        let unseen_player = !self.detection.measures_player;
+        let ids: Vec<FormId> = self.awareness.actors.keys().copied().filter(|&id| !self.ai_off(id)).collect();
+        for &id in &ids {
+            let Some(a) = self.awareness.actors.get_mut(&id) else { continue };
+            // As `Awareness::lose_unmeasured`, but a target detected at `now` too: the
+            // clock stands in the menu, so that was the last round before it.
+            let kept = |o: FormId| a.scripted.contains(&o) || (o == FormId::PLAYER_REF && unseen_player);
+            for (o, x) in &mut a.targets {
+                if x.band != Band::Hidden && !kept(*o) {
+                    x.band = Band::Hidden;
+                    x.hidden_since.get_or_insert(now);
+                }
+            }
+            for x in &mut a.alarms {
+                if x.quick_drop && !kept(x.owner) {
+                    x.hidden_since.get_or_insert(now);
+                }
+            }
+            a.age(seconds);
+        }
+        // Combat to Lost first (the search's alarms are raised now), then the search
+        // given up and Lost to Normal.
+        self.settle_awareness();
+        for id in ids {
+            let Some(a) = self.awareness.actors.get_mut(&id) else { continue };
+            // Its targets have been hidden since the waited time began.
+            a.give_up_search(now, &t);
+        }
+        self.settle_awareness();
+    }
+
     /// [design] A pursuit counts for the player while its actor is present in the
     /// player's loaded space or shares its cell-less headless world. Offscreen
     /// awareness can time out normally.
@@ -1942,7 +2041,7 @@ impl Game<'_> {
 
     /// [`Game::kin`] from the facts a detection round keeps while it keeps its hostility
     /// (`detection::Round::kin`, [`Game::keep_kin_facts`]); worked out here without them.
-    fn kin_in_round(&self, a: FormId, b: FormId) -> bool {
+    pub(crate) fn kin_in_round(&self, a: FormId, b: FormId) -> bool {
         if a == b || a == FormId::PLAYER_REF || b == FormId::PLAYER_REF {
             return false;
         }
@@ -1997,6 +2096,30 @@ impl Game<'_> {
         for &a in actors {
             self.aggression_kept(a);
             self.keep_kin_facts(a);
+        }
+    }
+
+    /// In a detection round whose hostility ended ([`Game::end_detection_hostility`]), keep
+    /// it again, worked out afresh, for a step that asks about the same actors over and
+    /// over: each of `actors`' Aggression and kinship facts now, who would attack whom when
+    /// asked. The step calls [`Game::forget_hostility_answers`] after everything it does
+    /// that changes who would attack whom, and ends with `end_detection_hostility`. Outside
+    /// a round nothing is kept.
+    pub(crate) fn keep_hostility_afresh(&mut self, actors: impl IntoIterator<Item = FormId>) {
+        self.end_detection_hostility();
+        let Some(round) = self.detection_round.as_mut() else { return };
+        round.hostile = Some(Default::default());
+        for a in actors {
+            self.aggression_kept(a);
+            self.keep_kin_facts(a);
+        }
+    }
+
+    /// A grudge or an alarm was added: who would attack whom is asked again. The actors'
+    /// Aggression and kinship facts stay, which neither changes.
+    pub(crate) fn forget_hostility_answers(&mut self) {
+        if let Some(kept) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) {
+            kept.clear();
         }
     }
 
@@ -2655,6 +2778,22 @@ mod tests {
 
     fn step(a: &mut Awareness, now: f64) -> Option<(State, State)> {
         a.settle(ME, now, &Timers::default(), true).map(|c| (c.from, c.to))
+    }
+
+    #[test]
+    fn a_wait_ages_the_bark_cooldowns_and_the_players_last_hit_too() {
+        let mut w = Awarenesses::default();
+        w.said.push(Said { kind: bark_kind("NormalToCombat"), speaker: ME, at: [0.0; 3], time: 100.0 });
+        w.player_hit_target = Some((FOE, 100.0));
+        w.unreachable_noticed.insert((ME, FOE), 110.0);
+        w.age_kept(120.0);
+        // At `Game::time` 100 (the clock stands in the menu), both are 2 minutes old: the
+        // 15 s cooldown and the 5 s window have run out.
+        assert_eq!(w.said[0].time, -20.0);
+        assert!(100.0 - w.said[0].time >= Timers::default().bark_cooldown);
+        assert_eq!(w.player_hit_target, Some((FOE, -20.0)));
+        assert!(w.player_hit_target.is_some_and(|(_, at)| 100.0 - at > PLAYER_HIT_TARGET_SECONDS));
+        assert_eq!(w.unreachable_noticed[&(ME, FOE)], -10.0);
     }
 
     #[test]

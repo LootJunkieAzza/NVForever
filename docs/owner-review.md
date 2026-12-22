@@ -371,6 +371,13 @@ the bullet and note the ruling in the spec it links to.
     share of the distance, or the old stop at the distance?
     ([actor-behaviour §5.1](design/actor-behaviour.md), `FOLLOW_STOP_INSET`)
 
+- **In the Pip-Boy a controller's B puts it away; only Start pauses over it (#8986).**
+  [design] Esc on the keyboard and Start open the pause menu over the Pip-Boy, as you asked.
+  B presses Esc in every menu, so it would have paused too; it stays the back button that
+  puts the Pip-Boy away. The container and barter menus still close on Esc (#8995 asks
+  whether they should pause too). Rule otherwise and B pauses as Esc does
+  ([pipboy.md §6](spec-notes/pipboy.md)).
+
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
 - **Disarming a mine you put down yourself gives no XP, Mines Disarmed or challenge
