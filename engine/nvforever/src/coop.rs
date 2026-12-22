@@ -2619,6 +2619,7 @@ fn take_events(
                     commands.insert_resource(nvf_play::save::KeepSolo);
                     if let Some(rt) = rt.as_deref_mut() {
                         rt.game.coop_guest = true;
+                        rt.game.coop_scene_partition = link.supports_peer(0, nvf_coop::net::SCENE_CLONES_FEATURE);
                     }
                 }
                 coop.joining = Joining::Found;
@@ -4028,7 +4029,13 @@ fn follow_npcs(
             }
             if let Some(g) = game {
                 g.toggles.actors_ai_off = was;
+                if let Some(sim) = sim.as_deref_mut() {
+                    for id in in_world(g, &mut sim.world, |g| g.leave_guest_scenes()) {
+                        changed.write(nvf_play::RefChanged::new(id.0));
+                    }
+                }
                 g.coop_guest = false;
+                g.coop_scene_partition = false;
                 g.coop_disarms.clear();
                 g.world_logic_off = false;
                 g.coop_standing.host_reputation = None;
@@ -4167,6 +4174,7 @@ fn follow_npcs(
     // Kept off (a console `tai` would turn it back on).
     g.toggles.actors_ai_off = true;
     g.coop_guest = true;
+    g.coop_scene_partition = coop.link.as_ref().is_some_and(|l| l.supports_peer(0, nvf_coop::net::SCENE_CLONES_FEATURE));
     // Replication (phase 4): the host runs the world's logic, this game draws it (held
     // already while joining, [`hold_joining_world`]).
     if !g.world_logic_off || std::mem::take(&mut coop.joining_held) {
