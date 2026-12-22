@@ -2183,6 +2183,7 @@ impl eframe::App for App {
             }
             Page::Game => {
                 let w = ui.available_width();
+                skin_paint::scroll_beside(ui);
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(w);
                     self.game_page(ui);
@@ -2191,6 +2192,7 @@ impl eframe::App for App {
             Page::Coop => self.coop_page(ui),
             Page::Benchmark => {
                 let w = ui.available_width();
+                skin_paint::scroll_beside(ui);
                 egui::ScrollArea::vertical().id_salt("benchmark-page").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(w);
                     self.benchmark_page(ui);
@@ -3519,6 +3521,7 @@ impl App {
             skin_paint::ornament(ui, title.rect, rest.response.rect.left() - ui.spacing().item_spacing.x);
         });
         ui.add_space(4.0);
+        skin_paint::scroll_beside(ui);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if self.news.is_empty() {
                 card(ui, |ui| {
@@ -3607,6 +3610,7 @@ impl App {
         });
         ui.separator();
         let tab = self.tabs.get(self.tab).cloned();
+        skin_paint::scroll_beside(ui);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(tab) = tab {
@@ -3734,6 +3738,10 @@ impl App {
     fn start_row(&mut self, ui: &mut egui::Ui, ttw: Option<bool>) {
         use crate::start;
         ui.horizontal_wrapped(|ui| {
+            if skin_paint::metrics(ui).is_some() {
+                // As high as a style's small button, or the words stand above its middle.
+                ui.set_row_height(crate::button_look::CUT_HEIGHT_SMALL);
+            }
             ui.label(RichText::new("New game start").strong()).on_hover_text("For mods that start somewhere else (their install guide gives the values). TTW off is the New Vegas opening and its film. Saved to NVForever.ini's [General].");
             let mut ttw_on = self.ini.start.is_ttw();
             let label = if ttw_on { "TTW on" } else { "TTW off" };

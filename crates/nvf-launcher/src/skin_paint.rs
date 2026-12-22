@@ -41,6 +41,15 @@ pub fn content_margin(ui: &Ui) -> egui::Margin {
     egui::Margin { left: m, top: m, right: m.saturating_add(x), bottom: m.saturating_add(y) }
 }
 
+/// Moves the scroll bar of the page `ui` holds beside it, where the style's margin has the room.
+pub fn scroll_beside(ui: &mut Ui) {
+    let m = content_margin(ui);
+    let room = m.right - m.left;
+    if metrics(ui).is_some() && room > 0 {
+        ui.spacing_mut().scroll.bar_outer_margin = -f32::from(room.min(10));
+    }
+}
+
 /// How far a heading's ornament stays from its words.
 const ORNAMENT_GAP: f32 = 12.0;
 /// The least width of an ornament.
@@ -799,6 +808,17 @@ mod tests {
         assert_eq!(got.get(), egui::Margin { left: 24, top: 24, right: 38, bottom: 26 });
         frame(&ctx, None, |ui| got.set(content_margin(ui)));
         assert_eq!(got.get(), egui::Margin::symmetric(16, 8));
+
+        // The page's scroll bar goes into that room, not over what the page shows.
+        let bar = Cell::new(f32::NAN);
+        let scroll = |ui: &mut Ui| {
+            scroll_beside(ui);
+            bar.set(ui.spacing().scroll.bar_outer_margin);
+        };
+        frame(&ctx, s.worn(), scroll);
+        assert!(bar.get() <= -6.0 && bar.get() >= -14.0, "{}", bar.get());
+        frame(&ctx, None, scroll);
+        assert_eq!(bar.get(), egui::Style::default().spacing.scroll.bar_outer_margin);
     }
 
     #[test]
