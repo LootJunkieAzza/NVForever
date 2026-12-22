@@ -4594,6 +4594,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let look = |heading: f32| {
             let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
             let to_bevy = crate::world::game_to_bevy();
             world.spawn((crate::world::WorldRoot, to_bevy, GlobalTransform::from(to_bevy)));
             // The guest's eye, level, facing `heading` (0 north, 90 east).
