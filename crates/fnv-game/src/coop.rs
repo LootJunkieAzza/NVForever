@@ -1922,9 +1922,14 @@ impl WeaponCheck {
 }
 
 /// Every weapon check the load order's scripts make on the player ([`WeaponCheck`]), by container.
+/// Not into a whole-gear strip's container ([`strip_containers_of`]): Dead Money's lost ending
+/// (SCPT 0x01001D1D) puts weapons into the bunker's [observed: DeadMoney.esm script records],
+/// and a guest disarmed for it at the bunker's door would count as stripped with the rest of
+/// its gear still on it.
 pub fn weapon_checks_of(data: &GameData) -> Vec<WeaponCheck> {
     use fnv_script::ir::Stmt;
     let typed = data.table.by_name("RemoveAllTypedItems");
+    let strips = strip_containers_of(data);
     let mut out: Vec<WeaponCheck> = Vec::new();
     for c in &data.units {
         let mut calls: Vec<(FormId, i32, Option<FormId>)> = Vec::new();
@@ -1947,7 +1952,9 @@ pub fn weapon_checks_of(data: &GameData) -> Vec<WeaponCheck> {
             };
             // Weapons only (type 40): the casinos' check; a mod's sorting of other types into a container is not one.
             if let (Some(container), Some(code @ 40)) = (form(call.args.first()), num(call.args.get(3))) {
-                calls.push((container, code, form(call.args.get(4))));
+                if !strips.contains(&container) {
+                    calls.push((container, code, form(call.args.get(4))));
+                }
             }
         });
         for (container, ..) in calls.clone() {

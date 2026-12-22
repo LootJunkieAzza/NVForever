@@ -57,6 +57,9 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   that holds nothing gets nothing.
 - [design] Hidden Valley's strip is not told to guests. The player empties that container by
   hand, so no script gives a guest's gear back.
+- [observed: DeadMoney.esm SCPT 0x01001D1D] A lost ending puts the player's weapons into the
+  bunker's container by type. [design] That does not make the bunker a place with a weapon
+  check at its door.
 - [design] Neither direction of a mixed link carries either half of a strip. The guest
   keeps its inventory. Without a Dead Money hold it gets no checkpoint gifts or collar.
   Hidden Valley uses no add-on gear gate. Scripted travel, including the summon across

@@ -421,6 +421,7 @@ fn the_hosts_strip_reaches_its_guest_before_the_collar() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
     assert_eq!(l.data.by_edid("NVDLC01PlayerEquipmentContainerRef"), Some(DM_CHECKPOINT));
+    assert!(fnv_game::coop::weapon_checks_of(&l.data).iter().all(|c| c.container != DM_CHECKPOINT), "the bunker's door is no weapon check's");
     let (pistol, slugs, collar) = (FormId(0x000E_3778), FormId(0x0013_E447), FormId(0x0100_6E8F));
     let mq01 = FormId(0x0100_0FBF);
     let mut host = game(&l);
