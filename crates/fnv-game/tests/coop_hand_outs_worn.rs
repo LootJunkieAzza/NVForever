@@ -6,6 +6,7 @@ use crate::common;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::coop::HostQuestState;
 use fnv_game::coop_joint::ClaimedStage;
 use fnv_game::coop_rewards::Gift;
 use fnv_game::game::{Game, GameConfig, GameSnapshot};
@@ -33,14 +34,20 @@ fn call(op: u16, slot: u16, n: i32) -> Vec<u8> {
 }
 
 fn quest(id: FormId, edid: &str) -> Vec<u8> {
-    quest_giving(id, edid, SUIT, COLLAR)
+    quest_giving(id, edid, SUIT, COLLAR, None)
 }
 
-/// A quest whose stage gives and equips the suit, and the collar with NoUnequipFlag 1.
-fn quest_giving(id: FormId, edid: &str, suit: FormId, collar: FormId) -> Vec<u8> {
-    let body = [call(ADD_ITEM, 2, 1), call(ADD_ITEM, 3, 1), call(EQUIP_ITEM, 2, 0), call(EQUIP_ITEM, 3, 1)].concat();
+/// A quest whose stage gives and equips the suit, and the collar with NoUnequipFlag 1; and
+/// gives 25 `cells`.
+fn quest_giving(id: FormId, edid: &str, suit: FormId, collar: FormId, cells: Option<FormId>) -> Vec<u8> {
+    let mut body = [call(ADD_ITEM, 2, 1), call(ADD_ITEM, 3, 1), call(EQUIP_ITEM, 2, 0), call(EQUIP_ITEM, 3, 1)].concat();
+    let mut refs = vec![ME.0, suit.0, collar.0];
+    if let Some(cells) = cells {
+        body.extend(call(ADD_ITEM, 4, 25));
+        refs.push(cells.0);
+    }
     let mut subs = vec![sub(b"EDID", z(edid)), sub(b"DATA", vec![0; 8]), sub(b"INDX", (STAGE as i16).to_le_bytes().to_vec()), sub(b"QSDT", vec![0])];
-    subs.extend(unit(0, &body, &[], &[ME.0, suit.0, collar.0]));
+    subs.extend(unit(0, &body, &[], &refs));
     record(b"QUST", 0, id.0, &subs)
 }
 
@@ -87,10 +94,13 @@ fn game(f: &Fixture) -> Game<'_> {
 /// The add-on's items, quest and strip container: the second plugin's.
 const LENT_SUIT: FormId = FormId(0x0100_0A00);
 const LENT_COLLAR: FormId = FormId(0x0100_0A01);
+const LENT_CELLS: FormId = FormId(0x0100_0A02);
 const ADD_ON_QUEST: FormId = FormId(0x0100_0900);
+const WAY_OUT_QUEST: FormId = FormId(0x0100_0901);
 const STRIP: FormId = FormId(0x0100_0B00);
 
-/// The quest and items in an add-on over an empty master, as Dead Money's bunker has them.
+/// The quest and items in an add-on over an empty master, as Dead Money's bunker has them
+/// (its quests by the Editor IDs the game looks them up with).
 fn add_on() -> Fixture {
     let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
     let head = record(b"TES4", 1, 0, &[sub(b"HEDR", hedr), sub(b"MAST", z("Base.esm")), sub(b"DATA", vec![0; 8])]);
@@ -98,7 +108,15 @@ fn add_on() -> Fixture {
     let bytes = [
         head,
         top(b"ARMO", &[armour(LENT_SUIT, "TestSuit", 1 << 2), armour(LENT_COLLAR, "TestCollar", 1 << 1)].concat()),
-        top(b"QUST", &quest_giving(ADD_ON_QUEST, "TestQuest", LENT_SUIT, LENT_COLLAR)),
+        top(b"AMMO", &record(b"AMMO", 0, LENT_CELLS.0, &[sub(b"EDID", z("TestCells"))])),
+        top(
+            b"QUST",
+            &[
+                quest_giving(ADD_ON_QUEST, "NVDLC01MQ01", LENT_SUIT, LENT_COLLAR, Some(LENT_CELLS)),
+                record(b"QUST", 0, WAY_OUT_QUEST.0, &[sub(b"EDID", z("NVDLC01MQ03")), sub(b"DATA", vec![0; 8])]),
+            ]
+            .concat(),
+        ),
     ]
     .concat();
     build(&[Plugin::parse(&base, "Base.esm".into()).unwrap(), Plugin::parse(&bytes, "AddOn.esm".into()).unwrap()])
@@ -256,14 +274,43 @@ fn an_equip_long_after_the_hand_out_is_another_scripts() {
 /// The add-on's stage as an unsynced, stripped guest hears it: taken as the engine takes it
 /// (only what the checkpoint lends), then worn.
 fn lend(g: &mut Game, f: &Fixture) {
+    let (gifts, gear) = add_on_stage(f);
+    assert!(gifts.iter().all(|gift| !g.coop_takes_quest(gift.quest) && g.coop_checkpoint_lends(gift)));
+    assert_eq!(take(g, &gifts), [1, 1, 25]);
+    g.coop_wear_hand_outs(&gear);
+}
+
+/// The host sets the add-on's stage: its hand-outs, and what its scripts put on it.
+fn add_on_stage(f: &Fixture) -> (Vec<Gift>, Vec<(FormId, bool)>) {
     let mut host = game(f);
     host.coop_rewards.on = true;
     host.set_stage(ADD_ON_QUEST, STAGE);
     let gifts = std::mem::take(&mut host.coop_rewards.gifts);
-    assert_eq!(gifts.len(), 2);
-    assert!(gifts.iter().all(|gift| !g.coop_takes_quest(gift.quest) && g.coop_checkpoint_lends(gift)));
-    assert_eq!(take(g, &gifts), [1, 1]);
-    g.coop_wear_hand_outs(&host.story_gear());
+    assert_eq!(gifts.len(), 3);
+    (gifts, host.story_gear())
+}
+
+/// The guest's save written and loaded, beside its host again.
+fn reloaded<'a>(f: &'a Fixture, g: &Game) -> Game<'a> {
+    let save = game(f).snapshot().with_character_of(&saved(g));
+    let save: GameSnapshot = serde_json::from_str(&serde_json::to_string(&save).unwrap()).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &save.sim).unwrap();
+    let mut back = Game::restore(&f.data, world, g.cfg, &save).unwrap();
+    back.coop_guest = true;
+    back.strip_containers = Some([STRIP].into());
+    back
+}
+
+/// The host's story as its guest hears it: these stages of these quests are done.
+fn hears_done(g: &mut Game, done: &[(FormId, i32)]) {
+    for &(quest, stage) in done {
+        g.coop_host_story.quests.insert(quest, HostQuestState { stage, running: true, done: vec![stage], ..Default::default() });
+    }
+}
+
+/// What the guest carries of the suit, the collar and the cells.
+fn gear_counts(g: &mut Game) -> (i32, i32, i32) {
+    (count(g, LENT_SUIT), count(g, LENT_COLLAR), count(g, LENT_CELLS))
 }
 
 #[test]
@@ -275,7 +322,7 @@ fn an_unsynced_guest_is_lent_the_checkpoints_gear_and_claims_nothing() {
     lend(&mut g, &f);
     assert!(worn(&g, LENT_SUIT) && worn(&g, LENT_COLLAR));
     assert_eq!(g.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
-    assert_eq!(g.coop_checkpoint_gear[&STRIP], [(LENT_SUIT, 1), (LENT_COLLAR, 1)]);
+    assert_eq!(g.coop_checkpoint_gear[&STRIP], [(LENT_SUIT, 1), (LENT_COLLAR, 1), (LENT_CELLS, 25)]);
     assert!(g.player.claims.is_empty(), "no stage claimed or marked as given: {:?}", g.player.claims);
 }
 
@@ -314,5 +361,121 @@ fn the_lent_gear_goes_when_the_guests_own_comes_back() {
         let me = &s.sim.refs[&ME];
         assert_eq!(me.inventory.as_ref().map_or((0, 0), |i| (i.count(LENT_SUIT), i.count(LENT_COLLAR))), (1, 0));
         assert!(me.equip_locks.is_empty(), "{:?}", me.equip_locks);
+    }
+}
+
+/// Everyone down, or a quickload in the lobby: the guest's save has its items held, so it has
+/// the gear too, as it was, and nothing comes twice.
+#[test]
+fn a_guest_that_loads_inside_the_add_on_has_its_gear_once() {
+    let f = add_on();
+    let (gifts, gear) = add_on_stage(&f);
+    for shares in [false, true] {
+        let mut g = stripped_unsynced(&f);
+        if shares {
+            g.player.quest_sync.on = Some(true);
+            g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage: STAGE, line: None });
+            assert_eq!(take(&mut g, &gifts), [1, 1, 25]);
+            g.coop_wear_hand_outs(&gear);
+        } else {
+            lend(&mut g, &f);
+        }
+        // Some cells fired: they stay fired.
+        g.world.remove_item(ME, LENT_CELLS, 5).unwrap();
+        // Twice: the second save has no record of the hand-outs of its own.
+        let mut back = reloaded(&f, &reloaded(&f, &g));
+        assert_eq!(gear_counts(&mut back), (1, 1, 20), "shares: {shares}");
+        assert!(worn(&back, LENT_SUIT) && worn(&back, LENT_COLLAR));
+        assert_eq!(back.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
+        assert_eq!(back.coop_checkpoint_lent.is_empty(), shares);
+        // The host's word, its story, and the stage played again by a host that loaded too.
+        hears_done(&mut back, &[(ADD_ON_QUEST, STAGE)]);
+        for _ in 0..3 {
+            back.time += 6.0;
+            back.coop_lend_missing_gear();
+            back.coop_wear_hand_outs(&gear);
+            assert_eq!(take(&mut back, &gifts), [0, 0, 0]);
+        }
+        assert_eq!(gear_counts(&mut back), (1, 1, 20), "shares: {shares}");
+        // The lock is followed after a load too.
+        back.time += 6.0;
+        back.coop_wear_hand_outs(&[]);
+        assert!(!worn(&back, LENT_COLLAR) && back.world.equip_lock(ME, LENT_COLLAR).is_none());
+        // Its own suit comes back once. What was only lent goes, now as before the load.
+        assert_eq!(back.coop_check_out(STRIP), 1);
+        assert_eq!(gear_counts(&mut back), if shares { (2, 1, 20) } else { (1, 0, 0) }, "shares: {shares}");
+        assert!(back.coop_checkpoint_handed.is_empty() && back.coop_checkpoint_lent.is_empty());
+    }
+}
+
+/// A save made before the host's word locked the collar on: the loaded game follows the word.
+#[test]
+fn gear_not_worn_yet_when_saved_is_worn_after_the_load() {
+    let f = add_on();
+    let (gifts, gear) = add_on_stage(&f);
+    let mut g = stripped_unsynced(&f);
+    take(&mut g, &gifts);
+    let mut back = reloaded(&f, &g);
+    assert!(!worn(&back, LENT_COLLAR) && back.coop_hand_outs_wait());
+    back.coop_wear_hand_outs(&gear);
+    assert!(worn(&back, LENT_COLLAR));
+    assert_eq!(back.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
+}
+
+/// A save made between the strip and the stage, loaded beside a host past it: the host hands
+/// nothing out again. So too a guest whose own game did the stage and took nothing.
+#[test]
+fn a_stripped_guest_past_the_stage_is_lent_what_it_missed_once() {
+    let f = add_on();
+    let (gifts, gear) = add_on_stage(&f);
+    for shares in [false, true] {
+        let mut before = stripped_unsynced(&f);
+        before.player.quest_sync.on = Some(shares);
+        let mut g = reloaded(&f, &before);
+        if shares {
+            g.quest(ADD_ON_QUEST).stages_done.insert(STAGE);
+            assert_eq!(take(&mut g, &gifts), [0, 0, 0], "its own game did the stage");
+        }
+        assert!(!g.coop_gear_missing(), "the host is not at the stage yet");
+        hears_done(&mut g, &[(ADD_ON_QUEST, STAGE)]);
+        g.coop_lend_missing_gear();
+        assert_eq!(gear_counts(&mut g), (0, 0, 0), "the host's own hand-outs may still come");
+        g.time += 6.0;
+        assert!(g.coop_gear_missing());
+        g.coop_lend_missing_gear();
+        g.coop_wear_hand_outs(&gear);
+        assert_eq!(gear_counts(&mut g), (1, 1, 25), "shares: {shares}");
+        assert!(worn(&g, LENT_SUIT) && worn(&g, LENT_COLLAR));
+        assert_eq!(g.world.equip_lock(ME, LENT_COLLAR), Some(EquipLock::NoUnequip));
+        // Once: not again later, after a load, or by hand-outs that come late.
+        g.time += 60.0;
+        assert!(!g.coop_gear_missing());
+        let mut g = reloaded(&f, &g);
+        hears_done(&mut g, &[(ADD_ON_QUEST, STAGE)]);
+        g.coop_lend_missing_gear();
+        g.time += 60.0;
+        g.coop_lend_missing_gear();
+        assert_eq!(take(&mut g, &gifts), [0, 0, 0]);
+        assert_eq!(gear_counts(&mut g), (1, 1, 25), "shares: {shares}");
+        // A leave takes it back and returns the guest's own suit.
+        assert_eq!(g.coop_check_out_on_leave(), (1, false));
+        assert_eq!(gear_counts(&mut g), (1, 0, 0), "shares: {shares}");
+    }
+}
+
+#[test]
+fn a_guest_that_is_not_stripped_or_past_the_way_out_is_lent_nothing() {
+    let f = add_on();
+    // Its own items on it: it joined a host in the add-on already, and nothing took them.
+    let mut free = guest(&f);
+    free.strip_containers = Some([STRIP].into());
+    hears_done(&mut free, &[(ADD_ON_QUEST, STAGE)]);
+    let mut out = stripped_unsynced(&f);
+    hears_done(&mut out, &[(ADD_ON_QUEST, STAGE), (WAY_OUT_QUEST, 100)]);
+    for g in [&mut free, &mut out] {
+        assert!(!g.coop_gear_missing());
+        g.time += 60.0;
+        g.coop_lend_missing_gear();
+        assert_eq!(gear_counts(g), (0, 0, 0));
     }
 }

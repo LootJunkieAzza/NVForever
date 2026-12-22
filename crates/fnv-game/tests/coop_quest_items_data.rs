@@ -639,6 +639,9 @@ fn an_unsynced_guest_is_lent_the_bunker_stages_gear_until_it_leaves() {
     host.coop_rewards.on = true;
     host.set_stage(mq01, 5);
     let gifts = std::mem::take(&mut host.coop_rewards.gifts);
+    // What a guest that missed them is lent is read from the same script.
+    let listed: Vec<(FormId, i32)> = gifts.iter().filter(|gift| kind(&host, gift.item) != Some(ItemKind::Note)).map(|gift| (gift.item, gift.count)).collect();
+    assert_eq!(fnv_game::coop::stage_hand_outs_of(&l.data, mq01, 5), listed);
     let pistol = l.data.edids["weapnv9mmpistol"];
     let mut g = game(&l);
     g.coop_guest = true;
@@ -658,6 +661,17 @@ fn an_unsynced_guest_is_lent_the_bunker_stages_gear_until_it_leaves() {
     assert_eq!(g.world.equip_lock(FormId::PLAYER_REF, collar), Some(EquipLock::NoUnequip));
     assert_eq!((held(&mut g, collar), held(&mut g, pistol)), (1, 0));
     assert!(g.player.claims.is_empty());
+    // Everyone down: its save keeps the gear, worn and locked, while its own is held.
+    let mut save = g.snapshot();
+    g.coop_story_to_undo().undo_on(&mut save);
+    let save = game(&l).snapshot().with_character_of(&save);
+    let mut g = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &save.sim).unwrap(), g.cfg, &save).unwrap();
+    g.coop_guest = true;
+    assert_eq!(g.world.equip_lock(FormId::PLAYER_REF, collar), Some(EquipLock::NoUnequip));
+    for gift in gifts.iter().filter(|gift| kind(&host, gift.item) != Some(ItemKind::Note)) {
+        assert_eq!(held(&mut g, gift.item), gift.count, "{} after the load", l.data.name(gift.item));
+    }
+    assert_eq!(held(&mut g, pistol), 0);
     assert!(!g.coop_check_out_on_leave().1);
     for gift in &gifts {
         assert_eq!(held(&mut g, gift.item), 0, "{} is gone", l.data.name(gift.item));

@@ -15,7 +15,8 @@
 //!   (`Game::coop_story_to_undo`): the guest's own save holds what its own game's story
 //!   reaches, not what it merely saw in the host's quest log [design: only progress made together reaches the own save,
 //!   docs/design/coop-shared-progress.md §2 "other story items are taken back
-//!   when it leaves"].
+//!   when it leaves"]. An add-on checkpoint's gear stays too while that checkpoint holds the
+//!   guest's own items: a load there must not leave it with nothing (`Game::coop_check_in`).
 //! - **What does not.** What the player picks up, buys, loots or is paid, its XP, and
 //!   the rewards shared when the host finishes a quest (`crate::coop_rewards`): XP and
 //!   caps are the character's (a quest the guest does not hold still pays it) [design: normal loot and rewards the guest earns stay]. The console's lines do not count either

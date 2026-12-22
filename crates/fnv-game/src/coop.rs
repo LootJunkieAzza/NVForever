@@ -31,6 +31,14 @@ const HAND_OUT_WORN_WAIT: f64 = 10.0;
 /// A locked hand-out comes off once the host's word has left it out for this long (game
 /// seconds) [design: the word is not ordered, so one older packet must not take it off].
 const HAND_OUT_GONE: f64 = 3.0;
+/// How long (game seconds) a stripped guest's own hand-outs may take to come after the host's
+/// story says their stage is done, before it is lent them ([`Game::coop_lend_missing_gear`])
+/// [design: both go out within a second].
+const GEAR_LATE: f64 = 5.0;
+/// Dead Money's bunker stage (NVDLC01MQ01), which hands out its gear, and the stage of its way
+/// out (NVDLC01MQ03) [observed: DeadMoney.esm QUST 0x01000FBF and 0x01000FC1].
+const BUNKER_STAGE: i32 = 5;
+const WAY_OUT_STAGE: i32 = 100;
 
 /// ShowBarterMenu and ShowCaravanMenu (`crate::functions`).
 const SHOW_BARTER_MENU: u16 = 0x1173;
@@ -809,6 +817,8 @@ impl crate::game::GameSnapshot {
         // leave from a host's game asks the same rule before its save: `Game::coop_check_out_on_leave`).
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
+        self.coop_checkpoint_lent = now.coop_checkpoint_lent.clone();
+        self.coop_checkpoint_handed = now.coop_checkpoint_handed.clone();
         // The player's effects as they are now, numbered after this game's own.
         self.effects.retain(|e| e.target != p);
         let mut next = self.next_effect.max(now.next_effect);
@@ -1455,7 +1465,7 @@ impl Game<'_> {
 
     /// Whether [`Game::coop_wear_hand_outs`] has anything to do.
     pub fn coop_hand_outs_wait(&self) -> bool {
-        !self.coop_hand_outs_new.is_empty() || !self.coop_hand_outs_locked.is_empty()
+        !self.coop_hand_outs_new.is_empty() || !self.coop_hand_outs_locked.is_empty() || (!self.coop_gear_checked && !self.coop_checkpoint_gear.is_empty())
     }
 
     /// A co-op guest equips the hand-outs it just took that a script also equipped on the
@@ -1463,7 +1473,8 @@ impl Game<'_> {
     /// stage 5 [observed: DeadMoney.esm]). `host` is the host's [`Game::story_gear`], heard
     /// again and again. Only a hand-out this guest took counts: what it refused or had already
     /// is left alone. A locked one comes off here once the host's script has taken it off there, and never stays locked in the guest's own save
-    /// (`crate::coop_story::CoopStory::locked`) [design].
+    /// (`crate::coop_story::CoopStory::locked`) [design]. A loaded game knows none of its
+    /// hand-outs: its checkpoint's gear that is locked on the host counts as just taken, once.
     pub fn coop_wear_hand_outs(&mut self, host: &[(FormId, bool)]) {
         use crate::functions::{items, Args, Ctx};
         use fnv_script::vm::{ArgValue, Value};
@@ -1471,6 +1482,18 @@ impl Game<'_> {
         let me = FormId::PLAYER_REF;
         let now = self.time;
         self.coop_hand_outs_new.retain(|_, at| (now - *at).abs() <= HAND_OUT_WORN_WAIT);
+        let gear: BTreeSet<FormId> = self.coop_checkpoint_gear.values().flatten().map(|(item, _)| *item).collect();
+        let first = !self.coop_gear_checked && host.iter().any(|(item, locked)| *locked && gear.contains(item));
+        if first {
+            self.coop_gear_checked = true;
+            for &(item, _) in host.iter().filter(|(item, locked)| *locked && gear.contains(item)) {
+                if self.world.equip_lock(me, item) == Some(EquipLock::NoUnequip) {
+                    self.coop_hand_outs_locked.insert(item, now);
+                } else if self.world.item_count(me, item).unwrap_or(0) > 0 {
+                    self.coop_hand_outs_new.insert(item, now);
+                }
+            }
+        }
         let ctx = Ctx { unit: "co-op: worn hand-out".into(), opcode: 0, on: Some(me), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
         for &(item, locked) in host {
             if let Some(at) = self.coop_hand_outs_locked.get_mut(&item) {
@@ -1493,6 +1516,9 @@ impl Game<'_> {
                     self.coop_story.locked.insert(item);
                 }
             }
+        }
+        if first {
+            self.coop_log_gear(&gear);
         }
         let gone: Vec<FormId> = self.coop_hand_outs_locked.iter().filter(|(_, at)| (now - **at).abs() > HAND_OUT_GONE).map(|(item, _)| *item).collect();
         for item in gone {
@@ -1761,6 +1787,7 @@ impl Game<'_> {
         // stays) [design].
         let mut taken_off: Vec<String> = Vec::new();
         self.coop_checkpoint_lent.clear();
+        self.coop_checkpoint_handed.clear();
         for (_, gear) in std::mem::take(&mut self.coop_checkpoint_gear) {
             for (item, n) in gear {
                 self.coop_take_gear_back(item, n.max(1));
@@ -1856,6 +1883,78 @@ impl Game<'_> {
         self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
     }
 
+    /// After a load, say what this player has of its checkpoint's gear, and that its own items
+    /// are held.
+    fn coop_log_gear(&self, gear: &BTreeSet<FormId>) {
+        let me = FormId::PLAYER_REF;
+        let Some(inv) = self.world.peek(me).and_then(|s| s.inventory.as_ref()) else { return };
+        let has: Vec<String> = gear
+            .iter()
+            .map(|&item| {
+                let how = if self.world.equip_lock(me, item) == Some(fnv_sim::world::EquipLock::NoUnequip) {
+                    " locked on"
+                } else if inv.is_equipped(item) {
+                    " worn"
+                } else {
+                    ""
+                };
+                format!("{} x{}{how}", self.data.name(item), inv.count(item))
+            })
+            .collect();
+        let held: Vec<FormId> = self.coop_checked.values().flatten().map(|(item, ..)| *item).filter(|item| !gear.contains(item)).collect();
+        let carried = held.iter().filter(|item| inv.count(**item) > 0).count();
+        tracing::info!("co-op: this player's add-on gear after the load: {}; {} of its own stack(s) held, {carried} of them carried too", has.join(", "), held.len());
+    }
+
+    /// Whether this guest is stripped in the host's Dead Money, past the stage that hands the
+    /// gear out and before the way out, and that gear was due [`GEAR_LATE`] ago.
+    pub fn coop_gear_missing(&mut self) -> bool {
+        let inside = self.coop_guest
+            && self.coop_dead_money_hold().is_some()
+            && self.coop_host_stage_done("NVDLC01MQ01", BUNKER_STAGE)
+            && !self.coop_host_stage_done("NVDLC01MQ03", WAY_OUT_STAGE);
+        if !inside {
+            self.coop_gear_due = None;
+            return false;
+        }
+        let now = self.time;
+        now - *self.coop_gear_due.get_or_insert(now) >= GEAR_LATE
+    }
+
+    /// Whether the host's story ([`Game::coop_host_story`]) has `stage` of the quest `edid` done.
+    fn coop_host_stage_done(&self, edid: &str, stage: i32) -> bool {
+        self.data.by_edid(edid).and_then(|q| self.coop_host_story.quests.get(&q)).is_some_and(|q| q.stage_done(stage))
+    }
+
+    /// Lend this guest what Dead Money's bunker stage hands out and it has not been handed
+    /// ([`Game::coop_gear_missing`]). The host hands out once, as the stage is set. A guest that
+    /// loads a save made between the strip and that stage, or that did the stage in its own
+    /// game, stands in the Villa stripped and with nothing otherwise [design, owner 2026-12-09:
+    /// no soft locks]. The list is the stage's own script's ([`stage_hand_outs_of`]). Once: what
+    /// it was handed before does not come again.
+    pub fn coop_lend_missing_gear(&mut self) {
+        if !self.coop_gear_missing() {
+            return;
+        }
+        self.coop_gear_due = Some(f64::INFINITY);
+        let Some(bunker) = self.data.by_edid("NVDLC01MQ01") else { return };
+        let mut lent: Vec<String> = Vec::new();
+        for (item, count) in stage_hand_outs_of(self.data, bunker, BUNKER_STAGE) {
+            let gift = crate::coop_rewards::Gift { batch: 0, item, count, quest: Some(bunker), stage: Some(BUNKER_STAGE) };
+            if !self.coop_checkpoint_lends(&gift) || self.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0) > 0 {
+                continue;
+            }
+            match self.take_coop_gift_or_loan(&gift, &mut None, false, true) {
+                Ok(0) => {}
+                Ok(n) => lent.push(format!("{} x{n}", self.data.name(item))),
+                Err(e) => tracing::warn!("co-op: the add-on's {} could not be lent: {e}", self.data.name(item)),
+            }
+        }
+        if !lent.is_empty() {
+            tracing::info!("co-op: this player is stripped in the add-on without its gear: lent {} item(s): {}", lent.len(), lent.join(", "));
+        }
+    }
+
     /// `count` of an add-on checkpoint's gear goes from this player, off and unlocked, before
     /// the checkpoint gives its own items back.
     fn coop_take_gear_back(&mut self, item: FormId, count: i32) {
@@ -1895,6 +1994,7 @@ impl Game<'_> {
         for (item, _) in &gear {
             self.coop_checkpoint_lent.remove(item);
         }
+        self.coop_checkpoint_handed.retain(|(_, quest, _)| quest.0 >> 24 != container.0 >> 24);
         let Some(held) = self.coop_checked.remove(&container) else { return 0 };
         let mut gave = 0;
         for (item, c, extra) in held {
@@ -1972,6 +2072,28 @@ pub fn strip_containers_of(data: &GameData) -> BTreeSet<FormId> {
             if let Some(Arg::Ref(r)) = call.args.first() {
                 if let Some(RefSlot::Form(f)) = c.unit.slot(*r) {
                     out.insert(FormId(f));
+                }
+            }
+        });
+    }
+    out
+}
+
+/// What the result scripts of `stage` of `quest` add to the player: each `player.AddItem` (or
+/// AddItemHealthPercent) line's item and count, in order. The lines' conditions are not read.
+pub fn stage_hand_outs_of(data: &GameData, quest: FormId, stage: i32) -> Vec<(FormId, i32)> {
+    let adds = [data.table.by_name("AddItem"), data.table.by_name("AddItemHealthPercent")];
+    let mut out = Vec::new();
+    let entries = data.quests.get(&quest).and_then(|q| q.stages.get(&stage)).into_iter().flatten();
+    for c in entries.filter_map(|e| e.unit).map(|u| &data.units[u]) {
+        c.program.walk(&mut |s| {
+            let Stmt::Call { call } = s else { return };
+            if !adds.contains(&Some(call.opcode)) || !matches!(call.on.and_then(|r| c.unit.slot(r)), Some(RefSlot::Form(f)) if f == FormId::PLAYER_REF.0) {
+                return;
+            }
+            if let (Some(Arg::Ref(r)), Some(Arg::Int(count))) = (call.args.first(), call.args.get(1)) {
+                if let Some(RefSlot::Form(f)) = c.unit.slot(*r) {
+                    out.push((FormId(f), *count));
                 }
             }
         });

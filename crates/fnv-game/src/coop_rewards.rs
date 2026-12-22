@@ -493,11 +493,16 @@ impl Game<'_> {
     /// cards already ([`gift_given`]). What its own game did already, and an add-on
     /// checkpoint's gear outside it, still stay out (nothing is given twice).
     pub fn take_coop_gift_as(&mut self, gift: &Gift, last: &mut Option<(u32, bool)>, every: bool) -> Result<i32, String> {
+        let lent = !self.coop_takes_quest(gift.quest) && self.coop_checkpoint_lends(gift);
+        self.take_coop_gift_or_loan(gift, last, every, lent)
+    }
+
+    /// [`Game::take_coop_gift_as`], with `lent` for gear only lent, for as long as the
+    /// checkpoint holds this player's items: what its own game did and what is unique do not
+    /// matter ([`Game::coop_checkpoint_lends`]).
+    pub(crate) fn take_coop_gift_or_loan(&mut self, gift: &Gift, last: &mut Option<(u32, bool)>, every: bool, lent: bool) -> Result<i32, String> {
         use fnv_sim::forms::ItemKind;
         let Gift { batch, item, count, .. } = *gift;
-        // Only lent, for as long as the checkpoint holds this player's items: what its own
-        // game did and what is unique do not matter (`Game::coop_checkpoint_lends`).
-        let lent = !self.coop_takes_quest(gift.quest) && self.coop_checkpoint_lends(gift);
         if !lent && self.coop_gift_done_here(gift) {
             return Ok(0);
         }
@@ -517,6 +522,12 @@ impl Game<'_> {
                 return Ok(0);
             }
         };
+        // A stage hands that gear out once, also when a host that loaded a save plays the
+        // stage again: a stack of cells must not double.
+        let handed = held_in.and(gift.quest).zip(gift.stage).map(|(q, stage)| (item, q, stage));
+        if handed.is_some_and(|h| self.coop_checkpoint_handed.contains(&h)) {
+            return Ok(0);
+        }
         let inv = self.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref());
         let has = inv.map_or(0, |i| i.count(item));
         let kind = self.world.forms.item(item).map(|i| i.kind);
@@ -585,7 +596,10 @@ impl Game<'_> {
             self.emit(crate::trace::EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, silent: false });
         }
         if let Some(c) = held_in {
+            // All its gear came in this run: the words below cover it.
+            self.coop_gear_checked |= self.coop_checkpoint_gear.is_empty();
             self.coop_checkpoint_gear.entry(c).or_default().push((item, n));
+            self.coop_checkpoint_handed.extend(handed);
             if lent {
                 self.coop_checkpoint_lent.insert(item);
             }

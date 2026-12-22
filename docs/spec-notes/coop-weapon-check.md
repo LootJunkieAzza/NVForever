@@ -70,6 +70,19 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   cards and every other quest's hand-outs stay refused, and no stage is claimed or marked as
   given. The gear goes, off and unlocked, when the checkpoint gives the guest's items back
   and on a leave, before the save. A sharing guest keeps all but the collar at the way out.
+- [observed: reading the code of f33b22d02f] The guest's own save kept the hold and left that
+  gear out, so a load inside the add-on (everyone down, or a quickload in the lobby) left it
+  stripped and with nothing. [design] While the checkpoint holds its items, its save keeps
+  the gear, how it is worn, the lock and the ammo that is left, and marks as lent what it did
+  not earn. Used-up ammo stays used. After a load the lock follows the host's again.
+- [design] The save also keeps which stage handed out each piece. A host that loads a save and
+  plays the stage again gives such a guest nothing twice, its ammo included.
+- [design] A guest that is stripped 5 game seconds after the host's story has NVDLC01MQ01 stage
+  5 done, and was never handed that gear, is lent it, with the counts of the stage's own
+  script: it loaded a save made between the strip and the stage, or its own game had done the
+  stage. Not after NVDLC01MQ03 stage 100. The host's story the guest already hears tells it,
+  so there is no new message. A guest that joins past the stage with its own items on it was
+  never stripped: it keeps them and is lent nothing.
 - [design] The gear below follows the strip's own rules on leave and load. Any other locked
   hand-out is unlocked and taken off in the guest's own save. If the guest claimed the stage,
   the replay equips it again as its own story does.
