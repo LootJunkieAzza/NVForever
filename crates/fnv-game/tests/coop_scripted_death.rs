@@ -8,7 +8,7 @@
 
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::game::InstKey;
+use fnv_game::game::{event, InstKey, RunCtx};
 use fnv_game::resurrect::SCRIPTED_DEATH_HOLD;
 use fnv_game::{Game, GameConfig, GameData};
 use fnv_script::vm::Value;
@@ -116,7 +116,7 @@ fn fixture() -> Fixture {
 fn game(f: &Fixture, coop: bool) -> Game<'_> {
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
-    g.coop_game = coop;
+    g.set_coop_game(coop);
     g.start_quest(QUEST);
     g
 }
@@ -167,7 +167,7 @@ fn beeps_again(g: &mut Game<'_>) -> bool {
 
 /// The engine restores the script as part of the co-op revive.
 fn revive(g: &mut Game<'_>) {
-    g.resurrect(FormId::PLAYER_REF, false);
+    g.resurrect_coop_player();
     assert!(g.quest_state(QUEST).running, "the quest runs again");
     assert_eq!(left(g), 3.0, "its counter is as before the kill");
     assert!(fuse(g) <= 0.0, "and so is its fuse: the kill condition is back with it");
@@ -187,7 +187,7 @@ fn a_player_revived_in_place_is_not_killed_again_at_once_and_the_quest_runs_on()
     g.world.set_global(NEAR, 0.0).unwrap();
     play(&mut g, SCRIPTED_DEATH_HOLD);
     assert!(!g.is_dead(FormId::PLAYER_REF));
-    assert!(g.scripted_hold.is_none(), "the hold is over");
+    assert!(g.scripted_holds.is_empty(), "the hold is over");
     assert_eq!(fuse(&g), FUSE);
     // Near again it beeps again, and it can go off a second time.
     g.world.set_global(NEAR, 1.0).unwrap();
@@ -217,7 +217,7 @@ fn without_the_hold_the_state_given_back_kills_in_the_scripts_next_run() {
     let mut g = game(&f, true);
     play_to_the_blast(&mut g);
     revive(&mut g);
-    g.scripted_hold = None;
+    g.scripted_holds.clear();
     play(&mut g, 1.5);
     assert!(g.is_dead(FormId::PLAYER_REF), "a death loop");
 }
@@ -235,7 +235,7 @@ fn without_a_revive_the_player_stays_dead_and_the_quest_stays_stopped() {
         assert!(!g.quest_state(QUEST).running);
         assert_eq!(left(&g), 0.0);
         assert!(g.scripted_death.is_some());
-        assert!(g.scripted_hold.is_none());
+        assert!(g.scripted_holds.is_empty());
     }
 }
 
@@ -255,12 +255,12 @@ fn a_failure_stage_kills_once_and_stays_done_after_revive() {
         assert!(g.quest_state(QUEST).failed);
     }
 
-    g.resurrect(FormId::PLAYER_REF, false);
+    g.resurrect_coop_player();
     assert!(!g.is_dead(FormId::PLAYER_REF));
     assert!(!g.quest_state(QUEST).failed);
     assert!(g.quest_state(QUEST).stages_done.contains(&10));
     assert!(g.scripted_death.is_none());
-    assert!(g.scripted_hold.is_none());
+    assert!(g.scripted_holds.is_empty());
     let mut deaths = 0;
     let mut was_dead = false;
     let end = g.time + 30.0;
@@ -283,15 +283,14 @@ fn the_hold_stops_only_the_script_that_killed() {
     let mut g = game(&f, true);
     play_to_the_blast(&mut g);
     revive(&mut g);
-    let held = g.scripted_hold.map(|(k, _)| k);
-    assert_eq!(held, Some(InstKey::Quest { quest: QUEST }));
+    assert!(g.scripted_holds.contains_key(&InstKey::Quest { quest: QUEST }));
     assert!(g.scripted_death.is_none());
     g.stop_quest(QUEST);
     assert!(!g.quest_state(QUEST).running);
     g.kill(FormId::PLAYER_REF, None);
     assert!(g.is_dead(FormId::PLAYER_REF));
     assert!(g.scripted_death.is_none());
-    g.resurrect(FormId::PLAYER_REF, false);
+    g.resurrect_coop_player();
     assert!(!g.is_dead(FormId::PLAYER_REF));
     assert!(!g.quest_state(QUEST).running);
     assert!(g.scripted_death.is_none());
@@ -318,7 +317,7 @@ fn resurrect_actor_does_not_restore_the_killing_script() {
         assert!(!g.is_dead(FormId::PLAYER_REF));
         assert!(!g.quest_state(QUEST).running);
         assert!(g.scripted_death.is_none(), "a stale record is not kept for a later death");
-        assert!(g.scripted_hold.is_none());
+        assert!(g.scripted_holds.is_empty());
     }
 }
 
@@ -330,17 +329,17 @@ fn single_player_keeps_nothing() {
         let mut g = game(&f, false);
         play_to_the_blast(&mut g);
         assert!(g.scripted_death.is_none());
-        assert!(g.scripted_hold.is_none());
+        assert!(g.scripted_holds.is_empty());
         match animate {
             Some(animate) => g.resurrect_actor(FormId::PLAYER_REF, animate),
-            None => g.resurrect(FormId::PLAYER_REF, false),
+            None => g.resurrect_coop_player(),
         }
         assert!(!g.is_dead(FormId::PLAYER_REF));
         assert!(!g.quest_state(QUEST).running);
         assert_eq!(left(&g), 0.0);
         assert!(g.scripted_death.is_none());
         assert!(!g.restore_scripted_death());
-        assert!(g.scripted_hold.is_none());
+        assert!(g.scripted_holds.is_empty());
     }
 }
 
@@ -353,5 +352,124 @@ fn a_death_no_script_caused_restores_nothing() {
     g.kill(FormId::PLAYER_REF, None);
     assert!(g.scripted_death.is_none());
     assert!(!g.restore_scripted_death());
-    assert!(g.scripted_hold.is_none());
+    assert!(g.scripted_holds.is_empty());
+}
+
+#[test]
+fn a_recursive_predeath_kill_keeps_the_outer_scripts_state() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    g.run_source(
+        r#"SetEventHandler "ITR:OnPreDeath" (Begin Function {ref target, ref killer}
+            player.KillActor
+            SetFunctionValue 0
+        End)"#,
+        Default::default(),
+    ).unwrap();
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+}
+
+#[test]
+fn an_engine_raise_outside_the_coop_revive_path_discards_the_snapshot() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+
+    // SetUnconscious on a corpse and other engine raises use this path.
+    g.resurrect(FormId::PLAYER_REF, false);
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+    assert!(!g.quest_state(QUEST).running);
+    assert_eq!(left(&g), 0.0);
+}
+
+#[test]
+fn leaving_a_lobby_discards_the_pending_death_before_joining_another() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    g.set_coop_game(false);
+    g.set_coop_game(true);
+    g.resurrect_coop_player();
+    assert!(!g.quest_state(QUEST).running);
+    assert_eq!(left(&g), 0.0);
+}
+
+#[test]
+fn leaving_a_lobby_releases_the_hold_before_returning_to_solo_play() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+
+    g.set_coop_game(false);
+    play(&mut g, 1.5);
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_death.is_none());
+}
+
+#[test]
+fn the_restored_instance_clock_restarts_at_the_revive() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    play(&mut g, 20.0);
+    revive(&mut g);
+
+    let inst = &g.instances[&InstKey::Quest { quest: QUEST }];
+    assert_eq!(inst.run_last, Some(fnv_game::functions::clock_now(g.time)));
+    assert_eq!(inst.run_prev, None);
+}
+
+#[test]
+fn fractional_game_time_keeps_the_full_hold() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    g.time = 6.1; // (6.1 + 10.0) - 6.1 rounds above 10.0.
+    revive(&mut g);
+
+    let key = InstKey::Quest { quest: QUEST };
+    let context = RunCtx { quest: Some(QUEST), ..Default::default() };
+    assert!(!g.run_event(key, SCRIPT, event::GAME_MODE, None, context));
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+}
+
+#[test]
+fn starting_a_new_game_clears_the_scripted_death_state() {
+    let f = fixture();
+    for revived in [false, true] {
+        let mut g = game(&f, true);
+        play_to_the_blast(&mut g);
+        if revived {
+            revive(&mut g);
+        }
+        g.new_game();
+        assert!(g.scripted_death.is_none());
+        assert!(g.scripted_holds.is_empty());
+    }
+}
+
+#[test]
+fn reviving_a_second_death_keeps_the_first_scripts_hold() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+
+    let reference = FormId::PLAYER_REF;
+    let key = InstKey::Ref { reference };
+    let context = RunCtx { self_ref: Some(reference), ..Default::default() };
+    // Run another instance of the synthetic script against the same player.
+    assert!(g.run_event(key, SCRIPT, event::GAME_MODE, None, context));
+    g.instances.get_mut(&key).unwrap().vars.insert(2, Value::Num(0.0));
+    assert!(g.run_event(key, SCRIPT, event::GAME_MODE, None, context));
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    g.resurrect_coop_player();
+
+    assert!(g.start_quest(QUEST));
+    let key = InstKey::Quest { quest: QUEST };
+    let context = RunCtx { quest: Some(QUEST), ..Default::default() };
+    assert!(!g.run_event(key, SCRIPT, event::GAME_MODE, None, context));
+    assert!(!g.is_dead(FormId::PLAYER_REF));
 }
