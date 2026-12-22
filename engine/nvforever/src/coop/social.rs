@@ -530,6 +530,18 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
         tables.actors = actors;
     }
     let spots: std::collections::HashMap<u8, (u32, [f32; 3])> = if host { coop.peers.iter().filter_map(|(&id, p)| p.newest().map(|s| (id, (super::space_of(s.place), s.feet)))).collect() } else { Default::default() };
+    // A player behind a loading screen, or whose link is lost, hears nothing where it was last seen.
+    let chat_spots: std::collections::HashMap<u8, (u32, [f32; 3])> = if host && chat {
+        spots.iter().filter_map(|(&id, &spot)| {
+            let peer = coop.peers.get(&id)?;
+            (!peer.lost && !peer.newest()?.loading()).then_some((id, spot))
+        }).collect()
+    } else {
+        Default::default()
+    };
+    if tables.chat_spots != chat_spots {
+        tables.chat_spots = chat_spots;
+    }
     if tables.spots != spots {
         tables.spots = spots;
     }

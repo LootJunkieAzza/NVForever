@@ -409,6 +409,8 @@ type TargetDoors = (Option<FormId>, Option<FormId>);
 pub struct DataState {
     /// Each tab's selected row and first row shown, and how many rows fit when last drawn.
     sel: [usize; 6],
+    /// The selected player ID, which survives rows shifting in the Social roster.
+    social_peer: Option<u8>,
     first: [usize; 6],
     /// Direct scrollbar view movement, independent of the selected gameplay row.
     manual_list: Option<(usize, usize)>,
@@ -1112,6 +1114,16 @@ fn step(st: &mut DataState, open: Option<usize>, screen: Option<&PipBoyScreen>, 
         st.follow_local_space(loc);
     }
     let lists = lists(st, game);
+    if tab == SOCIAL {
+        if let Some(id) = st.social_peer {
+            if let Some(row) = lists.players.iter().position(|(peer, _)| *peer == id) {
+                st.sel[SOCIAL] = row;
+            } else {
+                st.sel[SOCIAL] = 0;
+                st.boxed = false;
+            }
+        }
+    }
     // The custom marker is the game's (scripts set it too, and the save keeps it); the
     // page keeps its own only while no game runs.
     if let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) {
@@ -1130,6 +1142,9 @@ fn step(st: &mut DataState, open: Option<usize>, screen: Option<&PipBoyScreen>, 
         hold_input(st, tab, &lists, input);
     } else {
         take_input(st, tab, &lists, game, input, pointer, e.tiles_list);
+    }
+    if tab == SOCIAL {
+        st.social_peer = lists.players.get(st.sel[SOCIAL]).map(|(id, _)| *id);
     }
     if tab == NOTES && lists.challenges.is_none() {
         mark_read(st, &lists, game);
@@ -2171,8 +2186,9 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             Act::Button(k) if k.is_a() => use_it = true,
             Act::Button(ButtonKind::PlaceMarker) => place_marker(st, tab, game, input.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])),
             Act::Button(ButtonKind::Whisper) if tab == SOCIAL => {
-                if let Some(line) = game.line.as_deref_mut().filter(|l| !l.open) {
-                    line.ask_whisper = l.players.get(st.sel[SOCIAL]).map(|p| p.0);
+                let selection_survived = st.social_peer.is_none_or(|id| l.players.iter().any(|(peer, _)| *peer == id));
+                if let Some(line) = game.line.as_deref_mut().filter(|l| !l.open && selection_survived) {
+                    line.ask_whisper = l.players.get(st.sel[SOCIAL]).cloned();
                 }
             }
             Act::Button(ButtonKind::Chat) if tab == SOCIAL => {

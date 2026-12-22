@@ -589,7 +589,10 @@ pub struct ChatLine {
     /// The player the line whispers to; none: for everyone.
     pub to: Option<u8>,
     /// The Pip-Boy Social tab's Whisper asked for this player: the line opens as a whisper.
-    pub ask_whisper: Option<u8>,
+    pub(crate) ask_whisper: Option<(u8, String)>,
+    /// The recipient's name as the session listed it when the whisper was opened: another
+    /// name under that id is another player, and the draft is dropped.
+    whisper_name: Option<String>,
     /// Lines sent since [`net`] last ran, each with its whisper's target.
     sent: Vec<(String, Option<u8>)>,
 }
@@ -612,6 +615,7 @@ impl ChatLine {
         self.ask_open = false;
         self.ask_whisper = None;
         self.to = None;
+        self.whisper_name = None;
         self.in_pipboy = false;
         self.text.clear();
     }
@@ -688,12 +692,11 @@ fn type_line(
     let (paused, script, tiles, taken) = covers;
     let covered = taken.as_deref().is_some_and(|t| t.held_for_message())
         || crate::pipboy::box_holds_keys(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), tiles.as_deref());
-    let social_tab = pip.as_deref().is_some_and(|p| social_tab_live(p, paused.as_deref().is_some_and(|p| p.0), covered));
-    let (asked, whisper) = (line.ask_open, line.ask_whisper);
-    if asked || whisper.is_some() {
-        line.ask_open = false;
-        line.ask_whisper = None;
-    }
+    let loading = state.as_deref().is_some_and(|s| *s.get() == crate::PlayState::Loading);
+    let social_tab = !loading && pip.as_deref().is_some_and(|p| social_tab_live(p, paused.as_deref().is_some_and(|p| p.0), covered));
+    let same_recipient = |id: u8, label: &str| tables.as_deref().is_some_and(|t| t.names.contains_key(&id) && t.name(id) == label);
+    let asked = std::mem::take(&mut line.ask_open);
+    let whisper = line.ask_whisper.take().filter(|(id, label)| same_recipient(*id, label));
     if !line.open {
         let free = playing && active.as_deref().is_none_or(|a| a.0.is_none());
         let pressed = crate::bindings::binding_just_pressed(bindings.as_deref(), crate::bindings::Control::Chat, |k| keys.just_pressed(k), |m| mouse.just_pressed(m));
@@ -701,14 +704,17 @@ fn type_line(
             && ((free && pressed) || (social_tab && (pressed || asked || whisper.is_some()))) {
             line.open = true;
             line.in_pipboy = social_tab;
-            line.to = whisper.filter(|_| social_tab);
+            let target = whisper.filter(|_| social_tab);
+            line.to = target.as_ref().map(|(id, _)| *id);
+            line.whisper_name = target.map(|(_, label)| label);
             line.text.clear();
             info!("co-op chat: line open{}", if social_tab { " (Pip-Boy Social tab)" } else { "" });
             keys.clear();
         }
         return;
     }
-    if !in_session || if line.in_pipboy { !social_tab } else { !playing } {
+    let recipient_changed = line.to.zip(line.whisper_name.as_deref()).is_some_and(|(id, label)| !same_recipient(id, label));
+    if !in_session || recipient_changed || if line.in_pipboy { !social_tab } else { !playing } {
         line.close();
         return;
     }
@@ -782,7 +788,7 @@ fn room_of(tables: &crate::coop_tables::Tables, own: Option<(u32, [f32; 3])>) ->
     let mut players = tables.chat_peers.clone();
     players.sort_unstable();
     players.dedup();
-    let mut spots = tables.spots.clone();
+    let mut spots = tables.chat_spots.clone();
     if let Some((me, spot)) = tables.me.zip(own) {
         spots.insert(me, spot);
     }
@@ -800,6 +806,9 @@ pub fn log_path(home: &std::path::Path, date: &str) -> std::path::PathBuf {
 /// `[21:04:09] Ann: hello`, `[21:04:12] Ann (whisper to Bo): psst`,
 /// `[21:04:15] Ann (overheard, whisper to Bo): psst`.
 pub fn log_line(time: &str, from: &str, kind: Kind, other: &str, text: &str) -> String {
+    let on_one_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let from = from.replace(on_one_line, " ");
+    let other = other.replace(on_one_line, " ");
     match kind {
         Kind::Public => format!("[{time}] {from}: {text}"),
         Kind::Whisper => format!("[{time}] {from} (whisper to {other}): {text}"),
@@ -811,6 +820,7 @@ pub fn log_line(time: &str, from: &str, kind: Kind, other: &str, text: &str) -> 
 pub fn append_log(home: &std::path::Path, date: &str, line: &str) -> std::io::Result<()> {
     use std::io::Write;
     let path = log_path(home, date);
+    fnv_install::guard_write(&path, None).map_err(std::io::Error::other)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -855,7 +865,7 @@ fn net(
     mut line: ResMut<ChatLine>,
     lobby: Option<Res<crate::lobby_settings::LobbySettings>>,
     real: Res<Time<Real>>,
-    (loc, player): (Option<Res<crate::Location>>, Option<Res<crate::player::Player>>),
+    (loc, player, state): (Option<Res<crate::Location>>, Option<Res<crate::player::Player>>, Option<Res<State<crate::PlayState>>>),
     mut log_failed: Local<bool>,
     mut was_active: Local<bool>,
 ) {
@@ -895,7 +905,9 @@ fn net(
     } else {
         Vec::new()
     };
-    let own = loc.as_deref().zip(player.as_deref()).map(|(l, p)| (l.interior.unwrap_or(l.world), p.feet));
+    let own = loc.as_deref().zip(player.as_deref())
+        .filter(|_| state.as_deref().is_none_or(|s| *s.get() != crate::PlayState::Loading))
+        .map(|(l, p)| (l.interior.unwrap_or(l.world), p.feet));
     let room = if tables.host && (!line.sent.is_empty() || !incoming.is_empty()) {
         room_of(&tables, own)
     } else {
@@ -1606,12 +1618,14 @@ mod tests {
             let mut t = app.world_mut().resource_mut::<Tables>();
             t.names.insert(3, "Cy".into());
             t.chat_peers.extend([3, 4]);
-            t.spots.insert(4, (7, [5000.0, 0.0, OVERHEAR_RANGE]));
-            t.spots.insert(5, (7, [0.0; 3])); // Unnegotiated.
+            t.chat_spots.insert(4, (7, [5000.0, 0.0, OVERHEAR_RANGE]));
+            t.chat_spots.insert(5, (7, [0.0; 3])); // Unnegotiated.
             // Ann (1) whispers to Bo (2); Cy (3) stands beside Ann, the host has no position.
-            t.spots.insert(1, (7, [0.0, 0.0, 0.0]));
-            t.spots.insert(2, (7, [5000.0, 0.0, 0.0]));
-            t.spots.insert(3, (7, [60.0, 0.0, 0.0]));
+            t.chat_spots.insert(1, (7, [0.0, 0.0, 0.0]));
+            t.chat_spots.insert(2, (7, [5000.0, 0.0, 0.0]));
+            t.chat_spots.insert(3, (7, [60.0, 0.0, 0.0]));
+            t.chat_peers.push(6);
+            t.spots.insert(6, (7, [0.0; 3])); // Loading: a place, and no ears.
         }
         let blob = split("psst", Kind::Whisper, 2, NO_ONE, 1).remove(0);
         app.world_mut().resource_mut::<Tables>().actions_in.push((1, 2, game::CHAT, blob));
@@ -1636,6 +1650,28 @@ mod tests {
         assert_eq!(app.world().resource::<Chat>().history(), &[Message { from: 0, kind: Kind::Whisper, other: 2, text: "psst".into() }]);
     }
 
+    /// A whisper opened from the Social tab for Bo is not sent to whoever takes Bo's id.
+    #[test]
+    fn a_whispers_draft_goes_when_its_recipient_does() {
+        let mut app = line_app(true, true);
+        app.insert_resource(State::new(crate::PlayState::Menu)).insert_resource(social_pip());
+        app.world_mut().resource_mut::<Tables>().names = [(1, "Ann".to_string()), (2, "Bo".to_string())].into();
+        app.world_mut().resource_mut::<ChatLine>().ask_whisper = Some((2, "Bo".into()));
+        app.update();
+        assert_eq!(app.world().resource::<ChatLine>().to, Some(2), "the draft is for Bo");
+        app.update();
+        assert!(app.world().resource::<ChatLine>().open, "and stays while Bo does");
+        app.world_mut().resource_mut::<Tables>().names.insert(2, "Cy".into());
+        app.world_mut().write_message(key(KeyCode::KeyA, Key::Character("a".into()), Some("a")));
+        app.world_mut().write_message(key(KeyCode::Enter, Key::Enter, None));
+        app.update();
+        let line = app.world().resource::<ChatLine>();
+        assert!(!line.open && line.to.is_none() && line.sent.is_empty(), "Cy took the id: nothing is sent");
+        app.world_mut().resource_mut::<ChatLine>().ask_whisper = Some((2, "Bo".into()));
+        app.update();
+        assert!(!app.world().resource::<ChatLine>().open, "nor opened for a player who has gone");
+    }
+
     #[test]
     fn a_whisper_on_the_line_goes_to_its_target() {
         let mut app = net_app(false, 1);
@@ -1651,6 +1687,7 @@ mod tests {
     fn the_log_writes_one_line_a_message_in_a_file_a_day() {
         assert_eq!(log_line("21:04:09", "Ann", Kind::Public, "", "hello"), "[21:04:09] Ann: hello");
         assert_eq!(log_line("21:04:12", "Ann", Kind::Whisper, "Bo", "psst"), "[21:04:12] Ann (whisper to Bo): psst");
+        assert_eq!(log_line("21:04:12", "A\nn", Kind::Whisper, "B\u{2028}o", "psst"), "[21:04:12] A n (whisper to B o): psst", "a name keeps to the line");
         assert_eq!(log_line("21:04:15", "Ann", Kind::Overheard, "Bo", "psst"), "[21:04:15] Ann (overheard, whisper to Bo): psst");
         let home = tempfile::tempdir().unwrap();
         assert_eq!(log_path(home.path(), "2026-12-12"), home.path().join("logs").join("chat-2026-12-12.txt"));
