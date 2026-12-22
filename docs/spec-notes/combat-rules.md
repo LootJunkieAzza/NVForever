@@ -2445,6 +2445,35 @@ PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=
 processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
 base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.
 
+### Ammo impact scripts (#8295)
+
+An `AMMO` record's `SCRI` field ("Impact Script") attaches a script to hits made with
+that ammunition (for example `.50 MG, Incendiary` `0x0013E444`, whose impact script casts
+a flamer enchantment on the target, `12 Ga Coin Shot`, `Dragon's Breath`, `Pulse Slugs`
+and Lonesome Road's `Healing Ammo`) [observed: 2026-12-19, `fnvtool esm decode` of the
+AMMO records with an `SCRI` field in FalloutNV.esm, GunRunnersArsenal.esm and
+LonesomeRoad.esm, and of their scripts' `SCHR` type: all Effect]. The GRA Dragon's Breath
+script also has a ScriptEffectUpdate block, which this engine does not run (below).
+
+- [documented: GECK wiki, page "Ammo", section Fallout: New Vegas, field "Impact Script"]:
+  - Runs on the actor hit by a projectile fired from a weapon using this ammunition.
+  - Must be an Effect-type script (`ScriptKind::Effect`).
+  - Runs after the weapon's Object Effects and before the ammunition's Ammo Effects.
+  - Does not run when the projectile hits something that is not an actor.
+  - `GetHitAttacker`, `GetHitHealthDamage`, `GetHitLimbDamage`, `GetHitProjectile` and
+    `GetHitWeapon` are available in its `ScriptEffectStart` block and report this hit.
+- [hypothesis]: Only the `ScriptEffectStart` block runs (whether `ScriptEffectUpdate` or
+  `ScriptEffectFinish` run is not documented), and explosion hits (`HitInfo::explosion`)
+  do not run it (the wiki describes the projectile's hit).
+- [design]: `Game::hit` runs the script on live, non-immune actors (not `Game::hit_object`
+  or dead targets) with `self_ref` = target and `action_ref` = attacker, after recording
+  `self.jip.hits` so `GetHit*` report this hit and before `actor::add_damage` (with
+  `hit_effects::apply` already run beforehand in `nvf-play`), using a transient
+  `InstKey::AmmoImpact` instance removed right after `ScriptEffectStart`. This engine
+  applies the Ammo Effects' damage changes before `Game::hit`, so "before the
+  ammunition's Ammo Effects" above is met only in part: the script runs after those
+  damage changes.
+
 ### Held projectile weapons without ammunition (#8891)
 
 [design] Use the same thrown and laid animation families as
