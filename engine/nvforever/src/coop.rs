@@ -451,7 +451,7 @@ pub(crate) struct Coop {
     hidden: HashSet<FormId>,
     /// A guest's: references the host's scripts disabled (and have not enabled since)
     /// ([`place_like_host`]).
-    host_disabled: HashSet<u32>,
+    host_disabled: HostDisables,
     /// A guest's: the host's world's presence as heard ([`follow_presence`]), and the
     /// enabled flags it changed in this world, as they were (put back on leaving).
     presence: HostPresence,
@@ -587,7 +587,7 @@ impl Coop {
             swept_at: 0.0,
             unheard: HashMap::new(),
             hidden: HashSet::new(),
-            host_disabled: HashSet::new(),
+            host_disabled: HostDisables::default(),
             presence: HostPresence::default(),
             presence_was: HashMap::new(),
             presence_made: None,
@@ -1072,6 +1072,7 @@ impl Coop {
                     // The host's place as its new run sends it, not the old run's.
                     self.host = None;
                     self.host_place = None;
+                    self.forget_host_npcs();
                     Some(trf("Reconnected to {host}: back in their game", &[("host", &host)]))
                 } else {
                     Some(tr("Reconnected to the host").into())
@@ -1334,8 +1335,28 @@ impl Coop {
         self.host = None;
         self.host_lost = false;
         self.forget_peers();
+        self.forget_host_npcs();
         self.progress.reset();
         self.story = Default::default();
+    }
+
+    fn forget_host_npcs(&mut self) {
+        self.npcs.clear();
+        self.host_disabled = HostDisables::default();
+        self.presence = HostPresence::default();
+        self.repl.enabled_heard.clear();
+    }
+
+    /// Apply presence pages only where the reliable stream has no recent enabled flag.
+    fn presence_disables(&mut self, now: f32) -> Vec<u32> {
+        self.repl.enabled_heard.retain(|_, at| now - *at < STREAM_WINS);
+        let mut removed = Vec::new();
+        for &(r, enabled) in &self.presence.fresh {
+            if !self.repl.enabled_heard.contains_key(&r) && self.host_disabled.hear(&mut self.npcs, r, enabled) {
+                removed.push(r);
+            }
+        }
+        removed
     }
 
     /// The other players are gone from this game: every body of theirs is taken away on
@@ -4062,19 +4083,12 @@ fn follow_npcs(
     // host's scene disabled was enabled here again from the samples sent just before, and
     // 6 of 7 stayed standing): an NPC the host disabled is forgotten here, so the disable
     // below reaches it, and no older sample shows it again until the host enables it.
-    for &(r, on) in &coop.presence.fresh {
-        if on {
-            coop.host_disabled.remove(&r);
-        } else {
-            coop.host_disabled.insert(r);
-            if coop.npcs.remove(&r).is_some() {
-                info!("co-op: the host disabled {}: not followed here any more", g.data.name(FormId(r)));
-            }
-        }
+    for r in coop.presence_disables(now) {
+        info!("co-op: the host disabled {}: not followed here any more", g.data.name(FormId(r)));
     }
     if let Some(sim) = sim.as_deref_mut() {
         let after = settled.map_or(f32::MIN, |since| since + HOST_SETTLE);
-        for r in place_like_host(&mut sim.world, g, &coop.npcs, &coop.host_disabled, after, now) {
+        for r in place_like_host(&mut sim.world, g, &coop.npcs, &coop.host_disabled.current, after, now) {
             coop.hidden.remove(&r);
             coop.unheard.remove(&r.0);
         }
@@ -4083,7 +4097,6 @@ fn follow_npcs(
     // NPCs the host draws and the actors hidden here are left to the rest.
     if let Some(sim) = sim.as_deref_mut() {
         let (npcs, hidden) = (&coop.npcs, &coop.hidden);
-        coop.repl.enabled_heard.retain(|_, at| now - *at < STREAM_WINS);
         let streamed = &coop.repl.enabled_heard;
         let skip = |r: FormId| npcs.contains_key(&r.0) || hidden.contains(&r) || streamed.contains_key(&r.0);
         let fresh = std::mem::take(&mut coop.presence.fresh);
@@ -4311,10 +4324,10 @@ fn follow_npcs(
     }
     // Knockdowns: lying here while the host's lies, getting up when the host's does
     // ([`follow_knockdowns`]).
-    for id in end_disabled_knockdowns(g, &coop.host_disabled) {
-        info!("co-op: the host disabled {} while it lay knocked down: it is not drawn here, and its knockdown ends with no get-up", g.data.name(id));
+    for id in coop.host_disabled.end_knockdowns(g) {
+        info!("co-op: the host disabled {} while it lay knocked down: its knockdown ends with no get-up", g.data.name(id));
     }
-    for (id, down) in follow_knockdowns(g, &coop.npcs, &coop.host_disabled) {
+    for (id, down) in follow_knockdowns(g, &coop.npcs, &coop.host_disabled.current) {
         if down {
             info!("co-op: {} is knocked down in the host's world: down here too", g.data.name(id));
         } else {
@@ -4371,7 +4384,7 @@ fn linger_flags(dead: bool, seated: bool, knocked: bool) -> u8 {
 /// the actor as it is) [documented: GECK wiki Disable, Enable; observed: pair run
 /// mt6488stray5, where the guest played Sunny Smiles' get-up at the host's Disable].
 /// Returns those it ended.
-fn end_disabled_knockdowns(g: &mut fnv_game::Game, host_disabled: &HashSet<u32>) -> Vec<FormId> {
+fn end_disabled_knockdowns<'a>(g: &mut fnv_game::Game, host_disabled: impl IntoIterator<Item = &'a u32>) -> Vec<FormId> {
     let mut ended = Vec::new();
     for &r in host_disabled {
         let id = FormId(r);
@@ -4515,6 +4528,32 @@ const PRESENCE_REMAKE: f32 = 2.0;
 /// long (seconds): the presence list, made up to [`PRESENCE_REMAKE`] before and paged at
 /// `net::PRESENCE_EVERY`, does not change it in that time.
 const STREAM_WINS: f32 = 3.0 * PRESENCE_REMAKE;
+
+#[derive(Default)]
+struct HostDisables {
+    current: HashSet<u32>,
+    // Preserve a Disable followed by an Enable before the guest next follows NPCs.
+    pending: HashSet<u32>,
+}
+
+impl HostDisables {
+    fn hear(&mut self, npcs: &mut HashMap<u32, NpcTrack>, reference: u32, enabled: bool) -> bool {
+        if enabled {
+            self.current.remove(&reference);
+            return false;
+        }
+        if self.current.insert(reference) {
+            self.pending.insert(reference);
+        }
+        npcs.remove(&reference).is_some()
+    }
+
+    fn end_knockdowns(&mut self, g: &mut fnv_game::Game) -> Vec<FormId> {
+        let ended = end_disabled_knockdowns(g, self.current.union(&self.pending));
+        self.pending.clear();
+        ended
+    }
+}
 
 /// A guest's view of the host's world's presence (`net::Msg::Presence`), page by page.
 #[derive(Default)]
@@ -6746,18 +6785,18 @@ mod tests {
     /// keeps lying.
     #[test]
     fn a_knockdown_the_host_disables_ends_here_with_no_get_up() {
-        const SUNNY: u32 = 0x0010_4E85;
-        const OTHER: u32 = 0x0010_4E86;
+        const DISABLED: u32 = 0x0200_0001;
+        const OTHER: u32 = 0x0200_0002;
         let mut g = bare_game();
-        for r in [SUNNY, OTHER] {
+        for r in [DISABLED, OTHER] {
             let e = g.extra.entry(FormId(r)).or_default();
             e.knocked_out = Some(fnv_game::unconscious::KnockOut { cause: fnv_game::unconscious::Cause::KnockedDown, at: 1.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: None });
             e.unconscious = true;
         }
-        let disabled = HashSet::from([SUNNY]);
-        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(SUNNY)]);
-        assert!(g.knockout(FormId(SUNNY)).is_none(), "no knockdown left to get up from");
-        assert!(!g.extra[&FormId(SUNNY)].unconscious);
+        let disabled = HashSet::from([DISABLED]);
+        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(DISABLED)]);
+        assert!(g.knockout(FormId(DISABLED)).is_none(), "no knockdown left to get up from");
+        assert!(!g.extra[&FormId(DISABLED)].unconscious);
         assert!(g.knockout(FormId(OTHER)).is_some_and(|k| k.lying() && k.rising.is_none()), "the one still drawn lies on");
         assert!(end_disabled_knockdowns(&mut g, &disabled).is_empty(), "once");
     }
@@ -6767,30 +6806,96 @@ mod tests {
     /// host's state is taken once: down while still unconscious there, else standing.
     #[test]
     fn a_disabled_knockdown_is_not_laid_down_again_until_the_enable() {
+        const NPC: u32 = 0x0200_0001;
         let mut g = bare_game();
         let at = [0.0, 0.0, 100.0];
         let mut t = NpcTrack::default();
-        t.heard(0.0, ede_state(at, npc_flag::KNOCKED));
-        let mut npcs = HashMap::from([(EDE, t)]);
+        t.heard(0.0, NpcState { reference: NPC, ..ede_state(at, npc_flag::KNOCKED) });
+        let mut npcs = HashMap::from([(NPC, t)]);
         let enabled = HashSet::new();
-        let disabled = HashSet::from([EDE]);
-        assert_eq!(follow_knockdowns(&mut g, &npcs, &enabled), vec![(FormId(EDE), true)]);
-        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(EDE)]);
+        let disabled = HashSet::from([NPC]);
+        assert_eq!(follow_knockdowns(&mut g, &npcs, &enabled), vec![(FormId(NPC), true)]);
+        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(NPC)]);
         for i in 1..=26 {
-            npcs.get_mut(&EDE).unwrap().heard(i as f32 * 0.15, ede_state(at, npc_flag::KNOCKED));
+            npcs.get_mut(&NPC).unwrap().heard(i as f32 * 0.15, NpcState { reference: NPC, ..ede_state(at, npc_flag::KNOCKED) });
             assert!(follow_knockdowns(&mut g, &npcs, &disabled).is_empty(), "snapshot {i}");
-            assert!(g.knockout(FormId(EDE)).is_none());
+            assert!(g.knockout(FormId(NPC)).is_none());
         }
         // Enabled while still unconscious on the host: laid down once.
-        assert_eq!(follow_knockdowns(&mut g, &npcs, &enabled), vec![(FormId(EDE), true)]);
-        assert!(lying(&g, EDE));
+        assert_eq!(follow_knockdowns(&mut g, &npcs, &enabled), vec![(FormId(NPC), true)]);
+        assert!(lying(&g, NPC));
         assert!(follow_knockdowns(&mut g, &npcs, &enabled).is_empty());
 
         // Enabled after SetUnconscious 0 on the host: standing without a get-up.
-        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(EDE)]);
-        npcs.get_mut(&EDE).unwrap().heard(5.0, ede_state(at, 0));
+        assert_eq!(end_disabled_knockdowns(&mut g, &disabled), vec![FormId(NPC)]);
+        npcs.get_mut(&NPC).unwrap().heard(5.0, NpcState { reference: NPC, ..ede_state(at, 0) });
         assert!(follow_knockdowns(&mut g, &npcs, &enabled).is_empty());
-        assert!(g.knockout(FormId(EDE)).is_none());
+        assert!(g.knockout(FormId(NPC)).is_none());
+    }
+
+    #[test]
+    fn stale_presence_does_not_override_reliable_npc_enable_flags() {
+        const ENABLED: u32 = 0x0200_0001;
+        const DISABLED: u32 = 0x0200_0002;
+        const PRESENCE_ONLY: u32 = 0x0200_0003;
+        let mut coop = Coop::new(String::new());
+        coop.npcs.insert(ENABLED, NpcTrack::default());
+        coop.npcs.insert(PRESENCE_ONLY, NpcTrack::default());
+        coop.host_disabled.hear(&mut coop.npcs, DISABLED, false);
+        coop.repl.enabled_heard.extend([(ENABLED, 1.0), (DISABLED, 1.0)]);
+        coop.presence.hear(1, 0, 1, vec![(ENABLED, false), (DISABLED, true), (PRESENCE_ONLY, false)]);
+
+        assert_eq!(coop.presence_disables(2.0), vec![PRESENCE_ONLY]);
+        assert!(coop.npcs.contains_key(&ENABLED));
+        assert_eq!(coop.host_disabled.current, HashSet::from([DISABLED, PRESENCE_ONLY]));
+    }
+
+    #[test]
+    fn disable_then_enable_in_one_update_ends_the_old_knockdown() {
+        const NPC: u32 = 0x0200_0001;
+        let at = [0.0, 0.0, 100.0];
+        let mut g = bare_game();
+        let mut track = NpcTrack::default();
+        track.heard(0.0, NpcState { reference: NPC, ..ede_state(at, npc_flag::KNOCKED) });
+        let mut npcs = HashMap::from([(NPC, track)]);
+        let mut host_disabled = HostDisables::default();
+        assert_eq!(follow_knockdowns(&mut g, &npcs, &host_disabled.current), vec![(FormId(NPC), true)]);
+
+        assert!(host_disabled.hear(&mut npcs, NPC, false));
+        host_disabled.hear(&mut npcs, NPC, true);
+        npcs.entry(NPC).or_default().heard(1.0, NpcState { reference: NPC, ..ede_state(at, 0) });
+
+        assert_eq!(host_disabled.end_knockdowns(&mut g), vec![FormId(NPC)]);
+        assert!(follow_knockdowns(&mut g, &npcs, &host_disabled.current).is_empty());
+        assert!(g.knockout(FormId(NPC)).is_none());
+    }
+
+    #[test]
+    fn cached_npc_disables_are_forgotten_after_host_load_or_guest_leave() {
+        const NPC: u32 = 0x0200_0001;
+        for host_loaded in [true, false] {
+            let mut coop = Coop::new(String::new());
+            coop.host_disabled.hear(&mut coop.npcs, NPC, false);
+            coop.repl.enabled_heard.insert(NPC, 1.0);
+            coop.presence.hear(1, 0, 1, vec![(NPC, false)]);
+            coop.npcs.insert(NPC + 1, NpcTrack::default());
+
+            if host_loaded {
+                let _ = coop.host_event(&Event::HostLost);
+                let _ = coop.host_event(&Event::HostBack);
+                assert!(coop.host_disabled.current.contains(&NPC), "a reconnect to the same run keeps its flags");
+                let _ = coop.host_event(&Event::HostRestarting);
+                let _ = coop.host_event(&Event::HostBack);
+            } else {
+                coop.stop_joining();
+            }
+
+            assert!(coop.host_disabled.current.is_empty());
+            assert!(coop.host_disabled.pending.is_empty());
+            assert!(coop.repl.enabled_heard.is_empty());
+            assert!(coop.presence.fresh.is_empty() && !coop.presence.complete);
+            assert!(coop.npcs.is_empty());
+        }
     }
 
     /// One the host stops drawing while it lies is sent as knocked down for the linger,
