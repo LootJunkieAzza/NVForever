@@ -545,6 +545,16 @@ pub struct Radio {
 }
 
 impl Radio {
+    /// Drop the host's programmes when this game returns to local authority. A copied
+    /// line must not finish through the local station's result-script path.
+    fn release_host_lines(&mut self) {
+        for (station, _) in self.adopted.drain() {
+            self.programmes.remove(&station);
+            self.topics.remove(&station);
+            self.reseek.insert(station);
+        }
+    }
+
     /// How loud the Pip-Boy radio's sound is now (its station, else its static; 0 while
     /// it plays nothing), for the waveform panel.
     pub fn pipboy_loudness(&self) -> f32 {
@@ -983,8 +993,11 @@ fn play(
         }
     }
 
-    // Conversations scripts started.
     let follows = shared.as_deref().is_some_and(|s| s.follows_host());
+    if !follows {
+        radio.release_host_lines();
+    }
+    // Conversations scripts started.
     for (station_ref, topic) in rt.game.take_radio_conversations() {
         if follows {
             info!("radio: StartRadioConversation on {station_ref} left to the host's game (co-op)");
@@ -1992,6 +2005,24 @@ mod tests {
         assert_eq!(take_line(true, false, None, 100.0, 45.0), Take::Keep, "taken and over");
         assert_eq!(take_line(false, false, None, 100.0, 45.0), Take::Put, "a new line");
         assert_eq!(take_line(false, true, Some(99.0), 100.0, 45.0), Take::Resync(-44.0), "its own copy of a new line");
+    }
+
+    #[test]
+    fn leaving_discards_host_lines_before_local_programmes_resume() {
+        let mut radio = Radio::default();
+        let info = FormId(0x30);
+        radio.adopted.insert(1, crate::coop_audio::HostLine { topic: 0x20, info: info.0, part: 0, started: 10.0 });
+        radio.topics.insert(1, 0x20);
+        radio.programmes.insert(1, Programme { last: Some(info), ..default() });
+        radio.programmes.insert(2, Programme::default());
+
+        radio.release_host_lines();
+
+        assert!(radio.adopted.is_empty());
+        assert!(!radio.programmes.contains_key(&1));
+        assert!(!radio.topics.contains_key(&1));
+        assert!(radio.reseek.contains(&1));
+        assert!(radio.programmes.contains_key(&2));
     }
 
     /// A station out of range or off is not shared as this player's Pip-Boy station.
