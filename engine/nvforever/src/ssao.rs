@@ -213,6 +213,11 @@ pub struct AmbientOcclusion {
     pub cam_right_world: Vec4,
     /// Camera world-space up basis (xyz); w unused.
     pub cam_up_world: Vec4,
+    /// How the view's depth values turn into distances at a pixel of its target
+    /// ([`crate::portal::depth_distance_terms`]): zero or (0, 0, 0, near) under the main
+    /// camera's projection, whose depth is near / distance; other terms under a portal
+    /// camera's oblique near plane, whose depth ssao.wesl `depth_at` turns into that form.
+    pub depth_terms: Vec4,
 }
 
 impl Default for AmbientOcclusion {
@@ -250,6 +255,7 @@ impl AmbientOcclusion {
             sun_view: Vec4::ZERO,
             cam_right_world: Vec4::X,
             cam_up_world: Vec4::Y,
+            depth_terms: Vec4::ZERO,
         }
     }
 
@@ -808,6 +814,15 @@ pub(crate) fn follow_projection(
         } else {
             (Vec4::X, Vec4::Y)
         };
+        // The depth the passes read, as the camera draws it into its viewport (the whole
+        // target without one); before the camera has a target, the plain near / depth.
+        let depth_terms = camera.map_or(Vec4::ZERO, |c| {
+            let viewport = match &c.viewport {
+                Some(v) => Some(Vec4::new(v.physical_position.x as f32, v.physical_position.y as f32, v.physical_size.x as f32, v.physical_size.y as f32)),
+                None => c.physical_target_size().map(|s| Vec4::new(0.0, 0.0, s.x as f32, s.y as f32)),
+            };
+            viewport.map_or(Vec4::ZERO, |v| crate::portal::depth_distance_terms(c.clip_from_view(), v))
+        });
         if ao.params != params
             || ao.proj != projv
             || ao.mode != mode
@@ -816,6 +831,7 @@ pub(crate) fn follow_projection(
             || ao.sun_view != sun_view
             || ao.cam_right_world != cam_right_world
             || ao.cam_up_world != cam_up_world
+            || ao.depth_terms != depth_terms
         {
             ao.params = params;
             ao.proj = projv;
@@ -825,6 +841,7 @@ pub(crate) fn follow_projection(
             ao.sun_view = sun_view;
             ao.cam_right_world = cam_right_world;
             ao.cam_up_world = cam_up_world;
+            ao.depth_terms = depth_terms;
         }
     }
 }
@@ -2351,7 +2368,7 @@ mod tests {
         for line in [format!("const SLICES: i32 = {GTAO_SLICES};"), format!("const STEPS: i32 = {GTAO_STEPS};")] {
             assert!(source.contains(&line), "ssao.wesl must declare `{line}` (ssao.rs mirrors it)");
         }
-        // The uniform's ten fields in the order of the Rust struct.
+        // The uniform's eleven fields in the order of the Rust struct.
         let fields = [
             "params: vec4<f32>,",
             "proj: vec4<f32>,",
@@ -2363,10 +2380,11 @@ mod tests {
             "sun_view: vec4<f32>,",
             "cam_right_world: vec4<f32>,",
             "cam_up_world: vec4<f32>,",
+            "depth_terms: vec4<f32>,",
         ];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "the uniform's fields in the Rust order");
-        assert_eq!(<AmbientOcclusion as ShaderType>::min_size().get(), 10 * 16, "ten vec4 fields, nothing else");
+        assert_eq!(<AmbientOcclusion as ShaderType>::min_size().get(), 11 * 16, "eleven vec4 fields, nothing else");
         // The variant flags.
         for line in [format!("const VARIANT_SOFT: u32 = {VARIANT_SOFT}u;"), format!("const VARIANT_THIN: u32 = {VARIANT_THIN}u;")] {
             assert!(source.contains(&line), "ssao.wesl must declare `{line}` (ssao.rs mirrors it)");

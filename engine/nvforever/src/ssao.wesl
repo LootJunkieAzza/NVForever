@@ -57,6 +57,11 @@ struct Ao {
     cam_right_world: vec4<f32>,
     // Camera world-space up basis (xyz); w unused.
     cam_up_world: vec4<f32>,
+    // How this view's depth values turn into distances at a pixel of the target (portal.rs
+    // `depth_distance_terms`): distance = w / (depth - x px - y py - z). xyz 0 under the main
+    // camera's projection, whose depth is near / distance as everything here reads it; a
+    // portal camera's oblique near plane gives other terms, which `depth_at` applies.
+    depth_terms: vec4<f32>,
 }
 
 @if(MULTISAMPLED) @group(0) @binding(0) var depth: texture_depth_multisampled_2d;
@@ -194,11 +199,22 @@ fn is_first_person_depth(raw: f32) -> bool {
     return raw > FIRST_PERSON_THRESHOLD;
 }
 
-// The depth prepass's value at a pixel (reverse z: 0 is the far plane, the sky).
-// First-person shapes (squeezed into [1 - FIRST_PERSON_DEPTH_SHARE, 1]) are excluded
-// (returned as 0) so the player's weapon and arms neither receive nor cast world AO.
+// The depth prepass's value at a pixel (reverse z: 0 is the far plane, the sky), in the form
+// the main camera's projection gives it: near / distance. First-person shapes (squeezed into
+// [1 - FIRST_PERSON_DEPTH_SHARE, 1]) are excluded (returned as 0) so the player's weapon and
+// arms neither receive nor cast world AO. A portal camera's oblique near plane changes its
+// projection's depth row (portal.rs `clip_plane`), so its values become near / distance here
+// through `depth_terms`; it draws no first-person shapes, and its values near 1 are the
+// street just past the gate plane.
 fn depth_at(p: vec2<i32>) -> f32 {
-    let raw = textureLoad(depth, clamp(p, vec2(0), dims() - 1), 0);
+    let q = clamp(p, vec2(0), dims() - 1);
+    let raw = textureLoad(depth, q, 0);
+    let t = ao.depth_terms;
+    if t.x != 0.0 || t.y != 0.0 || t.z != 0.0 {
+        let c = vec2<f32>(q) + 0.5;
+        let dist = t.w / (raw - t.x * c.x - t.y * c.y - t.z);
+        return select(0.0, ao.params.z / dist, raw > 0.0 && dist > 0.0);
+    }
     if raw <= 0.0 || is_first_person_depth(raw) {
         return 0.0;
     }

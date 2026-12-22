@@ -363,12 +363,18 @@ camera is active, no quad is drawn, and every layer is as before [design].
   is switched off (`seam::forcefield_skipped`).
 - The portal view has the main view's in-material lighting: image-based
   light, sun visibility, the sun cascades' matrices, fog, and with the
-  Enhanced/Physical rows ambient occlusion (reconstructed through the
-  sub-view's off-centre projection), the aerial LUT, the GI volume and skin
-  scattering. Under temporal anti-aliasing or an upscaler it takes the main
-  camera's jitter and mip bias, and samples by the ray, so the opening
-  shows its part of the image at the upscaler's render size. Measured at
-  the same pose against the main view
+  Enhanced/Physical rows ambient occlusion, the aerial LUT, the GI volume
+  and skin scattering. The occlusion and skin passes turn the portal's
+  depth into distances through its own projection
+  (`portal::depth_distance_terms`): the near plane at the gate changes the
+  projection's depth row, and `near / depth` put the street a few units
+  from the eye, so the lighting matched none of the occlusion's texels and
+  the opening had no occlusion (East gate, Quality, the portal drawing the
+  near world: 0.1 % of the opening darkened against 1.7 % beside it; 1.3 %
+  since) [observed 2026-12-22]. Under temporal anti-aliasing or an
+  upscaler it takes the main camera's jitter and mip bias, and samples by
+  the ray, so the opening shows its part of the image at the upscaler's
+  render size. Measured at the same pose against the main view
   (`NVF_PORTAL_PARITY=1` draws the near world through the portal): within
   0.5 % in the default preset [observed]. The staged seam's far world has its
   grass, imposters, distant objects, distant trees and distant lights too,

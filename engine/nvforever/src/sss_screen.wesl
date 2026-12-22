@@ -49,6 +49,11 @@ struct Ssss {
     params: vec4<f32>,
     // The render rectangle in texels: x, y its first texel, z, w one past its last.
     rect: vec4<f32>,
+    // How the view's depth values turn into distances at a pixel of the target (portal.rs
+    // `depth_distance_terms`): distance = w / (depth - x px - y py - z). xyz 0 under the main
+    // camera's projection, whose distance is near / depth; other terms under a portal
+    // camera's oblique near plane (`view_distance`).
+    depth_terms: vec4<f32>,
     // The kernel from -w to +w (sss/screen.rs `kernel`): rgb the weight of each channel
     // (each channel's weights add to 1), a the offset in millimetres.
     kernel: array<vec4<f32>, 17>,
@@ -65,8 +70,27 @@ const SKIN_MARK: f32 = -0.5;
 // Millimetres in one game unit (the same scale as sss.wesl's shadow-map thickness).
 const MM_PER_UNIT: f32 = 14.3;
 
+// Whether the view's depth is near / distance: every view but a portal camera's.
+fn plain_depth() -> bool {
+    let t = ssss.depth_terms;
+    return t.x == 0.0 && t.y == 0.0 && t.z == 0.0;
+}
+
+// A portal camera draws no first-person shapes: its values near 1 are the street just past
+// the gate plane.
 fn is_first_person(raw_d: f32) -> bool {
-    return raw_d > 1.0 - FIRST_PERSON_DEPTH_SHARE;
+    return plain_depth() && raw_d > 1.0 - FIRST_PERSON_DEPTH_SHARE;
+}
+
+// The view distance of what pixel p shows at depth value raw (above 0): near / raw, or through
+// a portal camera's oblique near plane the distance `depth_terms` give there.
+fn view_distance(p: vec2<i32>, raw: f32) -> f32 {
+    if plain_depth() {
+        return ssss.params.y / raw;
+    }
+    let t = ssss.depth_terms;
+    let c = vec2<f32>(p) + 0.5;
+    return t.w / (raw - t.x * c.x - t.y * c.y - t.z);
 }
 
 // The skin's diffuse light at p (a >= 0 on skin, < 0 off the skin).
@@ -105,7 +129,7 @@ fn tap_light(px: vec2<i32>, dir: vec2<i32>, step: i32, centre: vec4<f32>, z: f32
     let tap = fetch(p);
     let raw = textureLoad(depth, p, 0);
     if tap.a >= 0.0 && raw > 0.0 && !is_first_person(raw) {
-        let dz_mm = abs(ssss.params.y / raw - z) * MM_PER_UNIT;
+        let dz_mm = abs(view_distance(p, raw) - z) * MM_PER_UNIT;
         let away = smoothstep(0.85 * reach + 1.0, 1.85 * reach + 2.5, dz_mm);
         return mix(tap.rgb, centre.rgb, away);
     }
@@ -114,8 +138,10 @@ fn tap_light(px: vec2<i32>, dir: vec2<i32>, step: i32, centre: vec4<f32>, z: f32
 
 // The view distance at p, or -1 off the world (no depth, the first-person shapes).
 fn distance_at(p: vec2<i32>) -> f32 {
-    let raw = textureLoad(depth, inside(p), 0);
-    return select(-1.0, ssss.params.y / max(raw, 1e-12), raw > 0.0 && !is_first_person(raw));
+    let q = inside(p);
+    let raw = textureLoad(depth, q, 0);
+    let d = view_distance(q, max(raw, 1e-12));
+    return select(-1.0, d, raw > 0.0 && !is_first_person(raw) && d > 0.0);
 }
 
 // The share of `scale` along dir the surface's slope leaves: 1 / sqrt(1 + slope²), slope
@@ -203,7 +229,7 @@ const MARK_STRAND: f32 = 0.4;
             if raw <= 0.0 || is_first_person(raw) {
                 continue;
             }
-            let nearer_mm = (z - ssss.params.y / raw) * MM_PER_UNIT;
+            let nearer_mm = (z - view_distance(q, raw)) * MM_PER_UNIT;
             if nearer_mm > -HAIR_BACK_MM && nearer_mm < HAIR_FRONT_MM {
                 cover += w;
             }
@@ -230,9 +256,9 @@ fn blur_h(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if raw <= 0.0 || is_first_person(raw) {
         return centre;
     }
-    let z = ssss.params.y / raw;
+    let z = view_distance(px, raw);
     let scale = px_per_mm(z);
-    if scale <= 0.0 {
+    if scale <= 0.0 || !(z > 0.0) {
         return centre;
     }
     return vec4(blur(px, vec2(1, 0), centre, z, scale), centre.a);
@@ -252,9 +278,9 @@ fn blur_v(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var light = centre.rgb;
     var shade = vec3(1.0);
     if raw > 0.0 && !is_first_person(raw) {
-        let z = ssss.params.y / raw;
+        let z = view_distance(px, raw);
         let scale = px_per_mm(z);
-        if scale > 0.0 {
+        if scale > 0.0 && z > 0.0 {
             light = blur(px, vec2(0, 1), centre, z, scale);
             shade = hairline(px, z, scale);
         }

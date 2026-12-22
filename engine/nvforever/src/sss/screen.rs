@@ -171,6 +171,9 @@ pub fn kernel() -> [Vec4; TAPS] {
 struct SsssUniform {
     params: Vec4,
     rect: Vec4,
+    /// How the view's depth turns into distances at a pixel ([`crate::portal::depth_distance_terms`]):
+    /// (0, 0, 0, near) but under a portal camera's oblique near plane.
+    depth_terms: Vec4,
     kernel: [Vec4; TAPS],
 }
 
@@ -447,6 +450,7 @@ fn prepare(
         let value = SsssUniform {
             params: Vec4::new(focal_px / MM_PER_UNIT, near, MAX_STEP_PX, REACH_MM),
             rect: Vec4::new(0.0, 0.0, render.x as f32, render.y as f32),
+            depth_terms: crate::portal::depth_distance_terms(view.clip_from_view, view.viewport.as_vec4()),
             kernel: kernel(),
         };
         let entry = uniform_buffers.0.entry(entity).or_insert_with(|| {
@@ -927,12 +931,12 @@ mod tests {
     #[test]
     fn uniform_matches_the_shader() {
         let source = include_str!("../sss_screen.wesl");
-        let fields = ["params: vec4<f32>,", "rect: vec4<f32>,", "kernel: array<vec4<f32>, 17>,"];
+        let fields = ["params: vec4<f32>,", "rect: vec4<f32>,", "depth_terms: vec4<f32>,", "kernel: array<vec4<f32>, 17>,"];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
         assert!(source.contains(&format!("const TAPS: u32 = {TAPS}u;")));
         assert!(source.contains(&format!("const MM_PER_UNIT: f32 = {MM_PER_UNIT};")));
-        assert_eq!(<SsssUniform as ShaderType>::min_size().get(), (2 + TAPS as u64) * 16);
+        assert_eq!(<SsssUniform as ShaderType>::min_size().get(), (3 + TAPS as u64) * 16);
     }
 
     #[test]

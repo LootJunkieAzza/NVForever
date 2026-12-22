@@ -41,7 +41,9 @@
 //! visibility (`sun_visibility.rs`), the RTGI volume (`rtgi_volume`),
 //! skin albedo (`sss/screen.rs`), the physical aerial LUT
 //! (`physical_aerial.rs`), ambient occlusion while the main camera carries
-//! it (`ssao.rs`, mirrored in `view`), grass in the far world (its cull
+//! it (`ssao.rs`, mirrored in `view`; the occlusion and skin passes read the
+//! portal's depth through [`depth_distance_terms`], as its oblique near
+//! plane changes the projection's depth row), grass in the far world (its cull
 //! measures far chunks through the seam offset, `grass.rs`), the main
 //! camera's fog and multisampling, and the sun's shadow cascades
 //! (`shadow_rate.rs`: shared whenever the portal is active, as the mirror
@@ -438,6 +440,33 @@ fn clip_plane(origin: Vec3, normal_away: Vec3, cam_pos: Vec3, cam_rotation: Quat
         n_v = n_v.normalize();
     }
     n_v.extend(w)
+}
+
+/// How a view's depth values turn back into view distances (`-z`, game units)
+/// at the pixels of its target: `distance = t.w / (depth - t.x px - t.y py - t.z)`
+/// at the pixel centred at (px, py) (target pixels, y down), for a perspective
+/// `clip_from_view` drawn into `viewport` (x, y, width, height in those
+/// pixels). Bevy's reverse-Z projection has the depth row (0, 0, 0, near):
+/// `t = (0, 0, 0, near)`, `distance = near / depth`, which the screen-space
+/// passes take for granted. A portal camera's oblique near plane
+/// ([`clip_plane`]; Bevy 0.20.1 `adjust_perspective_matrix_for_clip_plane`)
+/// makes the row `(0, 0, -1, 0) - a c`: its depth is 1 on the gate plane and
+/// depends on where on the screen a point lies, so `near / depth` put the
+/// whole far street a few units from the eye (ssao.wesl `depth_at`,
+/// sss_screen.wesl `view_distance`).
+pub(crate) fn depth_distance_terms(clip_from_view: Mat4, viewport: Vec4) -> Vec4 {
+    let m = clip_from_view;
+    let row = m.row(2);
+    if row.x == 0.0 && row.y == 0.0 && row.z == 0.0 {
+        return Vec4::new(0.0, 0.0, 0.0, row.w);
+    }
+    // depth = row · (x, y, -dist, 1) / dist = row.x X + row.y Y - row.z + row.w / dist,
+    // with X = x / dist, Y = y / dist on the pixel's ray. A perspective matrix's x and y
+    // rows give ndc.x = m00 X - m02 and ndc.y = m11 Y - m12; the viewport gives a pixel's ndc.
+    let (m00, m02, m11, m12) = (m.x_axis.x, m.z_axis.x, m.y_axis.y, m.z_axis.y);
+    let (ax, bx) = (2.0 / (viewport.z * m00), (m02 - 1.0 - 2.0 * viewport.x / viewport.z) / m00);
+    let (ay, by) = (-2.0 / (viewport.w * m11), (m12 + 1.0 + 2.0 * viewport.y / viewport.w) / m11);
+    Vec4::new(row.x * ax, row.y * ay, row.x * bx + row.y * by - row.z, row.w)
 }
 
 /// The quad's four corners in Bevy space (bottom left, bottom right, top
@@ -989,5 +1018,42 @@ mod tests {
         let from_sample = main_clip * rebuilt_point.extend(1.0);
         let direct = main_clip * point.extend(1.0);
         assert!((from_sample.z / from_sample.w - direct.z / direct.w).abs() < 1e-5);
+    }
+
+    #[test]
+    fn depth_distance_terms_give_the_distance_through_the_oblique_lens() {
+        // The portal's lens as `view` sets it: the main lens, the opening 300 ahead, drawn
+        // into a rect right of centre (`camera_system` gives the camera the rect's aspect).
+        let rotation = Quat::from_axis_angle(Vec3::Z, 0.4) * Quat::from_axis_angle(Vec3::X, -0.3);
+        let main_lens = PerspectiveProjection { fov: 75f32.to_radians(), aspect_ratio: 16.0 / 9.0, near: 5.0, far: 10_000.0, ..default() };
+        let mut full_lens = main_lens.clone();
+        full_lens.near_clip_plane = clip_plane(rotation * Vec3::new(0.0, 0.0, -300.0), rotation * Vec3::NEG_Z, Vec3::ZERO, rotation, 5.0);
+        let mut rect_lens = full_lens.clone();
+        rect_lens.aspect_ratio = 200.0 / 400.0;
+        let sub = SubCameraView { full_size: UVec2::new(1600, 900), offset: Vec2::new(1200.0, 200.0), size: UVec2::new(200, 400) };
+        let main_clip = main_lens.get_clip_from_view();
+        // The rect's own sub-view, and the whole target (the full-view aid, or a corner behind
+        // the eye).
+        for (clip, viewport) in [
+            (rect_lens.get_clip_from_view_for_sub(&sub), Vec4::new(1200.0, 200.0, 200.0, 400.0)),
+            (full_lens.get_clip_from_view(), Vec4::new(0.0, 0.0, 1600.0, 900.0)),
+        ] {
+            let t = depth_distance_terms(clip, viewport);
+            for (px, py) in [(1210.5, 215.5), (1300.5, 400.5), (1390.5, 590.5)] {
+                for dist in [900.0, 2500.0, 9000.0] {
+                    // The point the main camera sees at that pixel, `dist` ahead.
+                    let ndc = Vec2::new(px / 1600.0 * 2.0 - 1.0, 1.0 - py / 900.0 * 2.0);
+                    let point = Vec3::new(ndc.x / main_clip.x_axis.x * dist, ndc.y / main_clip.y_axis.y * dist, -dist);
+                    let c = clip * point.extend(1.0);
+                    let depth = c.z / c.w;
+                    assert!(depth > 0.0 && depth < 1.0, "drawn beyond the gate plane: {depth}");
+                    let got = t.w / (depth - t.x * px - t.y * py - t.z);
+                    assert!((got - dist).abs() < dist * 1e-3, "{viewport} ({px}, {py}) at {dist}: {got}");
+                    assert!((5.0 / depth - dist).abs() > dist * 0.5, "near / depth is far off here: {}", 5.0 / depth);
+                }
+            }
+        }
+        // The main camera's lens: near / depth, unchanged.
+        assert_eq!(depth_distance_terms(main_clip, Vec4::new(0.0, 0.0, 1600.0, 900.0)), Vec4::new(0.0, 0.0, 0.0, 5.0));
     }
 }
