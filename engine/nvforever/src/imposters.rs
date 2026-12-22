@@ -28,7 +28,9 @@
 //! around it, where a step either side of the plane, in the direct view, they read
 //! solid [observed: owner playtest 2026-12-19, `IMG18` north dome, `IMG9/10` east
 //! shards; isolation runs here]. Farther imposters (the Strip skyline through the
-//! opening) are unaffected, as are both sets with no seam staged.
+//! opening) are unaffected, as are both sets with no seam staged. The A/B switch
+//! `NVF_SEAM_TWINS=shown` ([`seam_twins_shown`]) leaves them, and the full-size twins
+//! `place_layers::seam_twin_hide` hides, drawn as with no seam.
 
 use crate::emittance::EmittanceState;
 use crate::world::{bevy_to_game, ref_affine, spawn_model, StagedRoot, StreamStats, Streamer, WorldData, WorldRoot};
@@ -54,6 +56,21 @@ pub const OPENING_REACH: f32 = 4096.0;
 pub(crate) fn near_opening(pos: [f32; 3], opening: [f32; 3]) -> bool {
     let d = [pos[0] - opening[0], pos[1] - opening[1], pos[2] - opening[2]];
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < OPENING_REACH * OPENING_REACH
+}
+
+/// Test aid `NVF_SEAM_TWINS=shown`: nothing is suppressed or hidden at a seam's opening,
+/// neither the imposters ([`update_one`]) nor their full-size twins
+/// (`place_layers::seam_twin_hide`), so a run can tell what those rules still hide
+/// (module notes).
+pub(crate) fn seam_twins_shown() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var("NVF_SEAM_TWINS").is_ok_and(|v| v == "shown");
+        if on {
+            info!("imposters: NVF_SEAM_TWINS=shown: imposters and their full-size twins at a seam's opening are drawn as with no seam");
+        }
+        on
+    });
+    *ON
 }
 
 /// The regions of worldspace `ws` holding (`x`, `y`): none indoors. Pure, so the
@@ -165,7 +182,7 @@ pub fn update(
     // into the staged world (`None` with no seam staged): through the staged link's
     // own door, as `grass::cull` takes its joined offset. Imposters within
     // [`OPENING_REACH`] of it are suppressed in both sets while the seam lasts.
-    let opening = slots.seam.then(|| {
+    let opening = (slots.seam && !seam_twins_shown()).then(|| {
         let link = staged_place.as_deref()?.place.as_ref()?.link;
         let rt = script.as_deref()?.rt.as_ref()?;
         let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;

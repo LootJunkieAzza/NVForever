@@ -604,7 +604,7 @@ fn seam_twin_hide(
     mut logged: Local<std::collections::HashSet<u32>>,
     mut hidden: Local<Vec<(Entity, u32, [f32; 3])>>,
 ) {
-    let opening = slots.seam.then(|| {
+    let opening = (slots.seam && !crate::imposters::seam_twins_shown()).then(|| {
         let link = staged_place.as_deref()?.place.as_ref()?.link;
         let rt = script.as_deref()?.rt.as_ref()?;
         let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;
