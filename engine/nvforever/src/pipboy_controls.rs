@@ -140,9 +140,10 @@ const NEEDLE_DEPTH: f32 = 1.5;
 const KNOB_BASE: f32 = 0.15;
 /// The base reaches at least this part of the knob's reach out, or it tells no axis.
 const KNOB_BASE_LEAST: f32 = 0.2;
-/// A wheel's shortest reach about its axle, as a part of its longest: a hexagon has 0.87, a
-/// square 0.71, and a wheel seen from its side next to nothing.
-const WHEEL_ROUND: f32 = 0.8;
+/// The shortest reach of a wheel about its axle, or a needle's hub about its own, as a part of
+/// its longest: a hexagon has 0.87, a square 0.71, and a wheel seen from its side next to
+/// nothing.
+const ROUND: f32 = 0.8;
 
 const OFF_ITS_PIVOT: &str = "off its pivot";
 const OTHER_AXIS: &str = "turned about another axis than the game's";
@@ -164,12 +165,18 @@ fn centred(reach: [f32; 8]) -> bool {
     (0..4).all(|i| (reach[i] - reach[i + 4]).abs() <= 2.0 * OFF_PIVOT * longest)
 }
 
+/// The shape is round about the axis [`reaches`] was taken across.
+fn round(reach: [f32; 8]) -> bool {
+    let (least, most) = reach.into_iter().fold((f32::INFINITY, 0.0f32), |(l, m), r| (l.min(r), m.max(r)));
+    most > 0.0 && least >= ROUND * most
+}
+
 /// Why a control's shape would turn wrongly by the game's own model's pivot (the shape's
 /// origin) and axis, from its vertices alone; `None` when it is made about them. Its size does
 /// not matter, nor its place along the axis, which a turn does not change.
 ///
-/// - The needle's shapes lie across Z: a hub about the origin, or a pointer from it along +X
-///   (where the bind pose points, [`NEEDLE_BIND_RADS`]).
+/// - The needle's shapes lie across Z: a pointer from the origin along +X (where the bind
+///   pose points, [`NEEDLE_BIND_RADS`]), or a hub round about it.
 /// - The tab knob's base is flat across [`KNOB_SHAFT`] and centred on it.
 /// - The wheel is round about X.
 fn misplaced(part: PipBoyPart, points: &[Vec3]) -> Option<&'static str> {
@@ -184,7 +191,7 @@ fn misplaced(part: PipBoyPart, points: &[Vec3]) -> Option<&'static str> {
             let off = 2.0 * OFF_PIVOT * reach;
             if reach <= 0.0 || (hi.y + lo.y).abs() > off || -lo.x > hi.x + off || lo.x > POINTER_GAP * reach {
                 Some(OFF_ITS_PIVOT)
-            } else if hi.z - lo.z > NEEDLE_DEPTH * (hi.y - lo.y) {
+            } else if hi.z - lo.z > NEEDLE_DEPTH * (hi.y - lo.y) || (hi.x + lo.x <= off && !round(reaches(points.iter().copied(), Vec3::X, Vec3::Y))) {
                 Some(OTHER_AXIS)
             } else {
                 None
@@ -201,10 +208,9 @@ fn misplaced(part: PipBoyPart, points: &[Vec3]) -> Option<&'static str> {
         }
         PipBoyPart::ScrollKnob => {
             let reach = reaches(points.iter().copied(), Vec3::Y, Vec3::Z);
-            let (least, most) = reach.into_iter().fold((f32::INFINITY, 0.0f32), |(l, m), r| (l.min(r), m.max(r)));
             if !centred(reach) {
                 Some(OFF_ITS_PIVOT)
-            } else if most <= 0.0 || least < WHEEL_ROUND * most {
+            } else if !round(reach) {
                 Some(OTHER_AXIS)
             } else {
                 None
@@ -754,10 +760,9 @@ mod tests {
             assert_eq!(fit(part, &box_mesh(lo, hi), true), Err("skinned"), "{part:?}");
         }
         assert!(matches!(fit(PipBoyPart::ScrollKnob, &box_mesh([-0.144, -1.202, -1.195], [0.159, 1.202, 1.195]), false), Ok(Fit::Stock(_))), "the female arm's");
-        // The needle's rule reads bounds alone, so the game's own pass it as a replacement would.
-        for (part, lo, hi) in KNOWN.into_iter().filter(|(p, ..)| *p == PipBoyPart::Needle) {
-            assert_eq!(fit(part, &box_mesh(lo, hi), false), Ok(Fit::Stock(None)));
-        }
+        // A pointer is judged by its bounds alone, so the game's own passes as a replacement would.
+        let (part, lo, hi) = KNOWN[0];
+        assert_eq!(fit(part, &box_mesh(lo, hi), false), Ok(Fit::Stock(None)));
         // The right size for another control is not enough.
         assert!(fit(PipBoyPart::Needle, &box_mesh([-0.418, -0.492, -0.19], [0.411, 0.404, 0.606]), false).is_err());
     }
@@ -800,6 +805,8 @@ mod tests {
             ("a pointer to 1000 in its bind pose", Needle, turned(pointer(0.39, 0.028), Quat::from_rotation_z(quarter))),
             ("a pointer on its edge", Needle, turned(pointer(0.39, 0.028), Quat::from_rotation_x(quarter))),
             ("a pointer out of the dial", Needle, turned(pointer(0.39, 0.028), Quat::from_rotation_y(-quarter))),
+            ("the wheel's shape for a hub", Needle, wheel_about(Vec3::X, 0.05, 26)),
+            ("the knob's shape for a hub", Needle, knob(0.41, 16)),
             ("a knob elsewhere", TabKnob, moved(&knob(0.41, 16), Vec3::new(6.5, 3.2, 3.7))),
             ("a knob beside its shaft", TabKnob, moved(&knob(0.41, 16), side * 0.2)),
             ("a knob on the shape's Z", TabKnob, knob_on(Vec3::Z, 0.41, 16)),

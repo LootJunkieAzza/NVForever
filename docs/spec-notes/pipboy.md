@@ -171,8 +171,8 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
   - Absolute `bind × rotation` on the shape's own transform, after the arm is posed; a rebuilt
     rig's shapes take a bind of their own. Rigid shapes of the size of the game's own male and
     female arm turn, and so does a replacement model's rigid shape made about the same pivot
-    and axis, judged from its vertices whatever its size (#9502) [design]: the needle's hub
-    about the origin or its pointer from it along +X, flat across Z; the tab knob's flat base
+    and axis, judged from its vertices whatever its size (#9502) [design]: the needle's
+    pointer from the origin along +X, flat across Z, or its hub round about Z; the tab knob's flat base
     centred on the shaft; the wheel round about X. A shape that is skinned, off its pivot or on
     another axis is left still, said once with the model's file and the archive or mod folder
     it is from ("pipboy: needle left still: …"). That the original turns a replacement's
