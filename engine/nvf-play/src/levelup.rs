@@ -208,7 +208,7 @@ fn sync(mut st: ResMut<LevelUpMenu>, script: Option<ResMut<ScriptState>>, sim: O
         let level = g.player_level() as i32;
         let mut m = LevelUp::open(g, level);
         // ShowPerkMenu / ShowSkillMenu: the perks page alone, or the skills page as the
-        // last, with their counts and title (`fnv_game::nvse_showoff5`).
+        // last, with their counts and title (`fnv_extender::nvse_showoff5`).
         if let Some(ask) = g.showoff.b5.levelup.open_as.take() {
             m.title = ask.title;
             if ask.perks_only {

@@ -893,7 +893,7 @@ pub struct Trade {
     /// sell them under, in row order.
     pub withheld: Vec<(FormId, &'static str)>,
     /// A script's price multipliers, buying and selling (SetBarterPriceMult,
-    /// `fnv_game::nvse_jip12`), in place of the rules'.
+    /// `fnv_extender::nvse_jip12`), in place of the rules'.
     pub mult_set: [Option<f32>; 2],
     /// Items hidden by `HideItemBarterEx` for this merchant (`1` hidden on vendor's side,
     /// `2` hidden on player's side, `3` hidden on both) [documented: HideItemBarterEx].
@@ -917,7 +917,7 @@ pub fn worth_with_vectors(vectors: &BTreeMap<FormId, Vec<(f64, f64)>>, prices: &
     let m = r
         .condition
         .filter(|_| r.kind == Some(ItemKind::Weapon))
-        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_game::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
+        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_extender::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
     match m {
         Some(m) => r.value.map(|v| v as f32 * m as f32 + r.mods_value as f32),
         None => r.worth(prices),

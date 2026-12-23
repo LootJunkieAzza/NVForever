@@ -61,6 +61,7 @@
 //! other kinds, and `closing on …` before a swing), `vats mode: preview …`, `vats mode: off (…)`, and at exit
 //! `vats mode summary: …`.
 
+use fnv_extender::traits::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fnv_combat::rng::SplitMix;
@@ -3535,7 +3536,7 @@ fn barred_for(melee: bool, mut script: Option<&mut ScriptState>, sim: &mut SimSt
             }
         }
     }
-    // SetVATSTargetable 0 (`fnv_game::nvse_jip14`): no target of the classic style either.
+    // SetVATSTargetable 0 (`fnv_extender::nvse_jip14`): no target of the classic style either.
     if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| !rt.game.actor_vats_targetable(FormId(actor))) {
         return Err(Bar::NoTarget("SetVATSTargetable 0"));
     }
@@ -4234,7 +4235,7 @@ fn mark_actor(
     special: bool,
     custom_weakpoint: Option<CustomWeakpointMark>,
 ) {
-    // SetVATSTargetable 0 (`fnv_game::nvse_jip14`).
+    // SetVATSTargetable 0 (`fnv_extender::nvse_jip14`).
     if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| !rt.game.actor_vats_targetable(FormId(actor))) {
         info!("vats mode: {actor:08X} is not a VATS target (SetVATSTargetable 0): not marked");
         return;

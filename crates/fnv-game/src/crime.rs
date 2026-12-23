@@ -539,7 +539,7 @@ impl Game<'_> {
     /// The reference's own owner (without cell inheritance): live `extra.owner` when
     /// loaded/edited (`SetOwnership`/`ClearOwnership`/`SetOwnershipTemp`), else the
     /// placed record's XOWN.
-    pub(crate) fn ref_owner_in(world: &World<'_>, r: FormId) -> Option<FormId> {
+    pub fn ref_owner_in(world: &World<'_>, r: FormId) -> Option<FormId> {
         match world.peek(r) {
             Some(s) => s.extra.owner,
             None => world.placed.get(r).and_then(|p| p.owner),
@@ -600,7 +600,7 @@ impl Game<'_> {
     /// step does [documented: SendTrespassAlarmAlt, "uses the calling reference's owner";
     /// hypothesis: the owner's people who see the player are the ones told]. How many
     /// turned.
-    pub(crate) fn trespass_alarm_for(&mut self, r: FormId) -> usize {
+    pub fn trespass_alarm_for(&mut self, r: FormId) -> usize {
         let Some(o) = self.owned_by_other(r) else { return 0 };
         let mut turned = 0;
         for w in self.crime_witnesses() {
@@ -806,7 +806,7 @@ impl Game<'_> {
     }
 
     /// A scripted alarm during a witness callback belongs to the current dispatch.
-    pub(crate) fn send_stealing_alarm(&mut self, reference: FormId, item: FormId) {
+    pub fn send_stealing_alarm(&mut self, reference: FormId, item: FormId) {
         if !self.crimes.itr_dispatching_witnesses {
             self.report_stealing_alarm(reference, item, 1);
         }
@@ -1501,7 +1501,7 @@ pub fn is_actor_a_victim(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
 /// wiki IsActorEvil, notes].
 pub fn is_actor_evil(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    if crate::nvse_nx::is_creature(g, r) == Some(true) {
+    if crate::live_reads::is_creature(g, r) == Some(true) {
         return yes(false);
     }
     let mut evil_factions = 0;

@@ -1059,8 +1059,8 @@ struct GameDataRuntimeOverlay {
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
-    pub(crate) itr_cover_source: crate::itr_cover::CoverMeshSource,
-    pub(crate) itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
+    pub itr_cover_source: crate::itr_cover::CoverMeshSource,
+    pub itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
     pub load_order: Vec<String>,
     /// The plugins (load-order indices) that hold each form more than one plugin
     /// defines or overrides, in load order (LU's GetFormMods, [`GameData::form_plugins`]).

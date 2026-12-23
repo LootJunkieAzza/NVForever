@@ -703,7 +703,7 @@ impl Game<'_> {
         let buttons = self.jip2.told.pad.buttons | self.jip2.told.pad.held_buttons;
         let triggers = self.trigger_mask();
         self.jip_key_edges();
-        self.itr_key_gestures();
+        (crate::ext_calls::EXTENDER.itr_key_gestures)(self);
         self.control_edges(controls);
         self.button_edges(buttons);
         self.trigger_edges(triggers);
@@ -780,7 +780,7 @@ impl Game<'_> {
                 .reticle
                 .and_then(|r| r.hit)
                 .map(f64::from)
-                .or_else(|| crate::nvse_showoff5::distance_between(self, FormId::PLAYER_REF, candidate));
+                .or_else(|| crate::live_reads::distance_between(self, FormId::PLAYER_REF, candidate));
             if dist.is_some_and(|d| d > max_dist) {
                 return None;
             }
@@ -964,7 +964,7 @@ impl Game<'_> {
     /// `GSDocMitchellHouse`, committed probe `w6t2p3_04_fire_god_melee`
     /// (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
     /// `norm(so=1,jp=1)|god(so=1,jp=0)|melee(so=1,jp=1)`].
-    pub(crate) fn fire_weapon_jip_event(&mut self, actor: FormId, weapon: FormId, dedup_same_frame: bool) -> usize {
+    pub fn fire_weapon_jip_event(&mut self, actor: FormId, weapon: FormId, dedup_same_frame: bool) -> usize {
         let is_actor = actor == FormId::PLAYER_REF
             || matches!(
                 crate::functions::base_of(self, actor).and_then(|b| self.data.sig(b)).as_ref(),

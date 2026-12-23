@@ -9,6 +9,8 @@
 //! `[[test]]`; `every_test_file_is_built` fails until it is in one of them.
 
 mod common;
+#[path = "common/model_has_block.rs"]
+mod model_queries;
 mod coop_guest_hostile;
 mod far_fight_sneak;
 mod string_settings;
