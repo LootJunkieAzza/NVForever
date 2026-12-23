@@ -438,6 +438,10 @@ name = "Español"
 "Weapon wear" = "Desgaste del arma"
 "Fatigue" = "Fatiga"
 "Ammo effect" = "Efecto de munición"
+# [design, #3399] An armour's class on the item card (engine/nvf-play/src/pipboy/labels.rs).
+"Light (armour class)" = "Ligera"
+"Medium (armour class)" = "Media"
+"Heavy (armour class)" = "Pesada"
 # [design, #2149, #2676; engine/nvf-play/src/smooth_terrain.rs] The Smooth terrain row and its choices (2 x 2 and 4 x 4 read the same in every language).
 "Smooth terrain" = "Suavizar el terreno"
 "4 x 4 near" = "4 x 4 cerca"
