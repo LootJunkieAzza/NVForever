@@ -245,6 +245,9 @@ struct Phase2cState {
     pending_ai_clear: Vec<u32>,
     /// Companion registrations owned by mods (`actor -> active owners`).
     companion_owners: BTreeMap<u32, BTreeSet<OwnerScope>>,
+    /// `second-action-v04` claims (#9732): each owner's one claim with its mod's place
+    /// in the load order.
+    second_actions: Vec<(OwnerScope, usize, fnv_codemod::phase2c::SecondActionClaim)>,
     /// `coop-revive-v04.set-revive-item` claims (#9740): each owner's item with its
     /// mod's place in the load order.
     revive_items: Vec<(OwnerScope, usize, u32)>,
@@ -387,6 +390,7 @@ impl Phase2cState {
             self.pending_ai_clear.push(live);
         }
         self.revive_items.retain(|(o, _, _)| o != owner);
+        self.second_actions.retain(|(o, _, _)| o != owner);
         // Retire companions BEFORE clearing `bridge_to_world`.
         let mut dirty_comp = Vec::new();
         for (&actor, owners) in self.companion_owners.iter_mut() {
@@ -551,6 +555,17 @@ impl Phase2cState {
     }
 }
 
+/// A mod's second action on the reference under the crosshair
+/// ([`Phase2cBridge::second_action_for`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModSecondAction {
+    pub mod_id: String,
+    /// The second action's word.
+    pub word: String,
+    /// What the prompt calls the object's own action meanwhile; `None`: as it is.
+    pub activate_word: Option<String>,
+}
+
 /// Shared engine bridge for Code Mods 0.2 Phase 2C.
 #[derive(Resource, Clone, Default)]
 pub struct Phase2cBridge {
@@ -558,6 +573,25 @@ pub struct Phase2cBridge {
 }
 
 impl Phase2cBridge {
+    /// The second action a mod claimed on reference `form_id` (`second-action-v04`,
+    /// #9732), of the last mod in load order that claims it; `None` for a reference no
+    /// mod claims, which is every reference while no mod uses the interface.
+    pub fn second_action_for(&self, form_id: u32) -> Option<ModSecondAction> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.second_actions.is_empty() {
+            return None;
+        }
+        st.second_actions
+            .iter()
+            .filter(|(_, _, claim)| claim.target == form_id)
+            .max_by_key(|(owner, ordinal, _)| (*ordinal, owner.mod_id.to_string()))
+            .map(|(owner, _, claim)| ModSecondAction {
+                mod_id: owner.mod_id.to_string(),
+                word: claim.word.clone(),
+                activate_word: claim.activate_word.clone(),
+            })
+    }
+
     /// What a mod claimed this player's co-op revives use (`coop-revive-v04`, #9740):
     /// the claim of the last mod in load order that has one. The caller checks the item
     /// (`crate::coop_mates::revive_item`).
@@ -594,6 +628,7 @@ impl Phase2cBridge {
         st.pending_ai_clear.clear();
         st.companion_owners.clear();
         st.revive_items.clear();
+        st.second_actions.clear();
         st.coop_downed.clear();
         st.dirty_companions.clear();
         st.aggression_layers.clear();
@@ -1274,6 +1309,12 @@ impl Phase2cHost for Phase2cBridge {
                     Phase2cCommand::ClearAiOrders { actor, .. } => {
                         st.ai_orders.remove(actor);
                         st.pending_ai_clear.push(*actor);
+                    }
+                    Phase2cCommand::SetSecondAction { owner, load_ordinal, claim } => {
+                        st.second_actions.retain(|(o, _, _)| o != owner);
+                        if let Some(claim) = claim {
+                            st.second_actions.push((owner.clone(), *load_ordinal, claim.clone()));
+                        }
                     }
                     Phase2cCommand::SetReviveItem { owner, load_ordinal, item } => {
                         st.revive_items.retain(|(o, _, _)| o != owner);
@@ -3206,6 +3247,46 @@ mod tests {
         assert_eq!(bridge.coop_downed_peers(), vec![2, 3]);
         bridge.reset_for_new_session(2);
         assert!(bridge.coop_downed_peers().is_empty());
+    }
+
+    /// `second-action-v04` (#9732): one claim per mod, for one reference; where two mods
+    /// claim one reference the later in load order wins; a claim goes with its mod and
+    /// with the session.
+    #[test]
+    fn second_action_claims_are_per_reference_and_go_with_their_mod() {
+        use fnv_codemod::phase2c::SecondActionClaim;
+        let bridge = Phase2cBridge::default();
+        let (first, last) = (test_owner("mod-a", 1), test_owner("mod-b", 1));
+        let claim = |owner: &OwnerScope, load_ordinal: usize, claim: Option<(u32, &str, Option<&str>)>| {
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::SetSecondAction {
+                owner: owner.clone(),
+                load_ordinal,
+                claim: claim.map(|(target, word, activate)| SecondActionClaim { target, word: word.into(), activate_word: activate.map(str::to_owned) }),
+            })]);
+        };
+        assert_eq!(bridge.second_action_for(0x501), None);
+        claim(&first, 0, Some((0x501, "Light fire", Some("Craft"))));
+        let got = bridge.second_action_for(0x501).unwrap();
+        assert_eq!((got.mod_id.as_str(), got.word.as_str(), got.activate_word.as_deref()), ("mod-a", "Light fire", Some("Craft")));
+        assert_eq!(bridge.second_action_for(0x502), None, "another reference has none");
+        claim(&last, 1, Some((0x501, "Kick over", None)));
+        assert_eq!(bridge.second_action_for(0x501).unwrap().mod_id, "mod-b", "the later mod's");
+        // A mod's new claim replaces its old one.
+        claim(&last, 1, Some((0x502, "Kick over", None)));
+        assert_eq!(bridge.second_action_for(0x501).unwrap().mod_id, "mod-a");
+        assert_eq!(bridge.second_action_for(0x502).unwrap().mod_id, "mod-b");
+        claim(&last, 1, None);
+        assert_eq!(bridge.second_action_for(0x502), None);
+        bridge.apply_actions(&[Phase2cAction::Scope(ScopeEvent::OwnerRetired {
+            owner: first.clone(),
+            reason: RetireReason::Unload,
+            targets: Vec::new(),
+            released: Vec::new(),
+        })]);
+        assert_eq!(bridge.second_action_for(0x501), None, "a retired mod's claim is gone");
+        claim(&first, 0, Some((0x501, "Light fire", None)));
+        bridge.reset_for_new_session(1);
+        assert_eq!(bridge.second_action_for(0x501), None);
     }
 
     #[test]

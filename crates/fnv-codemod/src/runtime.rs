@@ -1802,6 +1802,10 @@ impl Host {
             .get_func(&mut store, "on-coop-revive-event")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_second_action = instance
+            .get_func(&mut store, "on-second-action")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_interop_call = instance
             .get_func(&mut store, "on-interop-call")
             .map(|f| f.typed(&store))
@@ -1911,6 +1915,7 @@ impl Host {
             on_event_v031,
             on_event_v04,
             on_coop_revive_event,
+            on_second_action,
             on_interop_call,
             on_pre_damage,
             on_dialogue_choice,
@@ -2553,6 +2558,23 @@ impl Host {
                 GuestCall::EventV04(v04::to_wit_event_v04(&event)),
             );
         }
+    }
+
+    /// Ready Item was pressed on the reference `mod_id` claimed a second action on
+    /// (`second-action-v04`, #9732): call its `on-second-action`, if it exports one.
+    pub fn dispatch_second_action(&mut self, mod_id: &str, target: u32, game: Option<&mut Game<'_>>) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let Some(index) = self.mods.iter().position(|m| {
+            m.gameplay.as_ref().is_some_and(|tier| {
+                let data = tier.store.data();
+                data.id == mod_id && tier.on_second_action.is_some() && data.api >= ApiVersion::V04 && data.permissions.contains("input.bind")
+            })
+        }) else {
+            return;
+        };
+        let _ = self.run_gameplay(index, game, GuestCall::SecondAction(target));
     }
 
     /// Deliver a co-op revive event (`coop-revive-v04`, #9740) to every API 0.4 mod
@@ -3567,6 +3589,7 @@ struct Tier {
     on_event_v031: Option<TypedFunc<(v031::events_v031::ExtensionEvent,), ()>>,
     on_event_v04: Option<v04::EventV04Func>,
     on_coop_revive_event: Option<TypedFunc<(v04::coop_revive_v04::CoopReviveEvent,), ()>>,
+    on_second_action: Option<TypedFunc<(u32,), ()>>,
     on_interop_call: Option<InteropCallFunc>,
     on_pre_damage: Option<
         TypedFunc<

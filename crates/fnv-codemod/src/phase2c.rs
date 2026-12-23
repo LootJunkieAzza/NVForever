@@ -993,6 +993,13 @@ pub enum Phase2cCommand {
         actor: u32,
         enabled: bool,
     },
+    /// `second-action-v04` (#9732): the owner's one claim of a second action on a
+    /// reference, or `None` to take it back.
+    SetSecondAction {
+        owner: OwnerScope,
+        load_ordinal: usize,
+        claim: Option<SecondActionClaim>,
+    },
     /// `coop-revive-v04.set-revive-item` (#9740): this player's co-op revives use
     /// `item` in place of the engine's choice; `None` takes the owner's claim back.
     SetReviveItem {
@@ -1059,6 +1066,27 @@ pub enum Phase2cCommand {
 pub enum Phase2cAction {
     Command(Phase2cCommand),
     Scope(ScopeEvent),
+}
+
+/// A mod's second action on a reference (`second-action-v04`, #9732).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecondActionClaim {
+    pub target: u32,
+    /// The second action's word, as the prompt shows it.
+    pub word: String,
+    /// What the prompt calls the object's own action meanwhile; `None`: as it is.
+    pub activate_word: Option<String>,
+}
+
+/// The longest word of a second action, in bytes.
+pub const MAX_SECOND_ACTION_WORD_BYTES: usize = 48;
+
+/// A prompt word a mod gives: not empty, short, one line.
+pub fn validate_prompt_word(word: &str, what: &str) -> Result<(), String> {
+    if word.trim().is_empty() || word.len() > MAX_SECOND_ACTION_WORD_BYTES || word.chars().any(char::is_control) {
+        return Err(format!("{what} must be 1 to {MAX_SECOND_ACTION_WORD_BYTES} bytes on one line"));
+    }
+    Ok(())
 }
 
 /// What a co-op revive tells the mods (`coop-revive-v04`, #9740). No mod owns one:

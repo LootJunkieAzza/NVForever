@@ -1785,6 +1785,22 @@ declare nvf: {
         unsubscribe: (kind: "player-downed" | "player-up" | "revive-given" | "revived") -> (),
     },
 
+    -- A second action beside an object's own activation (input.bind). The press of
+    -- Ready Item on the claimed reference calls the global on_second_action(target).
+    second_action_v04: {
+        set: (target: number, word: string, activate_word: string?) -> (boolean?, HostError?),
+        clear: () -> (),
+    },
+
+    -- Two reads of the world (game.read).
+    world_read_v04: {
+        -- The enabled references in `of`'s cell within `radius`, nearest first,
+        -- whether or not they have a physics body. form_types: {"LIGH", ...}.
+        refs_near: (of: number, radius: number, form_types: { string }?, max_count: number?) -> ({ number }?, HostError?),
+        -- The forms the base's script names.
+        script_forms: (base: number) -> ({ number }?, HostError?),
+    },
+
     content_v04: {
         -- content.define_perk's fields (key, name, description, clone_from, min_level,
         -- ranks, playable) plus a picture, requirements and "only in co-op".

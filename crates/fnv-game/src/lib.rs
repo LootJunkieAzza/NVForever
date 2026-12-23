@@ -80,6 +80,7 @@ mod extender_ctda_tests;
 mod base_functions_tests;
 pub mod companion_wheel;
 pub mod campfire;
+pub mod world_read;
 pub mod coop;
 pub mod coop_companions;
 pub mod coop_joint;

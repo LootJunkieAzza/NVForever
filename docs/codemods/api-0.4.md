@@ -38,6 +38,8 @@ checks.
 | `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
 | `content.define` *(0.2+)* | `content-v04` | A registered perk's picture, requirements and "only in co-op" |
 | `game.write` / `game.read` *(0.1+)* | `coop-revive-v04` | The item a co-op revive uses; who is down |
+| `input.bind` *(0.2+)* | `second-action-v04` | A second action on an object, beside its own |
+| `game.read` *(0.1+)* | `world-read-v04` | References near a reference; what a script names |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -112,6 +114,8 @@ permissions = ["events", "audio.radio"]
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
 | `content-v04` | `nvf.content_v04` | `v04::content_v04` |
 | `coop-revive-v04` | `nvf.coop_revive_v04` | `v04::coop_revive_v04` |
+| `second-action-v04` | `nvf.second_action_v04` | `v04::second_action_v04` |
+| `world-read-v04` | `nvf.world_read_v04` | `v04::world_read_v04` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -288,3 +292,28 @@ with no mod at all. A mod can do two things around it.
   `nvf.coop_revive_v04.downed_peers()`, `nvf.coop_revive_v04.subscribe("revived")` and a
   global `function on_coop_revive_event(e)` (`e.kind` is `"player_downed"`,
   `"player_up"`, `"revive_given"` or `"revived"`).
+
+### 13. A second action on an object (`second-action-v04`, `input.bind`)
+- `set-second-action(target, word, activate-word)`: while `target` is under the
+  crosshair the prompt shows the object's own action and a second one, `word`, on the
+  Ready Item control as the player bound it. `activate-word`, when given, is what the
+  prompt calls the object's own action meanwhile. Activate still does what it did.
+- One claim per mod, for one reference: claim the reference under the crosshair from
+  `events-v02` `crosshair-target`, and `clear-second-action()` when it no longer
+  applies. Words are 1 to 48 bytes on one line.
+- A press of Ready Item on the claimed reference calls your optional export
+  `on-second-action(target)`; that press does not draw, reload or holster the weapon.
+  Nothing is sent while a script holds the player's movement.
+- Luau: `nvf.second_action_v04.set(ref, "Light fire", "Craft")`,
+  `nvf.second_action_v04.clear()`, and a global `function on_second_action(target)`.
+
+### 14. Two reads of the world (`world-read-v04`, `game.read`)
+- `refs-near(of, radius, form-types, max-count)`: the enabled, not deleted references
+  in `of`'s cell within `radius` of it (at most 4096), placed or created, nearest first,
+  at most 256. Unlike `spatial-query.refs-in-radius` it also finds references with no
+  physics body, such as a placed light. `form-types` are record types (`"LIGH"`,
+  `"MSTT"`); empty means any.
+- `script-forms(base)`: the forms the base's script names, at most 256; empty when it
+  has no script.
+- Luau: `nvf.world_read_v04.refs_near(ref, 150, { "LIGH", "MSTT" }, 16)`,
+  `nvf.world_read_v04.script_forms(base)`.

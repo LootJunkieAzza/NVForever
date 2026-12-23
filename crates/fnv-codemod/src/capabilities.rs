@@ -110,6 +110,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
             "spatial-query",
             "spatial-query-ext",
             "coop-revive-v04",
+            "world-read-v04",
         ],
     ),
     v01(
@@ -145,7 +146,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "input.bind",
         "Add controls and camera changes",
-        &["input-camera", "pad-input", "input-camera-ext", "render-ext"],
+        &["input-camera", "pad-input", "input-camera-ext", "render-ext", "second-action-v04"],
     ),
     v02("anim.play", "Play animations", &["animations", "render-ext"]),
     v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay", "render-ext"]),
@@ -429,6 +430,8 @@ const V04_GATED: &[&str] = &[
     "dialogue-v04",
     "content-v04",
     "coop-revive-v04",
+    "second-action-v04",
+    "world-read-v04",
     "events-v04",
 ];
 
@@ -624,6 +627,8 @@ pub(crate) fn import_any_permissions(
         },
         "dialogue-v04" => &["dialogue.scene"],
         "content-v04" => &["content.define"],
+        "second-action-v04" => &["input.bind"],
+        "world-read-v04" => &["game.read"],
         "coop-revive-v04" => match function {
             Some("set-revive-item") => &["game.write"],
             Some("subscribe" | "unsubscribe") => &["events"],

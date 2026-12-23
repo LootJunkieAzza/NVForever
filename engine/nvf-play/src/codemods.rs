@@ -162,6 +162,20 @@ pub fn dispatch_event_v04(
     });
 }
 
+/// Ready Item was pressed on the reference `mod_id` claimed a second action on
+/// (`second-action-v04`, #9732): call that mod's `on-second-action`.
+pub fn dispatch_second_action(rt: &mut crate::script::Runtime, sim: &mut crate::sim::SimState, mod_id: &str, target: u32) {
+    let Some(host) = rt.codemods.as_deref().and_then(|s| s.host.as_ref()).cloned() else {
+        return;
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return;
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.dispatch_second_action(mod_id, target, Some(&mut rt.game));
+    });
+}
+
 /// Dispatch a co-op revive event (`coop-revive-v04`, #9740) to the API 0.4 mods that
 /// subscribed to its kind.
 pub fn dispatch_coop_revive_event(

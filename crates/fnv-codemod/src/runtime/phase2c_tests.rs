@@ -62,6 +62,10 @@ fn normalize_commands(actions: &[Phase2cAction]) -> Vec<String> {
         .filter_map(|a| match a {
             Phase2cAction::Command(cmd) => Some(match cmd {
                 Phase2cCommand::SetReviveItem { item, .. } => format!("revive-item:{item:?}"),
+                Phase2cCommand::SetSecondAction { claim, .. } => match claim {
+                    Some(c) => format!("second-action:{:08x}:{}:{:?}", c.target, c.word, c.activate_word),
+                    None => "second-action:none".to_string(),
+                },
                 Phase2cCommand::DefineRuntimeForm { form_id, spec, .. } => {
                     format!("define:{:08x}:{}:{}", form_id, spec.kind().as_str(), spec.key())
                 }
@@ -797,4 +801,118 @@ end
     assert_eq!(snap["coop-revive-ro"].storage["claim"], b"denied");
     assert_eq!(snap["coop-revive-ro"].storage["peers"], b"0");
     assert!(normalize_commands(&recording.actions()).iter().all(|c| !c.starts_with("revive-item")));
+}
+
+fn v04_package(dir: &Path, id: &str, permissions: &str, script: &str) -> Package {
+    fs::write(dir.join("main.luau"), script).unwrap();
+    fs::write(
+        dir.join("codemod.toml"),
+        format!(
+            r#"id = "{id}"
+name = "V04 test"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "0.4 test mod"
+permissions = [{permissions}]
+function-prefix = "V04T_"
+"#
+        ),
+    )
+    .unwrap();
+    Package::open(dir).unwrap()
+}
+
+/// Code Mods 0.4 `second-action-v04` from Luau (#9732): a claim reaches the engine
+/// bridge (set, replaced, taken back), bad words and a zero target are refused, and the
+/// press of Ready Item reaches the claiming mod's `on_second_action`, and only that mod's.
+#[test]
+fn luau_v04_second_action_claim_and_press() {
+    let script = r#"
+function on_init()
+    local ok, err = nvf.second_action_v04.set(0x501, "Light fire", "Craft")
+    assert(ok and err == nil, "claim failed: " .. tostring(err and err.message))
+    assert(nvf.second_action_v04.set(0x502, "Ring bell"))
+    nvf.second_action_v04.clear()
+    assert(nvf.second_action_v04.set(0x503, "Knock"))
+    for _, bad in ipairs({ { 0, "Word" }, { 0x501, "" }, { 0x501, "two\nlines" }, { 0x501, string.rep("x", 49) }, { 0x501, "Word", "" } }) do
+        local r, e = nvf.second_action_v04.set(bad[1], bad[2], bad[3])
+        assert(r == nil and e.code == "invalid-arg", "a bad claim must be refused")
+    end
+end
+function on_second_action(target)
+    storage.set("pressed", tostring(target))
+end
+"#;
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = v04_package(dir_a.path(), "second-a", r#""input.bind", "save""#, script);
+    let b = v04_package(dir_b.path(), "second-b", r#""input.bind", "save""#, "function on_second_action(target)\n    storage.set(\"pressed\", tostring(target))\nend\n");
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let recording = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+    h.load_package_in_game(&a, dir_a.path(), None, &mut game).unwrap();
+    h.load_package_in_game(&b, dir_b.path(), None, &mut game).unwrap();
+    let claims: Vec<String> = normalize_commands(&recording.actions()).into_iter().filter(|c| c.starts_with("second-action")).collect();
+    assert_eq!(
+        claims,
+        [
+            "second-action:00000501:Light fire:Some(\"Craft\")",
+            "second-action:00000502:Ring bell:None",
+            "second-action:none",
+            "second-action:00000503:Knock:None",
+        ]
+    );
+    h.dispatch_second_action("second-a", 0x503, Some(&mut game));
+    let snap = h.snapshot();
+    assert_eq!(snap["second-a"].storage["pressed"], b"1283");
+    assert!(!snap["second-b"].storage.contains_key("pressed"), "another mod is not told");
+    // A mod that is not loaded: nothing happens.
+    h.dispatch_second_action("no-such-mod", 0x503, Some(&mut game));
+}
+
+/// Without `input.bind` the second action is refused; without `game.read` the world
+/// reads are. With `game.read` they answer lists, and refuse a bad radius or type.
+#[test]
+fn luau_v04_second_action_and_world_reads_need_their_permissions() {
+    let script = r#"
+function on_init()
+    local ok, err = nvf.second_action_v04.set(0x501, "Light fire")
+    storage.set("claim", ok and "taken" or tostring(err and err.code))
+    local near, e1 = nvf.world_read_v04.refs_near(0x14, 500, { "LIGH", "MSTT" }, 8)
+    storage.set("near", near and ("list:" .. tostring(#near)) or tostring(e1 and e1.code))
+    local forms, e2 = nvf.world_read_v04.script_forms(0x00DEAD00)
+    storage.set("forms", forms and ("list:" .. tostring(#forms)) or tostring(e2 and e2.code))
+    local bad1, e3 = nvf.world_read_v04.refs_near(0x14, -1)
+    local bad2, e4 = nvf.world_read_v04.refs_near(0x14, 10, { "TOOLONG" })
+    local bad3, e5 = nvf.world_read_v04.refs_near(0, 10)
+    storage.set("bad", tostring(e3 and e3.code) .. "," .. tostring(e4 and e4.code) .. "," .. tostring(e5 and e5.code))
+end
+"#;
+    let run = |id: &str, permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = v04_package(dir.path(), id, permissions, script);
+        let world = WorldFixture::new();
+        let mut game = world.game();
+        let recording = RecordingPhase2cHost::new();
+        let mut h = host();
+        h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+        h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+        let storage = h.snapshot()[id].storage.clone();
+        let text = |k: &str| String::from_utf8(storage[k].clone()).unwrap();
+        (text("claim"), text("near"), text("forms"), text("bad"), normalize_commands(&recording.actions()))
+    };
+    let (claim, near, forms, bad, commands) = run("reads-none", r#""save""#);
+    assert_eq!((claim.as_str(), near.as_str(), forms.as_str()), ("denied", "denied", "denied"));
+    assert!(commands.iter().all(|c| !c.starts_with("second-action")));
+    let _ = bad;
+    let (claim, near, forms, bad, _) = run("reads-all", r#""game.read", "input.bind", "save""#);
+    assert_eq!(claim, "taken");
+    assert!(near.starts_with("list:"), "refs_near answers a list: {near}");
+    assert_eq!(forms, "list:0", "a base with no script names nothing");
+    assert_eq!(bad, "invalid-arg,invalid-arg,invalid-arg");
 }

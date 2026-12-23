@@ -207,6 +207,20 @@ impl Prompt {
         self
     }
 
+    /// With the second action a code mod claimed on this reference (`second-action-v04`,
+    /// `crate::codemod_second_action`): the mod's word on Ready Item, and its word for
+    /// Activate when it gave one. The engine's own second action, where there is one,
+    /// stays; without a claim the prompt is left as it is.
+    pub(crate) fn with_mod_second(mut self, claim: Option<&crate::codemod_p2c::ModSecondAction>, bindings: Option<&crate::bindings::Bindings>) -> Prompt {
+        let Some(claim) = claim.filter(|_| self.second.is_none() && !self.action.is_empty()) else { return self };
+        if let Some(word) = &claim.activate_word {
+            self.action = word.clone();
+        }
+        let key = bindings.map(|b| b.prompt(crate::codemod_second_action::SECOND)).unwrap_or_else(|| "R)".into());
+        self.second = Some((key, claim.word.clone()));
+        self
+    }
+
     pub fn of(t: &Targeted, sim: &SimState) -> Prompt {
         let (mut action, mut name) = outcome::prompt(&t.name, &t.action);
         if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(t.form_id)) {
@@ -853,7 +867,7 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut kit: Local<Option<Kit>>,
-    (mut shown, mut sweep, campfires): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>),
+    (mut shown, mut sweep, campfires, p2c): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>),
     mut root: Query<&mut Visibility, With<Root>>,
     (mut crosses, mut bars, mut rings): (
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), (Without<Root>, Without<look::Ring>)>,
@@ -1058,7 +1072,10 @@ fn draw(
     // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`);
     // a HUD mod that hides or moves `HUDMainMenu/Info` (or `InfoWrap`) offscreen
     // suppresses the hand-built prompt so no duplicate draws alongside its replacement.
-    let want = target.0.as_ref().filter(|t| !info_hidden && !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref()));
+    let want = target.0.as_ref().filter(|t| !info_hidden && !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| {
+        let claim = p2c.as_deref().and_then(|b| b.second_action_for(t.form_id));
+        Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref()).with_mod_second(claim.as_ref(), bindings.as_deref())
+    });
     if *shown != want {
         let Ok(e) = texts.single() else { return };
         commands.entity(e).despawn_related::<Children>().with_children(|p| {
@@ -1185,6 +1202,23 @@ mod tests {
             glance.phase = phase;
             assert!(pipboy_hides_crosshair(Some(&glance)), "the glance {phase:?}");
         }
+    }
+
+    /// A code mod's second action (`second-action-v04`, #9732): its word on the second
+    /// key, its word for Activate when it gave one; nothing for no claim, for a prompt
+    /// with no action, and where the engine's own second action already stands.
+    #[test]
+    fn a_mods_second_action_joins_the_prompt() {
+        use crate::codemod_p2c::ModSecondAction;
+        let claim = |activate: Option<&str>| ModSecondAction { mod_id: "mod-a".into(), word: "Light fire".into(), activate_word: activate.map(str::to_owned) };
+        let p = prompt("Activate", "Campfire", None).with_mod_second(Some(&claim(Some("Craft"))), None);
+        assert_eq!((p.action.as_str(), p.second.clone()), ("Craft", Some(("R)".to_string(), "Light fire".to_string()))));
+        let p = prompt("Activate", "Campfire", None).with_mod_second(Some(&claim(None)), None);
+        assert_eq!((p.action.as_str(), p.second.is_some()), ("Activate", true), "Activate's word is kept");
+        assert_eq!(prompt("Activate", "Campfire", None).with_mod_second(None, None), prompt("Activate", "Campfire", None));
+        assert_eq!(prompt("", "Rock", None).with_mod_second(Some(&claim(None)), None).second, None, "no action to stand beside");
+        let own = Prompt { second: Some(("R)".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
+        assert_eq!(own.clone().with_mod_second(Some(&ModSecondAction { mod_id: "m".into(), word: "Other".into(), activate_word: None }), None), own);
     }
 
     fn prompt(action: &str, name: &str, figures: Option<[&str; 2]>) -> Prompt {

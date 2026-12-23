@@ -24,6 +24,9 @@ mod wit_v04 {
         path: "../../schemas/codemod/wit-v04",
         world: "code-mod-host-v04",
         exports: { default: async },
+        imports: {
+            "nvforever:api/world-read-v04": async | trappable,
+        },
         with: {
             "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
             "nvforever:api/log@0.1.0": crate::runtime::nvforever::api::log,
@@ -95,7 +98,7 @@ pub(super) use wit_v04::nvforever::api0_4_0::{
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
 };
-pub(super) use wit_v04::nvforever::api0_4_0::coop_revive_v04;
+pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, second_action_v04, world_read_v04};
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
 /// `on-event-v04`: `(event) -> ()`.
@@ -2493,6 +2496,77 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl second_action_v04::Host for Data {
+    /// A second action on `target` (#9732). The engine draws it and takes the press;
+    /// here the stage, the permission and the words.
+    fn set_second_action(&mut self, target: u32, word: String, activate_word: Option<String>) -> Result<(), types::Error> {
+        self.v04_claim_stage("second-action-v04", "input.bind")?;
+        if target == 0 {
+            return Err(invalid_arg("target ref-id must be non-zero"));
+        }
+        crate::phase2c::validate_prompt_word(&word, "word").map_err(invalid_arg)?;
+        if let Some(w) = &activate_word {
+            crate::phase2c::validate_prompt_word(w, "activate-word").map_err(invalid_arg)?;
+        }
+        self.record_second_action(Some(crate::phase2c::SecondActionClaim { target, word, activate_word }));
+        Ok(())
+    }
+
+    fn clear_second_action(&mut self) {
+        if self.v04_claim_stage("second-action-v04", "input.bind").is_ok() {
+            self.record_second_action(None);
+        }
+    }
+}
+
+impl Data {
+    fn record_second_action(&mut self, claim: Option<crate::phase2c::SecondActionClaim>) {
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal() as usize;
+        self.scope.state().record_phase2c_command(
+            &owner,
+            crate::phase2c::Phase2cCommand::SetSecondAction { owner: owner.clone(), load_ordinal, claim },
+        );
+    }
+}
+
+impl world_read_v04::Host for Data {
+    /// `fnv_game::world_read`: the references near a reference, body or no body.
+    async fn refs_near(
+        &mut self,
+        of: u32,
+        radius: f32,
+        form_types: Vec<String>,
+        max_count: u32,
+    ) -> wasmtime::Result<Result<Vec<u32>, types::Error>> {
+        if let Err(e) = self.v04_api("world-read-v04") {
+            return Ok(Err(e));
+        }
+        let types = match crate::phase2b::validate_form_types(&form_types) {
+            Ok(t) => t,
+            Err(e) => return Ok(Err(invalid_arg(e))),
+        };
+        if of == 0 || !radius.is_finite() || radius < 0.0 {
+            return Ok(Err(invalid_arg("refs-near needs a reference and a radius of 0 or more")));
+        }
+        Ok(self
+            .game("game.read", move |g| {
+                Ok(g.refs_near(fnv_sim::FormId(of), radius, &types, max_count as usize).into_iter().map(|r| r.0).collect())
+            })
+            .await)
+    }
+
+    /// The forms a base's script names.
+    async fn script_forms(&mut self, base: u32) -> wasmtime::Result<Result<Vec<u32>, types::Error>> {
+        if let Err(e) = self.v04_api("world-read-v04") {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .game("game.read", move |g| Ok(g.data.script_forms(fnv_sim::FormId(base)).into_iter().map(|f| f.0).collect()))
+            .await)
     }
 }
 

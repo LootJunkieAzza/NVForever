@@ -204,6 +204,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_dialogue_v04(lua, &nvf)?;
     install_content_v04(lua, &nvf)?;
     install_coop_revive_v04(lua, &nvf)?;
+    install_second_action_and_world_read(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1099,6 +1100,66 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("dialogue_v04", m)?;
+    Ok(())
+}
+
+/// `nvf.second_action_v04` (`set(target, word, activate_word?)`, `clear()`) and
+/// `nvf.world_read_v04` (`refs_near(of, radius, form_types?, max_count?)`,
+/// `script_forms(base)`), #9732. The press comes to a global `on_second_action(target)`.
+fn install_second_action_and_world_read(lua: &Lua, nvf: &Table) -> Result<()> {
+    use nvforever_codemod::v04::{second_action_v04, world_read_v04};
+    let m = lua.create_table()?;
+    m.set(
+        "set",
+        lua.create_function(|lua, (target, word, activate_word): (f64, String, Option<String>)| {
+            let target = checked_u32(target, "target")?;
+            match second_action_v04::set_second_action(target, &word, activate_word.as_deref()) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "clear",
+        lua.create_function(|_, ()| {
+            second_action_v04::clear_second_action();
+            Ok(())
+        })?,
+    )?;
+    nvf.set("second_action_v04", m)?;
+
+    let list = |lua: &Lua, ids: Vec<u32>| -> Result<MultiValue> {
+        let t = lua.create_table()?;
+        for (i, id) in ids.into_iter().enumerate() {
+            t.set(i + 1, id)?;
+        }
+        Ok(MultiValue::from_iter([Value::Table(t)]))
+    };
+    let m = lua.create_table()?;
+    m.set(
+        "refs_near",
+        lua.create_function(move |lua, (of, radius, form_types, max_count): (f64, f64, Option<Table>, Option<f64>)| {
+            let mut types = Vec::new();
+            if let Some(t) = form_types {
+                for v in t.sequence_values::<String>() {
+                    types.push(v?);
+                }
+            }
+            let max = max_count.map(|m| checked_u32(m, "max_count")).transpose()?.unwrap_or(64);
+            match world_read_v04::refs_near(checked_u32(of, "of")?, checked_f32(radius, "radius")?, &types, max) {
+                Ok(ids) => list(lua, ids),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "script_forms",
+        lua.create_function(move |lua, base: f64| match world_read_v04::script_forms(checked_u32(base, "base")?) {
+            Ok(ids) => list(lua, ids),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    nvf.set("world_read_v04", m)?;
     Ok(())
 }
 
