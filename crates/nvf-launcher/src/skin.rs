@@ -241,6 +241,8 @@ pub struct Art {
     pub anchor: Anchor,
     /// An ornament lies round its words, as far past them as `text` says, not beside them.
     pub around: bool,
+    /// The top bar's centre keeps off the pieces at the bar's ends, and is left out where they meet.
+    pub clear: bool,
     /// The picture's pixels per point: 1 or 2.
     pub density: u8,
     /// The colours it holds where its text stands.
@@ -362,6 +364,7 @@ struct Read {
     edge: EdgeMode,
     anchor: Anchor,
     around: bool,
+    clear: bool,
     density: u8,
     range: Range,
     /// The plate and the words of a button's picture.
@@ -465,7 +468,7 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
                 }),
                 _ => part.text(),
             };
-            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), around: part.flag("around"), density, range: range_inside(&pictures[file].1, text), label }
+            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), around: part.flag("around"), clear: part.flag("clear"), density, range: range_inside(&pictures[file].1, text), label }
         })
         .collect();
     let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
@@ -479,7 +482,7 @@ fn texture_options(whole: bool) -> TextureOptions {
 }
 
 fn art(texture: TextureHandle, size: [u32; 2], r: &Read, ink: Option<Ink>) -> Art {
-    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, around: r.around, density: r.density, range: r.range, ink }
+    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, around: r.around, clear: r.clear, density: r.density, range: r.range, ink }
 }
 
 fn upload(id: &str, files: Files, ctx: &Context) -> Worn {

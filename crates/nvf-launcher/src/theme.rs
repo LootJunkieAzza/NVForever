@@ -1336,7 +1336,11 @@ impl ThemedButton<'_> {
         };
         let plate = self.fill.filter(|c| c.a() == 255).unwrap_or(plate);
         let ink = self.ink.unwrap_or(ink);
-        let rest = if on { crate::button_look::State::Selected } else { crate::button_look::State::Normal };
+        let rest = match (ui.is_enabled(), on) {
+            (false, _) => crate::button_look::State::Disabled,
+            (_, true) => crate::button_look::State::Selected,
+            _ => crate::button_look::State::Normal,
+        };
         let theirs = (plate, ink);
         let (plate, ink) = crate::button_look::suited(&look, rest, theirs);
         // Words that bring no colour of their own are drawn in the one the theme gives all words.

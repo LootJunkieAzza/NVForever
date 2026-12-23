@@ -230,9 +230,13 @@ fn plate_alpha_for(ratio: f32, dark: Color32, light: Color32, plate: Color32, in
 }
 
 /// How solid (out of 255) the plate behind the label is on a button wearing `look`: what
-/// [`shapes`] draws there.
+/// [`shapes`] draws there. None on a greyed-out picture with words of its own in a light theme: it
+/// has faded into the pale page, where the theme's dark words read.
 pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
     let (pic, show) = choose(look, state);
+    if show == State::Disabled && pic.ink.is_some() && theme::dark_text(&theme::p()) {
+        return 0;
+    }
     if pic.slice.is_none() {
         let (dark, light) = shown_bounds(pic.range, tint_of(show));
         return plate_alpha(dark, light, plate, ink);
@@ -687,6 +691,31 @@ mod tests {
         theme::set_palette(p);
         assert_eq!(label(look, false, pair(&p)), (p.button, p.text));
         assert_eq!(drawn(|| "Save".into(), false), [p.text, p.text]);
+    }
+
+    #[test]
+    fn a_greyed_out_dark_button_in_a_light_theme_has_the_themes_dark_words() {
+        let light = crate::skin_paint::tests::parchment();
+        let own = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
+        let look = only(Pic { ink: Some(own), ..cut(7, range(30, 60)) });
+        let words = |p: theme::Palette| {
+            theme::set_palette(p);
+            set([Some(look); 3]);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let shapes = frame_in(&ctx, false, |ui| {
+                ui.disable();
+                let _ = ui.add(theme::button(Kind::Regular, "Save"));
+            });
+            set([None; 3]);
+            shapes.iter().flat_map(|c| ink_of(&c.shape)).collect::<Vec<_>>()
+        };
+        // Its picture has faded into the pale page, so the words that read there are the page's.
+        assert_eq!(words(light), [light.text]);
+        assert_eq!(backing(&look, State::Disabled, light.button, light.text), 0, "and no pale box");
+        assert!(backing(&only(cut(7, range(30, 60))), State::Disabled, light.button, light.text) > 0, "a picture without words of its own keeps it");
+        let dark = theme::builtin("mojave").palette;
+        assert_eq!(words(dark), [dark.text]);
     }
 
     /// The colours of the words in `shape`.

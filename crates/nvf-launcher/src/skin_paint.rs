@@ -223,14 +223,16 @@ pub fn fields(ui: &mut Ui, key: &str) {
 }
 
 /// Before a list on the bar `key` whose content `ui` is: it scrolls without fading out at its ends
-/// where the bar's picture is much lighter than the panel's colour, which the fade ends in.
+/// where the bar's picture is much lighter than the panel's colour, which the fade ends in, and on a
+/// bar with words of its own in a light theme, whose pale colour would lie on it like paper.
 pub fn list_fade(ui: &mut Ui, key: &str) {
     let panel = theme::p().panel;
-    let light = worn(ui).as_ref().and_then(|w| w.art(key)).is_some_and(|art| {
+    let unlike = worn(ui).as_ref().and_then(|w| w.art(key)).is_some_and(|art| {
         let (darkest, _) = art.range.over(panel);
-        theme::luminance(darkest) > theme::luminance(panel) && theme::contrast(darkest, panel) >= 3.0
+        let paper = art.ink.is_some() && theme::dark_text(&theme::p());
+        paper || theme::luminance(darkest) > theme::luminance(panel) && theme::contrast(darkest, panel) >= 3.0
     });
-    if light {
+    if unlike {
         ui.spacing_mut().scroll.fade.strength = 0.0;
     }
 }
@@ -373,6 +375,12 @@ pub fn centre(ui: &Ui, left: f32, right: f32) {
     let (size, wings) = (natural(art), wings(art));
     let at = in_the_middle(ui, size.x, size.y);
     let Some(whole) = centre_room(ui.clip_rect().center().x, left, right, size.x, size.x - wings.0 - wings.1) else { return };
+    if let Some(bar) = w.as_ref().and_then(|w| w.art("top_bar")).filter(|_| art.clear) {
+        let ends = self::wings(bar);
+        if at.left() < ui.clip_rect().left() + ends.0 || at.right() > ui.clip_rect().right() - ends.1 {
+            return;
+        }
+    }
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
     if whole { columns(&mut mesh, art, at.min, 0, art.size[0]) } else { columns(&mut mesh, art, at.min + egui::vec2(wings.0, 0.0), art.insets.left, art.size[0].saturating_sub(art.insets.right)) }
     ui.painter().add(egui::Shape::mesh(mesh));
@@ -678,7 +686,7 @@ pub(crate) mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), around: false, density: 1, range, ink: None }
+        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), around: false, clear: false, density: 1, range, ink: None }
     }
 
     /// A style with one bar whose middle is `v`.
@@ -821,6 +829,10 @@ pub(crate) mod tests {
             fade(&ctx, s.worn(), "side_bar").1
         };
         assert_eq!((of_style("riveted"), of_style("atomic")), (plain, 0.0));
+        // A light theme's fade would lie on a style's dark bar like paper.
+        assert_eq!(of_style("dusk"), plain);
+        theme::set_palette(parchment());
+        assert_eq!((of_style("dusk"), of_style("riveted")), (0.0, plain));
     }
 
     #[test]
@@ -1098,6 +1110,19 @@ pub(crate) mod tests {
         assert_eq!(draw(600.0), [Rect::from_min_size(pos2(430.0, 10.0), vec2(140.0, 40.0))]);
         assert!(draw(580.0).is_empty());
         assert!(frame(&ctx, None, |ui| centre(ui, 100.0, 900.0)).is_empty());
+    }
+
+    #[test]
+    fn a_centre_that_keeps_clear_leaves_the_bars_ends_alone() {
+        // 200 wide in the middle of 1000, on a bar with a piece of `end` at its left and 30 at its right.
+        let drawn = |end: u32, clear: &str| {
+            let json = format!(r#"{{"format":1,"author":"A","top_bar":{{"file":"b.png","insets":[{end},0,30,0]}},"top_bar_centre":{{"file":"c.png"{clear}}}}}"#);
+            let (s, ctx) = skins::load(skins::styles(&[("s", &json, &[("c.png", skins::framed(200, 40, 0, 9)), ("b.png", skins::framed(500, 60, 0, 9))])]), "s");
+            meshes(&frame(&ctx, s.worn(), |ui| centre(ui, 100.0, 900.0))).len()
+        };
+        let clear = r#","clear":true"#;
+        assert_eq!((drawn(400, clear), drawn(401, clear)), (1, 0), "up to the end piece, and not over it");
+        assert_eq!(drawn(401, ""), 1, "one that does not ask for it stands where it did");
     }
 
     /// A style with the top bar's centre: 200 x 40, of it 30 for a wing at each side, and the ground for
