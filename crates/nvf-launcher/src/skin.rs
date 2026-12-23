@@ -7,7 +7,7 @@
 //! repaired: a style with anything wrong is refused whole and the launcher draws plain.
 
 use crate::button_look::{Look, Pic, Slice};
-use crate::skin_geometry::{admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
+use crate::skin_geometry::{Anchor, admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
 use crate::theme;
 use crate::theme_picture::{self as pic, Decoded, Range};
 use eframe::egui::{self, Context, TextureHandle, TextureOptions, Ui};
@@ -78,11 +78,13 @@ pub const STYLES: &[BuiltIn] = &[BuiltIn {
 }];
 
 /// The parts that are neither buttons nor icons, by their keys in `skin.json`.
-const PARTS: [(&str, PartKind); 13] = [
+const PARTS: [(&str, PartKind); 15] = [
     ("top_bar", PartKind::TopBar),
     ("side_bar", PartKind::SideBar),
     ("bottom_bar", PartKind::BottomBar),
     ("top_bar_centre", PartKind::TopBarCentre),
+    // The same piece as the countdown's ground.
+    ("top_bar_readout", PartKind::TopBarCentre),
     ("bottom_bar_strip", PartKind::BottomBarStrip),
     ("message_frame", PartKind::MessageFrame),
     ("content_frame", PartKind::ContentFrame),
@@ -91,6 +93,8 @@ const PARTS: [(&str, PartKind); 13] = [
     ("text_box_frame", PartKind::TextBoxFrame),
     ("selected_marker", PartKind::SelectedMarker),
     ("heading_ornament", PartKind::HeadingOrnament),
+    // Beside the launcher's name in the top bar.
+    ("title_ornament", PartKind::HeadingOrnament),
     ("warning_plate", PartKind::WarningPlate),
 ];
 
@@ -103,6 +107,8 @@ pub struct Art {
     /// How far in from each side the text on it stands.
     pub text: Insets,
     pub edge: EdgeMode,
+    /// The corner of the page it stands in (`content_decoration`).
+    pub anchor: Anchor,
     /// The picture's pixels per point: 1 or 2.
     pub density: u8,
     /// The colours it holds where its text stands.
@@ -114,8 +120,11 @@ pub struct Worn {
     pub metrics: SkinMetrics,
     /// The looks of Play, regular buttons and page tabs, as `button_look::set` takes them.
     pub looks: [Option<Look>; 3],
+    /// Play keeps the launcher's triangle on the style's picture.
+    pub play_mark: bool,
     parts: BTreeMap<&'static str, Art>,
-    icons: BTreeMap<&'static str, Art>,
+    /// By key, and whether it is the one of the open page.
+    icons: BTreeMap<(&'static str, bool), Art>,
     /// Keeps the buttons' textures alive (a `Look` holds only their ids).
     _textures: Vec<TextureHandle>,
 }
@@ -125,8 +134,9 @@ impl Worn {
         self.parts.get(part)
     }
 
-    pub fn icon(&self, key: &str) -> Option<&Art> {
-        self.icons.get(key)
+    /// The picture of a page button; `open`: its page is the open one, which can have its own.
+    pub fn icon(&self, key: &'static str, open: bool) -> Option<&Art> {
+        self.icons.get(&(key, open)).or_else(|| self.icons.get(&(key, false)))
     }
 }
 
@@ -198,7 +208,8 @@ fn marked<R>(home: Option<&Path>, id: &str, read: impl FnOnce() -> R) -> Option<
 #[derive(Debug, Clone, Copy)]
 enum Place {
     Part(&'static str),
-    Icon(&'static str),
+    /// Of a page button; `true`: while its page is open.
+    Icon(&'static str, bool),
     /// Of Play, regular buttons or page tabs, in one state.
     Button(usize, ButtonState),
 }
@@ -210,6 +221,7 @@ struct Read {
     insets: Insets,
     text: Insets,
     edge: EdgeMode,
+    anchor: Anchor,
     density: u8,
     range: Range,
 }
@@ -217,6 +229,7 @@ struct Read {
 /// A style's files, decoded and measured, ready to become textures.
 struct Files {
     metrics: SkinMetrics,
+    play_mark: bool,
     /// Each picture, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
     pictures: Vec<(String, Decoded, bool)>,
     parts: Vec<Read>,
@@ -249,7 +262,10 @@ fn parts_of(skin: &Skin) -> Vec<(Place, PartKind, SkinPart)> {
         out.extend(skin.page_button(state).map(|p| (Place::Button(2, state), PartKind::PageButton, p)));
     }
     for key in ICON_KEYS {
-        out.extend(skin.icon(key).map(|p| (Place::Icon(key), PartKind::Icon, p)));
+        let icon = skin.icon(key);
+        let open = icon.as_ref().and_then(|p| p.0.get("selected")?.as_object().cloned()).map(SkinPart);
+        out.extend(icon.map(|p| (Place::Icon(key, false), PartKind::Icon, p)));
+        out.extend(open.map(|p| (Place::Icon(key, true), PartKind::Icon, p)));
     }
     out
 }
@@ -296,16 +312,21 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
                 }),
                 _ => part.text(),
             };
-            Read { place, file, insets, text, edge: part.edge(), density, range: range_inside(&pictures[file].1, text) }
+            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), density, range: range_inside(&pictures[file].1, text) }
         })
         .collect();
-    Some(Files { metrics: skin.metrics().unwrap_or_default(), pictures, parts })
+    let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
+    Some(Files { metrics: skin.metrics().unwrap_or_default(), play_mark, pictures, parts })
 }
 
 /// A picture that is cut keeps its size, so it needs no mipmaps; one drawn whole (an icon) may be
 /// drawn smaller than it is.
 fn texture_options(whole: bool) -> TextureOptions {
     TextureOptions { mipmap_mode: whole.then_some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
+}
+
+fn art(texture: TextureHandle, size: [u32; 2], r: &Read) -> Art {
+    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, density: r.density, range: r.range }
 }
 
 fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
@@ -326,17 +347,15 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
                 let slice = Slice { size, insets: r.insets, text: r.text, density: r.density, edge: r.edge };
                 buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice) });
             }
-            Place::Part(key) | Place::Icon(key) => {
-                let art = Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, density: r.density, range: r.range };
-                if matches!(r.place, Place::Icon(_)) { &mut icons } else { &mut parts }.insert(key, art);
-            }
+            Place::Part(key) => drop(parts.insert(key, art(texture, size, &r))),
+            Place::Icon(key, open) => drop(icons.insert((key, open), art(texture, size, &r))),
         }
     }
     let looks = buttons.map(|b| {
         let of = |s: ButtonState| b[s as usize];
         of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled) })
     });
-    Worn { metrics: files.metrics, looks, parts, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
+    Worn { metrics: files.metrics, looks, play_mark: files.play_mark, parts, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
 }
 
 /// Which style the player wants, how far it has got, and its textures.
@@ -493,14 +512,36 @@ pub(crate) mod tests {
         assert_eq!((bar.size, bar.insets, bar.edge, bar.density), ([40, 20], Insets::new(8, 2, 6, 2), EdgeMode::Repeat, 1));
         assert_eq!(bar.text, Insets::new(4, 4, 4, 4));
         assert_eq!(w.metrics.top_bar_height, Some(88.0));
-        assert_eq!(w.icon("home").map(|a| a.size), Some([16, 16]));
-        assert!(w.icon("mods").is_none() && w.art("card_frame").is_none());
+        assert_eq!(w.icon("home", false).map(|a| a.size), Some([16, 16]));
+        assert!(w.icon("mods", false).is_none() && w.art("card_frame").is_none());
         let button = w.looks[1].expect("regular buttons are dressed");
         let slice = button.normal.slice.expect("a style's pictures are cut");
         assert_eq!((slice.size, slice.insets), ([30, 20], Insets::new(4, 4, 4, 4)));
         assert_eq!(button.hover.map(|p| p.id), Some(bar.texture.id()), "one file is one texture");
         assert!(button.pressed.is_none() && w.looks[0].is_none() && w.looks[2].is_none());
         assert_eq!(s.trouble(), None);
+    }
+
+    #[test]
+    fn a_style_says_where_its_decoration_goes_and_has_open_icons() {
+        let json = |mark: &str| {
+            format!(
+                r#"{{"format":1,"author":"A","content_decoration":{{"file":"a.png","anchor":"top_right"}},
+                "title_ornament":{{"file":"a.png"}},"top_bar_readout":{{"file":"a.png"}},
+                "main_button":{{"normal":{{"file":"a.png"{mark}}}}},
+                "icons":{{"game":{{"file":"a.png","selected":{{"file":"open.png"}}}},"home":{{"file":"a.png"}}}}}}"#
+            )
+        };
+        let worn = |mark: &str| load(styles(&[("s", &json(mark), &[("a.png", framed(16, 16, 0, 9)), ("open.png", framed(20, 16, 0, 200))])]), "s").0.worn().expect("it loads");
+        let w = worn("");
+        assert_eq!(w.art("content_decoration").unwrap().anchor, Anchor::TopRight);
+        assert!(w.art("title_ornament").is_some() && w.art("top_bar_readout").is_some());
+        let width = |key: &'static str, open: bool| w.icon(key, open).map(|a| a.size[0]);
+        assert_eq!((width("game", false), width("game", true)), (Some(16), Some(20)));
+        assert_eq!(width("home", true), Some(16), "without one of its own the usual icon stays");
+        assert_eq!(width("mods", true), None);
+        assert!(!w.play_mark);
+        assert!(worn(r#","mark":true"#).play_mark);
     }
 
     #[test]

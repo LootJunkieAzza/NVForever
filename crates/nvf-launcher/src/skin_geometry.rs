@@ -421,6 +421,11 @@ impl SkinPart {
         self.0.insert("density".into(), Value::from(clamped));
     }
 
+    /// Whether the picture says `key`: true. Missing or malformed reads as false.
+    pub fn flag(&self, key: &str) -> bool {
+        self.0.get(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// Corner anchor for `content_decoration`; defaults to [`Anchor::BottomRight`].
     pub fn anchor(&self) -> Anchor {
         self.0

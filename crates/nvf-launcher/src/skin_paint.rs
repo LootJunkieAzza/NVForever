@@ -290,15 +290,15 @@ pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// How much of a page button the picture of `key` takes at its right, if the style in use has one.
-pub fn icon_room(ui: &Ui, key: &str) -> Option<f32> {
+pub fn icon_room(ui: &Ui, key: &'static str) -> Option<f32> {
     let w = worn(ui)?;
-    let art = w.icon(key)?;
+    let art = w.icon(key, false)?;
     Some(points(art, art.size[0]) + ICON_EDGE)
 }
 
 /// Draws the picture of the page button `key` at the right of the button `tab`.
-pub fn icon(ui: &Ui, key: &str, tab: Rect) {
-    if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key)) {
+pub fn icon(ui: &Ui, key: &'static str, tab: Rect) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key, false)) {
         let size = egui::vec2(points(art, art.size[0]), points(art, art.size[1]));
         let middle = egui::pos2(tab.right() - ICON_EDGE - size.x / 2.0, tab.center().y);
         part(ui, art, Rect::from_center_size(middle, size));
@@ -347,7 +347,7 @@ mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, density: 1, range }
+        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), density: 1, range }
     }
 
     /// A style with one bar whose middle is `v`.
@@ -873,7 +873,7 @@ mod tests {
             assert!(w.art(key).is_some(), "{key}");
         }
         for key in crate::skin_geometry::ICON_KEYS {
-            assert!(w.icon(key).is_some(), "the icon {key}");
+            assert!(w.icon(key, false).is_some(), "the icon {key}");
         }
         assert!(w.looks.iter().all(|l| l.is_some()));
         assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
