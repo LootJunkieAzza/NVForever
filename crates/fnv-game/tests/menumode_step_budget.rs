@@ -247,7 +247,7 @@ fn menumode_1013_page_tick_completes_80_entry_nested_label_sort_without_budget_e
     assert_eq!(MENU_MODE_MAX_STEPS, 500_000, "menu-mode step budget floor stays 500_000");
 
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
 
     // Verify the exact same O(N^2) nested Label sort exceeds the 100,000-step guard in GameMode,
@@ -329,7 +329,7 @@ fn menumode_1013_infinite_label_goto_loop_still_terminates_at_safety_cap() {
     assert_eq!(MENU_MODE_MAX_STEPS, 500_000, "menu-mode step budget floor stays 500_000");
 
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
 
     g.world.set_global(FormId(G_RUN_INF), 1.0).unwrap();
@@ -354,7 +354,7 @@ fn menumode_1013_infinite_label_goto_loop_still_terminates_at_safety_cap() {
 #[test]
 fn console_and_queries_keep_configured_step_budget_even_while_time_held() {
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
     g.menu = Some(menus::START);
     assert!(g.time_held(), "paused StartMenu holds game time");
@@ -430,7 +430,7 @@ impl<F: Fn(&mut Game<'_>) + Send + Sync> CodeModRuntime for StageProbe<F> {
 #[test]
 fn console_and_queries_stay_isolated_inside_active_menu_budget_scope() {
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
 
     // 1. Inside page_tick(menus::START) (`menu_budget_depth > 0`), run_source, run_console_unit_raw
@@ -557,7 +557,7 @@ fn lowered_config_max_steps_is_honored_in_ordinary_runs_while_menu_applies_floor
     assert_eq!(MENU_MODE_MAX_STEPS, 500_000);
 
     let f = fixture();
-    let mut g = Game::new(
+    let mut g = fnv_extender::new_game(
         &f.data,
         World::new(&f.forms, &f.refs, SimConfig::default()),
         GameConfig { max_steps: 500, ..GameConfig::default() },
@@ -656,7 +656,7 @@ fn lowered_config_max_steps_is_honored_in_ordinary_runs_while_menu_applies_floor
 #[test]
 fn panic_inside_page_tick_or_page_menu_event_restores_page_menu_and_gamemode_budget() {
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
 
     let panicking_caster = |_: [f32; 3], _: [f32; 3], _: fnv_game::ray::CastKind| -> Option<fnv_game::ray::Hit> {
@@ -775,7 +775,7 @@ fn tick_callbacks_during_time_held_keep_ordinary_budget_while_menu_handlers_get_
     assert_eq!(MENU_MODE_MAX_STEPS, 500_000);
 
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
     g.menu = Some(menus::START);
     assert!(g.time_held(), "StartMenu holds game time");

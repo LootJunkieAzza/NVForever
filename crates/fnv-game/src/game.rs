@@ -144,11 +144,15 @@ pub const STACK_HOP: usize = 128 * 1024;
 pub const STACK_SEGMENT: usize = 1024 * 1024;
 
 /// Step budget for UI / menu-mode script runs ([`Game::page_tick`],
-/// [`Game::page_menu_event`], and paused menus where [`Game::time_held`] holds)
-/// [design: sorting and scrolling large MCM mod lists (51+ mods in `MCMMods`,
-/// `The Mod Configuration Menu.esp` `SCPT 0xE0000AE8` in `MenuMode 1013`) executes an
-/// O(N^2) nested `Label` loop that exceeds the 100,000-step default per-frame guard,
-/// while genuine infinite loops still terminate cleanly at this cap without hanging].
+/// [`Game::page_menu_event`], `MenuMode` blocks, and menu open/close handlers)
+/// [design: gives headroom for nested `Label`/`GoTo` UI list sorts — such as sorting
+/// large mod lists in The Mod Configuration Menu 1.5
+/// (<https://www.nexusmods.com/newvegas/mods/42507>; see `docs/spec-notes/mcm.md` for
+/// the documented `MenuMode 1013` / `StartMenu/MCM` contract and form list
+/// `0x00000AE6`) [hypothesis: no committed mod-list capture; reproduced by the
+/// synthetic 80-entry nested `Label`/`GoTo` sort in
+/// `crates/fnv-game/tests/menumode_step_budget.rs`, ~175,000 steps] — while genuine
+/// infinite loops still terminate cleanly at this cap without hanging].
 pub const MENU_MODE_MAX_STEPS: u64 = 500_000;
 
 /// Restores [`Game::page_menu`] and [`Game::menu_budget_depth`] on scope exit or panic unwind.
