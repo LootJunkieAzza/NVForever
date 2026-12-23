@@ -1206,6 +1206,33 @@ interface split-premades-v04 {
     register-premade: func(spec: premade-def) -> result<_, error>;
 }
 
+// Gated by `game.write` (api = "0.4"). Gameplay tier (Wasm & Luau). Laying an
+// actor down, the player included (#7405): `physics-movement.set-ragdoll` refuses the
+// player.
+interface actor-control-v04 {
+    use nvforever:api/types@0.1.0.{ref-id, vec3, error};
+
+    // Knock `actor` down as an explosion does, its body thrown with `shove` (game
+    // units a second, each part at most 2000). False when it cannot be knocked down
+    // now: dead, seated, in a conversation, or made so it never is. It gets up by
+    // itself unless it is held down.
+    knock-down: func(actor: ref-id, shove: vec3) -> result<bool, error>;
+
+    // Hold a lying actor down (true), as the game's SetUnconscious does, or let it get
+    // up (false). Held, it stays down until this is called with false; a mod that
+    // unloads while it holds one down has it let go.
+    set-held-down: func(actor: ref-id, held: bool) -> result<_, error>;
+}
+
+interface screen-v04 {
+    // The screen's size in logical pixels, the unit `render-ext`'s stroke widths and
+    // circle radii are in (its positions are fractions of the screen).
+    record screen-size { width: f32, height: f32 }
+
+    // None before the game has a window to draw in.
+    size: func() -> option<screen-size>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1233,6 +1260,8 @@ world code-mod-host-v04 {
     import world-read-v04;
     import lang-v04;
     import split-premades-v04;
+    import actor-control-v04;
+    import screen-v04;
     import events-v04;
 }
 
@@ -1262,6 +1291,8 @@ world code-mod-v04 {
     import world-read-v04;
     import lang-v04;
     import split-premades-v04;
+    import actor-control-v04;
+    import screen-v04;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

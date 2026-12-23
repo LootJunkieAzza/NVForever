@@ -94,7 +94,7 @@ pub use bindings::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, content_v04, coop_revive_v04, dialogue_v04,
     events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
-    world_destruct, second_action_v04, world_read_v04, lang_v04, split_premades_v04,
+    world_destruct, second_action_v04, world_read_v04, lang_v04, split_premades_v04, actor_control_v04, screen_v04,
 };
 pub use split_premades_v04::PremadeDef;
 pub use anim_ik_v04::{ProxyShape, RigProxySpec};

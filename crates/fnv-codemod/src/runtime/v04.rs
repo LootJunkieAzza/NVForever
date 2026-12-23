@@ -26,6 +26,7 @@ mod wit_v04 {
         exports: { default: async },
         imports: {
             "nvforever:api/world-read-v04": async | trappable,
+            "nvforever:api/actor-control-v04": async | trappable,
         },
         with: {
             "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
@@ -98,7 +99,7 @@ pub(super) use wit_v04::nvforever::api0_4_0::{
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
 };
-pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, lang_v04, second_action_v04, split_premades_v04, world_read_v04};
+pub(super) use wit_v04::nvforever::api0_4_0::{actor_control_v04, coop_revive_v04, lang_v04, screen_v04, second_action_v04, split_premades_v04, world_read_v04};
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
 /// `on-event-v04`: `(event) -> ()`.
@@ -2499,6 +2500,61 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
     }
 }
 
+/// The most a knock-down's shove may be on one axis (game units a second).
+const MAX_SHOVE: f32 = 2000.0;
+
+fn knockable_actor(g: &fnv_game::Game<'_>, r: u32) -> Result<fnv_sim::FormId, types::Error> {
+    let id = fnv_sim::FormId(r);
+    let is_actor = id == fnv_sim::FormId::PLAYER_REF
+        || matches!(fnv_game::functions::base_of(g, id).and_then(|b| g.data.sig(b)).as_ref(), Some(b"NPC_" | b"CREA"));
+    if is_actor {
+        Ok(id)
+    } else {
+        Err(gameplay::error(ErrorCode::WrongType, "reference is not an actor".to_string()))
+    }
+}
+
+impl actor_control_v04::Host for Data {
+    /// `Game::knock_down`: the engine lays the body down (its ragdoll, the controls held).
+    async fn knock_down(&mut self, actor: u32, shove: types::Vec3) -> wasmtime::Result<Result<bool, types::Error>> {
+        if let Err(e) = self.v04_claim_stage("actor-control-v04", "game.write") {
+            return Ok(Err(e));
+        }
+        let shove = [shove.x, shove.y, shove.z];
+        if shove.iter().any(|v| !v.is_finite() || v.abs() > MAX_SHOVE) {
+            return Ok(Err(invalid_arg(format!("shove must be finite and at most {MAX_SHOVE} on each axis"))));
+        }
+        Ok(self
+            .game("game.write", move |g| {
+                let id = knockable_actor(g, actor)?;
+                Ok(g.knock_down(id, None, shove))
+            })
+            .await)
+    }
+
+    /// `RefExtra::unconscious`, as SetUnconscious holds a lying actor.
+    async fn set_held_down(&mut self, actor: u32, held: bool) -> wasmtime::Result<Result<(), types::Error>> {
+        if let Err(e) = self.v04_claim_stage("actor-control-v04", "game.write") {
+            return Ok(Err(e));
+        }
+        let done = self
+            .game("game.write", move |g| {
+                let id = knockable_actor(g, actor)?;
+                g.extra.entry(id).or_default().unconscious = held;
+                Ok(())
+            })
+            .await;
+        if done.is_ok() {
+            // So that the hold ends with the mod (the engine bridge keeps who holds whom).
+            let owner = self.scope.owner.clone();
+            self.scope
+                .state()
+                .record_phase2c_command(&owner, crate::phase2c::Phase2cCommand::SetHeldDown { owner: owner.clone(), actor, held });
+        }
+        Ok(done)
+    }
+}
+
 impl split_premades_v04::Host for Data {
     /// A premade character for split screen's player 2 (#9735). The shape is checked
     /// here; what it is worth as a character is `fnv_game::split_premade::well_formed`.
@@ -2522,6 +2578,17 @@ impl split_premades_v04::Host for Data {
             .state()
             .record_phase2c_command(&owner, crate::phase2c::Phase2cCommand::RegisterPremade { owner: owner.clone(), premade });
         Ok(())
+    }
+}
+
+impl screen_v04::Host for Data {
+    /// The window's size as the HUD draws in it; none without the permission or a window.
+    fn size(&mut self) -> Option<screen_v04::ScreenSize> {
+        if self.v04_read_stage("screen-v04", "ui.overlay").is_err() {
+            return None;
+        }
+        let [width, height] = self.phase2b1_host()?.screen_size()?;
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0).then_some(screen_v04::ScreenSize { width, height })
     }
 }
 

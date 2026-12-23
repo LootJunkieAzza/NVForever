@@ -993,6 +993,13 @@ pub enum Phase2cCommand {
         actor: u32,
         enabled: bool,
     },
+    /// `actor-control-v04.set-held-down` (#7405): the owner holds `actor` down, or lets
+    /// it go. Recorded so that a mod's holds end with the mod.
+    SetHeldDown {
+        owner: OwnerScope,
+        actor: u32,
+        held: bool,
+    },
     /// `split-premades-v04` (#9735): a premade character for split screen's player 2.
     RegisterPremade {
         owner: OwnerScope,

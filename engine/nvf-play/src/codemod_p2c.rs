@@ -245,6 +245,10 @@ struct Phase2cState {
     pending_ai_clear: Vec<u32>,
     /// Companion registrations owned by mods (`actor -> active owners`).
     companion_owners: BTreeMap<u32, BTreeSet<OwnerScope>>,
+    /// `actor-control-v04` (#7405): who holds which actor down, and the actors to let
+    /// go on the next sync (their holder unloaded).
+    held_down: Vec<(OwnerScope, u32)>,
+    let_go: Vec<u32>,
     /// `split-premades-v04` (#9735): the premade characters mods registered, in the
     /// order they came, and whether the game has them yet.
     premades: Vec<(OwnerScope, fnv_game::split_premade::Premade)>,
@@ -395,6 +399,14 @@ impl Phase2cState {
         }
         self.revive_items.retain(|(o, _, _)| o != owner);
         self.second_actions.retain(|(o, _, _)| o != owner);
+        // An actor no other mod holds down is let go.
+        let mine: Vec<u32> = self.held_down.iter().filter(|(o, _)| o == owner).map(|(_, a)| *a).collect();
+        self.held_down.retain(|(o, _)| o != owner);
+        for actor in mine {
+            if !self.held_down.iter().any(|(_, a)| *a == actor) {
+                self.let_go.push(actor);
+            }
+        }
         if self.premades.iter().any(|(o, _)| o == owner) {
             self.premades.retain(|(o, _)| o != owner);
             self.premades_dirty = true;
@@ -654,6 +666,8 @@ impl Phase2cBridge {
         st.companion_owners.clear();
         st.revive_items.clear();
         st.second_actions.clear();
+        st.held_down.clear();
+        st.let_go.clear();
         st.premades_dirty |= !st.premades.is_empty();
         st.premades.clear();
         st.coop_downed.clear();
@@ -1337,6 +1351,12 @@ impl Phase2cHost for Phase2cBridge {
                         st.ai_orders.remove(actor);
                         st.pending_ai_clear.push(*actor);
                     }
+                    Phase2cCommand::SetHeldDown { owner, actor, held } => {
+                        st.held_down.retain(|(o, a)| !(o == owner && a == actor));
+                        if *held {
+                            st.held_down.push((owner.clone(), *actor));
+                        }
+                    }
                     Phase2cCommand::RegisterPremade { owner, premade } => {
                         // The same name again replaces the first; no more than the most.
                         st.premades.retain(|(_, p)| !p.name.eq_ignore_ascii_case(&premade.name));
@@ -1718,6 +1738,16 @@ pub(crate) fn sync_phase2c_world(
     }
     let dt = time.delta_secs().clamp(0.0, 0.25);
     bridge.tick_voices(dt);
+
+    // An actor a mod held down is let go when that mod is retired (#7405).
+    let let_go = std::mem::take(&mut bridge.state.lock().unwrap_or_else(PoisonError::into_inner).let_go);
+    if let (false, Some(rt)) = (let_go.is_empty(), script.rt.as_mut()) {
+        for actor in let_go {
+            if let Some(extra) = rt.game.extra.get_mut(&FormId(actor)) {
+                extra.unconscious = false;
+            }
+        }
+    }
 
     // Split screen's premade characters reach the game when they change, and a game
     // made anew takes the ones registered (#9735).
@@ -3372,6 +3402,43 @@ mod tests {
             released: Vec::new(),
         })]);
         assert_eq!(in_game(&mut world), [("one".to_string(), 9)], "a retired mod's premades are gone");
+    }
+
+    /// `actor-control-v04` (#7405): an actor a mod holds down is let go when that mod is
+    /// retired, unless another mod still holds it.
+    #[test]
+    fn a_held_down_actor_is_let_go_when_its_holder_is_retired() {
+        use bevy::ecs::system::RunSystemOnce;
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = Phase2cBridge::default();
+        let mut world = build_actor_play_world(dir.path(), &bridge);
+        let (a, b) = (test_owner("mod-a", 1), test_owner("mod-b", 1));
+        let player = FormId::PLAYER_REF;
+        let hold = |owner: &OwnerScope, held: bool| {
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::SetHeldDown { owner: owner.clone(), actor: player.0, held })]);
+        };
+        let retire = |owner: &OwnerScope| {
+            bridge.apply_actions(&[Phase2cAction::Scope(ScopeEvent::OwnerRetired {
+                owner: owner.clone(),
+                reason: RetireReason::Unload,
+                targets: Vec::new(),
+                released: Vec::new(),
+            })]);
+        };
+        let held = |world: &mut World| -> bool {
+            world.run_system_once(sync_phase2c_world).unwrap();
+            let script = world.resource::<crate::script::ScriptState>();
+            script.rt.as_ref().unwrap().game.extra.get(&player).is_some_and(|e| e.unconscious)
+        };
+        // The host sets the hold in the game when the mod calls; here as it would be.
+        world.resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.extra.entry(player).or_default().unconscious = true;
+        hold(&a, true);
+        hold(&b, true);
+        assert!(held(&mut world));
+        retire(&a);
+        assert!(held(&mut world), "another mod still holds it");
+        retire(&b);
+        assert!(!held(&mut world), "its last holder is gone: let go");
     }
 
     #[test]

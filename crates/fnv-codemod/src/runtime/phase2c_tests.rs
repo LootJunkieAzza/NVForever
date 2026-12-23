@@ -62,6 +62,7 @@ fn normalize_commands(actions: &[Phase2cAction]) -> Vec<String> {
         .filter_map(|a| match a {
             Phase2cAction::Command(cmd) => Some(match cmd {
                 Phase2cCommand::SetReviveItem { item, .. } => format!("revive-item:{item:?}"),
+                Phase2cCommand::SetHeldDown { actor, held, .. } => format!("held-down:{actor:08x}:{held}"),
                 Phase2cCommand::RegisterPremade { premade, .. } => {
                     format!("premade:{}:{:?}:{:?}:{:?}", premade.name, premade.special, premade.tags, premade.trait_edid)
                 }
@@ -997,4 +998,75 @@ end
             "premade:Test-2:[8, 5, 8, 3, 4, 6, 6]:[32, 34, 36]:None",
         ]
     );
+}
+
+/// Code Mods 0.4 `actor-control-v04` from Luau (#7405): the player can be knocked down
+/// and held down; the hold is in the game and reaches the bridge (so it ends with the
+/// mod); a reference that is no actor and a shove out of range are refused; without
+/// `game.write` nothing happens.
+#[test]
+fn luau_v04_knock_down_and_hold_down() {
+    let script = r#"
+function on_init()
+    local down, e1 = nvf.actor_control_v04.knock_down(0x14, { x = 0, y = -120, z = 60 })
+    storage.set("down", down == nil and tostring(e1 and e1.code) or type(down))
+    local held, e2 = nvf.actor_control_v04.set_held_down(0x14, true)
+    storage.set("held", held and "yes" or tostring(e2 and e2.code))
+    local _, e3 = nvf.actor_control_v04.knock_down(0x14, { x = 0, y = 0, z = 99999 })
+    local _, e4 = nvf.actor_control_v04.knock_down(0x00DEAD00)
+    local _, e5 = nvf.actor_control_v04.set_held_down(0x00DEAD00, true)
+    storage.set("bad", tostring(e3 and e3.code) .. "," .. tostring(e4 and e4.code) .. "," .. tostring(e5 and e5.code))
+end
+"#;
+    let run = |id: &str, permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = v04_package(dir.path(), id, permissions, script);
+        let world = WorldFixture::new();
+        let mut game = world.game();
+        let recording = RecordingPhase2cHost::new();
+        let mut h = host();
+        h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+        h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+        let storage = h.snapshot()[id].storage.clone();
+        let text = |k: &str| String::from_utf8(storage[k].clone()).unwrap();
+        let held_in_game = game.extra.get(&fnv_sim::FormId::PLAYER_REF).is_some_and(|e| e.unconscious);
+        (text("down"), text("held"), text("bad"), held_in_game, normalize_commands(&recording.actions()))
+    };
+    let (down, held, bad, in_game, commands) = run("knock-yes", r#""game.write", "save""#);
+    assert_eq!(down, "boolean", "knock-down answers whether it went down");
+    assert_eq!(held, "yes");
+    assert!(in_game, "the hold is in the game");
+    assert_eq!(bad, "invalid-arg,wrong-type,wrong-type");
+    assert_eq!(commands.iter().filter(|c| c.starts_with("held-down")).collect::<Vec<_>>(), ["held-down:00000014:true"]);
+    let (down, held, _, in_game, commands) = run("knock-no", r#""save""#);
+    assert_eq!((down.as_str(), held.as_str(), in_game), ("denied", "denied", false));
+    assert!(commands.iter().all(|c| !c.starts_with("held-down")));
+}
+
+/// Code Mods 0.4 `screen-v04` from Luau (#7405): the size the engine published, nothing
+/// before there is a window, and nothing without `ui.overlay`.
+#[test]
+fn luau_v04_screen_size_needs_a_window_and_ui_overlay() {
+    let script = r#"
+function on_init()
+    local s = nvf.screen_v04.size()
+    storage.set("size", s and (tostring(s.width) .. "x" .. tostring(s.height)) or "none")
+end
+"#;
+    let run = |id: &str, permissions: &str, size: Option<[f32; 2]>| {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = v04_package(dir.path(), id, permissions, script);
+        let world = WorldFixture::new();
+        let mut game = world.game();
+        let hud = Arc::new(crate::phase2b1::RecordingPhase2b1Host::default());
+        hud.set_screen_size(size);
+        let mut h = host();
+        h.set_phase2b1_host(Arc::clone(&hud) as Arc<dyn crate::phase2b1::Phase2b1Host>).unwrap();
+        h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+        String::from_utf8(h.snapshot()[id].storage["size"].clone()).unwrap()
+    };
+    assert_eq!(run("screen-yes", r#""ui.overlay", "save""#, Some([1920.0, 1080.0])), "1920x1080");
+    assert_eq!(run("screen-early", r#""ui.overlay", "save""#, None), "none");
+    assert_eq!(run("screen-bad", r#""ui.overlay", "save""#, Some([0.0, f32::NAN])), "none");
+    assert_eq!(run("screen-no", r#""save""#, Some([1920.0, 1080.0])), "none");
 }

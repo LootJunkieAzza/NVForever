@@ -1167,6 +1167,22 @@ fn install_second_action_and_world_read(lua: &Lua, nvf: &Table) -> Result<()> {
     m.set("translate", lua.create_function(|_, text: String| Ok(nvforever_codemod::v04::lang_v04::translate(&text)))?)?;
     nvf.set("lang_v04", m)?;
 
+    // `nvf.screen_v04.size()`: `{ width, height }` in logical pixels, or nil (#7405).
+    let m = lua.create_table()?;
+    m.set(
+        "size",
+        lua.create_function(|lua, ()| match nvforever_codemod::v04::screen_v04::size() {
+            Some(s) => {
+                let t = lua.create_table()?;
+                t.set("width", s.width)?;
+                t.set("height", s.height)?;
+                Ok(Some(t))
+            }
+            None => Ok(None),
+        })?,
+    )?;
+    nvf.set("screen_v04", m)?;
+
     // `nvf.split_premades_v04.register({ name, special = {7}, tags = {3}, trait = "EditorID"? })`
     // (#9735).
     let m = lua.create_table()?;
@@ -1190,6 +1206,30 @@ fn install_second_action_and_world_read(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("split_premades_v04", m)?;
+
+    // `nvf.actor_control_v04`: `knock_down(actor, { x, y, z })`, `set_held_down(actor, held)`
+    // (#7405).
+    let m = lua.create_table()?;
+    m.set(
+        "knock_down",
+        lua.create_function(|lua, (actor, shove): (f64, Option<Table>)| {
+            let shove = match shove {
+                Some(t) => parse_vec3(&t)?,
+                None => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            };
+            map_bool(lua, nvforever_codemod::v04::actor_control_v04::knock_down(checked_u32(actor, "actor")?, shove))
+        })?,
+    )?;
+    m.set(
+        "set_held_down",
+        lua.create_function(|lua, (actor, held): (f64, bool)| {
+            match nvforever_codemod::v04::actor_control_v04::set_held_down(checked_u32(actor, "actor")?, held) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("actor_control_v04", m)?;
     Ok(())
 }
 
