@@ -543,6 +543,76 @@ impl CameraSpot {
     }
 }
 
+/// The player's third-person body as `third-person-body.get-body-state` gives it (API 0.4).
+/// Speeds in units/s along the heading, angles in radians, turns positive to the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodyState {
+    pub ready: bool,
+    pub speed_right: f32,
+    pub speed_ahead: f32,
+    pub speed_up: f32,
+    pub airborne: bool,
+    pub moving: bool,
+    pub clip_ahead: bool,
+    pub turns_to_travel: bool,
+    pub heading: f32,
+    pub pitch: f32,
+    pub look_yaw: f32,
+    pub aiming: bool,
+    pub weapon_out: bool,
+    pub interior: bool,
+    pub footsteps: u32,
+    pub placements: u32,
+}
+
+/// What a mod lays over the third-person body's pose (`set-body-offset`): radians, turns
+/// positive to the right and tilts up; the shifts and the camera in game units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodyOffset {
+    pub lean_ahead: f32,
+    pub lean_right: f32,
+    pub turn: f32,
+    pub shift_right: f32,
+    pub shift_ahead: f32,
+    pub waist_turn: f32,
+    pub chest_tilt: f32,
+    pub head_turn: f32,
+    pub head_look: f32,
+    pub head_tilt: f32,
+    pub camera_up: f32,
+}
+
+/// The most a body offset turns or tilts anything (radians) and moves it (units) [design].
+pub const MAX_BODY_ANGLE: f32 = std::f32::consts::FRAC_PI_2;
+pub const MAX_BODY_SHIFT: f32 = 64.0;
+
+impl BodyOffset {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        let mut o = self;
+        let angles = [
+            &mut o.lean_ahead,
+            &mut o.lean_right,
+            &mut o.turn,
+            &mut o.waist_turn,
+            &mut o.chest_tilt,
+            &mut o.head_turn,
+            &mut o.head_look,
+            &mut o.head_tilt,
+        ];
+        let mut finite = true;
+        for a in angles {
+            finite &= a.is_finite();
+            *a = a.clamp(-MAX_BODY_ANGLE, MAX_BODY_ANGLE);
+        }
+        for s in [&mut o.shift_right, &mut o.shift_ahead, &mut o.camera_up] {
+            finite &= s.is_finite();
+            *s = s.clamp(-MAX_BODY_SHIFT, MAX_BODY_SHIFT);
+        }
+        finite.then_some(o).ok_or("body offset: every number must be finite")
+    }
+}
+
 /// Committed Phase 2B mutations delivered to [`Phase2bHost`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase2bCommand {
@@ -556,6 +626,12 @@ pub enum Phase2bCommand {
     HoldFacing {
         owner: OwnerScope,
         yaw: Option<f32>,
+    },
+    /// Lay an offset over the third-person body (`Some`), or give it back (`None`)
+    /// (`third-person-body`, 0.4).
+    SetBodyOffset {
+        owner: OwnerScope,
+        offset: Option<BodyOffset>,
     },
     /// Put the third-person camera at a spot (`Some`), or give it back (`None`)
     /// (`third-person-camera`, 0.4).
@@ -801,6 +877,12 @@ pub trait Phase2bHost: Send + Sync {
         None
     }
 
+    /// The player's third-person body as last posed (`third-person-body`, API 0.4); `None`
+    /// with no body in the world.
+    fn body_state(&self) -> Option<BodyState> {
+        None
+    }
+
     /// This frame's controller state for `pad-input` (API 0.3, #8003).
     fn pad_snapshot(&self) -> PadSnapshot {
         PadSnapshot::default()
@@ -900,6 +982,7 @@ struct RecordingState {
     axes: [f32; 4],
     pad: PadSnapshot,
     camera: Option<CameraState>,
+    body: Option<BodyState>,
     actors_in_radius: Vec<u32>,
     refs_in_radius: Vec<u32>,
     navmesh_path: Vec<[f32; 3]>,
@@ -914,6 +997,10 @@ struct RecordingState {
 impl RecordingPhase2bHost {
     pub fn set_camera_state(&self, camera: Option<CameraState>) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).camera = camera;
+    }
+
+    pub fn set_body_state(&self, body: Option<BodyState>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).body = body;
     }
 
     pub fn set_velocity_fixture(&self, v: [f32; 3]) {
@@ -1121,6 +1208,10 @@ impl Phase2bHost for RecordingPhase2bHost {
 
     fn camera_state(&self) -> Option<CameraState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).camera
+    }
+
+    fn body_state(&self) -> Option<BodyState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).body
     }
 
     fn pad_snapshot(&self) -> PadSnapshot {

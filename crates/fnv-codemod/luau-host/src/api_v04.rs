@@ -9,8 +9,8 @@ use nvforever_codemod::v02::weather_sky::Rgb;
 use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
     anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
-    procedural_gfx, radio_audio, third_person_camera, vfx_render_v04, world_builder_v04,
-    world_destruct, ActorCue, BatchInstance, BlitOp, CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
+    procedural_gfx, radio_audio, third_person_body, third_person_camera, vfx_render_v04,
+    world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset, CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
     DialogueCloseReason, DialogueLayout, DialogueSceneSpec, DialogueStageSpec, EventV04,
     EventV04Kind, FractureStage, HeightfieldSpec, HttpHeader, HttpMethod, HttpRequestSpec,
@@ -203,6 +203,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_anim_ik_v04(lua, &nvf)?;
     install_dialogue_v04(lua, &nvf)?;
     install_third_person_camera(lua, &nvf)?;
+    install_third_person_body(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1170,6 +1171,68 @@ fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("third_person_camera", m)?;
+    Ok(())
+}
+
+/// `nvf.third_person_body` (#9744): `state()` and `set_offset(offset or nil)`; a field left
+/// out of an offset is 0.
+fn install_third_person_body(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match third_person_body::get_body_state() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(b)) => {
+                let t = lua.create_table()?;
+                t.set("ready", b.ready)?;
+                t.set("speed_right", b.speed_right)?;
+                t.set("speed_ahead", b.speed_ahead)?;
+                t.set("speed_up", b.speed_up)?;
+                t.set("airborne", b.airborne)?;
+                t.set("moving", b.moving)?;
+                t.set("clip_ahead", b.clip_ahead)?;
+                t.set("turns_to_travel", b.turns_to_travel)?;
+                t.set("heading", b.heading)?;
+                t.set("pitch", b.pitch)?;
+                t.set("look_yaw", b.look_yaw)?;
+                t.set("aiming", b.aiming)?;
+                t.set("weapon_out", b.weapon_out)?;
+                t.set("interior", b.interior)?;
+                t.set("footsteps", b.footsteps)?;
+                t.set("placements", b.placements)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_offset",
+        lua.create_function(|lua, offset: Option<Table>| {
+            let offset = offset
+                .map(|t| {
+                    let part = |key: &str| Ok::<_, Error>(opt_f32(&t, key)?.unwrap_or(0.0));
+                    Ok::<_, Error>(BodyOffset {
+                        lean_ahead: part("lean_ahead")?,
+                        lean_right: part("lean_right")?,
+                        turn: part("turn")?,
+                        shift_right: part("shift_right")?,
+                        shift_ahead: part("shift_ahead")?,
+                        waist_turn: part("waist_turn")?,
+                        chest_tilt: part("chest_tilt")?,
+                        head_turn: part("head_turn")?,
+                        head_look: part("head_look")?,
+                        head_tilt: part("head_tilt")?,
+                        camera_up: part("camera_up")?,
+                    })
+                })
+                .transpose()?;
+            match third_person_body::set_body_offset(offset) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("third_person_body", m)?;
     Ok(())
 }
 

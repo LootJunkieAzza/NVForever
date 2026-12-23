@@ -37,6 +37,7 @@ checks.
 | `anim.rig` / `combat.vats` *(0.3+/0.4)* | `anim-ik-v04` | `NavGraph` rig locomotion and joint-bound physics/VATS hit proxies |
 | `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-camera` | Read the third-person camera (aiming, wheel distance, circling) and give it a spot |
+| `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-body` | Read how the player's third-person body moves and lay a lean, turn and trail over it |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -110,6 +111,7 @@ permissions = ["events", "audio.radio"]
 | `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
 | `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
+| `third-person-body` | `nvf.third_person_body` (`state`, `set_offset`) | `v04::third_person_body` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -276,3 +278,20 @@ function on_event(kind, _data)
     end
 end
 ```
+
+### 12. The player's third-person body (`third-person-body`)
+- `get-body-state` (`game.read`) tells how the body moves: its speed ahead, sideways and up,
+  whether it is in the air, aiming, armed or indoors, where the camera looks off its heading,
+  and counts of footfalls and placements (a load, a door). None on the first call: the game
+  works it out only once a mod has asked. `ready` is false while the body is not the player's to
+  move: first person, furniture, an idle, a conversation's close-up, the Pip-Boy, a script.
+- `set-body-offset` (`input.bind`) lays a lean, turns, a shift and a camera height over the
+  pose the game gives the body. It stays until the mod sets another or none, so a mod that
+  moves the body sets it every tick, and works out its own smoothing. The game fades it in,
+  and out when the mod lets go, is unloaded, or `ready` is false. Leans add to the detached
+  camera's, within 24 degrees in all; NVForever's own third-person body motion stands aside
+  meanwhile. With several mods, the latest to set one has it.
+- While an offset is set, a run to the left plays the run to the right mirrored, as with
+  NVForever's own third-person body motion, so both sides turn the hips alike.
+- A mod sees the frame's movement after the body is posed, so an offset shows a frame later.
+  To pose bones yourself in the same frame, use `pose-control` (Wasm).

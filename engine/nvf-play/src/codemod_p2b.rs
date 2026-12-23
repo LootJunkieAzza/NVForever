@@ -825,6 +825,8 @@ pub struct CameraLayerState {
     /// The mod whose orbit is on or asked for (`start-orbit`), and how it turns
     /// (`crate::vanity` starts and ends it).
     orbit: Option<(String, fnv_codemod::phase2b::CameraOrbit)>,
+    /// The offset a mod lays over the player's third-person body (`third-person-body`, 0.4).
+    body: Option<(String, fnv_codemod::phase2b::BodyOffset)>,
 }
 
 impl CameraLayerState {
@@ -836,6 +838,7 @@ impl CameraLayerState {
             && self.trauma.is_empty()
             && self.spots.is_empty()
             && self.orbit.is_none()
+            && self.body.is_none()
     }
 
     /// `owner` puts the third-person camera at `spot`, or gives it back (`None`). A mod that
@@ -860,6 +863,22 @@ impl CameraLayerState {
             None if self.orbit.as_ref().is_some_and(|(o, _)| o == owner) => self.orbit = None,
             None => {}
         }
+    }
+
+    /// `owner` lays `offset` over the third-person body, or gives it back (`None`; another
+    /// mod's stays). The latest mod to take it has it: a mod moving its own keeps out of
+    /// another's way until that lets go.
+    pub fn set_body_offset(&mut self, owner: &str, offset: Option<fnv_codemod::phase2b::BodyOffset>) {
+        match offset.and_then(|o| o.bounded().ok()) {
+            Some(o) => self.body = Some((owner.to_owned(), o)),
+            None if self.body.as_ref().is_some_and(|(o, _)| o == owner) => self.body = None,
+            None => {}
+        }
+    }
+
+    /// The offset a mod lays over the third-person body.
+    pub fn body_offset(&self) -> Option<fnv_codemod::phase2b::BodyOffset> {
+        self.body.as_ref().map(|(_, o)| *o)
     }
 
     /// The orbit a mod has on or asks for.
@@ -1064,6 +1083,10 @@ impl CameraLayerState {
         removed += before_spots - self.spots.len();
         if self.orbit.as_ref().is_some_and(|(o, _)| o == owner) {
             self.orbit = None;
+            removed += 1;
+        }
+        if self.body.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.body = None;
             removed += 1;
         }
         removed
@@ -2949,6 +2972,7 @@ struct InputSnapshotMirror {
     axes: AxisSnapshot,
     pad: PadSnapshot,
     camera: Option<fnv_codemod::phase2b::CameraState>,
+    body: Option<fnv_codemod::phase2b::BodyState>,
 }
 
 /// Maximum number of navmesh waypoints returned by `spatial-query.find-navmesh-path`.
@@ -2970,6 +2994,8 @@ pub struct Phase2bBridge {
     nav_provider: Arc<RwLock<Option<NavPathProvider>>>,
     terrain_sculpt_provider: Arc<RwLock<Option<TerrainSculptProvider>>>,
     phase3g: Arc<RwLock<Option<crate::codemod_p3g::Phase3gBridge>>>,
+    /// A mod has asked for the third-person body's state, so it is worked out from then on.
+    body_asked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Phase2bBridge {
@@ -3050,9 +3076,24 @@ impl Phase2bBridge {
     pub fn publish_camera_state(&self, camera: Option<fnv_codemod::phase2b::CameraState>) {
         self.input.write().unwrap_or_else(PoisonError::into_inner).camera = camera;
     }
+
+    /// Whether a mod has asked for the third-person body's state (`publish_body_state`).
+    pub fn body_state_asked(&self) -> bool {
+        self.body_asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The third-person body as posed this frame (nvforever's `player_body::drive_body`).
+    pub fn publish_body_state(&self, body: Option<fnv_codemod::phase2b::BodyState>) {
+        self.input.write().unwrap_or_else(PoisonError::into_inner).body = body;
+    }
 }
 
 impl Phase2bHost for Phase2bBridge {
+    fn body_state(&self) -> Option<fnv_codemod::phase2b::BodyState> {
+        self.body_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.input.read().unwrap_or_else(PoisonError::into_inner).body
+    }
+
     fn camera_state(&self) -> Option<fnv_codemod::phase2b::CameraState> {
         self.input.read().unwrap_or_else(PoisonError::into_inner).camera
     }
@@ -3416,6 +3457,7 @@ fn drive_phase2b_play(
                     }
                 }
                 Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
+                Phase2bCommand::SetBodyOffset { owner, offset } => camera.set_body_offset(&owner.mod_id, offset),
                 Phase2bCommand::SetCameraOrbit { owner, orbit } => camera.set_orbit(&owner.mod_id, orbit),
                 Phase2bCommand::PutWeaponAway { .. } => {
                     if let Some(c) = control.as_deref_mut() {

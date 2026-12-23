@@ -376,6 +376,18 @@ For the camera features that leave the settings page (#9744, #9752). No new perm
 - An orbit is the vanity camera on a key (`engine/nvf-play/src/vanity.rs`) with the mod's
   values, so both start and end on the same rules. There is one; the latest mod to ask has it.
 
+## 11.2 The player's third-person body (`third-person-body`) [design]
+
+For third-person body motion, which leaves the settings page for a code mod (#9744). No new
+permission: `get-body-state` is under `game.read`, `set-body-offset` under `input.bind`, as
+the other changes to how the player's own body shows (`input-camera-ext`).
+
+- `player_body::drive_body` publishes the state from the values it poses the body by, once a
+  mod has asked. The offset is kept in `CameraLayerState`, one for the game, dropped with
+  its mod, and applied by `third_motion::ThirdMotion` with a fade of its own.
+- It is a pose layer in the gameplay tier, open to Luau, for cheap additive motion; the
+  motion tier's `pose-control` stays the way to own bones. Bounds: a quarter turn, 64 units.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -391,5 +403,6 @@ The bundled Luau script host (`crates/fnv-codemod/assets/luau_host.wasm`)
 implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motion
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
-`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `third_person_camera`, `events_v04`). Motion-tier
+`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `third_person_camera`,
+`third_person_body`, `events_v04`). Motion-tier
 interfaces remain Wasm-only.

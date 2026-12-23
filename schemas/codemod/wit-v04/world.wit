@@ -1110,6 +1110,69 @@ interface third-person-camera {
     stop-orbit: func() -> result<_, error>;
 }
 
+// Gated per function (api = "0.4"). Gameplay tier.
+// The player's body seen from behind: how it moves, and a tilt, turn and trail a mod lays
+// over the pose the game gives it, with the camera's height.
+interface third-person-body {
+    use nvforever:api/types@0.1.0.{error};
+
+    // Speeds in game units a second along the player's heading; angles in radians, turns
+    // positive to the right, tilts positive up.
+    record body-state {
+        // The body shows in third person and is the player's own to move: no furniture,
+        // idle, conversation's close-up, Pip-Boy or script has it.
+        ready: bool,
+        speed-right: f32,
+        speed-ahead: f32,
+        speed-up: f32,
+        airborne: bool,
+        // Movement is asked for and the body moves.
+        moving: bool,
+        // The forward clip leads: not a strafe, not back, no jump.
+        clip-ahead: bool,
+        // The body turns to the way it goes (the detached camera's movement).
+        turns-to-travel: bool,
+        heading: f32,
+        pitch: f32,
+        // How far the camera looks to the right of the heading.
+        look-yaw: f32,
+        aiming: bool,
+        weapon-out: bool,
+        interior: bool,
+        // Footfalls so far; one more is a step.
+        footsteps: u32,
+        // Times the body was put somewhere (a load, a door): its motion starts anew.
+        placements: u32,
+    }
+
+    // Added to the game's pose, about the feet unless said otherwise. All 0: nothing.
+    record body-offset {
+        lean-ahead: f32,
+        lean-right: f32,
+        // The whole body, under the lean.
+        turn: f32,
+        // Moved to the right and ahead, game units.
+        shift-right: f32,
+        shift-ahead: f32,
+        // The upper body from the waist, the chest's tilt.
+        waist-turn: f32,
+        chest-tilt: f32,
+        // The head: a turn that undoes the body's, the look's own turn and its tilt.
+        head-turn: f32,
+        head-look: f32,
+        head-tilt: f32,
+        // The third-person camera, game units up.
+        camera-up: f32,
+    }
+
+    // Requires `game.read`. None until the body is in the world; the first call asks for it.
+    get-body-state: func() -> result<option<body-state>, error>;
+    // Requires `input.bind`. Kept until the mod sets another or none; the game fades it in,
+    // and out while the body is not `ready`. The latest mod to take it has it.
+    // Angles are held to a quarter turn, shifts and the camera to 64 units.
+    set-body-offset: func(offset: option<body-offset>) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1132,6 +1195,7 @@ world code-mod-host-v04 {
     import anim-ik-v04;
     import dialogue-v04;
     import third-person-camera;
+    import third-person-body;
     import events-v04;
 }
 
@@ -1156,6 +1220,7 @@ world code-mod-v04 {
     import anim-ik-v04;
     import dialogue-v04;
     import third-person-camera;
+    import third-person-body;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

@@ -92,8 +92,8 @@ mod wit_v04 {
 pub(super) use wit_v04::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
     events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
-    physical_rig, pose_control, procedural_gfx, radio_audio, third_person_camera, vfx_render_v04,
-    world_builder_v04, world_destruct,
+    physical_rig, pose_control, procedural_gfx, radio_audio, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -2492,6 +2492,63 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl third_person_body::Host for Data {
+    fn get_body_state(&mut self) -> Result<Option<third_person_body::BodyState>, types::Error> {
+        self.v04_read_stage("third-person-body", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.body_state()).map(|b| third_person_body::BodyState {
+            ready: b.ready,
+            speed_right: b.speed_right,
+            speed_ahead: b.speed_ahead,
+            speed_up: b.speed_up,
+            airborne: b.airborne,
+            moving: b.moving,
+            clip_ahead: b.clip_ahead,
+            turns_to_travel: b.turns_to_travel,
+            heading: b.heading,
+            pitch: b.pitch,
+            look_yaw: b.look_yaw,
+            aiming: b.aiming,
+            weapon_out: b.weapon_out,
+            interior: b.interior,
+            footsteps: b.footsteps,
+            placements: b.placements,
+        }))
+    }
+
+    fn set_body_offset(
+        &mut self,
+        offset: Option<third_person_body::BodyOffset>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-body", "input.bind")?;
+        let offset = offset
+            .map(|o| {
+                crate::phase2b::BodyOffset {
+                    lean_ahead: o.lean_ahead,
+                    lean_right: o.lean_right,
+                    turn: o.turn,
+                    shift_right: o.shift_right,
+                    shift_ahead: o.shift_ahead,
+                    waist_turn: o.waist_turn,
+                    chest_tilt: o.chest_tilt,
+                    head_turn: o.head_turn,
+                    head_look: o.head_look,
+                    head_tilt: o.head_tilt,
+                    camera_up: o.camera_up,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetBodyOffset { owner: owner.clone(), offset },
+        );
+        Ok(())
     }
 }
 

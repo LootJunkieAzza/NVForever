@@ -458,3 +458,111 @@ end
         ("denied", "ok", 2, 2)
     );
 }
+
+/// `third-person-body` (API 0.4, #9744): the body's movement as the engine gives it, the
+/// offset as a command within its bounds, and each function behind its own permission.
+#[test]
+fn third_person_body_reads_the_movement_and_sets_an_offset() {
+    use crate::phase2b::{BodyOffset, BodyState, MAX_BODY_ANGLE, MAX_BODY_SHIFT};
+    let run = |permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                r#"id = "body-offset"
+name = "Body offset"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "third-person-body fixture"
+permissions = ["script.functions", {permissions}]
+function-prefix = "Body_"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+local body = nvf.third_person_body
+local ids = {}
+function on_init()
+    for _, name in { "State", "Set", "Far", "Bad", "Clear" } do
+        ids[script.register_function("Body_" .. name, {}, "text")] = name
+    end
+end
+local function said(ok, err) return if ok then "ok" else err.code end
+function on_call(id)
+    local name = ids[id]
+    if name == "State" then
+        local s, err = body.state()
+        if err then return err.code end
+        if s == nil then return "none" end
+        return `{s.ready} {s.speed_ahead} {s.footsteps} {s.interior}`
+    elseif name == "Set" then
+        return said(body.set_offset({ lean_ahead = 0.25, camera_up = -8 }))
+    elseif name == "Far" then
+        return said(body.set_offset({ turn = -9, shift_ahead = 1000 }))
+    elseif name == "Bad" then
+        return if pcall(body.set_offset, { turn = 0 / 0 }) then "ok" else "refused"
+    end
+    return said(body.set_offset(nil))
+end
+"#,
+        )
+        .unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let p2b = Arc::new(RecordingPhase2bHost::default());
+        let mut h = host();
+        h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+        h.load_package_in_game(&Package::open(dir.path()).unwrap(), dir.path(), None, &mut game)
+            .unwrap();
+        let mut ask =
+            |name: &str| match h.call_function(&mut game, name, &ctx(), Vec::new()).unwrap() {
+                XVal::Str(s) => s.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+        let mut said = vec![ask("Body_State")];
+        p2b.set_body_state(Some(BodyState {
+            ready: true,
+            speed_ahead: 344.0,
+            footsteps: 3,
+            ..Default::default()
+        }));
+        said.extend(
+            ["Body_State", "Body_Set", "Body_Far", "Body_Bad", "Body_Clear"].map(&mut ask),
+        );
+        let offsets: Vec<_> = p2b
+            .commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Phase2bCommand::SetBodyOffset { offset, .. } => Some(offset),
+                _ => None,
+            })
+            .collect();
+        (said, offsets)
+    };
+    let (said, offsets) = run("\"game.read\", \"input.bind\"");
+    assert_eq!(said, ["none", "true 344 3 false", "ok", "ok", "refused", "ok"]);
+    assert_eq!(
+        offsets,
+        [
+            Some(BodyOffset { lean_ahead: 0.25, camera_up: -8.0, ..Default::default() }),
+            Some(BodyOffset {
+                turn: -MAX_BODY_ANGLE,
+                shift_ahead: MAX_BODY_SHIFT,
+                ..Default::default()
+            }),
+            None
+        ]
+    );
+    let (said, offsets) = run("\"game.read\"");
+    assert_eq!((said[1].as_str(), said[2].as_str()), ("true 344 3 false", "denied"));
+    assert!(offsets.is_empty());
+    let (said, offsets) = run("\"input.bind\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), offsets.len()), ("denied", "ok", 3));
+}

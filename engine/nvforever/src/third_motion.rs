@@ -34,7 +34,12 @@
 //!   times the turn, at most 12.5°), about the feet. With Third-person body motion on too, the
 //!   two leans add within one most lean in all (`MAX_TOTAL_LEAN`, 24°; #7657).
 //!
-//! Everything runs only in third person with the main switch on; otherwise it all fades
+//! - **A code mod's offset** ([`ThirdMotionInput::offset`], `third-person-body.set-body-offset`,
+//!   API 0.4, #9744): a lean, turns, a trail and the camera's height of the mod's own, added to
+//!   the rest with a gain of its own, faded the same way while the body is the player's own
+//!   ([`ThirdMotionInput::body_own`]); it needs none of the switches.
+//!
+//! Everything else runs only in third person with the main switch on; otherwise it all fades
 //! out through one gain that ends at exactly nothing ([`GAIN_FLOOR`], as `view_sway.rs`
 //! and `head_bob.rs` do), so switched off the pose is the clips' own, as before. The lean
 //! into starts, stops and turns has a gain of its own, faded the same way, which needs the
@@ -56,6 +61,7 @@
 //!   a negative yaw, and [`ThirdMotionPose::neck_pitch`] has `Player::pitch`'s sign.
 
 use bevy::math::{Quat, Vec2, Vec3};
+use nvf_play::codemod_p2a::fnv_codemod::phase2b::BodyOffset;
 use std::f32::consts::{PI, TAU};
 
 /// Game units per second in one motion unit: the player's run over 20, so a full run is
@@ -232,6 +238,8 @@ pub struct ThirdMotionInput {
     pub body_own: bool,
     /// A player footstep landed since the last update.
     pub footstep: bool,
+    /// What a code mod lays over the pose (module notes).
+    pub offset: Option<BodyOffset>,
 }
 
 /// Body frame: x right, y ahead, z up (game space, before the heading turn). Angles are
@@ -365,6 +373,9 @@ pub struct ThirdMotion {
     accel_forward: f32,
     accel_side: f32,
     last_ahead: Option<f32>,
+    /// A code mod's offset, the last given, and how much of it shows (0–1).
+    mod_offset: BodyOffset,
+    mod_gain: f32,
 }
 
 impl ThirdMotion {
@@ -483,28 +494,34 @@ impl ThirdMotion {
         let head_yaw = self.head_weight * self.head_yaw;
         let chest_pitch = self.chest_weight * soft_clamp(lead, MAX_CHEST_LEAD);
 
-        let (g, ga) = (self.gain, self.accel_gain);
-        let pose = if g == 0.0 && ga == 0.0 {
+        // A code mod's offset: the last one stays under the fade out, so a mod that lets go or
+        // is unloaded does not snap the body straight.
+        self.mod_offset = i.offset.unwrap_or(self.mod_offset);
+        self.mod_gain = ease_share(self.mod_gain, i.offset.is_some() && i.body_own, follow(FADE_SECONDS));
+
+        let (g, ga, gm) = (self.gain, self.accel_gain, self.mod_gain);
+        let o = self.mod_offset;
+        let pose = if g == 0.0 && ga == 0.0 && gm == 0.0 {
             ThirdMotionPose::NONE
         } else {
             // The lean is about the heading's frame, where the velocity is, the lean into
             // starts, stops and turns with it; the hips' yaw (the diagonal turn to the right,
             // the sway back against a turn) under it.
-            let yaw = (sway - self.diagonal).to_radians() * g;
+            let yaw = (sway - self.diagonal).to_radians() * g - o.turn * gm;
             // The two leans add, within one most lean in all (#7657).
-            let ahead = soft_clamp(lean_forward * g + self.accel_forward * ga, MAX_TOTAL_LEAN);
-            let aside = soft_clamp(lean_side * g + self.accel_side * ga, MAX_TOTAL_LEAN);
+            let ahead = soft_clamp(lean_forward * g + self.accel_forward * ga + o.lean_ahead.to_degrees() * gm, MAX_TOTAL_LEAN);
+            let aside = soft_clamp(lean_side * g + self.accel_side * ga + o.lean_right.to_degrees() * gm, MAX_TOTAL_LEAN);
             self.peaks.total_lean_deg = self.peaks.total_lean_deg.max(ahead.abs().max(aside.abs()));
             let root_rotation = Quat::from_rotation_x(-ahead.to_radians()) * Quat::from_rotation_y(aside.to_radians()) * Quat::from_rotation_z(yaw);
             ThirdMotionPose {
                 root_rotation,
-                root_offset: offset * g,
-                spine_yaw: self.diagonal.to_radians() * g,
-                spine2_pitch: chest_pitch.to_radians() * g,
-                neck_yaw: -(sway + head_yaw).to_radians() * g,
-                neck_look_yaw: -head_yaw.to_radians() * g,
-                neck_pitch: head_pitch.to_radians() * g,
-                pivot_z: (vertical_lag + bob - self.drop) * g,
+                root_offset: offset * g + Vec3::new(o.shift_right, o.shift_ahead, 0.0) * gm,
+                spine_yaw: self.diagonal.to_radians() * g - o.waist_turn * gm,
+                spine2_pitch: chest_pitch.to_radians() * g + o.chest_tilt * gm,
+                neck_yaw: -(sway + head_yaw).to_radians() * g - (o.head_turn + o.head_look) * gm,
+                neck_look_yaw: -head_yaw.to_radians() * g - o.head_look * gm,
+                neck_pitch: head_pitch.to_radians() * g + o.head_tilt * gm,
+                pivot_z: (vertical_lag + bob - self.drop) * g + o.camera_up * gm,
             }
         };
         if g > 0.0 {
@@ -562,6 +579,8 @@ impl ThirdMotion {
             head_weight: self.head_weight,
             chest_weight: self.chest_weight,
             head_yaw: self.head_yaw,
+            mod_offset: self.mod_offset,
+            mod_gain: self.mod_gain,
             ..ThirdMotion::default()
         };
     }
@@ -632,6 +651,41 @@ fn angle_diff(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #9744: a code mod's offset shows with every switch off, on the body's own signs, fades
+    /// in and out, and leaves nothing once the mod lets go; not on a body that is not the
+    /// player's own.
+    #[test]
+    fn a_code_mods_offset_fades_in_and_out() {
+        let off = ThirdMotionSettings { on: false, accel_lean: false, ..Default::default() };
+        let offset = BodyOffset { lean_ahead: 0.1, lean_right: 0.05, turn: 0.3, shift_right: 2.0, shift_ahead: -4.0, waist_turn: -0.3, chest_tilt: 0.02, head_turn: 0.2, head_look: 0.5, head_tilt: 0.25, camera_up: -8.0 };
+        let input = ThirdMotionInput { dt: 1.0 / 60.0, body_own: true, offset: Some(offset), ..Default::default() };
+        let mut m = ThirdMotion::default();
+        assert!(m.update(&off, &ThirdMotionInput { offset: None, ..input }).is_none());
+        let first = m.update(&off, &input);
+        assert!(first.pivot_z < 0.0 && first.pivot_z > -2.0, "it eases in: {}", first.pivot_z);
+        for _ in 0..200 {
+            m.update(&off, &input);
+        }
+        let p = m.update(&off, &input);
+        assert_eq!((m.gain(), m.mod_gain), (0.0, 1.0));
+        let want = Quat::from_rotation_x(-0.1) * Quat::from_rotation_y(0.05) * Quat::from_rotation_z(-0.3);
+        assert!(p.root_rotation.angle_between(want) < 1e-3, "{:?}", p.root_rotation);
+        assert_eq!((p.root_offset, p.pivot_z), (Vec3::new(2.0, -4.0, 0.0), -8.0));
+        assert_eq!((p.spine_yaw, p.spine2_pitch), (0.3, 0.02), "the waist turns back to the left");
+        assert_eq!((p.neck_yaw, p.neck_look_yaw, p.neck_pitch), (-0.7, -0.5, 0.25));
+        // Let go: the last offset fades, no snap.
+        let after = m.update(&off, &ThirdMotionInput { offset: None, ..input });
+        assert!(after.pivot_z > -8.0 && after.pivot_z < -6.0, "{}", after.pivot_z);
+        for _ in 0..200 {
+            m.update(&off, &ThirdMotionInput { offset: None, ..input });
+        }
+        assert!(m.update(&off, &ThirdMotionInput { offset: None, ..input }).is_none());
+        // On furniture, in an idle or first person it does not come.
+        for _ in 0..60 {
+            assert!(m.update(&off, &ThirdMotionInput { body_own: false, ..input }).is_none());
+        }
+    }
 
     const RUN: f32 = 344.0;
 

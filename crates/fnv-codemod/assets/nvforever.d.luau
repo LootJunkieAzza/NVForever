@@ -1790,6 +1790,44 @@ declare nvf: {
         stop_orbit: () -> (boolean?, HostError?),
     },
 
+    third_person_body: {
+        -- game.read. nil until the body is in the world (and on the first call). Speeds are
+        -- units a second along the heading, angles radians, turns positive to the right.
+        state: () -> ({
+            ready: boolean,
+            speed_right: number,
+            speed_ahead: number,
+            speed_up: number,
+            airborne: boolean,
+            moving: boolean,
+            clip_ahead: boolean,
+            turns_to_travel: boolean,
+            heading: number,
+            pitch: number,
+            look_yaw: number,
+            aiming: boolean,
+            weapon_out: boolean,
+            interior: boolean,
+            footsteps: number,
+            placements: number,
+        }?, HostError?),
+        -- input.bind. Laid over the game's pose until set again or nil; the game fades it in
+        -- and out. Radians and game units; a field left out is 0.
+        set_offset: (offset: {
+            lean_ahead: number?,
+            lean_right: number?,
+            turn: number?,
+            shift_right: number?,
+            shift_ahead: number?,
+            waist_turn: number?,
+            chest_tilt: number?,
+            head_turn: number?,
+            head_look: number?,
+            head_tilt: number?,
+            camera_up: number?,
+        }?) -> (boolean?, HostError?),
+    },
+
     events_v04: {
         subscribe: (kind: EventV04Kind) -> (),
         unsubscribe: (kind: EventV04Kind) -> (),
