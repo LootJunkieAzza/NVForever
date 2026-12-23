@@ -398,6 +398,17 @@ spends the Action Points itself (so a sprint needs no `game.write`) and hands it
 engine's (`MovementInertia::by_mod`): it works inside the physics step. Both are kept in
 `CameraLayerState`, dropped with their mod.
 
+## 11.4 The first-person view and hands (`first-person-feel`) [design]
+
+For the First-person feel rows, which leave the settings page for a code mod (#9744, #9797). No
+new permission: the weapon is read under `game.read`, its pace set under `physics.write` (it
+changes how soon the player can shoot), the two looks under `input.bind`, as the camera's. The
+mod works out the pace (the weight classes, the attributes' shares); `MovementInertia` uses it as
+given (`pace_by_mod`). The camera motion and the eased clips stay the engine's: the bob goes by
+the footfalls of the arms' own clip in the same frame and shares its breath with the gun, and the
+fades happen inside the pose, where a mod does not run. Kept in `CameraLayerState`, dropped with
+their mod.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -414,5 +425,6 @@ implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motio
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
 `vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `third_person_camera`,
-`third_person_body`, `player_gait`, `events_v04`). Motion-tier
+`third_person_body`, `player_gait`, `first_person_feel`,
+`events_v04`). Motion-tier
 interfaces remain Wasm-only.

@@ -39,6 +39,7 @@ checks.
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-camera` | Read the third-person camera (aiming, wheel distance, circling) and give it a spot |
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-body` | Read how the player's third-person body moves and lay a lean, turn and trail over it |
 | `game.read` / `physics.write` *(0.1+/0.2+)* | `player-gait` | Read how the player moves on foot, sprint them and set the ground inertia |
+| `game.read` / `physics.write` / `input.bind` *(0.1+/0.2+)* | `first-person-feel` | Read the weapon in hand, set the pace it is drawn and aimed at, and have the engine's camera motion and eased clips on |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -114,6 +115,7 @@ permissions = ["events", "audio.radio"]
 | `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
 | `third-person-body` | `nvf.third_person_body` (`state`, `set_offset`) | `v04::third_person_body` |
 | `player-gait` | `nvf.player_gait` (`state`, `set_sprint`, `set_ground_weight`) | `v04::player_gait` |
+| `first-person-feel` | `nvf.first_person_feel` (`state`, `set_weapon_pace`, `set_camera_motion`, `set_clip_smoothing`) | `v04::first_person_feel` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -312,3 +314,16 @@ end
 - `set-ground-weight` (`physics.write`) turns the engine's ground inertia on at a weight from
   0.25 to 1, whatever the settings say; none gives it back to them.
 - With several mods, the latest to ask has each of the two. Unloading the mod lets go of both.
+
+### 14. The first-person view and hands (`first-person-feel`)
+- `get-weapon-feel` (`game.read`) tells what a weapon's pace goes by: the weight of the weapon in
+  hand (none for fists), the player's Agility and Strength now, and the game's own pace for them.
+  None on the first call.
+- `set-weapon-pace` (`physics.write`) sets how fast the weapon is drawn and put away, the seconds
+  aiming takes to come up and go down, and how long the hands take to come back from a reload or an
+  attack. Used as given, whatever the settings say; the Equip Speed perks still come on top. The
+  latest mod to set one has it, until it sets none or is unloaded.
+- `set-camera-motion` (`input.bind`) has the engine's first-person camera motion on: the head bob,
+  the breathing, out of breath after a run, and a blow's jolt. `set-clip-smoothing` (`input.bind`)
+  has its eased first-person clips on. Both are on while the settings or any mod have them on, so
+  a mod can turn them on but not off for the player.

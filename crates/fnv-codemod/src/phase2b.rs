@@ -670,6 +670,42 @@ impl GaitSprint {
 /// The least a mod's ground weight may be (`player-gait.set-ground-weight`); the most is 1.
 pub const LEAST_GROUND_WEIGHT: f32 = 0.25;
 
+/// The weapon in hand and who holds it, as `first-person-feel.get-weapon-feel` gives them
+/// (API 0.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WeaponFeel {
+    pub weapon_weight: Option<f32>,
+    pub agility: f32,
+    pub strength: f32,
+    pub draw: f32,
+    pub aim_up: f32,
+    pub aim_down: f32,
+}
+
+/// The pace of the weapon in hand a mod sets (`first-person-feel.set-weapon-pace`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponPace {
+    pub draw: f32,
+    pub aim_up: f32,
+    pub aim_down: f32,
+    pub hands: f32,
+}
+
+impl WeaponPace {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        if [self.draw, self.aim_up, self.aim_down, self.hands].iter().any(|v| !v.is_finite()) {
+            return Err("weapon pace: every number must be finite");
+        }
+        Ok(WeaponPace {
+            draw: self.draw.clamp(0.1, 4.0),
+            aim_up: self.aim_up.clamp(0.05, 3.0),
+            aim_down: self.aim_down.clamp(0.05, 3.0),
+            hands: self.hands.clamp(0.1, 5.0),
+        })
+    }
+}
+
 /// Committed Phase 2B mutations delivered to [`Phase2bHost`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase2bCommand {
@@ -693,6 +729,21 @@ pub enum Phase2bCommand {
     SetGroundWeight {
         owner: OwnerScope,
         weight: Option<f32>,
+    },
+    /// The weapon's pace (`Some`), or as the settings have it (`None`) (`first-person-feel`, 0.4).
+    SetWeaponPace {
+        owner: OwnerScope,
+        pace: Option<WeaponPace>,
+    },
+    /// The engine's first-person camera motion on for this mod, or no longer.
+    SetCameraMotion {
+        owner: OwnerScope,
+        on: bool,
+    },
+    /// The engine's eased first-person clips on for this mod, or no longer.
+    SetClipSmoothing {
+        owner: OwnerScope,
+        on: bool,
     },
     /// Lay an offset over the third-person body (`Some`), or give it back (`None`)
     /// (`third-person-body`, 0.4).
@@ -955,6 +1006,11 @@ pub trait Phase2bHost: Send + Sync {
         None
     }
 
+    /// The weapon in hand (`first-person-feel`, API 0.4); `None` with no player.
+    fn weapon_feel(&self) -> Option<WeaponFeel> {
+        None
+    }
+
     /// This frame's controller state for `pad-input` (API 0.3, #8003).
     fn pad_snapshot(&self) -> PadSnapshot {
         PadSnapshot::default()
@@ -1056,6 +1112,7 @@ struct RecordingState {
     camera: Option<CameraState>,
     body: Option<BodyState>,
     gait: Option<GaitState>,
+    feel: Option<WeaponFeel>,
     actors_in_radius: Vec<u32>,
     refs_in_radius: Vec<u32>,
     navmesh_path: Vec<[f32; 3]>,
@@ -1078,6 +1135,10 @@ impl RecordingPhase2bHost {
 
     pub fn set_gait_state(&self, gait: Option<GaitState>) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).gait = gait;
+    }
+
+    pub fn set_weapon_feel(&self, feel: Option<WeaponFeel>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).feel = feel;
     }
 
     pub fn set_velocity_fixture(&self, v: [f32; 3]) {
@@ -1293,6 +1354,10 @@ impl Phase2bHost for RecordingPhase2bHost {
 
     fn gait_state(&self) -> Option<GaitState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).gait
+    }
+
+    fn weapon_feel(&self) -> Option<WeaponFeel> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).feel
     }
 
     fn pad_snapshot(&self) -> PadSnapshot {

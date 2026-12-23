@@ -9,7 +9,7 @@ use nvforever_codemod::v02::weather_sky::Rgb;
 use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
     anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
-    procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
+    first_person_feel, procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
     vfx_render_v04, world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset,
     CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
@@ -206,6 +206,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_third_person_camera(lua, &nvf)?;
     install_third_person_body(lua, &nvf)?;
     install_player_gait(lua, &nvf)?;
+    install_first_person_feel(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1235,6 +1236,68 @@ fn install_third_person_body(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("third_person_body", m)?;
+    Ok(())
+}
+
+/// `nvf.first_person_feel` (#9744): `state()`, `set_weapon_pace(pace or nil)`,
+/// `set_camera_motion(on)` and `set_clip_smoothing(on)`.
+fn install_first_person_feel(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match first_person_feel::get_weapon_feel() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(f)) => {
+                let t = lua.create_table()?;
+                t.set("weapon_weight", f.weapon_weight)?;
+                t.set("agility", f.agility)?;
+                t.set("strength", f.strength)?;
+                t.set("draw", f.draw)?;
+                t.set("aim_up", f.aim_up)?;
+                t.set("aim_down", f.aim_down)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_weapon_pace",
+        lua.create_function(|lua, pace: Option<Table>| {
+            let pace = pace
+                .map(|t| {
+                    let part = |key: &str| {
+                        opt_f32(&t, key)?
+                            .ok_or_else(|| Error::runtime(format!("weapon pace needs {key}")))
+                    };
+                    Ok::<_, Error>(first_person_feel::WeaponPace {
+                        draw: part("draw")?,
+                        aim_up: part("aim_up")?,
+                        aim_down: part("aim_down")?,
+                        hands: opt_f32(&t, "hands")?.unwrap_or(1.0),
+                    })
+                })
+                .transpose()?;
+            match first_person_feel::set_weapon_pace(pace) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "set_camera_motion",
+        lua.create_function(|lua, on: bool| match first_person_feel::set_camera_motion(on) {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_clip_smoothing",
+        lua.create_function(|lua, on: bool| match first_person_feel::set_clip_smoothing(on) {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    nvf.set("first_person_feel", m)?;
     Ok(())
 }
 

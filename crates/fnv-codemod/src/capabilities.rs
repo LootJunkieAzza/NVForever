@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
             "third-person-camera",
             "third-person-body",
             "player-gait",
+            "first-person-feel",
         ],
     ),
     v01(
@@ -142,12 +143,12 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "physics.write",
         "Change movement and physics",
-        &["physics-movement", "player-facing", "render-ext", "player-gait"],
+        &["physics-movement", "player-facing", "render-ext", "player-gait", "first-person-feel"],
     ),
     v02(
         "input.bind",
         "Add controls and camera changes",
-        &["input-camera", "pad-input", "input-camera-ext", "render-ext", "third-person-camera", "third-person-body"],
+        &["input-camera", "pad-input", "input-camera-ext", "render-ext", "third-person-camera", "third-person-body", "first-person-feel"],
     ),
     v02("anim.play", "Play animations", &["animations", "render-ext"]),
     v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay", "render-ext"]),
@@ -432,6 +433,7 @@ const V04_GATED: &[&str] = &[
     "third-person-camera",
     "third-person-body",
     "player-gait",
+    "first-person-feel",
     "events-v04",
 ];
 
@@ -626,6 +628,12 @@ pub(crate) fn import_any_permissions(
             _ => &["anim.rig"],
         },
         "dialogue-v04" => &["dialogue.scene"],
+        "first-person-feel" => match function {
+            Some("get-weapon-feel") => &["game.read"],
+            Some("set-weapon-pace") => &["physics.write"],
+            Some("set-camera-motion" | "set-clip-smoothing") => &["input.bind"],
+            _ => &["game.read", "physics.write", "input.bind"],
+        },
         "player-gait" => match function {
             Some("get-gait-state") => &["game.read"],
             Some("set-sprint" | "set-ground-weight") => &["physics.write"],

@@ -50,6 +50,7 @@
 
 use crate::ease::{omega_for, Spring};
 use bevy::prelude::*;
+use fnv_codemod::phase2b::{WeaponFeel, WeaponPace};
 
 /// Seconds to reach a new, faster speed from rest (95%).
 pub const START_SECONDS: f32 = 0.5;
@@ -288,6 +289,10 @@ pub struct MovementInertia {
     /// A code mod's ground inertia (`player-gait.set-ground-weight`, API 0.4), kept by
     /// `crate::sprint::update`: on at this weight whatever the switches say.
     pub by_mod: Option<f32>,
+    /// A code mod's pace for the weapon in hand and its eased clips (`first-person-feel`, API
+    /// 0.4), kept by [`follow_weapon`]: they act whatever the switches say.
+    pub pace_by_mod: Option<WeaponPace>,
+    pub smooth_by_mod: bool,
     /// The weapon in hand's weight (pounds; none: fists or nothing known) and the player's
     /// Agility and Strength now, kept by [`follow_weapon`] and `crate::combat`.
     pub weapon_weight: Option<f32>,
@@ -317,7 +322,7 @@ impl Default for MovementInertia {
     /// What a new game gets: the Global Toggle and Advanced Recoil on, the rest off, so an app
     /// that only adds the resource (a test app, `crate::player::PlayerPlugin`) plays as shipped.
     fn default() -> Self {
-        MovementInertia { advanced: true, on: false, smooth: false, recoil: true, weapon_handling: false, sprint: false, handling: 1.0, weight: 1.0, by_mod: None, weapon_weight: None, agility: 5.0, strength: 5.0, axes: [Spring::REST; 2], last_key: [0.0; 2], starting: None, gliding: None, reports: Vec::new(), ran: true, grounded: true, last_feet: None, last_placed: None }
+        MovementInertia { advanced: true, on: false, smooth: false, recoil: true, weapon_handling: false, sprint: false, handling: 1.0, weight: 1.0, by_mod: None, pace_by_mod: None, smooth_by_mod: false, weapon_weight: None, agility: 5.0, strength: 5.0, axes: [Spring::REST; 2], last_key: [0.0; 2], starting: None, gliding: None, reports: Vec::new(), ran: true, grounded: true, last_feet: None, last_placed: None }
     }
 }
 
@@ -350,15 +355,16 @@ impl MovementInertia {
         self.ground()
     }
 
-    /// The first-person weapon clips follow the settling curve (Animation Smoothing).
+    /// The first-person weapon clips follow the settling curve (Animation Smoothing, or
+    /// a code mod's).
     pub fn smooth_hands(&self) -> bool {
-        self.advanced && self.smooth
+        self.smooth_by_mod || (self.advanced && self.smooth)
     }
 
     /// Drawing, putting away and aiming go by the weapon's weight and the attributes, never
-    /// quicker than the original's (Weapon Handling).
+    /// quicker than the original's (Weapon Handling), or at the pace a code mod sets.
     pub fn handles(&self) -> bool {
-        self.advanced && self.weapon_handling
+        self.pace_by_mod.is_some() || (self.advanced && self.weapon_handling)
     }
 
     /// The view's kick eases in and partly settles back (Advanced Recoil).
@@ -405,6 +411,9 @@ impl MovementInertia {
     /// by its class ([`attribute_rate`]), never quicker than the original's at the same
     /// Agility, its time over that at the Movement Weight.
     pub fn equip_rate(&self) -> f32 {
+        if let Some(p) = self.pace_by_mod {
+            return p.draw;
+        }
         let original = 1.0 / fnv_combat::attack::reload_rate(self.agility);
         if !self.handles() {
             return 1.0 / original;
@@ -418,6 +427,9 @@ impl MovementInertia {
     /// pace by the weapon's weight ([`aim_weight`]) and the attributes ([`aim_rate`]), its
     /// time over the game's own at the Movement Weight; else the game's own.
     pub fn aim_seconds(&self, up: bool) -> f32 {
+        if let Some(p) = self.pace_by_mod {
+            return if up { p.aim_up } else { p.aim_down };
+        }
         let plain = if up { AIM_IN_PLAIN_SECONDS } else { AIM_OUT_PLAIN_SECONDS };
         if !self.handles() {
             return plain;
@@ -430,7 +442,7 @@ impl MovementInertia {
     /// How many times their base times the first-person hands take to come back from a
     /// reload or an attack (the weapon's handling, its part over 1 at the Movement Weight).
     pub fn hands(&self) -> f32 {
-        Self::weighted_extra(self.handling, self.weight()).max(0.1)
+        self.pace_by_mod.map_or_else(|| Self::weighted_extra(self.handling, self.weight()).max(0.1), |p| p.hands)
     }
 
     /// Seconds the first-person view takes into a crouch (`down`) or out of one, at the
@@ -619,8 +631,18 @@ pub fn log_switches(inertia: Res<MovementInertia>, mut last: Local<Option<[bool;
 }
 
 /// Keep [`MovementInertia::handling`] and the weapon's weight on the weapon the player holds
-/// (or is drawing). Logs the draw's and the aim's pace when they change (a smoke check).
-pub fn follow_weapon(mut inertia: ResMut<MovementInertia>, combat: Option<Res<crate::combat::Combat>>, mut logged: Local<Option<(f32, f32)>>) {
+/// (or is drawing), take a code mod's pace and eased clips, and tell the mods of the weapon
+/// once one has asked (`first-person-feel`, #9797). Logs the draw's and the aim's pace when they change (a smoke check).
+pub fn follow_weapon(
+    mut inertia: ResMut<MovementInertia>,
+    combat: Option<Res<crate::combat::Combat>>,
+    (layers, bridge): (Option<Res<crate::codemod_p2b::CameraLayerState>>, Option<Res<crate::codemod_p2b::Phase2bBridge>>),
+    mut logged: Local<Option<(f32, f32)>>,
+) {
+    let by_mod = layers.as_deref().map_or((None, false), |l| (l.weapon_pace(), l.clip_smoothing()));
+    if (inertia.pace_by_mod, inertia.smooth_by_mod) != by_mod {
+        (inertia.pace_by_mod, inertia.smooth_by_mod) = by_mod;
+    }
     let weight = combat.as_deref().and_then(|c| c.forms.weapons.get(&c.player_weapon()?).map(|w| w.weight));
     let handling = match (inertia.handles(), weight) {
         (true, Some(w)) => handling(w),
@@ -631,6 +653,16 @@ pub fn follow_weapon(mut inertia: ResMut<MovementInertia>, combat: Option<Res<cr
     }
     if inertia.weapon_weight != weight {
         inertia.weapon_weight = weight;
+    }
+    if let Some(b) = bridge.as_deref().filter(|b| b.weapon_feel_asked()) {
+        b.publish_weapon_feel(combat.is_some().then(|| WeaponFeel {
+            weapon_weight: weight,
+            agility: inertia.agility,
+            strength: inertia.strength,
+            draw: fnv_combat::attack::reload_rate(inertia.agility),
+            aim_up: AIM_IN_PLAIN_SECONDS,
+            aim_down: AIM_OUT_PLAIN_SECONDS,
+        }));
     }
     let now = (inertia.equip_rate(), inertia.aim_seconds(true));
     if logged.is_none_or(|l| (l.0 - now.0).abs() > 1e-3 || (l.1 - now.1).abs() > 1e-3) {
@@ -673,6 +705,19 @@ mod tests {
         assert_eq!(by.crouch_seconds(true), CROUCH_DOWN_SECONDS * 0.5);
         assert_eq!((by.aim_seconds(true), by.equip_rate()), (own.aim_seconds(true), own.equip_rate()));
         assert!(MovementInertia { advanced: false, ..by }.ground());
+    }
+
+    /// #9797: a code mod's weapon pace and eased clips work with every switch off and as given;
+    /// let go of, the settings' own are back.
+    #[test]
+    fn a_code_mods_weapon_pace_is_used_as_given() {
+        let own = MovementInertia { advanced: false, weapon_weight: Some(20.0), weight: 0.25, handling: 1.5, ..MovementInertia::all_on() };
+        let pace = WeaponPace { draw: 0.4, aim_up: 0.9, aim_down: 0.8, hands: 1.3 };
+        let by = MovementInertia { pace_by_mod: Some(pace), smooth_by_mod: true, ..own.clone() };
+        assert!(!own.handles() && !own.smooth_hands() && by.handles() && by.smooth_hands() && !by.ground());
+        assert_eq!((by.equip_rate(), by.aim_seconds(true), by.aim_seconds(false), by.hands()), (0.4, 0.9, 0.8, 1.3));
+        let back = MovementInertia { pace_by_mod: None, smooth_by_mod: false, ..by };
+        assert_eq!((back.equip_rate(), back.aim_seconds(true)), (own.equip_rate(), AIM_IN_PLAIN_SECONDS));
     }
 
     #[test]

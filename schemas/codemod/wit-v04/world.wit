@@ -1224,6 +1224,47 @@ interface player-gait {
     set-ground-weight: func(weight: option<f32>) -> result<_, error>;
 }
 
+// Gated per function (api = "0.4"). Gameplay tier.
+// How the first-person view and hands feel: the pace of the weapon in hand, the engine's
+// camera motion and its eased clips.
+interface first-person-feel {
+    use nvforever:api/types@0.1.0.{error};
+
+    record weapon-feel {
+        // Pounds; none with nothing or fists in hand.
+        weapon-weight: option<f32>,
+        // The player's now, with every effect on them.
+        agility: f32,
+        strength: f32,
+        // The game's own pace for these, as a weapon-pace has them.
+        draw: f32,
+        aim-up: f32,
+        aim-down: f32,
+    }
+
+    record weapon-pace {
+        // Drawing and putting away, times the clips' own speed, before the perks (0.1 to 4).
+        draw: f32,
+        // Seconds aiming takes to come up and to go down (0.05 to 3).
+        aim-up: f32,
+        aim-down: f32,
+        // How many times their usual time the hands take to come back from a reload or an
+        // attack (0.1 to 5). Shows with the eased clips only.
+        hands: f32,
+    }
+
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-weapon-feel: func() -> result<option<weapon-feel>, error>;
+    // Requires `physics.write`. Kept until the mod sets another or none, which gives the
+    // pace back to the player's settings. The latest mod to set one has it.
+    set-weapon-pace: func(pace: option<weapon-pace>) -> result<_, error>;
+    // Requires `input.bind`. The engine's first-person head bob, breathing and jolts, on
+    // whatever the settings say; off: as the settings have it. On while any mod asks.
+    set-camera-motion: func(on: bool) -> result<_, error>;
+    // Requires `input.bind`. The engine's eased first-person clips, in the same way.
+    set-clip-smoothing: func(on: bool) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1248,6 +1289,7 @@ world code-mod-host-v04 {
     import third-person-camera;
     import third-person-body;
     import player-gait;
+    import first-person-feel;
     import events-v04;
 }
 
@@ -1274,6 +1316,7 @@ world code-mod-v04 {
     import third-person-camera;
     import third-person-body;
     import player-gait;
+    import first-person-feel;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

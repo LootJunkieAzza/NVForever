@@ -685,3 +685,119 @@ end
     let (said, sprints, _) = run("\"physics.write\"");
     assert_eq!((said[1].as_str(), said[2].as_str(), sprints.len()), ("denied", "ok", 3));
 }
+
+/// `first-person-feel` (API 0.4, #9797): the weapon in hand as the engine gives it, and the
+/// three orders within their bounds, each behind its own permission.
+#[test]
+fn first_person_feel_reads_the_weapon_and_sets_its_pace() {
+    use crate::phase2b::{WeaponFeel, WeaponPace};
+    let run = |permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                r#"id = "feel"
+name = "Feel"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "first-person-feel fixture"
+permissions = ["script.functions", {permissions}]
+function-prefix = "Feel_"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+local feel = nvf.first_person_feel
+local ids = {}
+function on_init()
+    for _, name in { "State", "Pace", "Far", "Bad", "Short", "Clear", "Motion", "Smooth" } do
+        ids[script.register_function("Feel_" .. name, {}, "text")] = name
+    end
+end
+local function said(ok, err) return if ok then "ok" else err.code end
+function on_call(id)
+    local name = ids[id]
+    if name == "State" then
+        local s, err = feel.state()
+        if err then return err.code end
+        return if s == nil then "none" else `{s.weapon_weight} {s.agility} {s.strength}`
+    elseif name == "Pace" then
+        return said(feel.set_weapon_pace({ draw = 0.5, aim_up = 0.75, aim_down = 0.5, hands = 1.5 }))
+    elseif name == "Far" then
+        return said(feel.set_weapon_pace({ draw = 0, aim_up = 99, aim_down = -1 }))
+    elseif name == "Bad" then
+        return if pcall(feel.set_weapon_pace, { draw = 0 / 0, aim_up = 1, aim_down = 1 }) then "ok" else "refused"
+    elseif name == "Short" then
+        return if pcall(feel.set_weapon_pace, { draw = 1 }) then "ok" else "refused"
+    elseif name == "Motion" then
+        return said(feel.set_camera_motion(true))
+    elseif name == "Smooth" then
+        return said(feel.set_clip_smoothing(false))
+    end
+    return said(feel.set_weapon_pace(nil))
+end
+"#,
+        )
+        .unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let p2b = Arc::new(RecordingPhase2bHost::default());
+        let mut h = host();
+        h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+        h.load_package_in_game(&Package::open(dir.path()).unwrap(), dir.path(), None, &mut game)
+            .unwrap();
+        let mut ask =
+            |name: &str| match h.call_function(&mut game, name, &ctx(), Vec::new()).unwrap() {
+                XVal::Str(s) => s.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+        let mut said = vec![ask("Feel_State")];
+        p2b.set_weapon_feel(Some(WeaponFeel {
+            weapon_weight: Some(3.5),
+            agility: 6.0,
+            strength: 4.0,
+            ..Default::default()
+        }));
+        for name in ["State", "Pace", "Far", "Bad", "Short", "Clear", "Motion", "Smooth"] {
+            said.push(ask(&format!("Feel_{name}")));
+        }
+        let mut paces = Vec::new();
+        let mut switches = Vec::new();
+        for c in p2b.commands() {
+            match c {
+                Phase2bCommand::SetWeaponPace { pace, .. } => paces.push(pace),
+                Phase2bCommand::SetCameraMotion { on, .. } => switches.push(("motion", on)),
+                Phase2bCommand::SetClipSmoothing { on, .. } => switches.push(("smoothing", on)),
+                _ => {}
+            }
+        }
+        (said, paces, switches)
+    };
+    let (said, paces, switches) = run("\"game.read\", \"physics.write\", \"input.bind\"");
+    assert_eq!(
+        said,
+        ["none", "3.5 6 4", "ok", "ok", "refused", "refused", "ok", "ok", "ok"]
+    );
+    assert_eq!(
+        paces,
+        [
+            Some(WeaponPace { draw: 0.5, aim_up: 0.75, aim_down: 0.5, hands: 1.5 }),
+            Some(WeaponPace { draw: 0.1, aim_up: 3.0, aim_down: 0.05, hands: 1.0 }),
+            None
+        ]
+    );
+    assert_eq!(switches, [("motion", true), ("smoothing", false)]);
+    let (said, paces, switches) = run("\"game.read\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), said[7].as_str()), ("3.5 6 4", "denied", "denied"));
+    assert!(paces.is_empty() && switches.is_empty());
+    let (said, paces, switches) = run("\"physics.write\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), said[7].as_str()), ("denied", "ok", "denied"));
+    assert_eq!((paces.len(), switches.len()), (3, 0));
+}

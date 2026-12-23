@@ -830,6 +830,21 @@ pub struct CameraLayerState {
     /// The sprint a mod asks for and its weight of the ground inertia (`player-gait`, 0.4).
     sprint: Option<(String, fnv_codemod::phase2b::GaitSprint)>,
     ground: Option<(String, f32)>,
+    /// The pace of the weapon in hand a mod sets, and the mods that have the engine's camera
+    /// motion and eased clips on (`first-person-feel`, 0.4).
+    pace: Option<(String, fnv_codemod::phase2b::WeaponPace)>,
+    motion: Vec<String>,
+    smoothing: Vec<String>,
+}
+
+/// `owner` joins or leaves the mods that ask for something.
+fn ask(asked: &mut Vec<String>, owner: &str, on: bool) {
+    let has = asked.iter().any(|o| o == owner);
+    if on && !has {
+        asked.push(owner.to_owned());
+    } else if !on && has {
+        asked.retain(|o| o != owner);
+    }
 }
 
 impl CameraLayerState {
@@ -844,6 +859,9 @@ impl CameraLayerState {
             && self.body.is_none()
             && self.sprint.is_none()
             && self.ground.is_none()
+            && self.pace.is_none()
+            && self.motion.is_empty()
+            && self.smoothing.is_empty()
     }
 
     /// `owner` puts the third-person camera at `spot`, or gives it back (`None`). A mod that
@@ -908,6 +926,41 @@ impl CameraLayerState {
     /// The ground inertia's weight a mod has set.
     pub fn ground_weight(&self) -> Option<f32> {
         self.ground.as_ref().map(|(_, w)| *w)
+    }
+
+    /// `owner` sets the weapon's pace, or gives it back to the settings (another mod's stays);
+    /// the latest mod to ask has it.
+    pub fn set_weapon_pace(&mut self, owner: &str, pace: Option<fnv_codemod::phase2b::WeaponPace>) {
+        match pace.and_then(|p| p.bounded().ok()) {
+            Some(p) => self.pace = Some((owner.to_owned(), p)),
+            None if self.pace.as_ref().is_some_and(|(o, _)| o == owner) => self.pace = None,
+            None => {}
+        }
+    }
+
+    /// The weapon's pace a mod has set.
+    pub fn weapon_pace(&self) -> Option<fnv_codemod::phase2b::WeaponPace> {
+        self.pace.as_ref().map(|(_, p)| *p)
+    }
+
+    /// `owner` has the engine's first-person camera motion on, or no longer.
+    pub fn set_camera_motion(&mut self, owner: &str, on: bool) {
+        ask(&mut self.motion, owner, on);
+    }
+
+    /// Whether a mod has the first-person camera motion on.
+    pub fn camera_motion(&self) -> bool {
+        !self.motion.is_empty()
+    }
+
+    /// `owner` has the engine's eased first-person clips on, or no longer.
+    pub fn set_clip_smoothing(&mut self, owner: &str, on: bool) {
+        ask(&mut self.smoothing, owner, on);
+    }
+
+    /// Whether a mod has the eased first-person clips on.
+    pub fn clip_smoothing(&self) -> bool {
+        !self.smoothing.is_empty()
     }
 
     /// The offset a mod lays over the third-person body.
@@ -1130,6 +1183,15 @@ impl CameraLayerState {
         if self.ground.as_ref().is_some_and(|(o, _)| o == owner) {
             self.ground = None;
             removed += 1;
+        }
+        if self.pace.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.pace = None;
+            removed += 1;
+        }
+        for asked in [&mut self.motion, &mut self.smoothing] {
+            let before = asked.len();
+            asked.retain(|o| o != owner);
+            removed += before - asked.len();
         }
         removed
     }
@@ -3016,6 +3078,7 @@ struct InputSnapshotMirror {
     camera: Option<fnv_codemod::phase2b::CameraState>,
     body: Option<fnv_codemod::phase2b::BodyState>,
     gait: Option<fnv_codemod::phase2b::GaitState>,
+    feel: Option<fnv_codemod::phase2b::WeaponFeel>,
 }
 
 /// Maximum number of navmesh waypoints returned by `spatial-query.find-navmesh-path`.
@@ -3041,6 +3104,8 @@ pub struct Phase2bBridge {
     body_asked: Arc<std::sync::atomic::AtomicBool>,
     /// The same for how the player moves on foot (`player-gait`).
     gait_asked: Arc<std::sync::atomic::AtomicBool>,
+    /// The same for the weapon in hand (`first-person-feel`).
+    feel_asked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Phase2bBridge {
@@ -3132,6 +3197,16 @@ impl Phase2bBridge {
         self.input.write().unwrap_or_else(PoisonError::into_inner).gait = gait;
     }
 
+    /// Whether a mod has asked about the weapon in hand (`publish_weapon_feel`).
+    pub fn weapon_feel_asked(&self) -> bool {
+        self.feel_asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The weapon in hand and who holds it (`crate::inertia::follow_weapon`).
+    pub fn publish_weapon_feel(&self, feel: Option<fnv_codemod::phase2b::WeaponFeel>) {
+        self.input.write().unwrap_or_else(PoisonError::into_inner).feel = feel;
+    }
+
     /// Whether a mod has asked for the third-person body's state (`publish_body_state`).
     pub fn body_state_asked(&self) -> bool {
         self.body_asked.load(std::sync::atomic::Ordering::Relaxed)
@@ -3144,6 +3219,11 @@ impl Phase2bBridge {
 }
 
 impl Phase2bHost for Phase2bBridge {
+    fn weapon_feel(&self) -> Option<fnv_codemod::phase2b::WeaponFeel> {
+        self.feel_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.input.read().unwrap_or_else(PoisonError::into_inner).feel
+    }
+
     fn gait_state(&self) -> Option<fnv_codemod::phase2b::GaitState> {
         self.gait_asked.store(true, std::sync::atomic::Ordering::Relaxed);
         self.input.read().unwrap_or_else(PoisonError::into_inner).gait
@@ -3517,6 +3597,9 @@ fn drive_phase2b_play(
                     }
                 }
                 Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
+                Phase2bCommand::SetWeaponPace { owner, pace } => camera.set_weapon_pace(&owner.mod_id, pace),
+                Phase2bCommand::SetCameraMotion { owner, on } => camera.set_camera_motion(&owner.mod_id, on),
+                Phase2bCommand::SetClipSmoothing { owner, on } => camera.set_clip_smoothing(&owner.mod_id, on),
                 Phase2bCommand::SetGaitSprint { owner, sprint } => camera.set_sprint(&owner.mod_id, sprint),
                 Phase2bCommand::SetGroundWeight { owner, weight } => camera.set_ground_weight(&owner.mod_id, weight),
                 Phase2bCommand::SetBodyOffset { owner, offset } => camera.set_body_offset(&owner.mod_id, offset),
@@ -4012,6 +4095,28 @@ mod tests {
         assert!(layers.body_offset().is_none() && layers.ground_weight().is_none() && layers.sprint().is_some());
         layers.retire_owner("b");
         assert!(layers.sprint().is_none() && layers.is_empty());
+    }
+
+    /// #9797: the weapon's pace is the latest mod's, the camera motion and the eased clips are
+    /// on while any mod has them on, and all three leave with their mod.
+    #[test]
+    fn a_mods_first_person_feel_leaves_with_it() {
+        use fnv_codemod::phase2b::WeaponPace;
+        let pace = |draw| WeaponPace { draw, aim_up: 0.6, aim_down: 0.5, hands: 1.0 };
+        let mut layers = CameraLayerState::default();
+        layers.set_weapon_pace("a", Some(pace(0.5)));
+        layers.set_weapon_pace("b", Some(pace(9.0)));
+        layers.set_weapon_pace("a", None);
+        assert_eq!(layers.weapon_pace().map(|p| p.draw), Some(4.0), "the latest's, held to the bounds");
+        for (owner, on) in [("a", true), ("a", true), ("b", true), ("b", false)] {
+            layers.set_camera_motion(owner, on);
+            layers.set_clip_smoothing(owner, on);
+        }
+        assert!(layers.camera_motion() && layers.clip_smoothing());
+        assert_eq!(layers.retire_owner("a"), 2);
+        assert!(!layers.camera_motion() && !layers.clip_smoothing() && layers.weapon_pace().is_some());
+        assert_eq!(layers.retire_owner("b"), 1);
+        assert!(layers.is_empty());
     }
 
     #[test]

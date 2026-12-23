@@ -1790,6 +1790,30 @@ declare nvf: {
         stop_orbit: () -> (boolean?, HostError?),
     },
 
+    first_person_feel: {
+        -- game.read. nil until the player is in the world (and on the first call). weapon_weight
+        -- is nil for fists; draw, aim_up and aim_down are the game's own pace.
+        state: () -> ({
+            weapon_weight: number?,
+            agility: number,
+            strength: number,
+            draw: number,
+            aim_up: number,
+            aim_down: number,
+        }?, HostError?),
+        -- physics.write. Kept until set again or nil. draw: times the clips' speed (0.1 to 4);
+        -- aim_up, aim_down: seconds (0.05 to 3); hands: times their usual time (0.1 to 5).
+        set_weapon_pace: (pace: {
+            draw: number,
+            aim_up: number,
+            aim_down: number,
+            hands: number?,
+        }?) -> (boolean?, HostError?),
+        -- input.bind. The engine's own effects, on whatever the settings say.
+        set_camera_motion: (on: boolean) -> (boolean?, HostError?),
+        set_clip_smoothing: (on: boolean) -> (boolean?, HostError?),
+    },
+
     player_gait: {
         -- game.read. nil until the player is in the world (and on the first call). ahead and
         -- aside are the movement keys after the engine's locks, -1 to 1.

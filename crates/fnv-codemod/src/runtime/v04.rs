@@ -91,7 +91,7 @@ mod wit_v04 {
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
+    events_v04, external_bridge, first_person_feel, motion_debug, motion_kernels, motion_types, movement_control,
     physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
     third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
 };
@@ -2492,6 +2492,64 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl Data {
+    /// `first-person-feel`'s orders: each is kept by the engine for this mod.
+    fn feel_command(
+        &mut self,
+        permission: &str,
+        command: impl FnOnce(crate::modifiers::OwnerScope) -> crate::phase2b::Phase2bCommand,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("first-person-feel", permission)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(&owner, command(owner.clone()));
+        Ok(())
+    }
+}
+
+impl first_person_feel::Host for Data {
+    fn get_weapon_feel(&mut self) -> Result<Option<first_person_feel::WeaponFeel>, types::Error> {
+        self.v04_read_stage("first-person-feel", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.weapon_feel()).map(|f| first_person_feel::WeaponFeel {
+            weapon_weight: f.weapon_weight,
+            agility: f.agility,
+            strength: f.strength,
+            draw: f.draw,
+            aim_up: f.aim_up,
+            aim_down: f.aim_down,
+        }))
+    }
+
+    fn set_weapon_pace(
+        &mut self,
+        pace: Option<first_person_feel::WeaponPace>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, WeaponPace};
+        let pace = pace
+            .map(|p| {
+                WeaponPace { draw: p.draw, aim_up: p.aim_up, aim_down: p.aim_down, hands: p.hands }
+                    .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        self.feel_command("physics.write", |owner| Phase2bCommand::SetWeaponPace { owner, pace })
+    }
+
+    fn set_camera_motion(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetCameraMotion {
+            owner,
+            on,
+        })
+    }
+
+    fn set_clip_smoothing(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetClipSmoothing {
+            owner,
+            on,
+        })
     }
 }
 

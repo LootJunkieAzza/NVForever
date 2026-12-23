@@ -6799,6 +6799,8 @@ fn drive_body(
     let smooth_with = inertia.as_deref().filter(|i| i.smooth_hands());
     let smooth = smooth_with.is_some();
     let advanced = inertia.as_deref().is_none_or(|i| i.advanced);
+    // Camera Motion: the settings page's, or a code mod's (`first-person-feel`, #9797).
+    let camera_motion = (advanced && state.head_bob) || cam_layers.as_deref().is_some_and(|c| c.camera_motion());
     let is_toddler = toddler.as_deref().is_some_and(|t| t.active);
     if let Some(t) = toddler.as_deref_mut() {
         t.clip_walk_speed = if t.active {
@@ -7022,7 +7024,7 @@ fn drive_body(
     let kick = if attack_now && matches!(prefix, "1hp" | "2hr" | "2ha" | "2hh" | "2hl") { 0.7 + 0.6 * nvf_play::ease::smoothstep(2.0, 20.0, gun_weight) } else { 0.0 };
     // The blows taken since last frame, as one punch (already in the view's frame).
     let punch = blows.as_deref_mut().map_or(Vec3::ZERO, |b| std::mem::take(&mut b.punch));
-    let punch = if advanced && state.head_bob { punch } else { Vec3::ZERO };
+    let punch = if camera_motion { punch } else { Vec3::ZERO };
     let hard_landings = inertia.as_deref().is_some_and(|i| i.landing_weight());
     // The arms' field of view: the console's `fov` can ask for another first-person field
     // of view; otherwise the settings page's (`--viewmodel-fov`). The sway, tuned at the
@@ -7075,7 +7077,7 @@ fn drive_body(
             } },
             kick: if live { 0.0 } else { kick },
             punch: if live { Vec3::ZERO } else { punch },
-            exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
+            exertion: if camera_motion { m.head.exertion() } else { 0.0 },
             reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
             on: sway_runs(advanced, state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
@@ -7098,18 +7100,18 @@ fn drive_body(
             airborne: m.falling,
             velocity: m.velocity,
             vertical,
-            out_of_breath: advanced && state.head_bob,
+            out_of_breath: camera_motion,
             hard_landings,
             // The take-off and landing dip is Movement Inertia's, the rest Camera Motion's.
             landing: hard_landings && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
-            breathing: advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            breathing: camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
             // The view's nudge back from a shot is Advanced Recoil's.
             kick: if soft_recoil { kick } else { 0.0 },
             punch,
-            on: advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            on: camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
             // Sprint's bob and its out of breath, Camera Motion's (`sprint_view.rs`).
             sprint: sprint_share,
-            winded: if advanced && state.head_bob { winded } else { 0.0 },
+            winded: if camera_motion { winded } else { 0.0 },
         });
         at = [at[0] + o.x, at[1] + o.y, at[2] + o.z];
         moved[1] = o != Vec3::ZERO;
@@ -7371,7 +7373,7 @@ fn drive_body(
     // view about its own line, so the crosshair's point and the aim stay.
     let stride = stride_phase.unwrap_or(0.0);
     // None started in a conversation's close-up, whose view is upright ([`TalkZoom::view`]).
-    let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
+    let roll_on = camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
     let roll = m.sprint.roll(stride, sprint_share, roll_on, dt) + mod_view.map_or(0.0, |[_, r]| r);
     if roll != 0.0 && player.body_view.is_none() && !third_view {
         player.body_view = Some(crate::sprint_view::rolled_view(player.heading, player.pitch, roll));

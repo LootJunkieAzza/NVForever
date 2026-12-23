@@ -92,7 +92,7 @@ pub mod bindings {
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
+    events_v04, external_bridge, first_person_feel, motion_debug, motion_kernels, motion_types, movement_control,
     physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
     third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
 };
@@ -116,6 +116,7 @@ pub use procedural_gfx::{
 pub use radio_audio::{
     MusicStem, MusicStemsSpec, RadioStationSpec, RadioTrack, RadioTransmitter,
 };
+pub use first_person_feel::{WeaponFeel, WeaponPace};
 pub use player_gait::{GaitState, Heartbeat, Sprint};
 pub use third_person_body::{BodyOffset, BodyState as PlayerBodyState};
 pub use third_person_camera::{CameraOrbit, CameraSpot, CameraState};
