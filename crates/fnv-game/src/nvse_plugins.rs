@@ -7,15 +7,6 @@ use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 
-impl Game<'_> {
-    /// Whether `item` has been marked unique via `ToggleItemUnique` (and therefore
-    /// excluded as an optional repair-part source in the item repair menu)
-    /// [documented: GECK wiki ToggleItemUnique / IsItemUnique].
-    pub fn is_item_unique(&self, item: FormId) -> bool {
-        self.gaps.unique_items.contains(&item)
-    }
-}
-
 
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {

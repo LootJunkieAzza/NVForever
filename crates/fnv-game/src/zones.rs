@@ -320,7 +320,7 @@ impl<'a> Game<'a> {
         let player_level = self.list_player_level();
         let placed = self.world.placed;
         // A script's zone for the cell or its worldspace first (`nvse_jg5::cell_zone`).
-        let mut zones: Vec<FormId> = crate::nvse_jg5::cell_zone(self, cell).into_iter().collect();
+        let mut zones: Vec<FormId> = self.world.cell_zone_of(cell).into_iter().collect();
         let refs: Vec<FormId> = placed.by_cell.get(&cell).cloned().unwrap_or_default();
         for &r in &refs {
             zones.extend(self.world.ref_own_zone(r));

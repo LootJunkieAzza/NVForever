@@ -972,7 +972,7 @@ fn weapon_scalar_int_field(g: &Game<'_>, item: FormId, sub: &str, path: &str, va
     let Some(expected) = value.as_i64() else {
         return Match::Unknown;
     };
-    match crate::nvse::record_value(g, item, sub, path) {
+    match crate::live_reads::record_value(g, item, sub, path) {
         Some(XVal::Num(n)) if n.is_finite() => {
             if n.trunc() as i64 == expected {
                 Match::Yes
@@ -988,7 +988,7 @@ fn weapon_int_field(g: &Game<'_>, item: FormId, sub: &str, path: &str, value: &J
     if g.data.sig(item) != Some(*b"WEAP") {
         return mismatched_type(explicit_form);
     }
-    match crate::nvse::record_value(g, item, sub, path) {
+    match crate::live_reads::record_value(g, item, sub, path) {
         Some(XVal::Num(n)) if n.is_finite() => number_set(value, n.trunc() as i64),
         _ => Match::Unknown,
     }
@@ -1080,7 +1080,7 @@ fn armor_biped_match(g: &Game<'_>, item: FormId, bit: u32, value: &Json, explici
     if g.data.sig(item) != Some(*b"ARMO") {
         return mismatched_type(explicit_form);
     }
-    let mask = match crate::nvse::record_value(g, item, "BMDT", "biped_flags") {
+    let mask = match crate::live_reads::record_value(g, item, "BMDT", "biped_flags") {
         Some(XVal::Num(n)) if n.is_finite() => n.trunc() as i64 as u64,
         _ => 0,
     };

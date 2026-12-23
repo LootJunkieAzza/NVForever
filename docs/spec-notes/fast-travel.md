@@ -115,7 +115,7 @@ are tried in, are NVForever's reading [hypothesis unless marked]:
      GetPCCanFastTravel share. The player's travel tweaks Fast Travel From Anywhere, No
      Fast Travel, in the Air, Near Enemies and Encumbered change both answers, and
      `Game::fast_travel`'s, by one rule, `fnv_game::fast_travel::Tweakable::apply`
-     (docs/design/tweaks.md, #9232). No Travel on a Crippled Leg and Costs a Nuka-Cola
+     (docs/design/tweaks.md, #9232). No Travel on a Crippled Leg and Costs a Bottle
      change the map's answer only [design: they are refusals of the player's own trip
      at the map, a crippled leg and a bottle the map takes; GetPCCanFastTravel answers
      the game's own rule plus the tweaks that lift or block that rule, and a mod that

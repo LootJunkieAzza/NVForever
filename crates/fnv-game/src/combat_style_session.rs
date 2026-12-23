@@ -58,7 +58,7 @@ impl<'a> Game<'a> {
     /// Called before a new alias is installed: copy effective source values once.
     pub(crate) fn snapshot_combat_style(&mut self, source: FormId, clone: FormId) {
         let Some(value) = self.combat_style_form(source).map(Cow::into_owned) else { return };
-        let raw = crate::nvse_jip4::combat_style_raw_snapshot(self, source);
+        let raw = (crate::ext_calls::EXTENDER.combat_style_snapshot)(self, source);
         self.combat_style_edits.typed.insert(clone, value);
         self.combat_style_edits.raw_clones.insert(clone, raw);
     }

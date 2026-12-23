@@ -11,20 +11,11 @@ use crate::game::{Game, RunCtx};
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use serde_json::{json, Map, Value};
+// Shared with the rules, so defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::ext_probes::QueryStep;
 
 pub const STEPS_FORMAT: &str = "fnv.capture.steps/1";
 pub const PROBES_FORMAT: &str = "fnv.ext.probes/1";
-
-/// One query step of a job.
-#[derive(Debug, Clone, PartialEq)]
-pub struct QueryStep {
-    /// The whole function script (`Begin Function { } … End`).
-    pub script: String,
-    /// The row's id.
-    pub label: String,
-    /// The answer as text whatever its type (the capture's `text` steps).
-    pub text: bool,
-}
 
 /// The probe set of a query job (its name with `_` as `-`, as jip_probes.py names the
 /// golden) and its query steps in order. Only query jobs: a step without a query (a

@@ -378,7 +378,7 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
         // 2026-11-13].
         "setmcmmodlist" => {
             let form = match args.get(4) {
-                Some(XVal::Ref(f)) => crate::nvse::shown_name(g, fnv_sim::FormId(*f)),
+                Some(XVal::Ref(f)) => crate::live_reads::shown_name(g, fnv_sim::FormId(*f)),
                 _ => String::new(),
             };
             let ui = &mut g.ui_tree;

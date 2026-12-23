@@ -10,7 +10,8 @@ use crate::cond::{Cmp, Condition, Operand, RunOn};
 use crate::game::Game;
 use fnv_script::vm::{ArgValue, ArrayKind, Value, XKey, XVal};
 use fnv_sim::FormId;
-use std::collections::HashMap;
+// This module's state in `Game` is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_one111::{DamageCalc, ListKey, One111State};
 
 /// "INT_MIN aka -2147483648", the getters' "something went wrong" [documented:
 /// GetConditionFormOneInt; GetOnDamageCalcNumb].
@@ -21,45 +22,8 @@ pub const INT_MIN: f64 = -2_147_483_648.0;
 /// GetVampire].
 pub const GET_VAMPIRE: u16 = 4136;
 
-/// A condition list, by the kind of entity [documented: GetConditionFormOneCount,
-/// GetConditionFormTwoCount, GetConditionFormThreeCount]: FormOne a recipe, idle,
-/// package or topic info; FormTwo an actor effect's or ingestible's effect, a message's
-/// button or a terminal's menu item (`first`); FormThree a quest's (`first` −1) or an
-/// objective's target (`first` the objective, `second` the target), a perk's (`first` −1)
-/// or a perk entry's condition page (`first` the entry, `second` the page).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ListKey {
-    One(FormId),
-    Two(FormId, i32),
-    Three(FormId, i32, i32),
-}
 
-/// The values of the hit being calculated, as One111's damage events give them
-/// [documented: GetOnDamageCalcNumb, GetOnDamageCalcFlag, GetOnDamageCalcRef,
-/// GetOnDamageCalcAdditionalNumb]: `numbers` by GetOnDamageCalcNumb's IDs 0–9 (`None` not
-/// set), `additional` by GetOnDamageCalcAdditionalNumb's 0–5, `flags` the HitData flags,
-/// `refs` source, target, weapon and projectile.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct DamageCalc {
-    pub numbers: [Option<f64>; 10],
-    pub additional: [Option<f64>; 6],
-    pub flags: u32,
-    pub refs: [Option<FormId>; 4],
-}
 
-/// This plugin's session state.
-#[derive(Debug, Default)]
-pub struct One111State {
-    /// Condition lists a script changed: the whole changed list, read instead of the
-    /// record's.
-    pub lists: HashMap<ListKey, Vec<Condition>>,
-    /// The weapons' additional stat vectors: (weapon base, vector type 0–6) -> the pairs
-    /// (health 0–1, value), sorted by health [documented: GetWeapAdditionalVectorValue].
-    pub vectors: HashMap<(FormId, u8), Vec<(f64, f64)>>,
-    /// The hit whose damage event is running (`Game::one111_damage_calc_begin`); `None`
-    /// outside one.
-    pub damage_calc: Option<DamageCalc>,
-}
 
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {
@@ -132,23 +96,6 @@ fn new_condition() -> Condition {
 const CMPS: [Cmp; 6] = [Cmp::Eq, Cmp::Ne, Cmp::Gt, Cmp::Ge, Cmp::Lt, Cmp::Le];
 
 impl Game<'_> {
-    /// The condition list the game's own systems read for an entity: the copy a script
-    /// changed with One111's setters (Set…/Add…/Delete…/SwapConditionForm…), else
-    /// `record`, the list the record gives. The changes last for the session and apply
-    /// wherever the game tests that list [documented: SetConditionFormOneInt, "changes
-    /// the condition"; hypothesis: that the game's own tests read the changed list, as
-    /// they read the one the plugin edits in place]. Recipes, terminal items, message
-    /// buttons, topic infos and packages read through this
-    /// (docs/spec-notes/ext-one111.md).
-    pub fn condition_list<'c>(&self, key: ListKey, record: &'c [Condition]) -> std::borrow::Cow<'c, [Condition]> {
-        if !self.one111.lists.is_empty() {
-            if let Some(l) = self.one111.lists.get(&key) {
-                return std::borrow::Cow::Owned(l.clone());
-            }
-        }
-        std::borrow::Cow::Borrowed(record)
-    }
-
     /// A condition list: the script's changed copy, else the record's; `None` for an
     /// entity or index that has none ("something is wrong").
     pub fn one111_list(&self, key: ListKey) -> Option<Vec<Condition>> {
