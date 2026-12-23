@@ -557,7 +557,16 @@ the code]:
 | Faction reactions | `GetFactionReaction`, `ModFactionReaction` |
 | References | `GetFirstRef`, `GetFirstRefInCell`, `GetNextRef`, `GetNumRefs`, `GetNumRefsInCell`, `GetRefs`, `GetRefsInCell`, `GetParentWorldspace`, `IsPersistent`, `GetOwner` |
 | Leveled lists | `AddNPCToLeveledList`, `AddCreatureToLeveledList`, `GetNumLevItems`, `GetNthLevItem`, `GetNthLevItemCount`, `GetNthLevItemLevel`, `GetLevItemIndexByLevel`, `GetLevItemIndexByForm`, `LeveledListHasFormDeep`, `GetChanceNone`, `SetChanceNone`, `SetChanceNoneGlobal`, `GetLeveledListFlags`, `SetLeveledListFlags`, `LeveledListAddForm`, `LeveledListRemoveForm`, `RemoveFormFromLeveledList`, `LeveledListReplaceForm`, `LeveledListClear`, `RemoveNthLevItem`, `SetNthLevItem`, `SetNthLevItemCount`, `SetNthLevItemLevel` |
+| Sound traits | `GetSoundTraitNumeric`, `SetSoundTraitNumeric` |
 <!-- script-call-extenders: end -->
+
+Pending maintainer decision on #10036, `codemod_sound_call` also dispatches nine
+unregistered `NVF…` physical sound falloff bridge functions (not in
+`extender_registry.tsv`; see `docs/spec-notes/sound-falloff.md` §6):
+`NVFSetSoundFalloff`, `NVFSetSoundFalloffBands`, `NVFSetSoundFalloffAlpha`,
+`NVFClearSoundFalloff`, `NVFSetSoundClassFalloff`, `NVFSetSoundClassFalloffBands`,
+`NVFSetSoundClassFalloffAlpha`, `NVFClearSoundClassFalloff`, and
+`NVFClearAllSoundFalloffs`.
 
 The gate is `Game::invoke_gameplay_extender`: the unrestricted dispatcher also has disk
 and script-loading commands. Which more to let through is an open question (#10036).

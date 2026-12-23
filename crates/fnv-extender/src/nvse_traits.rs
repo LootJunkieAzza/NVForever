@@ -41,6 +41,9 @@ fn num(args: &[XVal], k: usize, dflt: f64) -> f64 {
 pub trait NvseTraitsGame {
     fn sound_source_override(&self, f: FormId) -> Option<&str>;
     fn sound_trait_override(&self, f: FormId, slot: i64) -> Option<f64>;
+    fn sound_falloff_sync_token(&self) -> (u64, u64);
+    fn sound_falloff_override(&self, f: FormId) -> Option<&fnv_util::sound_falloff::PhysicalFalloff>;
+    fn sound_falloff_for_edid(&self, f: FormId, edid: Option<&str>, is_2d: bool, is_loop: bool) -> Option<fnv_util::sound_falloff::PhysicalFalloff>;
     fn image_space_sync_token(&self) -> (u64, u64);
     fn weather_fog_sync_token(&self) -> (u64, u64);
     fn image_space_trait_overrides(&self, form: FormId) -> Vec<(i64, f64)>;
@@ -63,6 +66,36 @@ impl NvseTraitsGame for Game<'_> {
     /// (including any override snapshotted at `TempCloneForm` creation time).
     fn sound_trait_override(&self, f: FormId, slot: i64) -> Option<f64> {
         self.traits.values.get(&(f, SOUND, slot)).copied()
+    }
+
+    /// Unique `(game_instance_id, falloff_revision)` token for audio sync of physical
+    /// sound falloff overrides.
+    fn sound_falloff_sync_token(&self) -> (u64, u64) {
+        (self.traits.instance_id, self.traits.falloff_revision)
+    }
+
+    /// The session physical falloff override directly stored for `f`.
+    fn sound_falloff_override(&self, f: FormId) -> Option<&fnv_util::sound_falloff::PhysicalFalloff> {
+        self.traits.falloffs.get(&f)
+    }
+
+    /// Resolve a physical falloff override for a `SOUN` record: direct per-FormID override
+    /// wins; otherwise falls back to `falloff_classes` via `classify_sound_edid`.
+    fn sound_falloff_for_edid(
+        &self,
+        f: FormId,
+        edid: Option<&str>,
+        is_2d: bool,
+        is_loop: bool,
+    ) -> Option<fnv_util::sound_falloff::PhysicalFalloff> {
+        if let Some(&pf) = self.traits.falloffs.get(&f) {
+            return Some(pf);
+        }
+        if self.traits.falloff_classes.is_empty() {
+            return None;
+        }
+        let class = fnv_util::sound_falloff::classify_sound_edid(edid?, is_2d, is_loop)?;
+        self.traits.falloff_classes.get(class).copied()
     }
 
     /// Unique `(game_instance_id, image_space_revision)` token for renderer consumers
@@ -504,6 +537,185 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         _ => return None,
     };
     Some(Ok(v))
+}
+
+/// Code-mod bridge for sound traits (`GetSoundTraitNumeric`, `SetSoundTraitNumeric`) and
+/// physical outdoor sound falloff overrides (`NVFSetSoundFalloff*` / `NVFClearSoundFalloff*`).
+pub(crate) fn codemod_sound_call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, String>> {
+    use fnv_util::sound_falloff::PhysicalFalloff;
+
+    let zero = XVal::Num(0.0);
+    match name {
+        "getsoundtraitnumeric" | "setsoundtraitnumeric" => return call(g, name, args),
+        "nvfsetsoundfalloff" => {
+            let Some(sound) = form(args, 0) else {
+                return Some(Err("sound FormID is required".into()));
+            };
+            if g.data.sig(g.unclone(sound)) != Some(*b"SOUN") {
+                return Some(Err("target form is not a SOUN record".into()));
+            }
+            let farg = |idx: usize, dflt: f32| match args.get(idx) {
+                Some(XVal::Num(n)) if n.is_finite() => *n as f32,
+                _ => dflt,
+            };
+            let entry = g.traits.falloffs.entry(sound).or_default();
+            entry.ref_distance = farg(1, entry.ref_distance).max(1.0);
+            entry.max_distance = farg(2, entry.max_distance).max(0.0);
+            let upm = farg(3, entry.units_per_meter);
+            if upm > 0.0 {
+                entry.units_per_meter = upm;
+            }
+            entry.spread_exponent = farg(4, entry.spread_exponent).clamp(0.0, 4.0);
+            entry.ground_db_per_decade = farg(5, entry.ground_db_per_decade).max(0.0);
+            if let Some(XVal::Num(db)) = args.get(6) {
+                if db.is_finite() {
+                    entry.static_attenuation_db = Some((*db as f32).abs());
+                }
+            }
+            if let Some(XVal::Num(c)) = args.get(7) {
+                if c.is_finite() {
+                    entry.speed_of_sound_m_s = (*c as f32).max(0.0);
+                }
+            }
+            if let Some(XVal::Num(keep)) = args.get(8) {
+                entry.preserve_max_distance = *keep != 0.0;
+            }
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfsetsoundclassfalloff" => {
+            let Some(XVal::Str(class)) = args.first() else {
+                return Some(Err("class name string is required".into()));
+            };
+            let key = class.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                return Some(Err("class name must not be empty".into()));
+            }
+            let farg = |idx: usize, dflt: f32| match args.get(idx) {
+                Some(XVal::Num(n)) if n.is_finite() => *n as f32,
+                _ => dflt,
+            };
+            let entry = g.traits.falloff_classes.entry(key).or_default();
+            entry.ref_distance = farg(1, entry.ref_distance).max(1.0);
+            entry.max_distance = farg(2, entry.max_distance).max(0.0);
+            let upm = farg(3, entry.units_per_meter);
+            if upm > 0.0 {
+                entry.units_per_meter = upm;
+            }
+            entry.spread_exponent = farg(4, entry.spread_exponent).clamp(0.0, 4.0);
+            entry.ground_db_per_decade = farg(5, entry.ground_db_per_decade).max(0.0);
+            if let Some(XVal::Num(c)) = args.get(6) {
+                if c.is_finite() {
+                    entry.speed_of_sound_m_s = (*c as f32).max(0.0);
+                }
+            }
+            if let Some(XVal::Num(keep)) = args.get(7) {
+                entry.preserve_max_distance = *keep != 0.0;
+            }
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfsetsoundclassfalloffbands" => {
+            let Some(XVal::Str(class)) = args.first() else {
+                return Some(Err("class name string is required".into()));
+            };
+            let key = class.trim().to_ascii_lowercase();
+            let mut raw = [0.0f32; 8];
+            for (i, dst) in raw.iter_mut().enumerate() {
+                *dst = match args.get(1 + i) {
+                    Some(XVal::Num(n)) if n.is_finite() && *n > 0.0 => *n as f32,
+                    _ => 0.0,
+                };
+            }
+            let entry = g.traits.falloff_classes.entry(key).or_default();
+            entry.band_weights = PhysicalFalloff::normalize_weights(raw);
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfsetsoundclassfalloffalpha" => {
+            let Some(XVal::Str(class)) = args.first() else {
+                return Some(Err("class name string is required".into()));
+            };
+            let key = class.trim().to_ascii_lowercase();
+            let mut alphas = [0.0f32; 8];
+            for (i, dst) in alphas.iter_mut().enumerate() {
+                *dst = match args.get(1 + i) {
+                    Some(XVal::Num(n)) if n.is_finite() && *n >= 0.0 => *n as f32,
+                    _ => 0.0,
+                };
+            }
+            let entry = g.traits.falloff_classes.entry(key).or_default();
+            entry.band_alpha_db_per_m = alphas;
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfclearsoundclassfalloff" => {
+            let Some(XVal::Str(class)) = args.first() else {
+                return Some(Ok(zero));
+            };
+            let key = class.trim().to_ascii_lowercase();
+            if g.traits.falloff_classes.remove(&key).is_some() {
+                g.traits.note_sound_falloff_change();
+            }
+            Some(Ok(zero))
+        }
+        "nvfsetsoundfalloffbands" => {
+            let Some(sound) = form(args, 0) else {
+                return Some(Err("sound FormID is required".into()));
+            };
+            if g.data.sig(g.unclone(sound)) != Some(*b"SOUN") {
+                return Some(Err("target form is not a SOUN record".into()));
+            }
+            let mut raw = [0.0f32; 8];
+            for (i, dst) in raw.iter_mut().enumerate() {
+                *dst = match args.get(1 + i) {
+                    Some(XVal::Num(n)) if n.is_finite() && *n > 0.0 => *n as f32,
+                    _ => 0.0,
+                };
+            }
+            let entry = g.traits.falloffs.entry(sound).or_default();
+            entry.band_weights = PhysicalFalloff::normalize_weights(raw);
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfsetsoundfalloffalpha" => {
+            let Some(sound) = form(args, 0) else {
+                return Some(Err("sound FormID is required".into()));
+            };
+            if g.data.sig(g.unclone(sound)) != Some(*b"SOUN") {
+                return Some(Err("target form is not a SOUN record".into()));
+            }
+            let mut alphas = [0.0f32; 8];
+            for (i, dst) in alphas.iter_mut().enumerate() {
+                *dst = match args.get(1 + i) {
+                    Some(XVal::Num(n)) if n.is_finite() && *n >= 0.0 => *n as f32,
+                    _ => 0.0,
+                };
+            }
+            let entry = g.traits.falloffs.entry(sound).or_default();
+            entry.band_alpha_db_per_m = alphas;
+            g.traits.note_sound_falloff_change();
+            Some(Ok(zero))
+        }
+        "nvfclearsoundfalloff" => {
+            let Some(sound) = form(args, 0) else {
+                return Some(Ok(zero));
+            };
+            if g.traits.falloffs.remove(&sound).is_some() {
+                g.traits.note_sound_falloff_change();
+            }
+            Some(Ok(zero))
+        }
+        "nvfclearallsoundfalloffs" => {
+            if !g.traits.falloffs.is_empty() || !g.traits.falloff_classes.is_empty() {
+                g.traits.falloffs.clear();
+                g.traits.falloff_classes.clear();
+                g.traits.note_sound_falloff_change();
+            }
+            Some(Ok(zero))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
