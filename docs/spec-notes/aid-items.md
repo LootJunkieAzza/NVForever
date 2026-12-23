@@ -374,6 +374,11 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   #1167); the normal Stimpak, 30 at Medicine 17's potency 1.34, restored 40 and with
   Better Healing 48, not 40.2 and 48.24 (captures pk_better_healing*)]. Before
   2026-11-01 the product was kept whole.
+- An ingestible cast by a script (`CastImmediateOnSelf`) gets the potency and the perk
+  factors (§10) of a use, and no addiction roll [hypothesis: a comment in Lonesome Road's
+  `NVDLC04AutoInjectQuestSCRIPT` says it casts the consumable, not its effect, so that the
+  player's stats count, #9784; observer check 9784-scripted-stimpak-medicine]. A spell
+  cast that way keeps its magnitudes.
 - A new character (Medicine 15) heals 30 × 1.3 = 39 with a Stimpak, and 6 × 6 = 36 with
   the Hardcore one.
 
