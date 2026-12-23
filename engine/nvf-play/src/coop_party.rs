@@ -95,8 +95,9 @@ const T_ACTIVATE: u8 = 6;
 /// A guest's button choice on a relayed message box (#8122).
 const T_BUTTON: u8 = 7;
 /// A guest's [`Msg::Refresh`]: its listeners changed (`crate::coop_listen`; Listen to
-/// Conversation's required feature 5218, so every game in a session reads it).
-const T_REFRESH: u8 = 8;
+/// Conversation's required feature 5218, so every game in a session reads it). A game that
+/// does not know the number ignores the message [design: 8 and 9 are other party messages'].
+const T_REFRESH: u8 = 10;
 /// Values, and listeners' values, a [`Msg::Stats`] carries at most [design: S.P.E.C.I.A.L.,
 /// karma and the skills are 22, so this leaves room for more].
 const STATS_MAX: usize = 40;
@@ -897,6 +898,7 @@ mod tests {
         assert_eq!(Msg::Open { seq: 1, actor: 10, topic: 20 }.encode()[0], T_GREET);
         assert_eq!(Msg::Activate { seq: 1, reference: 10 }.encode()[0], T_ACTIVATE);
         assert_eq!(Msg::Button { seq: 1, index: 2 }.encode()[0], T_BUTTON);
+        assert_eq!(Msg::Refresh { seq: 1 }.encode()[0], 10);
 
         // Over-limit MenuReply bounds and unknown MenuThen tags are rejected.
         let shown = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 3, hidden: vec![1] }, items: vec![] } }.encode();
