@@ -494,11 +494,16 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 /// `merchant.ShowBarterMenu [discount]`: the barter menu with the calling actor as the
 /// merchant (`Game::barter_requests`; the engine draws it and closes the menu). The
 /// discount is clamped to its documented range, -100 to 100 [documented: GECK wiki
-/// ShowBarterMenu].
+/// ShowBarterMenu]. From a script that runs as the merchant's line starts, the menu opens
+/// when the line has been said ([`Game::barter_when_said`]).
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
-    g.barter_requests.push(crate::game::BarterRequest { merchant, discount, opened_in_game: true });
+    let request = crate::game::BarterRequest { merchant, discount, opened_in_game: true };
+    if g.barter_when_said(request) {
+        return none();
+    }
+    g.barter_requests.push(request);
     open(g, menus::BARTER)
 }
 

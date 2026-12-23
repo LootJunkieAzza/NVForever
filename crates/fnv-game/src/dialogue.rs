@@ -952,10 +952,13 @@ impl<'a> Game<'a> {
             self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
         }
         self.emit_response(actor, def, topic, info, skip);
+        self.barter_after_line = None;
+        let outer = self.line_starting.replace(actor);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        self.line_starting = outer;
         self.jip_dialog_topic(actor, topic, info);
     }
 
@@ -1174,6 +1177,10 @@ impl<'a> Game<'a> {
         if !def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        if let Some(r) = self.barter_after_line.take().filter(|r| self.menu.is_none() && !self.is_dead(r.merchant)) {
+            self.barter_requests.push(r);
+            self.open_menu(crate::game::menus::BARTER);
+        }
         self.softlock_seen.complete_line(info);
         for t in self.player.topics.learn(&def.add_topics) {
             self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
@@ -1221,6 +1228,24 @@ impl<'a> Game<'a> {
             return;
         }
         self.after_line(actor, topic, info);
+    }
+
+    /// Whether `request`'s barter menu waits for the line the merchant has just begun: asked
+    /// for by a script that runs as the line starts (its begin result, or the end result of a
+    /// Run Immediately line), it opens when the line is over ([`Game::finish_line`]), as from
+    /// an end result. Opened at once, the menu held the line, and the merchant said the
+    /// line after it was closed, as if to trade again (#9764: Cliff Briscoe's INFO
+    /// 0x0008D08B, one of four of FalloutNV.esm's 90 barter lines whose only result is the
+    /// begin one) [design: dialogue.md section 3.6; the original's order is not captured,
+    /// observer check 9764-barter-from-a-begin-script].
+    pub(crate) fn barter_when_said(&mut self, request: crate::game::BarterRequest) -> bool {
+        let waits = self.party.guest.is_none()
+            && self.line_starting == Some(request.merchant)
+            && self.dialogue.as_ref().is_some_and(|c| c.actor == request.merchant && c.line.is_some());
+        if waits {
+            self.barter_after_line = Some(request);
+        }
+        waits
     }
 
     /// The conversation goes on once the menu a line's end script opened is closed
@@ -2115,6 +2140,7 @@ impl<'a> Game<'a> {
             self.keep_unanswered_line(c.actor);
         }
         self.line_after_menu = None;
+        self.barter_after_line = None;
         self.dead_through = None;
         // A talk the host runs: it is told this one is over unless it ended it itself.
         if self.party.guest.take().is_some() && !self.party.closing_now() {
