@@ -92,11 +92,15 @@ pub fn start_strength(aid: Option<f32>, row: f32) -> f32 {
     aid.unwrap_or(row)
 }
 
+/// The light writer: after it the main camera's `AirCamera` is whole (the portals' copy it).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FollowLight;
+
 pub struct AirLightPlugin;
 
 impl Plugin for AirLightPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, follow_light.after(crate::medium_air_grid::follow_air).before(crate::solid_cores::CoreSystems));
+        app.add_systems(PostUpdate, follow_light.in_set(FollowLight).after(crate::medium_air_grid::follow_air).before(crate::solid_cores::CoreSystems));
     }
 }
 
@@ -600,6 +604,7 @@ mod tests {
             release_interior_volumes: false,
             share: 0.0,
             draws: false,
+            portal: None,
         };
         app.world_mut().spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Projection::default(), cam));
     }

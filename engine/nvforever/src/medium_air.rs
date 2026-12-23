@@ -183,6 +183,36 @@ pub const AIR_AGREE_SLICES: f32 = 0.25;
 /// finite value (2 - 2^-10) x 2^15], so bloom and exposure never meet an infinity [design]. Mirrored in the composite.
 pub const AIR_HDR_MAX: f32 = 60_000.0;
 const _: () = assert!(AIR_HDR_MAX < 65_504.0);
+/// How far in front of an opening quad's plane a depth sample may lie, in view depth, and still be
+/// the far world seen through the opening [design, #8713]. The quad stands 8 units behind the
+/// opening's plane (portal.rs `QUAD_BEHIND`), the far world is cut at the plane itself, so its
+/// nearest points lie that much in front of the quad; 12 holds them with room, and a near-world
+/// surface in front of the quad by more (a gate leaf, a fence) is not taken for the opening.
+/// Mirrored in the composite.
+#[cfg(test)]
+pub const AIR_OPENING_SLACK: f32 = 12.0;
+
+/// Whether a depth sample is the far world seen through an opening (medium_air_compose.wesl
+/// `air_opening`): `ray` the pixel's view ray (view space, z = -1 per unit of view depth), `depth`
+/// the sample's view depth, the quad the parallelogram `c0 + u e1 + v e2`, u and v in 0..=1, all in
+/// the view's space. The ray meets the quad's plane at view depth t; the sample is the far world
+/// when the ray is inside the quad there and its depth is at least t - [`AIR_OPENING_SLACK`].
+#[cfg(test)]
+pub fn opening_contains(c0: Vec3, e1: Vec3, e2: Vec3, ray: Vec3, depth: f32) -> bool {
+    let n = e1.cross(e2);
+    let den = n.dot(ray);
+    if den.abs() < 1e-12 {
+        return false;
+    }
+    let t = n.dot(c0) / den;
+    if t.is_nan() || t <= 0.0 {
+        return false;
+    }
+    let h = ray * t - c0;
+    let u = h.dot(e1) / e1.dot(e1);
+    let v = h.dot(e2) / e2.dot(e2);
+    (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && depth >= t - AIR_OPENING_SLACK
+}
 /// The grid's visibility samples per froxel by default (the tune key `SAMPLES`; the grid pass
 /// reads it from the uniform's misc.y) [design].
 pub const AIR_SAMPLES_DEFAULT: u32 = 4;

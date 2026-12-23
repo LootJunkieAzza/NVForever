@@ -10,6 +10,10 @@
 //!   (`FlyCam`) while [`AirWanted`] is true, holding the grid, the tune, the camera's
 //!   effective fog, the direction to the sun or moon light and whether the camera is
 //!   outdoors and above water; it opens and closes the render side's [`AirGate`].
+//!   Each active portal camera (portal.rs, #8713) carries a copy with its own grid ([`follow_portal_air`],
+//!   [`portal_grid`]): the grid, filter and composite passes then run in the portal view too, on its own
+//!   sun cascades and oblique lens, and the main view's composite passes the opening's pixels through
+//!   (medium_air_compose.wesl `air_in_opening`). With the light off no portal carries one.
 //! - Render world, extract: [`extract_air`] copies the component to the camera's view.
 //! - Render world, PrepareResources: [`drain_air`] takes the volume off every render entity
 //!   that is no longer a drawable view (no [`AirCamera`], or no `ExtractedView`: Bevy takes
@@ -51,6 +55,7 @@
 //! included, so a loading screen waits for them like any other once they are asked for.
 
 use crate::fly::FlyCam;
+use crate::portal::PortalCamera;
 use crate::medium_air::{self, AirFog, AirGrid, AirTune, AirView, AirWalkAid, NormedPhase};
 use crate::medium_air_demand::{AirDemandPlugin, AirWanted};
 use crate::sun_visibility::{CloudSourceInUse, CloudVolumeFrame, SunVisibilityUniform, MASK_CLOUD_VOLUME, MASK_CLOUD_VOLUME_ONLY};
@@ -257,6 +262,11 @@ pub struct AirCamera {
     pub share: f32,
     /// The light's gate passed this frame (medium_air.rs `gate`, set by medium_air_light.rs).
     pub draws: bool,
+    /// The portal camera this is the light of (`PortalCamera`'s index), or none for the main camera.
+    /// A portal view runs the grid alone, on its own shadow cascades (the far world's casters), and
+    /// the main view's composite reads that volume where the opening shows the far world
+    /// ([`opening_block`]); it composes nothing itself [design, #8713].
+    pub portal: Option<u8>,
 }
 
 /// The camera's effective fog as the world shaders get it (fog.rs `falloff`): the game's curve
@@ -324,6 +334,15 @@ pub struct AirGpuUniform {
     /// x LIFT, y the REF override (-1 for auto, the clouds' mean `cloud_mode.y`), z SHADE, w 1 while
     /// the tune's SHARE is set (medium_air.rs `deck_share` is then 1), else 0.
     pub rays2: Vec4,
+    /// xy: the projection's off-centre terms (`clip_from_view.z_axis.x` and `.y`): 0 for the main
+    /// view's centred lens, a portal view's sub-view has them (the columns span its NDC and the
+    /// ray of NDC (x, y) is ((x + o.x) / scale.x, (y + o.y) / scale.y, -1)).
+    pub ray_off: Vec4,
+    /// How the view's depth values turn into view depths ([`crate::portal::depth_distance_terms`];
+    /// zero under the main lens: near / depth).
+    pub depth_terms: Vec4,
+    /// The openings the portals draw, for the composite ([`opening_block`], three each).
+    pub open: [Vec4; 6],
 }
 
 /// The view's side of the uniform.
@@ -357,6 +376,11 @@ pub fn unsupported_inputs(clip: &Mat4, fog: AirFog, fog_colour: Vec3) -> Option<
     if clip.w_axis.z <= 0.0 {
         return Some("the projection's near term is not above 0");
     }
+    fog_problem(fog, fog_colour)
+}
+
+/// The fog's numbers and colour must be finite.
+fn fog_problem(fog: AirFog, fog_colour: Vec3) -> Option<&'static str> {
     if !(fog.near.is_finite() && fog.far.is_finite() && fog.power.is_finite() && fog.strength.is_finite()) {
         return Some("the fog's numbers are not finite");
     }
@@ -364,6 +388,23 @@ pub fn unsupported_inputs(clip: &Mat4, fog: AirFog, fog_colour: Vec3) -> Option<
         return Some("the fog colour is not finite");
     }
     None
+}
+
+/// [`unsupported_inputs`] for a portal view: its grid reads the lens' x and y scales and off-centre
+/// terms only (columns over the sub-view's NDC, rays `((x + o.x) / sx, (y + o.y) / sy, -1)`), never
+/// its depth row, which the oblique near plane rewrites (portal.rs `depth_distance_terms`); so the
+/// sub-view's off-centre terms and the oblique row pass, a clip w other than -view z does not.
+pub fn unsupported_portal_inputs(clip: &Mat4, fog: AirFog, fog_colour: Vec3) -> Option<&'static str> {
+    if !clip.is_finite() {
+        return Some("the projection is not finite");
+    }
+    if clip.z_axis.w != -1.0 || clip.w_axis.w != 0.0 || clip.x_axis.y != 0.0 || clip.y_axis.x != 0.0 {
+        return Some("the projection is not a perspective");
+    }
+    if clip.x_axis.x <= 0.0 || clip.y_axis.y <= 0.0 {
+        return Some("the projection's x or y scale is not above 0");
+    }
+    fog_problem(fog, fog_colour)
 }
 
 /// The uniform for a camera and a view (the sunlit share and the gate from
@@ -392,7 +433,26 @@ pub fn air_uniform(cam: &AirCamera, phase: &NormedPhase, view: &AirViewInputs) -
         cloud: Vec4::ZERO,
         cloud_mode: Vec4::ZERO,
         rays2: Vec4::new(cam.tune.lift, cam.tune.reference.unwrap_or(-1.0), cam.tune.shade, if cam.tune.share.is_some() { 1.0 } else { 0.0 }),
+        ray_off: Vec4::new(p.z_axis.x, p.z_axis.y, 0.0, 0.0),
+        depth_terms: Vec4::ZERO,
+        // Filled by [`AirGpuUniform::with_opening`].
+        open: [Vec4::ZERO; 6],
     }
+}
+
+/// The three vec4 of an opening in the uniform for the composite ([`AirGpuUniform::open`]): the
+/// quad's first corner (w: 1, the portal's own view composes the opening), its edges to the second
+/// and the fourth corner (w: 1 / their squared length). `corners` are the quad's in the view's
+/// space (bottom left, bottom right, top right, top left; portal/far.rs `PortalFarFrame`; the
+/// portal camera stands at the main camera's transform, so it is the main view's too). None for a
+/// degenerate quad.
+pub fn opening_block(corners: &[Vec3; 4]) -> Option<[Vec4; 3]> {
+    let (e1, e2) = (corners[1] - corners[0], corners[3] - corners[0]);
+    let (l1, l2) = (e1.length_squared(), e2.length_squared());
+    if !(l1 > 1e-6 && l2 > 1e-6 && l1.is_finite() && l2.is_finite()) {
+        return None;
+    }
+    Some([corners[0].extend(1.0), e1.extend(1.0 / l1), e2.extend(1.0 / l2)])
 }
 
 impl AirGpuUniform {
@@ -404,6 +464,17 @@ impl AirGpuUniform {
     /// The uniform with the Cloud shadows image's block.
     pub fn with_clouds(self, block: AirCloudBlock) -> AirGpuUniform {
         AirGpuUniform { cloud_uv: block.uv, cloud: block.cloud, cloud_mode: block.mode, ..self }
+    }
+
+    /// The uniform with portal `slot`'s opening ([`opening_block`]).
+    pub fn with_opening(mut self, slot: usize, block: [Vec4; 3]) -> AirGpuUniform {
+        self.open[slot * 3..slot * 3 + 3].copy_from_slice(&block);
+        self
+    }
+
+    /// The uniform with the view's depth terms ([`crate::portal::depth_distance_terms`]).
+    pub fn with_depth_terms(self, terms: Vec4) -> AirGpuUniform {
+        AirGpuUniform { depth_terms: terms, ..self }
     }
 }
 
@@ -664,6 +735,7 @@ fn add_main_world(app: &mut App) -> AirGate {
             crate::medium_air_local::collect_air_local_lights
                 .run_if(air_in_use)
                 .after(follow_air),
+            follow_portal_air.run_if(air_in_use).after(follow_air).after(crate::medium_air_light::FollowLight),
             follow_cloud_mean.run_if(|w: Option<Res<AirWanted>>| w.is_some_and(|w| w.0)).run_if(resource_exists::<Assets<Image>>),
             forget_cloud_mean.run_if(|w: Option<Res<AirWanted>>, images: Option<Res<Assets<Image>>>| !(w.is_some_and(|w| w.0) && images.is_some())),
         ),
@@ -740,8 +812,8 @@ pub(crate) fn follow_air(
         Option<Res<Time<Real>>>,
     ),
     suns: Query<&GlobalTransform, With<crate::sky::Sun>>,
-    cams: Query<(Entity, &Projection, Option<&DistanceFog>, Option<&AirCamera>), With<FlyCam>>,
-    marked: Query<Entity, With<AirCamera>>,
+    cams: Query<(Entity, &Projection, Option<&DistanceFog>, Option<&AirCamera>), (With<FlyCam>, Without<PortalCamera>)>,
+    marked: Query<(Entity, Has<PortalCamera>), With<AirCamera>>,
     (mut told_projection, mut dwell): (Local<bool>, Local<InteriorDwell>),
 ) {
     let on = wanted.is_some_and(|w| w.0);
@@ -753,8 +825,9 @@ pub(crate) fn follow_air(
         Projection::Perspective(p) => Some((e, p.aspect_ratio, fog, was)),
         _ => None,
     });
-    for e in &marked {
-        if !on || main.is_none_or(|m| m.0 != e) {
+    // A portal camera's mark is [`follow_portal_air`]'s while the light is wanted.
+    for (e, portal) in &marked {
+        if !on || (!portal && main.is_none_or(|m| m.0 != e)) {
             commands.entity(e).try_remove::<AirCamera>();
         }
     }
@@ -779,9 +852,51 @@ pub(crate) fn follow_air(
     // aids' values taken by the first insert only. So a frame where nothing this system owns
     // changed inserts nothing.
     let (grid, tune, share, draws) = was.map_or((grid, aids.tune, 0.0, false), |w| (w.grid, w.tune, w.share, w.draws));
-    let next = AirCamera { grid, tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, release_interior_volumes, share, draws };
+    let next = AirCamera { grid, tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, release_interior_volumes, share, draws, portal: None };
     if was != Some(&next) {
         commands.entity(entity).try_insert(next);
+    }
+}
+
+/// The grid of a portal view's light [design, #8713]: the main camera's depth, slices and tune
+/// (so the composite reads one slice curve for both), over the portal's own columns. The columns
+/// are held at the main grid's, at most [`PORTAL_COLUMNS`], whatever the opening's size on the
+/// screen: the opening's rectangle changes size every frame on the approach, and a grid that
+/// followed it would make its volume again at every change of its columns.
+pub fn portal_grid(main: &AirCamera) -> AirGrid {
+    if main.tune.grid.is_some() {
+        return main.grid;
+    }
+    AirGrid { nx: main.grid.nx.min(PORTAL_COLUMNS), ..main.grid }
+}
+
+/// The most columns a portal's grid has.
+pub const PORTAL_COLUMNS: u32 = 96;
+
+/// Each frame while wanted, after the main camera's light is finished (medium_air_light.rs
+/// `follow_light`): every active portal camera carries the main camera's light with its own grid
+/// ([`portal_grid`]) and its index, taken off when the portal goes off or the light is not wanted.
+/// The portal view then runs the grid pass, on the cascades of the far world's casters, and the
+/// main view's composite reads its volume where the opening shows the far world.
+#[allow(clippy::type_complexity)]
+fn follow_portal_air(
+    mut commands: Commands,
+    wanted: Option<Res<AirWanted>>,
+    mains: Query<&AirCamera, (With<FlyCam>, Without<PortalCamera>)>,
+    portals: Query<(Entity, &PortalCamera, &Camera, &Projection, Option<&AirCamera>)>,
+) {
+    let main = mains.iter().next().filter(|_| wanted.is_some_and(|w| w.0));
+    for (entity, portal, camera, projection, was) in &portals {
+        let next = main.filter(|_| camera.is_active && matches!(projection, Projection::Perspective(_))).map(|m| AirCamera { grid: portal_grid(m), portal: Some(portal.0), ..*m });
+        match (next, was) {
+            (Some(n), w) if w != Some(&n) => {
+                commands.entity(entity).try_insert(n);
+            }
+            (None, Some(_)) => {
+                commands.entity(entity).try_remove::<AirCamera>();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -791,7 +906,8 @@ fn air_render_in_use(gate: Res<AirGate>, state: Res<AirState>) -> bool {
     gate.is_open() || state.held
 }
 
-/// The main camera's [`AirCamera`] onto its view; taken off every other render entity.
+/// The cameras' [`AirCamera`]s (the main camera's, the active portals') onto their views; taken
+/// off every other render entity.
 fn extract_air(
     mut commands: Commands,
     cams: Extract<Query<(RenderEntity, &AirCamera)>>,
@@ -815,21 +931,22 @@ fn extract_air(
     if state.cloud_mean != mean {
         state.cloud_mean = mean;
     }
-    mark_views(&mut commands, &mut state, cams.iter().next().map(|(e, cam)| (e, *cam)), &marked);
+    let kept: Vec<(Entity, AirCamera)> = cams.iter().map(|(e, cam)| (e, *cam)).collect();
+    mark_views(&mut commands, &mut state, &kept, &marked);
 }
 
-/// The render world's marks: `kept`'s render entity gets its [`AirCamera`], every other
+/// The render world's marks: each of `kept`'s render entities gets its [`AirCamera`], every other
 /// render entity loses its own (whether or not it is a view this frame: an inactive camera's
 /// render entity has no `ExtractedView` and is unmarked here like any other). Queuing a mark
 /// latches [`AirState::held`] at once, so the render side runs again to drain it even if the
 /// main world closes the gate before the pipelined preparation looks.
-fn mark_views(commands: &mut Commands, state: &mut AirState, kept: Option<(Entity, AirCamera)>, marked: &Query<Entity, With<AirCamera>>) {
-    if let Some((e, cam)) = kept {
+fn mark_views(commands: &mut Commands, state: &mut AirState, kept: &[(Entity, AirCamera)], marked: &Query<Entity, With<AirCamera>>) {
+    for &(e, cam) in kept {
         commands.entity(e).try_insert(cam);
         state.held = true;
     }
     for e in marked {
-        if kept.is_none_or(|(k, _)| k != e) {
+        if !kept.iter().any(|&(k, _)| k == e) {
             commands.entity(e).try_remove::<AirCamera>();
         }
     }
@@ -1071,6 +1188,9 @@ pub(crate) struct AirViewGpu {
     /// What the composite keeps between frames (its bind groups, FSR's scratch target), here so
     /// it goes with the rest of the view's air (medium_air_compose.rs `ComposeKept`).
     pub(crate) compose_kept: std::sync::Mutex<crate::medium_air_compose::ComposeKept>,
+    /// The portal this view's light is (`AirCamera::portal`): its grid and composite run in the portal's
+    /// own view, on its own cascades and depth.
+    pub(crate) portal: Option<u8>,
 }
 
 /// A composite pipeline with what it was made for.
@@ -1325,13 +1445,15 @@ fn cloud_format_ok(format: TextureFormat) -> bool {
 /// ([`VolumeSupport`]), the pipelines asked for, the volume made (again when the grid
 /// changed) and the uniform written; a view that cannot be drawn loses its GPU side and one
 /// "not drawn" line says why.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn prepare_air(
     mut commands: Commands,
     (mut state, mut compose): (ResMut<AirState>, ResMut<crate::medium_air_compose::ComposePipelines>),
     (cache, assets, fullscreen): (Res<PipelineCache>, Res<AssetServer>, Res<bevy::core_pipeline::FullscreenShader>),
     (device, queue, adapter, info): (Res<RenderDevice>, Res<RenderQueue>, Res<RenderAdapter>, Option<Res<RenderAdapterInfo>>),
     (terrain, images): (Option<Res<crate::terrain_shadows::TerrainShadows>>, Res<RenderAssets<GpuImage>>),
+    far: Option<Res<crate::portal::PortalFarFrame>>,
+    mut told_openings: Local<[bool; 2]>,
     mut views: Query<(Entity, &ExtractedView, &AirCamera, &Msaa, Option<&MainPassResolutionOverride>, Option<&mut AirViewGpu>)>,
 ) {
     state.drawn = false;
@@ -1340,7 +1462,13 @@ fn prepare_air(
     let kind = info.map(|i| (i.vendor, i.device_type));
     let mut prepared_any = false;
     let mut any_filter = false;
-    for (entity, view, cam, msaa, resolution, gpu) in &mut views {
+    // The portals' openings for the main view's composite, found while their views are prepared:
+    // the portals go first.
+    let mut openings: [Option<[Vec4; 3]>; 2] = [None; 2];
+    let mut order: Vec<(bool, Entity)> = views.iter().map(|v| (v.2.portal.is_none(), v.0)).collect();
+    order.sort_unstable();
+    for (_, ordered) in order {
+        let Ok((entity, view, cam, msaa, resolution, gpu)) = views.get_mut(ordered) else { continue };
         if release_interior_froxels(cam) {
             if gpu.is_some() {
                 commands.entity(entity).try_remove::<AirViewGpu>();
@@ -1348,7 +1476,8 @@ fn prepare_air(
             continue;
         }
         let grid = cam.grid;
-        let refused = match unsupported_inputs(&view.clip_from_view, cam.fog, cam.fog_colour) {
+        let problem = if cam.portal.is_some() { unsupported_portal_inputs(&view.clip_from_view, cam.fog, cam.fog_colour) } else { unsupported_inputs(&view.clip_from_view, cam.fog, cam.fog_colour) };
+        let refused = match problem {
             Some(reason) => Err(reason.to_string()),
             None => {
                 state.support.check(|| format_supported(&adapter, &limits), limits.max_texture_dimension_3d, &grid)
@@ -1409,25 +1538,33 @@ fn prepare_air(
         let Some(normed) = state.normed else { continue };
         let render = resolution.map_or(view.viewport.zw(), |r| r.0).max(UVec2::ONE);
         let inputs = AirViewInputs { world_from_view: view.world_from_view.to_matrix(), clip_from_view: view.clip_from_view, origin: view.viewport.xy(), render };
-        // The terrain map: its block, and its view only while valid for the current light.
-        let (publication, map_view) = terrain_publication(terrain.as_deref(), &images);
-        let block = terrain_block(publication.as_ref(), cam.to_light);
-        let in_use = block.terrain.x > 0.5;
-        let terrain_view = map_view.filter(|_| in_use);
-        if terrain_view.is_none() {
+        // The terrain map: its block, and its view only while valid for the current light. A portal
+        // view takes none: the map is the near world's, and the far world's air is lit by the
+        // portal's own cascades alone (T is 1 there; a gap, docs/design/seamless-locations.md §5).
+        let (block, terrain_view) = if cam.portal.is_some() {
             state.terrain_fallback.get_or_insert_with(|| make_terrain_fallback(&device));
-        }
-        if state.told_terrain != Some(in_use) {
-            state.told_terrain = Some(in_use);
-            match (in_use, publication) {
-                (true, _) => info!("volumetric medium: light in the air: terrain map in use ({} texels of {:.0} units)", block.terrain.w, block.terrain.z),
-                (false, None) => info!("volumetric medium: light in the air: terrain map not in use (none published)"),
-                (false, Some(p)) => info!(
-                    "volumetric medium: light in the air: terrain map not in use (on the GPU {}, side {}, texel {:.0}, its light against the current {:.4})",
-                    p.on_gpu, p.side, p.texel, block.terrain.y
-                ),
+            (AirTerrainBlock::default(), None)
+        } else {
+            let (publication, map_view) = terrain_publication(terrain.as_deref(), &images);
+            let block = terrain_block(publication.as_ref(), cam.to_light);
+            let in_use = block.terrain.x > 0.5;
+            let terrain_view = map_view.filter(|_| in_use);
+            if terrain_view.is_none() {
+                state.terrain_fallback.get_or_insert_with(|| make_terrain_fallback(&device));
             }
-        }
+            if state.told_terrain != Some(in_use) {
+                state.told_terrain = Some(in_use);
+                match (in_use, publication) {
+                    (true, _) => info!("volumetric medium: light in the air: terrain map in use ({} texels of {:.0} units)", block.terrain.w, block.terrain.z),
+                    (false, None) => info!("volumetric medium: light in the air: terrain map not in use (none published)"),
+                    (false, Some(p)) => info!(
+                        "volumetric medium: light in the air: terrain map not in use (on the GPU {}, side {}, texel {:.0}, its light against the current {:.4})",
+                        p.on_gpu, p.side, p.texel, block.terrain.y
+                    ),
+                }
+            }
+            (block, terrain_view)
+        };
         // The Cloud shadows image: its block, and its view while on the GPU.
         let cloud_image = state.cloud.as_ref().and_then(|c| images.get(c.image.id())).filter(|g| cloud_format_ok(g.texture_descriptor.format));
         let cloud_view = cloud_image.map(|g| g.texture_view.clone());
@@ -1460,7 +1597,36 @@ fn prepare_air(
             }
             state.told_cloud = Some(why);
         }
-        let uniform = air_uniform(cam, &normed, &inputs).with_terrain(block).with_clouds(clouds);
+        let mut uniform = air_uniform(cam, &normed, &inputs).with_terrain(block).with_clouds(clouds);
+        match cam.portal {
+            // A portal view's depth is its oblique lens' (module notes), and its quad the opening the
+            // main view's composite leaves to it.
+            Some(_) => {
+                uniform = uniform.with_depth_terms(crate::portal::depth_distance_terms(view.clip_from_view, Vec4::new(inputs.origin.x as f32, inputs.origin.y as f32, render.x as f32, render.y as f32)));
+                if compose_id.is_some() {
+                    if let Some(far) = far.as_deref() {
+                        for (slot, quad) in far.quads.iter().enumerate() {
+                            if let Some((_, corners)) = quad.as_ref().filter(|(quad_view, _)| *quad_view == entity) {
+                                openings[slot] = opening_block(corners);
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                for (slot, block) in openings.iter().enumerate() {
+                    if let Some(block) = block {
+                        uniform = uniform.with_opening(slot, *block);
+                    }
+                }
+                for (slot, told) in told_openings.iter_mut().enumerate() {
+                    if *told != openings[slot].is_some() {
+                        *told = openings[slot].is_some();
+                        info!("volumetric medium: light in the air: portal {slot}'s opening is {}", if *told { "composed in the portal's own view (the far world's shadows and depth)" } else { "left to this view" });
+                    }
+                }
+            }
+        }
         match gpu {
             Some(mut gpu) if gpu.grid == grid && gpu.filter_target.is_some() == cam.tune.filter => {
                 gpu.uniform.set(uniform);
@@ -1469,6 +1635,7 @@ fn prepare_air(
                 gpu.compose = compose_id;
                 gpu.terrain_view = terrain_view;
                 gpu.cloud_view = cloud_view;
+                gpu.portal = cam.portal;
             }
             _ => {
                 let (volume, grid_view) = make_volume(&device, &grid, "medium_air_volume");
@@ -1495,7 +1662,7 @@ fn prepare_air(
                 let mut buffer = UniformBuffer::from(uniform);
                 buffer.set_label(Some("medium_air_uniform"));
                 buffer.write_buffer(&device, &queue);
-                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view, compose_kept: default() });
+                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view, compose_kept: default(), portal: cam.portal });
             }
         }
         prepared_any = true;
@@ -2593,8 +2760,8 @@ pub(crate) mod tests {
     /// The uniform's fields, in order, as both shaders declare `AirUniform`, and its size.
     #[test]
     fn both_shaders_declare_the_uniform_as_the_cpu_side_has_it() {
-        // 16 vec4s both shaders know, and rays2 at the end, the composite's alone.
-        assert_eq!(AirGpuUniform::min_size().get(), 64 + 17 * 16);
+        // 17 vec4s both shaders know (the grid's rays2 and ray_off included: 18 + 1), depth terms, six of openings.
+        assert_eq!(AirGpuUniform::min_size().get(), 64 + 25 * 16);
         let expected = [
             "world_from_view: mat4x4<f32>,",
             "proj: vec4<f32>,",
@@ -2618,12 +2785,14 @@ pub(crate) mod tests {
             let source = source.replace("\r\n", "\n");
             block(&source, "struct AirUniform {").lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//") && *l != "}").map(String::from).collect()
         };
-        assert_eq!(fields(GRID), expected);
-        // The composite declares every field and then rays2, the last (its own; the grid shader's
-        // shorter struct reads the same buffer).
+        // The grid shader declares rays2 (the composite's, unread there) and ray_off, which it reads.
+        let mut grid_fields: Vec<&str> = expected.to_vec();
+        grid_fields.extend(["rays2: vec4<f32>,", "ray_off: vec4<f32>,"]);
+        assert_eq!(fields(GRID), grid_fields);
+        // The composite declares every field, rays2 and ray_off, then its own depth terms and the openings.
         let compose = fields(COMPOSE);
-        let mut with_rays: Vec<&str> = expected.to_vec();
-        with_rays.push("rays2: vec4<f32>,");
+        let mut with_rays = grid_fields.clone();
+        with_rays.extend(["depth_terms: vec4<f32>,", "open: array<vec4<f32>, 6>,"]);
         assert_eq!(compose, with_rays);
         // The grid layout's order (grid_layout).
         for binding in [
@@ -3750,6 +3919,7 @@ pub(crate) mod tests {
             release_interior_volumes: false,
             share: 0.5,
             draws: true,
+            portal: None,
         };
         // Bevy's reverse infinite perspective (ExtractedView's documented form): fov 1 rad,
         // 16:9, near 5.
@@ -3910,7 +4080,7 @@ pub(crate) mod tests {
 
     /// [`extract_air`]'s marking ([`mark_views`]) with the main world's mark handed over.
     fn extract_stand_in(mut commands: Commands, mut state: ResMut<AirState>, main: Res<MainMark>, marked: Query<Entity, With<AirCamera>>) {
-        mark_views(&mut commands, &mut state, main.0, &marked);
+        mark_views(&mut commands, &mut state, main.0.as_slice(), &marked);
     }
 
     /// [`prepare_air`]'s part that matters here: a marked view gets its GPU side.
@@ -4040,6 +4210,106 @@ pub(crate) mod tests {
         let mut support = VolumeSupport::default();
         assert!(support.check(|| Err("no rgba16float".to_string()), 2_048, &at(160)).is_err());
         assert_eq!(support.check(|| panic!("asked again"), 2_048, &at(160)), Err("no rgba16float".to_string()), "a refused format stays refused");
+    }
+
+    /// A portal view's lens: the sub-view's off-centre terms and the oblique near plane's depth row
+    /// pass (its grid reads only the x and y scales and the off-centre terms), and its depth terms
+    /// turn the depth back into the distance the main lens gives; the main lens' terms are zero.
+    #[test]
+    fn a_portal_lens_is_read_through_its_terms() {
+        use bevy::camera::CameraProjection;
+        let main_lens = PerspectiveProjection { fov: 75f32.to_radians(), aspect_ratio: 16.0 / 9.0, near: 5.0, far: 10_000.0, ..default() };
+        let mut rect_lens = main_lens.clone();
+        rect_lens.aspect_ratio = 200.0 / 400.0;
+        rect_lens.near_clip_plane = Vec4::new(0.2, 0.1, -0.97, -300.0);
+        let sub = bevy::camera::SubCameraView { full_size: UVec2::new(1600, 900), offset: Vec2::new(1200.0, 200.0), size: UVec2::new(200, 400) };
+        let clip = rect_lens.get_clip_from_view_for_sub(&sub);
+        let fog = AirFog { near: 0.0, far: 200_000.0, power: 0.6, strength: 0.8 };
+        let colour = Vec3::new(0.5, 0.4, 0.3);
+        assert!(unsupported_inputs(&clip, fog, colour).is_some(), "the main view's check refuses an off-centre lens");
+        assert_eq!(unsupported_portal_inputs(&clip, fog, colour), None);
+        assert!(clip.z_axis.x != 0.0 || clip.z_axis.y != 0.0, "the sub-view is off-centre");
+        assert!(unsupported_portal_inputs(&bevy::camera::CameraProjection::get_clip_from_view(&OrthographicProjection::default_3d()), fog, colour).is_some());
+        assert!(unsupported_portal_inputs(&clip, AirFog { near: f32::NAN, ..fog }, colour).is_some());
+        // The grid's ray of a column's NDC is the one the lens draws there: project it back.
+        let ray = |ndc: Vec2| Vec3::new((ndc.x + clip.z_axis.x) / clip.x_axis.x, (ndc.y + clip.z_axis.y) / clip.y_axis.y, -1.0);
+        for ndc in [Vec2::new(-0.8, 0.7), Vec2::new(0.1, -0.2), Vec2::new(0.9, 0.9)] {
+            let p = clip * (ray(ndc) * 700.0).extend(1.0);
+            assert!((p.x / p.w - ndc.x).abs() < 1e-4 && (p.y / p.w - ndc.y).abs() < 1e-4, "{ndc} -> {:?}", p / p.w);
+        }
+        // Depth terms: the distance back from the depth the lens writes.
+        let viewport = Vec4::new(1200.0, 200.0, 200.0, 400.0);
+        let t = crate::portal::depth_distance_terms(clip, viewport);
+        for (px, py, dist) in [(1210.5, 215.5, 900.0), (1300.5, 400.5, 2500.0), (1390.5, 590.5, 9000.0)] {
+            let ndc = Vec2::new((px - 1200.0) / 200.0 * 2.0 - 1.0, 1.0 - (py - 200.0) / 400.0 * 2.0);
+            let p = clip * (ray(ndc) * dist).extend(1.0);
+            let d = p.z / p.w;
+            assert!((t.w / (d - t.x * px - t.y * py - t.z) / dist - 1.0).abs() < 2e-3, "({px}, {py}) {dist}");
+        }
+        let main = bevy::camera::CameraProjection::get_clip_from_view(&main_lens);
+        let cam = AirCamera {
+            grid: AirGrid::for_view(16.0 / 9.0, None, None),
+            tune: AirTune::default(),
+            fog,
+            fog_colour: colour,
+            display_blend: true,
+            to_light: Vec3::Y,
+            has_light: true,
+            outdoors: true,
+            release_interior_volumes: false,
+            share: 0.5,
+            draws: true,
+            portal: None,
+        };
+        let phase = cam.tune.phase().normed();
+        let inputs = AirViewInputs { world_from_view: Mat4::IDENTITY, clip_from_view: main, origin: UVec2::ZERO, render: UVec2::new(1600, 900) };
+        let u = air_uniform(&cam, &phase, &inputs);
+        assert_eq!((u.ray_off, u.depth_terms, u.open), (Vec4::ZERO, Vec4::ZERO, [Vec4::ZERO; 6]), "the main view's uniform has no portal terms");
+        assert_eq!(crate::portal::depth_distance_terms(main, Vec4::new(0.0, 0.0, 1600.0, 900.0)), Vec4::new(0.0, 0.0, 0.0, 5.0));
+    }
+
+    /// A portal's grid keeps the main grid's slices and takes fewer columns; an asked grid is the main's.
+    #[test]
+    fn a_portals_grid_has_the_mains_slices_and_fewer_columns() {
+        let cam = |grid| AirCamera {
+            grid,
+            tune: AirTune::default(),
+            fog: AirFog { near: 0.0, far: 1.0, power: 1.0, strength: 1.0 },
+            fog_colour: Vec3::ZERO,
+            display_blend: true,
+            to_light: Vec3::Y,
+            has_light: true,
+            outdoors: true,
+            release_interior_volumes: false,
+            share: 0.0,
+            draws: true,
+            portal: None,
+        };
+        let main = cam(AirGrid::for_view(16.0 / 9.0, None, None));
+        let g = portal_grid(&main);
+        assert_eq!((g.nx, g.ny, g.nz, g.depth, g.first), (PORTAL_COLUMNS, main.grid.ny, main.grid.nz, main.grid.depth, main.grid.first));
+        let narrow = cam(AirGrid::for_view(1.0, None, None));
+        assert_eq!(portal_grid(&narrow).nx, narrow.grid.nx.min(PORTAL_COLUMNS));
+        let mut asked = cam(AirGrid::for_view(16.0 / 9.0, Some([32, 16, 24]), None));
+        asked.tune.grid = Some([32, 16, 24]);
+        assert_eq!(portal_grid(&asked), asked.grid, "an asked grid is the same for both views");
+    }
+
+    /// An opening's block is its quad's first corner and two edges with their inverse squared
+    /// lengths; a degenerate quad has none; the test the shader mirrors holds the far world and
+    /// lets a near surface in front of the quad through.
+    #[test]
+    fn an_opening_block_is_the_quads_corner_and_edges() {
+        let q = [Vec3::new(-2.0, 0.0, -10.0), Vec3::new(2.0, 0.0, -10.0), Vec3::new(2.0, 3.0, -10.0), Vec3::new(-2.0, 3.0, -10.0)];
+        assert_eq!(opening_block(&q), Some([Vec4::new(-2.0, 0.0, -10.0, 1.0), Vec4::new(4.0, 0.0, 0.0, 1.0 / 16.0), Vec4::new(0.0, 3.0, 0.0, 1.0 / 9.0)]));
+        assert_eq!(opening_block(&[q[0]; 4]), None);
+        let block = opening_block(&q).unwrap();
+        let open = |ray: Vec3, depth: f32| crate::medium_air::opening_contains(block[0].truncate(), block[1].truncate(), block[2].truncate(), ray, depth);
+        let slack = crate::medium_air::AIR_OPENING_SLACK;
+        assert!(open(Vec3::new(0.0, 0.1, -1.0), 10.0) && open(Vec3::new(0.0, 0.1, -1.0), 4_000.0) && open(Vec3::new(0.0, 0.1, -1.0), 10.0 - slack));
+        assert!(!open(Vec3::new(0.0, 0.1, -1.0), 10.0 - slack - 0.5), "a gate leaf in front of the opening");
+        assert!(!open(Vec3::new(0.5, 0.1, -1.0), 10.0) && !open(Vec3::new(0.0, 0.5, -1.0), 10.0), "rays beside the quad");
+        assert!(!open(Vec3::new(0.0, 0.1, 1.0), 10.0), "behind the eye");
     }
 
     /// The inputs both shaders can read: Bevy's reverse infinite perspective with positive
@@ -4346,6 +4616,7 @@ pub(crate) mod tests {
             terrain_view: Some(tv.clone()),
             cloud_view: Some(tv.clone()),
             compose_kept: std::sync::Mutex::new(Default::default()),
+            portal: None,
         };
         let light_meta = LightMeta::default();
         let shadows = ViewShadowBindings {

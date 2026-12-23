@@ -50,12 +50,17 @@
 //! and the extra cameras share theirs on a schedule). Post effects are
 //! never added to the portal camera: the quad's pixels go through the main
 //! camera's post chain once (bloom, shafts, auto exposure, tonemapping,
-//! image-space grade), so they must not be applied twice. What the portal
-//! What the portal view still lacks [design: known gaps]: the volumetric clouds and medium
-//! air (main view passes); far water's mirror reflection (the mirror camera follows the
-//! near slot); and a captured reflection cube while the reflection-sky row has one (its
-//! producer is a one-camera state machine; the portal gets the analytic cube, as the main
-//! view does without that row). The staged seam's far world has its own distant trees,
+//! image-space grade), so they must not be applied twice. The light in the air
+//! is the portal view's own while it is on (`medium_air_grid.rs` `follow_portal_air`:
+//! its grid on the portal's cascades, composed in this view; the main view passes
+//! the opening's pixels through). What the portal view still lacks [design: known
+//! gaps]: the volumetric clouds (a main view pass: the portal draws the flat cloud
+//! layers); far water's mirror reflection (the mirror camera follows the near slot);
+//! the far world's terrain shadow heights (the map is made from the current world's
+//! heights, `sun_heightfield.rs`); and a captured reflection cube while the
+//! reflection-sky row has one (its producer is a one-camera state machine; the portal
+//! gets the analytic cube, as the main view does without that row). The staged seam's
+//! far world has its own distant trees,
 //! imposters, distant objects and distant lights, drawn under the staged root; the
 //! view-only seam has none of those layers.
 //!

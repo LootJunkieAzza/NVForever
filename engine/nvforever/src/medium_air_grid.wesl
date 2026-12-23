@@ -84,6 +84,11 @@ struct AirUniform {
     // layers' own mean transmittance (the composite's); here both only the mean pass's fallbacks.
     // With the light volume the two `air_cloud_mean` took are copied over y and z.
     cloud_mode: vec4<f32>,
+    // The composite's (not read here), then xy: the projection's off-centre terms (z_axis.x and
+    // z_axis.y of its clip matrix: 0 for the main view's centred lens; a portal view's sub-view has
+    // them, its columns span the sub-view's NDC): the ray of NDC (x, y) is ((x + o.x) / sx, (y + o.y) / sy, -1).
+    rays2: vec4<f32>,
+    ray_off: vec4<f32>,
 }
 
 // The light volume as the surfaces read it this frame (medium_air_grid.rs `AirLightVolume`).
@@ -396,7 +401,7 @@ fn air_grid(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
     // The column's centre in NDC (medium_air.rs `froxel_ndc`: x across, y down, row 0 the top)
     // and its view ray per unit of view depth (`view_ray`).
     let ndc = vec2<f32>((f32(id.x) + 0.5) / air.grid.x * 2.0 - 1.0, 1.0 - (f32(id.y) + 0.5) / air.grid.y * 2.0);
-    let ray_view = vec3<f32>(ndc.x / air.proj.x, ndc.y / air.proj.y, -1.0);
+    let ray_view = vec3<f32>((ndc.x + air.ray_off.x) / air.proj.x, (ndc.y + air.ray_off.y) / air.proj.y, -1.0);
     let ray_len = length(ray_view);
     let origin = air.world_from_view[3].xyz;
     let ray_world = (air.world_from_view * vec4<f32>(ray_view, 0.0)).xyz;

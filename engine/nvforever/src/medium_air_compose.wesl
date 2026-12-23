@@ -79,6 +79,16 @@ struct AirUniform {
     // x: LIFT; y: the REF override (-1 for auto: the clouds' mean); z: SHADE; w: 1 while SHARE is
     // set (the deck's share is then 1), else 0.
     rays2: vec4<f32>,
+    // xy: the projection's off-centre terms (its z_axis.x and z_axis.y: 0 for a centred lens, a
+    // portal's sub-view has them; the grid pass reads them).
+    ray_off: vec4<f32>,
+    // How the view's depth values turn into view depths ([`portal::depth_distance_terms`]): 0 under
+    // the main camera's lens (near / depth), a portal camera's oblique near plane gives the others.
+    depth_terms: vec4<f32>,
+    // The openings the portals draw (medium_air_grid.rs `opening_block`), three vec4 each: the quad's
+    // first corner c0 (w: 1 while this portal's own view composes the opening), its edge e1 to the
+    // second corner (w: 1 / |e1|^2) and its edge e2 to the fourth (w: 1 / |e2|^2); in view space.
+    open: array<vec4<f32>, 6>,
 }
 
 struct ComposeDither {
@@ -121,6 +131,8 @@ const AIR_BRIGHT_FROM: f32 = 0.5;
 const AIR_BRIGHT_TO: f32 = 0.76;
 const AIR_BRIGHT_LEAST: f32 = 1e-6;
 const AIR_HDR_MAX: f32 = 60000.0;
+// medium_air.rs `AIR_OPENING_SLACK`.
+const AIR_OPENING_SLACK: f32 = 12.0;
 // The delta view: mid grey plus the scalar times this (display values).
 const DELTA_GAIN: f32 = 4.0;
 
@@ -146,6 +158,8 @@ struct AirPixel {
     fog_d: vec3<f32>,
     src_peak: f32,
     fog_peak: f32,
+    // The pixel's view ray (view space, z = -1), for the opening test.
+    ray: vec3<f32>,
 }
 
 // The depth's sample count.
@@ -156,16 +170,28 @@ struct AirPixel {
 // reverse infinite z (view depth = near / depth); cleared where the depth is not above 0.
 fn air_sample_at(px: vec2<i32>, s: u32, ray_len: f32) -> AirSample {
     let dims = vec2<i32>(textureDimensions(depth));
-    let d = unsqueeze(textureLoad(depth, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), i32(s)));
+    let q = clamp(px, vec2<i32>(0), dims - vec2<i32>(1));
+    let d = unsqueeze(textureLoad(depth, q, i32(s)));
     var found: AirSample;
-    if d <= 0.0 {
+    // A portal camera's oblique near plane rewrites its projection's depth row (portal.rs
+    // `depth_distance_terms`): its view depth is t.w / (d - t.x px - t.y py - t.z) at the pixel
+    // centre (px, py) of the target; the main camera's terms are zero (near / d).
+    let t = air.depth_terms;
+    var view_depth = 0.0;
+    if t.x != 0.0 || t.y != 0.0 || t.z != 0.0 {
+        let c = vec2<f32>(q) + vec2<f32>(0.5);
+        view_depth = t.w / (d - t.x * c.x - t.y * c.y - t.z);
+    } else {
+        view_depth = air.proj.z / d;
+    }
+    if d <= 0.0 || !(view_depth > 0.0) {
         found.cleared = true;
         found.view_depth = air.grid.w;
         found.distance = air.grid.w * ray_len;
         return found;
     }
     found.cleared = false;
-    found.view_depth = air.proj.z / d;
+    found.view_depth = view_depth;
     found.distance = found.view_depth * ray_len;
     return found;
 }
@@ -229,6 +255,48 @@ fn air_lookup(uv: vec2<f32>, c: f32) -> vec4<f32> {
     let cc = clamp(c, 0.0, nz);
     let w = (max(cc, 1.0) - 0.5) / nz;
     return textureSampleLevel(volume, volume_sampler, vec3<f32>(uv, w), 0.0) * min(cc, 1.0);
+}
+
+// Whether the pixel shows the far world through portal i's opening, whose own view composed it
+// (medium_air.rs `opening_contains`): the pixel's ray inside the quad where it meets the quad's plane,
+// at view depth t, and its depth sample no more than AIR_OPENING_SLACK in front of that plane (a gate
+// leaf, a fence or a post in front of the opening is the near world's and is composed here).
+fn air_opening_i(i: u32, ray: vec3<f32>, depth: f32) -> bool {
+    let c0 = air.open[i * 3u];
+    if c0.w < 0.5 {
+        return false;
+    }
+    let e1 = air.open[i * 3u + 1u];
+    let e2 = air.open[i * 3u + 2u];
+    let n = cross(e1.xyz, e2.xyz);
+    let den = dot(n, ray);
+    if abs(den) < 1.0e-12 {
+        return false;
+    }
+    let t = dot(n, c0.xyz) / den;
+    if !(t > 0.0) {
+        return false;
+    }
+    let h = ray * t - c0.xyz;
+    let u = dot(h, e1.xyz) * e1.w;
+    let v = dot(h, e2.xyz) * e2.w;
+    return u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 && depth >= t - AIR_OPENING_SLACK;
+}
+
+// Whether every depth sample of the pixel is the far world through an opening.
+fn air_in_opening(pixel: vec2<i32>, ray: vec3<f32>) -> bool {
+    if air.open[0].w < 0.5 && air.open[3].w < 0.5 {
+        return false;
+    }
+    let ray_len = length(ray);
+    let count = air_samples();
+    for (var i = 0u; i < count; i += 1u) {
+        let z = air_sample_at(pixel, i, ray_len).view_depth;
+        if !(air_opening_i(0u, ray, z) || air_opening_i(1u, ray, z)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 @if(AIR_PHYSICAL_HDR) fn air_lookup_local(uv: vec2<f32>, c: f32) -> vec4<f32> { let nz = air.grid.z; let cc = clamp(c, 0.0, nz); let w = (max(cc, 1.0) - 0.5) / nz; let v = textureSampleLevel(local_volume, volume_sampler, vec3<f32>(uv, w), 0.0); let frac = min(cc, 1.0); return vec4<f32>(v.rgb * frac, mix(1.0, clamp(v.a, 0.0, 1.0), frac)); }
@@ -564,7 +632,7 @@ fn air_compose(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let uv = local / size;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let ray_view = vec3<f32>(ndc.x / air.proj.x, ndc.y / air.proj.y, -1.0);
+    let ray_view = vec3<f32>((ndc.x + air.ray_off.x) / air.proj.x, (ndc.y + air.ray_off.y) / air.proj.y, -1.0);
     let ray_len = length(ray_view);
     let code = u32(air.phase2.w + 0.5);
     // The light, its delta and its applied scalar (the CPU side runs this pass for them only
@@ -577,6 +645,7 @@ fn air_compose(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var px: AirPixel;
         px.uv = uv;
         px.ray_len = ray_len;
+        px.ray = ray_view;
         px.p_eff = max(max(p, 0.0), air_floor());
         px.v_ref = air_reference();
         px.scale = air.phase2.z * air_deck_share();
@@ -586,6 +655,11 @@ fn air_compose(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         px.fog_d = pow(max(air.fog_colour.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / DISPLAY_GAMMA));
         px.src_peak = max(px.src_d.r, max(px.src_d.g, px.src_d.b));
         px.fog_peak = max(px.fog_d.r, max(px.fog_d.g, px.fog_d.b));
+        // The far world seen through a portal's opening was composed in the portal's own view, on its own
+        // shadows and depth ([`air_in_opening`]): the picture passes through there.
+        if air_in_opening(pixel, ray_view) {
+            return src;
+        }
         let result = air_compose_pixel(px, pixel, src_held, cos_theta);
         if code == VIEW_DELTA {
             return vec4<f32>(air_held(air_grey(0.5 + result.w * DELTA_GAIN)), 1.0);

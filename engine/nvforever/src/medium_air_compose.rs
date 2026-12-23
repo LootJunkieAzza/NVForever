@@ -34,6 +34,12 @@
 //! changes and dropped on a frame drawn without FSR; the copy's bind group is made each frame
 //! (as ssao.rs and underwater_caustics.rs make theirs), so nothing here holds FSR's textures.
 //!
+//! **In a portal view** (#8713, medium_air_grid.rs `follow_portal_air`): the same pass runs in each active
+//! portal camera, over its sub-view's rays (`ray_off`) and reading its depth through
+//! `portal::depth_distance_terms` (`depth_terms`); the main view's pass hands the opening's pixels
+//! (`open`: the quad `PortalFarFrame` holds; `air_in_opening`) through, so the far world's air is composed
+//! once, on the far world's own cascades. Local lamps and ground haze stay the main view's.
+//!
 //! **What the pass keeps between frames** ([`ComposeKept`], on medium_air_grid.rs `AirViewGpu`,
 //! so it goes when the view's air does: the light switched off, the view gone, the volume made
 //! again): at most [`KEPT_GROUPS`] bind groups, one per picture of the ping-pong pair; a group
@@ -851,7 +857,7 @@ mod tests {
     /// The shader's constants are medium_air.rs's.
     #[test]
     fn the_shader_constants_are_medium_airs() {
-        use crate::medium_air::{AIR_AGREE_SLICES, AIR_BRIGHT_FROM, AIR_BRIGHT_LEAST, AIR_BRIGHT_TO, AIR_DECK_FROM, AIR_DECK_LEAST, AIR_DECK_TO, AIR_FOG_BLEND_FROM, AIR_HDR_MAX, DISPLAY_GAMMA, RATIO_EMPTY, SKY_TAPER_FROM};
+        use crate::medium_air::{AIR_AGREE_SLICES, AIR_BRIGHT_FROM, AIR_BRIGHT_LEAST, AIR_BRIGHT_TO, AIR_DECK_FROM, AIR_DECK_LEAST, AIR_DECK_TO, AIR_FOG_BLEND_FROM, AIR_HDR_MAX, AIR_OPENING_SLACK, DISPLAY_GAMMA, RATIO_EMPTY, SKY_TAPER_FROM};
         let source = COMPOSE.replace("\r\n", "\n");
         assert_eq!(shader_constant(&source, "RATIO_EMPTY"), RATIO_EMPTY);
         assert_eq!(shader_constant(&source, "DISPLAY_GAMMA"), DISPLAY_GAMMA);
@@ -865,6 +871,7 @@ mod tests {
         assert_eq!(shader_constant(&source, "AIR_BRIGHT_TO"), AIR_BRIGHT_TO);
         assert_eq!(shader_constant(&source, "AIR_BRIGHT_LEAST"), AIR_BRIGHT_LEAST);
         assert_eq!(shader_constant(&source, "AIR_HDR_MAX"), AIR_HDR_MAX);
+        assert_eq!(shader_constant(&source, "AIR_OPENING_SLACK"), AIR_OPENING_SLACK);
         assert_eq!(shader_constant(&source, "DELTA_GAIN"), 4.0);
     }
 

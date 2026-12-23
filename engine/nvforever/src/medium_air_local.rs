@@ -644,7 +644,7 @@ pub(crate) fn prepare_air_local(
     if !physical_hdr || (state.count == 0 && !state.haze_active) {
         return;
     }
-    let Some(gpu) = views.iter().next() else { return };
+    let Some(gpu) = views.iter().find(|g| g.portal.is_none()) else { return };
     if state.pipeline.is_none() {
         let layout = local_compute_layout();
         state.pipeline = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
@@ -698,6 +698,10 @@ pub(crate) fn air_local_pass(
         return;
     }
     let gpu = view.into_inner();
+    // A portal view's light is its grid alone: the local lights are the main camera's.
+    if gpu.portal.is_some() {
+        return;
+    }
     let Some(id) = state.pipeline else { return };
     let pipeline = match cache.get_compute_pipeline_state(id) {
         CachedPipelineState::Ok(_) => cache.get_compute_pipeline(id),
