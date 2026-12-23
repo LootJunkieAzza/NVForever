@@ -1524,6 +1524,7 @@ pub(crate) mod tests {
     /// that claim the screen and show it (#8726).
     #[test]
     fn a_screen_and_its_lit_copy_are_never_both_drawn() {
+        use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.init_resource::<PipBoy>()
             .init_resource::<PlayerBody>()
