@@ -1589,10 +1589,10 @@ impl DataState {
                     return false;
                 }
                 let flags = game.and_then(|g| g.marker_flags(FormId(m.form))).unwrap_or(m.flags);
-                if flags & fnv_game::nvse_lu2::MARKER_VISIBLE != 0 {
+                if flags & fnv_extender::nvse_lu2::MARKER_VISIBLE != 0 {
                     return false;
                 }
-                !game.is_some_and(|g| g.map_marker_shown(FormId(m.form), flags & fnv_game::nvse_lu2::MARKER_HIDDEN != 0))
+                !game.is_some_and(|g| g.map_marker_shown(FormId(m.form), flags & fnv_extender::nvse_lu2::MARKER_HIDDEN != 0))
             })
             .map(|m| m.form)
             .collect()
@@ -3007,7 +3007,7 @@ fn objectives(game: &Game, q: u32) -> Vec<Row> {
         .into_iter()
         .filter_map(|(i, done)| {
             def.objectives.get(&i)?;
-            // SetObjectiveText's first (`fnv_game::nvse_jip10`).
+            // SetObjectiveText's first (`fnv_extender::nvse_jip10`).
             let text = g.expand_codes(&g.objective_text(FormId(q), i)?);
             (!text.trim().is_empty()).then(|| ObjectiveLine { index: i, text: text.trim().to_string(), done })
         })
@@ -3209,10 +3209,10 @@ fn known(st: &DataState, game: &Game, m: &read::Marker) -> Option<bool> {
     let rt = game.script.as_ref().and_then(|s| s.rt.as_ref());
     let id = FormId(m.form);
     let flags = rt.and_then(|rt| rt.game.marker_flags(id)).unwrap_or(m.flags);
-    let hidden = flags & fnv_game::nvse_lu2::MARKER_HIDDEN != 0;
-    let visible_flag = flags & fnv_game::nvse_lu2::MARKER_VISIBLE != 0;
-    let script_visible = rt.and_then(|rt| rt.game.marker_flag_override(id, fnv_game::nvse_lu2::MARKER_VISIBLE));
-    let script_travel = rt.and_then(|rt| rt.game.marker_flag_override(id, fnv_game::nvse_lu2::MARKER_TRAVEL));
+    let hidden = flags & fnv_extender::nvse_lu2::MARKER_HIDDEN != 0;
+    let visible_flag = flags & fnv_extender::nvse_lu2::MARKER_VISIBLE != 0;
+    let script_visible = rt.and_then(|rt| rt.game.marker_flag_override(id, fnv_extender::nvse_lu2::MARKER_VISIBLE));
+    let script_travel = rt.and_then(|rt| rt.game.marker_flag_override(id, fnv_extender::nvse_lu2::MARKER_TRAVEL));
     let shown = rt.is_some_and(|rt| rt.game.map_marker_shown(id, hidden));
     let is_cm = is_codemod_marker(m.form);
     let enabled = is_cm || game.sim.as_ref().is_none_or(|s| s.present(m.form));
@@ -3225,7 +3225,7 @@ fn known(st: &DataState, game: &Game, m: &read::Marker) -> Option<bool> {
         return None;
     }
     let travel = if is_cm {
-        discovered && (m.flags & fnv_game::nvse_lu2::MARKER_TRAVEL != 0)
+        discovered && (m.flags & fnv_extender::nvse_lu2::MARKER_TRAVEL != 0)
     } else if let Some(rt) = rt.filter(|rt| rt.game.marker_flags(id).is_some()) {
         if script_travel == Some(false) {
             false

@@ -1,5 +1,5 @@
 //! Clean-room JIP LN `AttachExtraCamera` / `ProjectExtraCamera` consumer
-//! (`fnv_game::nvse_jip14`, `docs/spec-notes/jip-last-14.md`).
+//! (`fnv_extender::nvse_jip14`, `docs/spec-notes/jip-last-14.md`).
 //!
 //! Spawns a bounded secondary Bevy `Camera3d` rendering the world (excluding first-person
 //! arms) into an `Rgba16Float` `Image` render target and binds that image onto a private
@@ -17,7 +17,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use fnv_game::nif_blocks::ModelView;
-use fnv_game::nvse_jip14::{ExtraCameraTarget, EXTRA_CAMERA_MAX};
+use fnv_extender::nvse_jip14::{ExtraCameraTarget, EXTRA_CAMERA_MAX};
 use fnv_sim::FormId;
 use nvf_assets::actor::ShapeName;
 use nvf_assets::NifMaterial;
@@ -912,7 +912,7 @@ mod tests {
 
         fn game(&self) -> Game<'_> {
             let world = World::new(&self.forms, &self.refs, SimConfig::default());
-            let mut g = Game::new(&self.data, world, GameConfig::default());
+            let mut g = fnv_extender::new_game(&self.data, world, GameConfig::default());
             g.player_entered(Some(FormId(CELL_ID)));
             g
         }

@@ -472,7 +472,7 @@ fn open(
             stake_rules: pool::Mode::EightBall1v1,
             foe: Foe::Practice,
             table: Table::rack(),
-            game: Game::new(),
+            game: fnv_extender::new_game(),
             accum: 0.0,
             log: ShotLog::default(),
             shot: None,
@@ -677,7 +677,7 @@ fn start_game(p: &mut Pool, foe: Foe, files: &mut MessageWriter<PlayFile>) {
     p.players.clear();
     p.page = Page::Play;
     p.table = Table::rack();
-    p.game = Game::new();
+    p.game = fnv_extender::new_game();
     p.shot = None;
     p.ai = None;
     p.accum = 0.0;

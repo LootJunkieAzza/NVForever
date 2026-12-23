@@ -3135,8 +3135,8 @@ fn ensure_body(
     // The look chosen in the character creator (docs/spec-notes/character-creator.md §5).
     let look = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.look.as_ref()).map(nvf_play::creator::actor_look);
     let state = &mut *state;
-    let force_body = update_3d || pipboy_reset || (equip_mask & !fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
-    let force_weapon = update_3d || (equip_mask & fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+    let force_body = update_3d || pipboy_reset || (equip_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+    let force_weapon = update_3d || (equip_mask & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
     if update_3d {
         state.force_anim_refresh = true;
     }

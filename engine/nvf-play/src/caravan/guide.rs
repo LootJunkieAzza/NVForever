@@ -214,7 +214,7 @@ mod tests {
     fn a_tie_in_the_sold_range_is_said() {
         // A table seen in game: 22/23/25 against 20/23/14; the middle tracks tie at 23.
         let k = |cards: &[(u8, Suit)]| Caravan { cards: cards.iter().map(|&(n, s)| placed(n, s)).collect() };
-        let mut g = Game::new(Vec::new(), Vec::new(), &mut <rand_chacha::ChaCha8Rng as rand_core::SeedableRng>::seed_from_u64(1));
+        let mut g = fnv_extender::new_game(Vec::new(), Vec::new(), &mut <rand_chacha::ChaCha8Rng as rand_core::SeedableRng>::seed_from_u64(1));
         g.phase = Phase::War;
         g.sides[PLAYER].caravans = [k(&[(10, Suit::Hearts), (10, Suit::Hearts), (2, Suit::Hearts)]), k(&[(10, Suit::Clubs), (10, Suit::Clubs), (3, Suit::Clubs)]), k(&[(10, Suit::Spades), (10, Suit::Spades), (5, Suit::Spades)])];
         g.sides[OPPONENT].caravans = [k(&[(10, Suit::Hearts), (10, Suit::Hearts)]), k(&[(10, Suit::Diamonds), (10, Suit::Diamonds), (3, Suit::Diamonds)]), k(&[(10, Suit::Clubs), (4, Suit::Clubs)])];

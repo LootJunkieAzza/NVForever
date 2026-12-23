@@ -825,7 +825,7 @@ mod tests {
 
     #[test]
     fn a_guest_walks_up_watches_and_is_dealt_in_by_the_hosts_hand() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         // The host's player walks up (its menu), then the guest asks; the host tells it.
         host.net().arrive(T, 7, 5, 100, 300);
         link(&mut host, &mut [(1, &mut guest)]);
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn only_the_host_speaks_for_a_table() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         host.net().arrive(T, 7, 5, 100, 300);
         link(&mut host, &mut [(1, &mut guest)]);
         guest.net().arrive(T, 7, 5, 100, 200);
@@ -882,7 +882,7 @@ mod tests {
 
     #[test]
     fn late_and_duplicate_tells_leave_the_view_as_it_was() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         guest.net().arrive(T, 7, 5, 100, 200);
         host.net().arrive(T, 7, 5, 100, 200);
         link(&mut host, &mut [(1, &mut guest)]);
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_guest_that_leaves_the_session_is_got_up_and_the_rest_play_on() {
-        let (mut host, mut g1, mut g2) = (Game::new(true, 0), Game::new(false, 1), Game::new(false, 2));
+        let (mut host, mut g1, mut g2) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1), fnv_extender::new_game(false, 2));
         for g in [&mut g1, &mut g2] {
             g.net().arrive(T, 7, 5, 100, 200);
         }
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn an_unknown_casino_tells_the_guest_it_was_turned_away() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         guest.net().arrive(T, 99, 5, 100, 200);
         link(&mut host, &mut [(1, &mut guest)]);
         assert_eq!(guest.net().refused, Some(Why::Closed));
@@ -951,7 +951,7 @@ mod tests {
 
     #[test]
     fn a_session_that_ends_clears_the_table_everywhere() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         guest.net().arrive(T, 7, 5, 100, 200);
         host.net().arrive(T, 7, 5, 100, 200);
         link(&mut host, &mut [(1, &mut guest)]);
@@ -965,7 +965,7 @@ mod tests {
 
     #[test]
     fn an_idle_guest_is_stood_for_by_the_host() {
-        let (mut host, mut guest) = (Game::new(true, 0), Game::new(false, 1));
+        let (mut host, mut guest) = (fnv_extender::new_game(true, 0), fnv_extender::new_game(false, 1));
         guest.net().arrive(T, 7, 5, 100, 200);
         host.net().arrive(T, 7, 5, 100, 200);
         link(&mut host, &mut [(1, &mut guest)]);

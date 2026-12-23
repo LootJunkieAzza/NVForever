@@ -478,7 +478,7 @@ impl TargetPicker<'_,'_,'_>{
     let mut far = None;
     let mut far_ref = None;
     let mut far_limb = None;
-    // The node of what the far ray meets (GetReticleNode, `fnv_game::nvse_jip13`).
+    // The node of what the far ray meets (GetReticleNode, `fnv_extender::nvse_jip13`).
     let mut far_node = None;
     let mut behind = None;
     // An actor behind bars or a fence the ray stops on (`see_through::actor_behind`).

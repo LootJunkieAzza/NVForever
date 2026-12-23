@@ -801,7 +801,7 @@ impl TextureSwaps {
     /// repeats the swap in place changes nothing, so `generation` stays: scripts that swap
     /// every frame (an ability's ScriptEffectUpdate, Securitrons On Alert's faces) do not
     /// make the engine redo its swaps each frame.
-    pub(crate) fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
+    pub fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
         let swaps = self.by_ref.entry(on).or_default();
         if swaps.iter().any(|(s, t)| *s == shape && *t == texture) {
             return;

@@ -834,7 +834,7 @@ impl ActiveEffect {
         }
     }
 
-    pub(crate) fn teardown_reserved(&self) -> bool {
+    pub fn teardown_reserved(&self) -> bool {
         self.aid_state == AidEffectState::TeardownReserved
     }
 
@@ -2119,7 +2119,7 @@ impl ExtraState {
         &self.dirty
     }
 
-    pub(crate) fn refresh_index(&mut self) {
+    pub fn refresh_index(&mut self) {
         if !self.index.initialized {
             self.index = ExtraIndex { initialized: true, ..ExtraIndex::default() };
             for (&r, e) in &self.refs {
@@ -2268,10 +2268,10 @@ pub struct Game<'a> {
     lambda_ids: std::collections::HashMap<LambdaKey, u32>,
     /// The extender's event handlers (tasks E1–E3); not saved [documented: SetEventHandler
     /// lasts for the session; SetEventHandlerAlt is flushed on every load].
-    pub(crate) handlers: Vec<Handler>,
+    pub handlers: Vec<Handler>,
     handler_seq: u64,
     /// JIP LN's SetOn…EventHandler and main-loop registrations (task J6); not saved.
-    pub(crate) jip: crate::jip_events::JipEvents,
+    pub jip: crate::jip_events::JipEvents,
     /// Temporary inventory references in ascending handle order, with the container
     /// and item for each. Handles expire at the next frame [observed: probe
     /// loops/02, valid after the loop, invalid a frame later].
@@ -2281,45 +2281,45 @@ pub struct Game<'a> {
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
     /// until it quits [hypothesis: an MCM mod's item added under the main menu was in
     /// MCM's list on the first pause after a load, job mcm976e, menu-xml.md §10.1].
-    pub(crate) list_edits: std::collections::HashMap<FormId, Vec<FormId>>,
+    pub list_edits: std::collections::HashMap<FormId, Vec<FormId>>,
     /// xNVSE's queued delayed calls (`crate::delayed`); not saved [documented].
     pub(crate) delayed: Vec<crate::delayed::Delayed>,
     /// The input the extender's input functions read (task D6); the engine fills it.
     pub input: crate::script_input::ScriptInput,
     /// Record fields xNVSE's setters changed this session (`crate::nvse`), by form and
     /// "SUB/path", and the names SetName gave.
-    pub(crate) field_overrides: crate::ext_state::nvse::FieldOverrides,
+    pub field_overrides: crate::ext_state::nvse::FieldOverrides,
     /// Transient instance identity + monotonic revision for live interior cell-lighting
     /// session edits (`SetCellLightingTemplate`, `SetCellFlag` 8..=16,
     /// `SetLightingTemplateTraitNumeric`, `SetInteriorLightingTraitNumeric`); never saved.
-    pub(crate) lighting_instance: u64,
-    pub(crate) lighting_revision: u64,
+    pub lighting_instance: u64,
+    pub lighting_revision: u64,
     /// Owner witness for bounded diagnostic restoration; never part of a save.
-    pub(crate) projectile_launch_restore_owner: std::sync::Arc<()>,
-    pub(crate) name_overrides: std::collections::HashMap<FormId, String>,
+    pub projectile_launch_restore_owner: std::sync::Arc<()>,
+    pub name_overrides: std::collections::HashMap<FormId, String>,
     /// Counts the changes to `name_overrides` and `forms.saved_names`, from 1: the world
     /// takes a copy of them when its stamp differs ([`Game::sync_world_names`], #7305).
     pub(crate) names_stamp: u64,
     /// xNVSE's mod local data: lower-cased key -> (key as given, value); the session's.
-    pub(crate) mod_data: BTreeMap<String, (String, fnv_script::vm::XVal)>,
+    pub mod_data: BTreeMap<String, (String, fnv_script::vm::XVal)>,
     /// Notes the extender's setters changed this session (`crate::nvse_notes`), whole.
-    pub(crate) note_edits: BTreeMap<FormId, crate::data::NoteDef>,
+    pub note_edits: BTreeMap<FormId, crate::data::NoteDef>,
     /// The holotape playing and the line it started with (`Game::holotape_script`): its
     /// end script is that line's, whatever the start script changed of the note.
     pub(crate) tape_playing: Option<(FormId, FormId)>,
     /// SetNoteRead's changes without `serialize`: for the session, over the saved flag.
-    pub(crate) note_read_session: BTreeMap<FormId, bool>,
+    pub note_read_session: BTreeMap<FormId, bool>,
     /// What each open menu is about and has highlighted, by menu code ([`MenuPicks`]).
     pub(crate) menu_picks: BTreeMap<u16, MenuPicks>,
     /// NX NVSE's variables on references (`crate::nvse_nx`), saved.
-    pub(crate) nx: crate::ext_state::nvse_nx::NxVars,
+    pub nx: crate::ext_state::nvse_nx::NxVars,
     /// TempCloneForm's clones and their originals (`crate::nvse_data`).
-    pub(crate) clones: std::collections::HashMap<FormId, FormId>,
+    pub clones: std::collections::HashMap<FormId, FormId>,
     /// Changes whenever `clones` does, never the same in two games ([`Game::clones_revision`]).
-    pub(crate) clones_revision: u64,
+    pub clones_revision: u64,
     /// Effective CSTY edits and copy-time raw clone values; session only.
-    pub(crate) combat_style_edits: crate::combat_style_session::CombatStyleEdits,
-    pub(crate) clone_seq: u32,
+    pub combat_style_edits: crate::combat_style_session::CombatStyleEdits,
+    pub clone_seq: u32,
     /// Saved retired identities only; these do not participate in clone lookup.
     pub(crate) retired_scene_bases: BTreeMap<FormId, RetiredSceneBase>,
     /// The placed corpses (Base Health 0) this game has laid out, or found laid out in the
@@ -2332,14 +2332,14 @@ pub struct Game<'a> {
     /// (`crate::plugin_questions`); `None`, the default: not kept.
     pub plugin_questions: Option<crate::plugin_questions::Questions>,
     /// SetNthEffectTraitNumeric's changes: (form, entry, trait) -> value, the session's.
-    pub(crate) effect_overrides: std::collections::HashMap<(FormId, usize, usize), f64>,
+    pub effect_overrides: std::collections::HashMap<(FormId, usize, usize), f64>,
     /// JIP switches kept for the session (ToggleTeammateKillable, SetWheelDisabled,
     /// ToggleNoHealthReset).
-    pub(crate) jip_flags: std::collections::HashSet<(FormId, &'static str)>,
+    pub jip_flags: std::collections::HashSet<(FormId, &'static str)>,
     /// Packages a script changed (SetPackageLocationRadius, SetPackageLocationReference,
     /// SetPackageTargetReference): the changed copy, kept for the session (leaked, so it
     /// lives as long as the records; a few per session).
-    pub(crate) package_overrides: std::collections::HashMap<FormId, &'a crate::package::PackageDef>,
+    pub package_overrides: std::collections::HashMap<FormId, &'a crate::package::PackageDef>,
     /// The N7–N9 functions' session state and what the engine tells them
     /// (`crate::nvse_jip2`).
     pub jip2: crate::ext_state::nvse_jip2::Jip2State,
@@ -2400,19 +2400,19 @@ pub struct Game<'a> {
     pub pp: crate::ext_state::nvse_pp::PpState,
     /// Whether the last [`Game::run_function`] call's function set its value
     /// (SetFunctionValue), for callers that tell "set to 0" from "not set" (CallLoop).
-    pub(crate) udf_value_set: bool,
+    pub udf_value_set: bool,
     /// MessageBoxExAlt's callback, run with the pressed button (`Game::tick`).
-    pub(crate) box_callback: Option<fnv_script::vm::XVal>,
+    pub box_callback: Option<fnv_script::vm::XVal>,
     next_box_callback: Option<fnv_script::vm::XVal>,
     queued_box_callbacks: BTreeMap<u64, fnv_script::vm::XVal>,
-    pub(crate) answered_box_callbacks: Vec<(fnv_script::vm::XVal, i32)>,
+    pub answered_box_callbacks: Vec<(fnv_script::vm::XVal, i32)>,
     /// The rounds in the player's magazine, as the engine's combat has them (None without
     /// the engine).
     pub player_magazine: Option<u32>,
     /// SetIsPlayable's changes, for the session.
-    pub(crate) playable_overrides: std::collections::HashMap<FormId, bool>,
+    pub playable_overrides: std::collections::HashMap<FormId, bool>,
     /// What GetNextRef gives next (GetFirstRef's walk).
-    pub(crate) ref_walk: Vec<FormId>,
+    pub ref_walk: Vec<FormId>,
     /// Plugins whose debug mode is on (SetDebugMode, DebugPrint); not saved
     /// [hypothesis: the page gives no lifetime].
     debug_plugins: BTreeSet<String>,
@@ -2450,7 +2450,7 @@ pub struct Game<'a> {
     pub(crate) page_menu: Option<u16>,
     /// The menu code currently firing `OnMenuClose` so `GetActiveMenuMode` sees the
     /// closing menu ID during handler dispatch and reverts to `0` once it returns [design].
-    pub(crate) closing_menu: Option<u16>,
+    pub closing_menu: Option<u16>,
     /// The clock of [`Game::page_tick`]'s frames (their `frame_seconds`): GetSecondsPassed
     /// in a block run there counts it [hypothesis: the original's MenuMode 1013 blocks see
     /// time pass under its start menu, for Just Assorted Mods' half-second MenuMode timer
@@ -2970,7 +2970,7 @@ pub struct Game<'a> {
     /// The actor that started the player's conversation now running by a force greet
     /// ([`Game::force_greet`]: StartConversation or its Dialogue package); `None` when the
     /// player started it (GetDialogueSubject, `crate::nvse_actor`, #7074). Saved.
-    pub(crate) force_greeter: Option<FormId>,
+    pub force_greeter: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -3295,11 +3295,11 @@ pub struct Game<'a> {
     /// so it runs once: when the outermost run ends, or before the next command that is
     /// not a leveled-list function ([`Game::settle_actor_sources`]) [design: a mod that
     /// edits every list in one loop took 25 s with a walk per edit].
-    pub(crate) actor_sources_stale: bool,
+    pub actor_sources_stale: bool,
     /// The placed references the plugins mark persistent, by base form, for GetFormRefs
     /// ([`Game::persistent_placed_of_base`]); built on first use, with the address of the
     /// placed table it was built from.
-    pub(crate) persistent_by_base: Option<(usize, std::collections::HashMap<FormId, Vec<FormId>>)>,
+    pub persistent_by_base: Option<(usize, std::collections::HashMap<FormId, Vec<FormId>>)>,
     /// Tests: how many times every placed actor's inventory source was worked out again.
     #[cfg(test)]
     pub(crate) actor_source_walks: u32,
@@ -3367,7 +3367,7 @@ pub struct Game<'a> {
     pub effect_elapsed: f64,
     itr_effect_events: VecDeque<ItrEffectEvent>,
     itr_effect_dispatch_held: bool,
-    pub(crate) depth: u32,
+    pub depth: u32,
     /// Script runs open now (result scripts, blocks, user-defined functions, queries)
     /// and the steps the outermost of them and every run under it have taken: one budget
     /// of [`GameConfig::max_steps`] for the whole call tree ([`Game::open_run`], #1991).
@@ -4132,15 +4132,15 @@ pub struct Session {
 /// argument index (0 the calling reference), its priority, whether SetEventHandlerAlt set
 /// it, and its place in registration order.
 #[derive(Debug, Clone)]
-pub(crate) struct Handler {
-    pub(crate) event: String,
+pub struct Handler {
+    pub event: String,
     /// The event's name as the script gave it (GetEventHandlers' StringMap keys).
-    pub(crate) name: String,
-    pub(crate) func: fnv_script::vm::XVal,
-    pub(crate) filters: Vec<(usize, fnv_script::vm::XVal)>,
-    pub(crate) priority: i32,
-    pub(crate) alt: bool,
-    pub(crate) seq: u64,
+    pub name: String,
+    pub func: fnv_script::vm::XVal,
+    pub filters: Vec<(usize, fnv_script::vm::XVal)>,
+    pub priority: i32,
+    pub alt: bool,
+    pub seq: u64,
 }
 
 /// A user-defined function running: the value it set, the script that called it,
@@ -4286,7 +4286,7 @@ impl fnv_script::compile::Env for GameEnv<'_, '_> {
 /// probe `w6d1_08_on_actor_equip_unequip_aliases`:
 /// `PROBE|w6d1_08_on_actor_equip_unequip_aliases|alias(g=1/1,rem=1/1)|eq(n=1,in=1,same=0,tick=1,s0=1,sP=0,nm=onactorequip)|un(n=1,in=1,s0=1,sP=0,nm=onactorunequip)`;
 /// no DLL, PDB, or third-party source consulted].
-pub(crate) fn canonical_event_name(event: &str) -> String {
+pub fn canonical_event_name(event: &str) -> String {
     let lower = event.to_ascii_lowercase();
     match lower.as_str() {
         "onequip" => "onactorequip".into(),
@@ -5258,7 +5258,7 @@ impl<'a> Game<'a> {
     }
 
     /// Store into a variable as given, whatever its declared type (xNVSE's SetVariable).
-    pub(crate) fn store_raw(&mut self, key: InstKey, script: Option<FormId>, index: u16, v: Value) {
+    pub fn store_raw(&mut self, key: InstKey, script: Option<FormId>, index: u16, v: Value) {
         self.instance(key, script).vars.insert(index, v);
     }
 
@@ -5346,7 +5346,7 @@ impl<'a> Game<'a> {
     }
 
     /// Script runs open now ([`Game::open_run`]); 0 outside any script.
-    pub(crate) fn runs_open(&self) -> u32 {
+    pub fn runs_open(&self) -> u32 {
         self.runs_open
     }
 
@@ -5506,7 +5506,7 @@ impl<'a> Game<'a> {
     /// The script Console wrapper's expression path. Unlike interactive debugging
     /// lines, a mod can run the same source every frame; cache it under bounded budgets
     /// (script-console-dispatch.md) and surface runtime errors as well as syntax.
-    pub(crate) fn run_script_console_source(&mut self, src: &str, ctx: RunCtx) -> Result<Vec<String>, String> {
+    pub fn run_script_console_source(&mut self, src: &str, ctx: RunCtx) -> Result<Vec<String>, String> {
         if src.len() > ANIM_SCRIPT_LINE_MAX_BYTES {
             return Err("script Console source exceeds the 16 KiB safety budget".into());
         }
@@ -5576,7 +5576,7 @@ impl<'a> Game<'a> {
     /// lives as long as the game data, named `plugin` with an owner of record type `sig`;
     /// with the compiler's warnings. The console's lines and the Script Runner's files
     /// (`crate::script_runner`).
-    pub(crate) fn compile_statements(&mut self, src: &str, plugin: &str, sig: &str) -> Result<(&'a Compiled, Vec<String>), String> {
+    pub fn compile_statements(&mut self, src: &str, plugin: &str, sig: &str) -> Result<(&'a Compiled, Vec<String>), String> {
         // The console's line strictly; a mod's file as a mod's text (`compile_mod_runtime`).
         let c = match sig {
             "CONS" => fnv_script::compile::compile_runtime(src, &self.data.table, &GameEnv { g: self }),
@@ -5620,7 +5620,7 @@ impl<'a> Game<'a> {
     /// Run a unit of [`Game::compile_statements`] now, with temporary locals; its strings
     /// and arrays are not freed when it ends (as a result script's). False when it stopped
     /// on an error (traced as `ScriptError`).
-    pub(crate) fn run_statements(&mut self, unit: &'a Compiled, ctx: RunCtx) -> bool {
+    pub fn run_statements(&mut self, unit: &'a Compiled, ctx: RunCtx) -> bool {
         let errors = self.events.len();
         self.exec(unit, &unit.program.top, Locals::Temp(BTreeMap::new()), ctx);
         let key = unit.key();
@@ -6101,7 +6101,7 @@ impl<'a> Game<'a> {
     /// [hypothesis: the function then gives no form]. Failed lookups are cached alongside
     /// compiled IDs so repeated non-forced calls do not re-read disk and re-warn every tick
     /// [design: matches `compile_condition`].
-    pub(crate) fn compile_file(&mut self, path: &str, force: bool) -> Option<u32> {
+    pub fn compile_file(&mut self, path: &str, force: bool) -> Option<u32> {
         let key = crate::mod_files::udf_data_path(path)?;
         if !force {
             if let Some(&cached) = self.compiled_paths.get(&key) {
@@ -6131,14 +6131,14 @@ impl<'a> Game<'a> {
     /// cannot be freed: instead at most [`crate::ext_state::nvse_pp::EVALUATE_MAX`] distinct texts
     /// are compiled in one game, and a new text past that is refused [decision: PR #1291
     /// review, memory bounded].
-    pub(crate) fn evaluate_string(&mut self, text: &str) -> Result<bool, String> {
+    pub fn evaluate_string(&mut self, text: &str) -> Result<bool, String> {
         self.evaluate_on(text, None)
     }
 
     /// EvaluateString's test run on a reference (`this` and the functions without a
     /// reference name it): kNVSE's AnimGroupOverride conditions
     /// (`crate::nvse_anim_folders`). The compiled texts are EvaluateString's.
-    pub(crate) fn evaluate_on(&mut self, text: &str, on: Option<FormId>) -> Result<bool, String> {
+    pub fn evaluate_on(&mut self, text: &str, on: Option<FormId>) -> Result<bool, String> {
         let id = match self.pp.evaluated.get(text) {
             Some(&id) => id,
             None => {
@@ -6204,7 +6204,7 @@ impl<'a> Game<'a> {
     /// whose function cannot run at all (`is_unusable`) is
     /// reported once per handler kind and error, not on every frame it fires (#2280: up
     /// to 47,000 times a session in the player reports); other errors every time.
-    pub(crate) fn handler_failed(&mut self, unit: String, error: String) {
+    pub fn handler_failed(&mut self, unit: String, error: String) {
         self.handler_failed_with_context(unit, error, || None);
     }
 
@@ -6254,7 +6254,7 @@ impl<'a> Game<'a> {
 
     /// The unit an extender handler's error names: the handler (`kind`, such as "JIP hit
     /// handler") and the function it runs (#6809).
-    pub(crate) fn handler_unit(&self, kind: &str, f: &fnv_script::vm::XVal) -> String {
+    pub fn handler_unit(&self, kind: &str, f: &fnv_script::vm::XVal) -> String {
         format!("{kind} ({})", self.callable_name(f))
     }
 
@@ -6394,7 +6394,7 @@ impl<'a> Game<'a> {
         None
     }
 
-    pub(crate) fn free_callable_handle(&self, start: u32, end: u32) -> Option<u32> {
+    pub fn free_callable_handle(&self, start: u32, end: u32) -> Option<u32> {
         let mut id = start;
         while id < end {
             if self.data.sig(FormId(id)).is_none() && !self.package_overrides.contains_key(&FormId(id))
@@ -6435,7 +6435,7 @@ impl<'a> Game<'a> {
     /// Callers may supply an explicit delta; stateless UDFs without one receive the
     /// single-frame delta (`stateless_udf_seconds`), while persistent instances keep their
     /// own clocks and result scripts continue to read zero.
-    pub(crate) fn run_function_with_seconds(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
+    pub fn run_function_with_seconds(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
         let seconds = seconds.or_else(|| Some(self.stateless_udf_seconds()));
         // A callback, key handler or delayed call the start menu's frames run (#6102).
         let id = match f {
@@ -6829,7 +6829,7 @@ impl<'a> Game<'a> {
     /// Bounded strictly below [`BULLET_SNAP_SOUND_BASE`] (and therefore below
     /// [`CAMERA_OVERLAY_BASE`]) so temporary inventory references can never collide with
     /// reserved audio-only BulletSnap `SOUN` IDs or camera overlay references.
-    pub(crate) fn temp_ref(&mut self, container: FormId, item: FormId) -> FormId {
+    pub fn temp_ref(&mut self, container: FormId, item: FormId) -> FormId {
         if let Some(&(id, _)) = self.temp_refs.iter().find(|(_, pair)| *pair == (container, item)) {
             return id;
         }
@@ -6857,7 +6857,7 @@ impl<'a> Game<'a> {
             || self.world.peek(id).is_some()
     }
 
-    pub(crate) fn is_inactive_inventory_handle(&self, id: FormId) -> bool {
+    pub fn is_inactive_inventory_handle(&self, id: FormId) -> bool {
         (TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&id.0)
             && self.temp_item(id).is_none()
             && !self.inventory_handle_id_is_occupied(id)
@@ -7373,7 +7373,7 @@ impl<'a> Game<'a> {
         self.handlers.iter().any(|h| h.event == event) || self.event_taps.iter().any(|t| t.0 == event)
     }
 
-    pub(crate) fn handling_event(&self, event: &str) -> bool {
+    pub fn handling_event(&self, event: &str) -> bool {
         self.event_names.iter().any(|name| name.eq_ignore_ascii_case(event))
     }
 
@@ -9125,7 +9125,7 @@ impl<'a> Game<'a> {
     /// conversation between actors, whose end waits for the line ([`end_waits_for_line`],
     /// [hypothesis], #3407). A line of a conversation
     /// between actors lasts as long as its first response.
-    pub(crate) fn say_line(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId, kind: LineKind) {
+    pub fn say_line(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId, kind: LineKind) {
         self.say_line_through(speaker, target, topic, info, kind, None)
     }
 
@@ -9775,7 +9775,7 @@ impl<'a> Game<'a> {
     /// `r` and every reference below it through enable parents, with whether each is
     /// effectively enabled now, in a stable order. Captured before toggling `r` so that
     /// descendants whose effective state turns enabled get their queued OnLoad (#6018).
-    pub(crate) fn enable_descendants(&self, r: FormId) -> Vec<(FormId, bool)> {
+    pub fn enable_descendants(&self, r: FormId) -> Vec<(FormId, bool)> {
         let mut seen = BTreeSet::from([r]);
         let mut stack = self.world.enable_children(r);
         let mut out = Vec::new();
@@ -9791,7 +9791,7 @@ impl<'a> Game<'a> {
 
     /// Queue the missed OnLoad of each descendant that was disabled in `before` and is
     /// enabled now (through an enable parent's toggle, #6018).
-    pub(crate) fn note_newly_enabled(&mut self, before: &[(FormId, bool)]) {
+    pub fn note_newly_enabled(&mut self, before: &[(FormId, bool)]) {
         for &(r, was) in before {
             if !was && self.world.is_enabled(r).unwrap_or(false) {
                 self.note_enabled(r);
@@ -10124,7 +10124,7 @@ impl<'a> Game<'a> {
     /// `ShowOff:OnPreActivateInventoryItemAlt`). An explicit numeric `SetFunctionValue 0`
     /// sets `allowed = false` (sticky); a void callback or error does not veto.
     /// See docs/spec-notes/preactivation-events.md.
-    pub(crate) fn dispatch_pre_event(
+    pub fn dispatch_pre_event(
         &mut self,
         event: &str,
         on: Option<FormId>,
@@ -11093,7 +11093,7 @@ impl<'a> Game<'a> {
     }
 
     /// Only RemoveNthTempEffect opts a single, explicitly selected ID into END repair.
-    pub(crate) fn finish_selected_temp_effect(&mut self, id: u32) {
+    pub fn finish_selected_temp_effect(&mut self, id: u32) {
         self.finish_effect_inner(id, true, true);
     }
 
@@ -11463,7 +11463,7 @@ impl<'a> Game<'a> {
         format!("{name}({}) = {} {:?} {}: {}{}", args.join(", "), r.value, c.cmp, r.rhs, r.passed, if c.or { " OR" } else { "" })
     }
 
-    pub(crate) fn condition_value(&mut self, c: &Condition, on: Option<FormId>, label: &str) -> f64 {
+    pub fn condition_value(&mut self, c: &Condition, on: Option<FormId>, label: &str) -> f64 {
         let ctx = Ctx {
             unit: label.into(),
             opcode: c.opcode(),
@@ -12455,7 +12455,7 @@ fn store_unit_plugin(slot: &mut String, plugin: &str) {
 /// (`query`, `console`, `CompileScript`, `ScriptRunner\...`, or `SR`-owned units), or an
 /// empty plugin name [design]. Shared by [`Exec::calling_plugin`] (private auxiliary
 /// variables) and `nvse_other::alt_lock_owner` (`DisablePlayerControlsAlt` lock slots).
-pub(crate) fn is_runtime_caller(plugin: &str, owner: Option<&fnv_script::UnitOwner>) -> bool {
+pub fn is_runtime_caller(plugin: &str, owner: Option<&fnv_script::UnitOwner>) -> bool {
     let starts_ci = |prefix: &str| {
         plugin
             .get(..prefix.len())

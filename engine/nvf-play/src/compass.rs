@@ -164,7 +164,7 @@ pub fn offset(heading: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
 
 /// One of eight directions (0 front, 1 front right … 4 back … 7 front left) for a mark
 /// `x` compass units right of the heading point (GetNearestCompassHostileDirection,
-/// `fnv_game::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
+/// `fnv_extender::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
 pub fn direction_of(x: f32) -> u8 {
     let degrees = x * 360.0 / STRIP.x;
     ((degrees / 45.0).round() as i32).rem_euclid(8) as u8

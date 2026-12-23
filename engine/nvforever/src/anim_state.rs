@@ -43,7 +43,7 @@ use bevy::prelude::*;
 use fnv_actor::weapon::Stage;
 use fnv_game::anim_state::{AnimAction, AnimState, MoveDir};
 use fnv_game::idles::IdleSource;
-use fnv_game::nvse_knvse::SequenceInfo;
+use fnv_extender::nvse_knvse::SequenceInfo;
 use fnv_sim::FormId;
 use nvf_play::combat::{Combat, WeaponAnim};
 use nvf_play::control::PlayerControl;

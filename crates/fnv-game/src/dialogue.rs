@@ -2491,7 +2491,7 @@ impl<'a> Game<'a> {
     }
 
     /// Text of the current response in the player's conversation with this speaker.
-    pub(crate) fn current_dialogue_text(&self, actor: FormId) -> String {
+    pub fn current_dialogue_text(&self, actor: FormId) -> String {
         let Some(line) = self.dialogue.as_ref().filter(|c| c.actor == actor).and_then(|c| c.line.as_ref()) else {
             return String::new();
         };

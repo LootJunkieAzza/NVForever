@@ -1,4 +1,4 @@
-//! ShowQuantityMenu's menu (`fnv_game::nvse_jip12`, menu 1016): the item menus' "How
+//! ShowQuantityMenu's menu (`fnv_extender::nvse_jip12`, menu 1016): the item menus' "How
 //! many?" prompt (`menus\quantity_menu.xml`, drawn by `menu::look::spawn_quantity`) on its
 //! own, from 1 up to the script's most, starting at its initial amount [documented:
 //! ShowQuantityMenu]. The keys are the item menus' (`crate::menu`, `crate::crafting`): the

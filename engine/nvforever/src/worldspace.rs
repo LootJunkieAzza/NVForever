@@ -74,7 +74,7 @@ pub(crate) fn carry_climate_sky(from: &SkyState, s: &mut SkyState, global_value:
     s.carry_region_placement(from);
 }
 
-/// The climate the scripts want (ForceClimate, SetCurrentClimate; `fnv_game::nvse_jip12`)
+/// The climate the scripts want (ForceClimate, SetCurrentClimate; `fnv_extender::nvse_jip12`)
 /// and their moon textures (SetMoonTexture): the sky is made again with them, keeping its
 /// weather when the climate changes [hypothesis: the original goes on to the new
 /// climate's weathers from there]. Outdoors only; the worldspace's own climate comes back

@@ -95,7 +95,7 @@ fn fixture() -> Fixture {
 /// its position falls in) and the 5×5 around it loaded.
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig::default());
     g.new_game();
     assert_eq!(g.cell_of(FormId::PLAYER_REF), Some(FormId(HOME)));
     g.player_entered(Some(FormId(HOME)));

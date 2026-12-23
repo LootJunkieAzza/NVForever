@@ -174,9 +174,9 @@ impl Pvp {
 pub fn deal_pvp(leads: bool, mine: Vec<Card>, theirs: Vec<Card>, seed: u64) -> Game {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     if leads {
-        Game::new(mine, theirs, &mut rng)
+        fnv_extender::new_game(mine, theirs, &mut rng)
     } else {
-        let mut g = Game::new(theirs, mine, &mut rng);
+        let mut g = fnv_extender::new_game(theirs, mine, &mut rng);
         g.sides.swap(PLAYER, OPPONENT);
         g.turn = Game::other(g.turn);
         g
@@ -1293,7 +1293,7 @@ fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSta
         s.deck.clone()
     };
     let player = rules::cards_of(&rt.game, &player_forms);
-    let game = Game::new(player, s.opponent_deck.clone(), &mut s.rng);
+    let game = fnv_extender::new_game(player, s.opponent_deck.clone(), &mut s.rng);
     info!("caravan: game {} against {}: the player's deck {} cards, the opponent's {} (skill {:.2}); ante {ante} taken", s.record.won + s.record.lost + 1, s.opponent_name, player_forms.len(), s.opponent_deck.len(), s.skill);
     s.game = Some(game);
     s.stage = Stage::Play;
@@ -2335,7 +2335,7 @@ mod tests {
     fn the_tie_aid_builds_both_caravans_to_the_value_from_their_own_decks() {
         use fnv_game::caravan::{Rank, Suit};
         let deck = |base: u32| (0..30u32).map(|i| Card::new(FormId(base + i), Suit::Hearts, Rank::Num((i % 10 + 1) as u8))).collect::<Vec<_>>();
-        let mut g = Game::new(deck(0x100), deck(0x200), &mut ChaCha8Rng::seed_from_u64(7));
+        let mut g = fnv_extender::new_game(deck(0x100), deck(0x200), &mut ChaCha8Rng::seed_from_u64(7));
         g.phase = Phase::War;
         let before: usize = g.sides.iter().map(|s| s.deck.len()).sum();
         assert!(tie_track(&mut g, PLAYER, TIE_TRACK, 24) && tie_track(&mut g, OPPONENT, TIE_TRACK, 24));

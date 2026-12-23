@@ -1661,7 +1661,7 @@ pub(crate) fn shot_stance(aiming: bool, crouched: bool, gait: ShotGait, skill: f
 }
 
 /// An NPC shot's actor spread for its stance ([`shot_stance`]), spread units; none under
-/// SetNoGunWobble (`fnv_game::nvse_jip14`, `wobble_off`).
+/// SetNoGunWobble (`fnv_extender::nvse_jip14`, `wobble_off`).
 pub(crate) fn shot_spread(r: &fnv_combat::tuning::Rules, t: &fnv_combat::tuning::CombatTuning, ws: &WeaponStats, st: &Stance, wobble_off: bool) -> f32 {
     if wobble_off {
         0.0

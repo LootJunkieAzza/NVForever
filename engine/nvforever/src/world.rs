@@ -2688,7 +2688,7 @@ pub struct CellImageSpaceState {
 
 /// SetCellImageSpace (`fnv_game::game::FormChanges::cell_image_spaces`), live
 /// `SetWorldspaceImagespace` (`WRLD INAM/`), and live `SetImageSpaceTrait`
-/// (`fnv_game::nvse_traits::TraitState`):
+/// (`fnv_extender::nvse_traits::TraitState`):
 /// - A cell's `SetCellImageSpace` assignment is bound when the cell loads (on travel,
 ///   cell entry, or when the script runtime with a loaded save's changes becomes ready):
 ///   the original shows a `SetCellImageSpace` change to the cell the player is already
@@ -4038,7 +4038,7 @@ fn base_type_name(b: Option<&BaseObject>) -> String {
     b.map_or("none".into(), |b| String::from_utf8_lossy(&b.sig).into_owned())
 }
 
-/// The base forms SetInternalMarker changed (`fnv_game::nvse_jip12`): drawn (false) or
+/// The base forms SetInternalMarker changed (`fnv_extender::nvse_jip12`): drawn (false) or
 /// not (true), for the references drawn from then on. Kept here, filled by
 /// [`script_markers`], because every drawing path reads [`spawn_model`]'s marker test.
 static SCRIPT_MARKERS: std::sync::RwLock<std::collections::BTreeMap<u32, bool>> = std::sync::RwLock::new(std::collections::BTreeMap::new());

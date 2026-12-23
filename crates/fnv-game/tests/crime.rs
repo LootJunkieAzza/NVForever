@@ -309,7 +309,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(SHOP)));
     g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(SHOP));
     g
@@ -913,7 +913,7 @@ fn an_older_save_dates_its_crime_enemies_at_the_load_and_keeps_every_faction_fla
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     let load_day = days(&h);
     assert!((load_day - (DAYS_PASSED_START + 1.0)).abs() < 1e-3);
     // The witness is dated at the load; every faction flag is kept as a script's.
@@ -935,7 +935,7 @@ fn an_older_save_dates_its_crime_enemies_at_the_load_and_keeps_every_faction_fla
     // A save made now keeps the dates as they are.
     let snap = h.snapshot();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let k = Game::restore(&f.data, world, h.cfg, &snap).unwrap();
+    let k = fnv_extender::restore(&f.data, world, h.cfg, &snap).unwrap();
     assert_eq!(k.player, h.player);
 }
 
@@ -961,7 +961,7 @@ fn an_older_saves_flag_no_script_can_set_is_dated_as_a_crimes() {
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     let load_day = days(&h);
     assert_eq!(h.player.enemy_of_crimes.get(&FormId(GANG)).copied(), Some(load_day));
     assert!(h.player.enemy_of_script.contains(&FormId(MARKET)) && !h.player.enemy_of_script.contains(&FormId(GANG)));
@@ -983,7 +983,7 @@ fn a_crimes_flag_kept_as_a_scripts_ends_at_the_load_when_no_script_sets_it() {
     g.player.enemy_of_script.insert(FormId(GANG));
     let snap = g.snapshot();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert!(!h.player.enemy_of.contains(&FormId(GANG)) && !h.player.enemy_of_script.contains(&FormId(GANG)));
     assert_eq!(ended(&mut h).0, vec![FormId(GANG)]);
     assert_eq!(faction_flag(&mut h, GANG), 0.0);
@@ -1183,7 +1183,7 @@ fn an_assault_alarm_on_a_faction_with_no_member_near_turns_nobody_not_the_caller
 
 fn restore<'a>(f: &'a Fixture, snap: &fnv_game::game::GameSnapshot) -> Game<'a> {
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    Game::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, snap).unwrap()
+    fnv_extender::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, snap).unwrap()
 }
 
 fn eval_num(g: &mut Game, expr: &str) -> f64 {

@@ -12,7 +12,7 @@
 use crate::actors::ActorWorld;
 use bevy::prelude::*;
 use fnv_actor::records::{ActorForms, Weapon};
-use fnv_game::nvse::WeaponModelChange;
+use fnv_extender::nvse::WeaponModelChange;
 use fnv_sim::FormId;
 use nvf_play::script::ScriptState;
 use std::collections::{BTreeMap, HashMap};

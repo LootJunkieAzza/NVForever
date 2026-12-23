@@ -1964,7 +1964,7 @@ Fallout Behavior, Weapon Drawn, Continue During Combat).
     `"hNVSE"`; and for the plugins whose registered name no page gives (ITR, One111,
     ppNVSE, vheyes-nvse), the name each prints in `nvse.log` and its version. In the same
     run `IsDLLLoaded` with each plugin's file name without `.dll`, for
-    `fnv_game::nvse_plugins::DLLS`, which still lists only the five plugins of the first
+    `fnv_extender::nvse_plugins::DLLS`, which still lists only the five plugins of the first
     probe install.
 
 ## Added 2026-11-12 (created actors' editor location, issue #2278)

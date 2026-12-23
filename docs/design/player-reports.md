@@ -597,7 +597,7 @@ ineffective presses still raise one finding. The detector does not inspect pixel
 arbitrary scripted tile values; a page change entirely inside a mod's tile tree is not
 currently a progress signal.
 
-[design, #2403 / file refs: `reports/controls.rs`, `fnv-game/src/nvse_other.rs`]
+[design, #2403 / file refs: `reports/controls.rs`, `fnv-extender/src/nvse_other.rs`]
 The finding names the menu or speaker (reference and bounded name) and the current topic,
 INFO and response, if a line is active, plus up to ten offered topic IDs. It includes the
 locked groups, their known source API, and up to ten Alt-lock plugin sources, plus an

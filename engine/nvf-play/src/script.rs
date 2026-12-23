@@ -754,7 +754,7 @@ fn source_compile_mode(unattended: bool) {
     }
 }
 
-/// The game INI text the script VM's INI functions read (`fnv_game::nvse_settings`),
+/// The game INI text the script VM's INI functions read (`fnv_extender::nvse_settings`),
 /// lowest precedence first. `--mo2` sets the profile's own INIs and `initweaks.ini`
 /// (#1526 phase 2b). The LAND default is added below these layers at load.
 static INI_TEXTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -794,7 +794,7 @@ fn land_friction_reads_defaults_profile_and_native_writes() {
     assert_eq!(crate::phys::land_friction(game), 3.75);
     for n in [0.0, 5.0, 2.5] {
         let args = [XVal::Str("fLandFriction:Landscape".into()), XVal::Num(n)];
-        let result = fnv_game::nvse::call(game, &fnv_game::game::RunCtx::default(), "setnumericinisetting", None, &args).unwrap().unwrap();
+        let result = fnv_extender::nvse::call(game, &fnv_game::game::RunCtx::default(), "setnumericinisetting", None, &args).unwrap().unwrap();
         assert!(matches!(result, XVal::Num(1.0)));
         assert_eq!(crate::phys::land_friction(game), n as f32);
     }
@@ -848,7 +848,7 @@ const SCRIPT_PUSH_SPEED: f32 = 2.3;
 /// fastest observed, 11,900 from a force of 5000].
 const SCRIPT_PUSH_MAX_SPEED: f32 = 20_000.0;
 
-/// Scripts' PushObject pushes (`fnv_game::nvse_gaps`): each loose body is pushed along the
+/// Scripts' PushObject pushes (`fnv_extender::nvse_gaps`): each loose body is pushed along the
 /// line from the push's origin to its centre (straight up from the origin itself).
 fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
     for (r, origin, force) in std::mem::take(&mut g.gaps.pushes) {
@@ -894,7 +894,7 @@ pub(crate) fn apply_clamps(g: &mut Game, phys: &mut PhysState, index: &fnv_world
 /// The landscape texture (LTEX) showing most at game-space `p` in exterior cell (`x`,
 /// `y`) of `world`: the BTXT and ATXT layers' coverage there; `None` where the default
 /// texture shows more than any one of them (as footsteps choose their sound, nvforever
-/// `anim_sounds.rs`) (JohnnyGuitar's GetLandTextureUnderFeet, `fnv_game::nvse_jg10`).
+/// `anim_sounds.rs`) (JohnnyGuitar's GetLandTextureUnderFeet, `fnv_extender::nvse_jg10`).
 fn land_texture_at(play: &PlayData, world: u32, x: i32, y: i32, p: [f32; 3]) -> Option<u32> {
     let cell = play.index.worldspaces.get(&world)?.grid.get(&(x, y))?;
     let land = play.index.cells.get(cell)?.land?;
@@ -1083,7 +1083,7 @@ impl Runtime {
         // packages' scripts and idles run from the first frame (the residents ask for the
         // same interval when they start).
         let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, ..GameConfig::default() };
-        let mut game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
+        let mut game = fnv_extender::new_game(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
         }
@@ -1208,7 +1208,7 @@ impl Runtime {
         // (`with_world`).
         let stand_in = World::new(sim.forms, sim.refs, world.config());
         // A refused snapshot must not drain the active game's session.
-        let mut restored = Game::restore(data, world, cfg, &s)?;
+        let mut restored = fnv_extender::restore(data, world, cfg, &s)?;
         // The world's session edits (game settings, leveled lists, base containers, zone
         // overrides changed by script) last for the run, not in the save
         // (`fnv_sim::world::WorldSession`). Empty here as the game's session is: a load
@@ -1960,7 +1960,7 @@ impl Runtime {
                 let on = if on == "-" { None } else { Some(resolve(g, on)?) };
                 let Some(opcode) = g.data.table.by_name(func) else {
                     // An extender's function has no number in the table: called by name, as a
-                    // compiled script's does (`fnv_game::nvse::call`, in lower case). Numbers and
+                    // compiled script's does (`fnv_extender::nvse::call`, in lower case). Numbers and
                     // quoted strings as below, anything else a reference.
                     use fnv_script::vm::XVal;
                     let mut values = Vec::new();
@@ -1975,7 +1975,7 @@ impl Runtime {
                     // The caller, as a compiled script's call names its own (`Game::other`):
                     // not the last script's (TogglePipBoy logs it, issue #5713).
                     (g.other.plugin, g.other.script) = ("test aid".to_string(), None);
-                    return match fnv_game::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
+                    return match fnv_extender::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
                         Some(Ok(value)) => {
                             info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
                             Ok(())
@@ -2251,7 +2251,7 @@ impl EffectCtx for PlayCtx<'_> {
     }
 
     fn objective_text(&self, quest: FormId, index: i32) -> Option<String> {
-        // SetObjectiveText's first (`fnv_game::nvse_jip10`).
+        // SetObjectiveText's first (`fnv_extender::nvse_jip10`).
         self.game.objective_text(quest, index).map(|t| self.game.expand_codes(&t))
     }
 
@@ -3437,10 +3437,10 @@ pub(crate) fn run_scripts(
                                 rt.game.bind_stewie_stat_settings(tweaks);
                             }
                             // SUP's GetSaveName and GetLoadedSaveSize read the last save
-                            // loaded (`fnv_game::nvse_sup4`).
+                            // loaded (`fnv_extender::nvse_sup4`).
                             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                             let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
+                            rt.game.save_files.loaded = Some(fnv_extender::nvse_sup4::SaveFile { name, bytes });
                             if let Some(doors) = doors.as_deref_mut() {
                                 doors.rest_as_restored(&sim);
                             }
@@ -3841,7 +3841,7 @@ pub(crate) fn run_scripts(
             }
         }
         rt.game.cfg.frame_seconds = dt;
-        // Scripts' GetFallTimeElapsed (`fnv_game::nvse_gaps`).
+        // Scripts' GetFallTimeElapsed (`fnv_extender::nvse_gaps`).
         rt.game.gaps.air_times = phys
             .player
             .iter()
@@ -4444,7 +4444,7 @@ impl ScriptState {
         let mut data = GameData::build(&lo, &schema, FunctionTable::load(&functions).unwrap(), &json, refs);
         tweak(&mut data);
         let data: &'static GameData = Box::leak(Box::new(data));
-        let game = Game::new(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
+        let game = fnv_extender::new_game(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,
             codemods: None,
@@ -4599,7 +4599,7 @@ mod restore_tests {
     /// The session fields that `take_session` drains survive a `Game::restore` refusal.
     #[test]
     fn a_refused_restore_keeps_active_save_file_session_sentinels() {
-        use fnv_game::nvse_sup4::{SaveFile, SaveFiles};
+        use fnv_extender::nvse_sup4::{SaveFile, SaveFiles};
         let (mut rt, mut sim, good) = in_fade();
         rt.game.save_files = SaveFiles {
             saved: Some(SaveFile { name: "owned-active-save".into(), bytes: 41 }),
@@ -4773,7 +4773,7 @@ End\n";
 
         // Save snapshot made before the start-menu script edited the lists, with CellAlpha loaded.
         let save = {
-            let mut pre = Game::new(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
+            let mut pre = fnv_extender::new_game(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
             pre.loaded_cells.insert(FormId(CELL_ALPHA));
             pre.snapshot()
         };
@@ -4882,7 +4882,7 @@ End\n";
 
         // A save with CellAlpha loaded and no pins (as an older save), no level fixed.
         let save = {
-            let mut pre = Game::new(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
+            let mut pre = fnv_extender::new_game(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
             pre.loaded_cells.insert(FormId(CELL_ALPHA));
             assert_eq!(pre.display_base(FormId(CRITTER_POOL), FormId(BOSS_CRITTER)), FormId(LOW_CRITTER), "the record's share");
             pre.snapshot()

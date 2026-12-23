@@ -140,7 +140,7 @@ fn set_pointer(mut commands: Commands, data: Option<Res<GameData>>, window: Quer
 #[derive(Resource)]
 struct BaseArrow(Arrow);
 
-/// The cursor's traits from the scripts (`fnv_game::nvse_sup6`, SetCursorTrait): the
+/// The cursor's traits from the scripts (`fnv_extender::nvse_sup6`, SetCursorTrait): the
 /// arrow redrawn when they change, scaled to width × height, its colours times
 /// red/green/blue over 255 and its alpha times alpha over 255 [hypothesis: the pages
 /// give no scale]. The arrow's own size goes to the game for the traits at rest.

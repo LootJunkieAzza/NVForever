@@ -700,7 +700,7 @@ fn refusal(f: Facts, leaving: bool) -> Option<String> {
     if f.dead {
         return Some(DEAD.into());
     }
-    // ToggleDisableSaves 1 (`fnv_game::nvse_jg7`): until every plugin that disabled saving
+    // ToggleDisableSaves 1 (`fnv_extender::nvse_jg7`): until every plugin that disabled saving
     // enables it again or a save is loaded [documented: ToggleDisableSaves].
     if f.saves_disabled && !leaving {
         return Some("a script disabled saving".into());
@@ -1363,10 +1363,10 @@ fn report_written(world: &mut World) {
                 let thumb = if *shot > 0 { format!("thumbnail {THUMB_W}x{THUMB_H} ({shot} bytes PNG)") } else { "no thumbnail".into() };
                 info!("save: wrote {} ({kind}, {bytes} bytes, {} changed references), {thumb} in {:.0} ms (snapshot {:.0} ms)", d.path.display(), d.refs, d.t0.elapsed().as_secs_f64() * 1e3, d.snapshot_ms);
                 // SUP's GetSaveName and GetSavedSaveSize read the last save written
-                // (`fnv_game::nvse_sup4`).
+                // (`fnv_extender::nvse_sup4`).
                 if let Some(rt) = world.get_resource_mut::<ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
                     let name = d.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    rt.game.save_files.saved = Some(fnv_game::nvse_sup4::SaveFile { name, bytes: *bytes as u64 });
+                    rt.game.save_files.saved = Some(fnv_extender::nvse_sup4::SaveFile { name, bytes: *bytes as u64 });
                 }
                 if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
                     // The player's own save went through: a refusal still to be read is no
@@ -1623,7 +1623,7 @@ fn apply_engine(world: &mut World) {
         }
         info!("save: god mode off after the load (tweak)");
     }
-    // GetLoadOrderChanged (`fnv_game::nvse_jip12`): the save's plugins moved or are gone
+    // GetLoadOrderChanged (`fnv_extender::nvse_jip12`): the save's plugins moved or are gone
     // [hypothesis: plugins only added after the save's own do not count].
     if let Some(rt) = world.get_resource_mut::<ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
         rt.game.set_load_order_changed(order.is_some());
@@ -2224,7 +2224,7 @@ mod tests {
             let saved_style = body.game.extra.get(&FormId::PLAYER_REF).and_then(|extra| extra.combat_style);
             assert_eq!(saved_style, assign.then_some(FormId(alias)), "save preserves the carrier without silently dropping/remapping it");
             let sim = fnv_sim::World::restore(game.world.forms, game.world.placed, &body.game.sim).unwrap();
-            let back = fnv_game::Game::restore(game.data, sim, game.cfg, &body.game).unwrap();
+            let back = fnv_extender::restore(game.data, sim, game.cfg, &body.game).unwrap();
             assert_eq!(back.extra.get(&FormId::PLAYER_REF).and_then(|extra| extra.combat_style), saved_style);
             assert_eq!(back.combat_style_id(FormId::PLAYER_REF), Some(FormId(0xD20)));
             assert_eq!(back.combat_style(FormId::PLAYER_REF).unwrap().rushing_attack_distance_mult, 0.0, "loading uses the original authored style, not the session copy");

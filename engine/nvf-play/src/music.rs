@@ -616,17 +616,17 @@ pub struct MusicCues {
     /// over it, one fanfare per level (#9075).
     pub level_up_heard: bool,
     requests: Vec<FormId>,
-    /// SetMusicState's requests (`fnv_game::nvse_ttw`): 0 stop, 1 pause, 2 resume.
+    /// SetMusicState's requests (`fnv_extender::nvse_ttw`): 0 stop, 1 pause, 2 resume.
     states: Vec<u8>,
     next: f32,
 }
 
-/// The audio markers between the music and scripts (`fnv_game::nvse_jg9`): their values
+/// The audio markers between the music and scripts (`fnv_extender::nvse_jg9`): their values
 /// told to the game once they are read, the marker whose music plays told every frame,
 /// and the markers a script changed (AudioMarkerSetController, AudioMarkerSetProperty)
 /// changed here, so the music picks from them from then on.
-fn script_markers(places: Option<ResMut<AudioPlaces>>, music: Option<Res<Music>>, script: Option<ResMut<crate::script::ScriptState>>, mut plugins: Local<Option<HashMap<u32, fnv_game::nvse_jg9::MarkerValues>>>) {
-    use fnv_game::nvse_jg9::MarkerValues;
+fn script_markers(places: Option<ResMut<AudioPlaces>>, music: Option<Res<Music>>, script: Option<ResMut<crate::script::ScriptState>>, mut plugins: Local<Option<HashMap<u32, fnv_extender::nvse_jg9::MarkerValues>>>) {
+    use fnv_extender::nvse_jg9::MarkerValues;
     let (Some(mut places), Some(mut script)) = (places, script) else { return };
     let Some(rt) = script.rt.as_mut() else { return };
     let st = &mut rt.game.other.jg9;
@@ -740,8 +740,8 @@ fn cues(
                 by = by.or(Some(id));
             }
         }
-        // ToggleCombatMusic 0 keeps the battle music off (`fnv_game::nvse_jg7`).
-        cues.combat = combat.is_some() && !fnv_game::nvse_jg7::combat_music_off();
+        // ToggleCombatMusic 0 keeps the battle music off (`fnv_extender::nvse_jg7`).
+        cues.combat = combat.is_some() && !fnv_extender::nvse_jg7::combat_music_off();
         cues.alert = alert || combat.is_some();
         cues.by = combat.or(by);
         for f in factions {

@@ -1238,7 +1238,7 @@ pub struct SkyState {
     /// A lightning flash's light now (linear RGB, added to the ambient light and the
     /// sky's glow; `crate::weather_fx`).
     pub(crate) flash: [f32; 3],
-    /// The scripts' wind (SetWindDirection, `fnv_game::nvse_jip12`): degrees from the
+    /// The scripts' wind (SetWindDirection, `fnv_extender::nvse_jip12`): degrees from the
     /// game's +x toward +y; `None` leaves `crate::tree`'s fixed direction.
     pub script_wind: Option<f32>,
     /// The scripts' moon textures by phase (SetMoonTexture), under `textures\`; `None`
@@ -2390,7 +2390,7 @@ impl SkyState {
     }
 
     /// Every colour type now as stored (0..255), for GetCurrentSkyColor
-    /// (`fnv_game::nvse_jg9`).
+    /// (`fnv_extender::nvse_jg9`).
     pub fn all_color_bytes(&self) -> [[f32; 3]; 10] {
         use fnv_world::sky::ColorType::*;
         [SkyUpper, Fog, Unused, Ambient, Sunlight, Sun, Stars, SkyLower, Horizon, EffectLighting].map(|t| self.color_bytes(t))
@@ -4370,7 +4370,7 @@ pub fn tell_grade_sources(world: Option<Res<WorldData>>, sky: Option<Res<SkyStat
     info!("sky: sources: {}", fnv_world::imagespace::grade_sources(world.lo, world.schema, climate, now.1, now.2));
 }
 
-/// The sky's colours now, for GetCurrentSkyColor (`fnv_game::nvse_jg9`); populated in
+/// The sky's colours now, for GetCurrentSkyColor (`fnv_extender::nvse_jg9`); populated in
 /// interiors as well as exteriors [observed: `w6_t1_09_jg_sky_color_interior`,
 /// `docs/spec-notes/ext-jg9.md` §6].
 pub fn tell_sky_colors(sky: Res<SkyState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {

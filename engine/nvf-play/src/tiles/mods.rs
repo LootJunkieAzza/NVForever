@@ -697,7 +697,7 @@ mod tests {
         assert!(running_msg.contains("script_disabled=false"), "{running_msg}");
 
         // Disabling the MCM quest script via SetScriptDisabled flips script_disabled=true.
-        fnv_game::nvse::call(
+        fnv_extender::nvse::call(
             game,
             &Default::default(),
             "setscriptdisabled",

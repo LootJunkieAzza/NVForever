@@ -2309,7 +2309,7 @@ fn replies(
     }
     let mut out = std::mem::take(&mut st.console_out);
     // What scripts asked of the engine through console commands (xNVSE's con_QuitGame,
-    // con_Save, … in `fnv_game::nvse_console`), taken as a console line's are.
+    // con_Save, … in `fnv_extender::nvse_console`), taken as a console line's are.
     if let Some(rt) = st.rt.as_mut().filter(|rt| !rt.game.console_requests.is_empty()) {
         out.push(ConsoleReply { requests: std::mem::take(&mut rt.game.console_requests), ..Default::default() });
     }
@@ -4295,7 +4295,7 @@ mod tests {
             app.update();
             let mut state = app.world_mut().resource_mut::<ScriptState>();
             let game = &mut state.rt.as_mut().unwrap().game;
-            let value = fnv_game::nvse::call(game, &RunCtx::default(), "iskeypressed", None, &[XVal::Num(f64::from(code))]).unwrap().unwrap();
+            let value = fnv_extender::nvse::call(game, &RunCtx::default(), "iskeypressed", None, &[XVal::Num(f64::from(code))]).unwrap().unwrap();
             assert_eq!(value, XVal::Num(pressed));
             assert_eq!(game.ui_tree.get_float("HUDMainMenu/_Downs"), Some(downs));
         };
