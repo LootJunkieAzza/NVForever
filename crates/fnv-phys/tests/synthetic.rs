@@ -575,6 +575,55 @@ fn a_player_against_a_wall_or_under_a_low_ceiling_is_left_where_it_is() {
     assert!((c.feet[0] - start[0]).abs() < 1.0 && (c.feet[1] - start[1]).abs() < 1.0, "{:?}", c.feet);
 }
 
+/// The Climbing mod lifts the player 2.5 units a frame (SetPos) while
+/// it presses into a wall. Off a built floor each placement stayed inside rapier's grounded
+/// band, and the next step put the feet back on the floor; a script's lift
+/// (`lift_character`) holds, and with no more lifts the character comes back down onto the
+/// floor.
+#[test]
+fn a_script_lift_off_a_static_floor_holds() {
+    let p = CharacterParams::default();
+    // A built floor 20 high, a wall whose west face is at x = 100.
+    let floored = || {
+        let mut w = ground();
+        w.add_ref(&at(2, [0.0, 0.0, 10.0]), &[object(boxed([300.0, 300.0, 10.0]), Motion::Static)]);
+        w.add_ref(&at(1, [110.0, 0.0, 200.0]), &[object(boxed([10.0, 300.0, 200.0]), Motion::Static)]);
+        w
+    };
+    let press = [344.0, 0.0];
+    // Ten frames of 1/30 s at 60 steps a second, each starting with the script's move.
+    let climb = |w: &mut PhysWorld, c: &mut Character, lift: bool| {
+        for _ in 0..10 {
+            let to = [c.feet[0], c.feet[1], c.feet[2] + 2.5];
+            if lift {
+                w.lift_character(c, to);
+            } else {
+                w.place_character(c, to);
+            }
+            walk(w, c, press, 2);
+        }
+    };
+    for lift in [false, true] {
+        let mut w = floored();
+        let mut c = w.add_character(1, p, [0.0, 0.0, 21.0]);
+        c.hold_when_stuck_same_input = true;
+        settle(&mut w, &mut c, 30);
+        walk(&mut w, &mut c, press, 120);
+        let floor = c.feet[2];
+        assert!(c.grounded && c.feet[0] > 70.0, "against the wall: {:?}", c.feet);
+        climb(&mut w, &mut c, lift);
+        let rose = c.feet[2] - floor;
+        if lift {
+            // 2.5 a frame less a frame's fall from rest.
+            assert!(rose > 20.0, "lifted: rose {rose}");
+            walk(&mut w, &mut c, press, 120);
+            assert!(c.grounded && (c.feet[2] - floor).abs() < 0.1, "let go: {:?} over the floor at {floor}", c.feet);
+        } else {
+            assert!(rose.abs() < 0.1, "placed: rose {rose}");
+        }
+    }
+}
+
 #[test]
 fn character_walks_out_over_a_threshold_lip() {
     // Issue #2494: walking out of a caravan the cone bottom rests on the lip's edge, which

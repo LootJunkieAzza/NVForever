@@ -3037,6 +3037,18 @@ impl PhysState {
         }
     }
 
+    /// A script's lift of the player a few units up (the Climbing mod's SetPos Z each frame,
+    /// a ledge grab): the character goes to `feet` as it is, with no search for a floor, is
+    /// drawn there at once, and the steps that follow do not settle it back onto the floor it
+    /// was lifted off (`fnv_phys` `lift_character`): off a built floor, inside rapier's
+    /// grounded band, every lift was put back there. False with no character yet.
+    pub fn lift_player(&mut self, feet: [f32; 3]) -> bool {
+        let Some(c) = self.player.as_mut() else { return false };
+        self.world.lift_character(c, feet);
+        self.prev_feet = feet;
+        true
+    }
+
     /// Put the player's character (created on first use) with its feet on whatever is
     /// under `feet`, searching from `up` above to `down` below, on that support's contact
     /// shell (`CharacterParams::rest_gap`, where the controller keeps it and where

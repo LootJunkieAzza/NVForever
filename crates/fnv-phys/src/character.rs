@@ -345,7 +345,18 @@ pub struct Character {
     pending_velocity: Option<[f32; 3]>,
     /// Accumulated explicit velocity impulse consumed on the next fixed substep.
     pending_impulse: Option<[f32; 3]>,
+    /// Seconds left in which a script's lift holds
+    /// ([`PhysWorld::lift_character`]). Until then the step treats the character as
+    /// launched: it is not on walkable ground and is not settled onto the support it was
+    /// lifted off, so it falls from where the script put it under gravity alone.
+    lifted_for: f32,
 }
+
+/// How long a script's lift of a character holds
+/// ([`Character::lifted_for`]), seconds [design: longer than a frame down to 4 frames a
+/// second, so a script that lifts each frame keeps the character lifted; short enough that
+/// a lift no script repeats ends on the ground within a quarter of a second].
+pub const SCRIPT_LIFT_SECS: f32 = 0.25;
 
 /// A character freed from a pin by the feet ([`Character::free_when_pinned`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -702,6 +713,7 @@ impl PhysWorld {
             tether: None,
             pending_velocity: None,
             pending_impulse: None,
+            lifted_for: 0.0,
         };
         let body =
             self.insert_body(RigidBodyBuilder::kinematic_position_based().translation(c.center(self.k)).user_data(owner.encode()));
@@ -835,6 +847,7 @@ impl PhysWorld {
         c.tucked = false;
         c.pending_velocity = None;
         c.pending_impulse = None;
+        c.lifted_for = 0.0;
         c.ground_info = crate::movement_mod::GroundInfo::default();
         if let Some(tether) = c.tether.as_mut() {
             tether.publish(feet);
@@ -846,6 +859,20 @@ impl PhysWorld {
         // `a_placed_character_takes_its_body_along`, rapier 0.36.0; the query before the
         // next step consumed its wake-up, as for a sleeping body that is struck].
         self.body_placed(c.body);
+    }
+
+    /// [`PhysWorld::place_character`] for a script's lift of a few
+    /// units (the Climbing mod's SetPos 2.5 units up each frame, a ledge grab's step up):
+    /// the character goes to `feet`, and for [`SCRIPT_LIFT_SECS`] its steps do not settle
+    /// it back onto the support it was lifted off. Placed, a lift off a static floor that
+    /// stayed inside rapier's grounded band (about 3.4 units over the small gap kept over
+    /// statics) counted as on the ground, and the next step put the feet back on the floor:
+    /// the player never rose off a built floor, only off terrain, whose gap is wider
+    /// [observed: test `a_script_lift_off_a_static_floor_holds`; a player's log with the
+    /// Climbing mod, 2026-12-21, each lift back at the same height].
+    pub fn lift_character(&mut self, c: &mut Character, feet: [f32; 3]) {
+        self.place_character(c, feet);
+        c.lifted_for = SCRIPT_LIFT_SECS;
     }
 
     /// Feet where `c` could be put down near `at`, without the way there counting (for
@@ -1216,6 +1243,10 @@ impl PhysWorld {
                 launched_up = true;
             }
         }
+        // A script's lift still holding (`Character::lifted_for`) is not settled back onto
+        // the support it was lifted off, as a launch is not (#8100).
+        let lifted = c.lifted_for > 0.0;
+        c.lifted_for = (c.lifted_for - dt).max(0.0);
         let surface = self.water_surface_for(c.feet);
         let mut jump_started = false;
         // Out of the water: no water here [hypothesis]. Feet above the surface do not end
@@ -1501,7 +1532,7 @@ impl PhysWorld {
                 }
             }
         }
-        let on_walkable = on_walkable && !launched_up && !tether_lifted;
+        let on_walkable = on_walkable && !launched_up && !tether_lifted && !lifted;
 
         // Up a walkable slope the character keeps its speed along the surface: the game
         // ran up a 32-degree ramp at 288 units/s horizontally, its run speed times the
@@ -1779,9 +1810,9 @@ impl PhysWorld {
         // of the terrain), and without this the character fell freely until its arc met
         // the slope again, 0.2-0.4 s later, and the landing slowed it [observed: `fnvtool
         // phys walk` at the owner's steep road, physics.md §6.4.2].
-        let walked_off = c.walked_off_z.filter(|_| !c.swimming && !jumping && !launched_up && !tether_lifted && c.vertical_speed <= 0.0);
+        let walked_off = c.walked_off_z.filter(|_| !c.swimming && !jumping && !launched_up && !tether_lifted && !lifted && c.vertical_speed <= 0.0);
         let mut settled_support: Option<(ColliderHandle, Vector)> = None;
-        if !c.swimming && !launched_up && !tether_lifted && c.vertical_speed <= 0.0 && (on_walkable || moved.grounded || walked_off.is_some()) {
+        if !c.swimming && !launched_up && !tether_lifted && !lifted && c.vertical_speed <= 0.0 && (on_walkable || moved.grounded || walked_off.is_some()) {
             let at = Pose::from_translation(pos.translation + moved.translation);
             #[cfg(test)]
             let q = view!();

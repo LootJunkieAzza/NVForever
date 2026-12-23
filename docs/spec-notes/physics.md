@@ -1787,6 +1787,17 @@ and back again they rise by 2.8 within a step, which matches the band shift but 
 timing in game is not observed. Open: what places an arrival inside the band (−0.18 …
 +0.35), and the in-game rest band of a standing player over time.
 
+A script's lift is not an arrival: a move of the player up by more than a unit within a
+step (`crate::script`'s `climbs`, the Climbing mod's SetPos Z of 2.5 a call) is made
+exactly, and the character is left where the script put it for `SCRIPT_LIFT_SECS`
+(0.25 s, `PhysWorld::lift_character`), as a launch is (#8100): no settle onto the support
+it was lifted off, no walked-off landing (§6.4.2) (#9360). Placed instead, a lift off a static
+floor sits inside the settle's reach and is put back on the floor at the next step
+[observed: `fnv-phys` test `a_script_lift_off_a_static_floor_holds`, ten placed lifts of
+2.5 rise under 0.1, ten held lifts over 20; a player's log with the Climbing mod,
+2026-12-21, each lift back at the same height]; over terrain the reach is shorter and the
+same lift held [hypothesis]. The quarter second is [design].
+
 ### 6.3 The player measured in game (`mv_trial`, unattended)
 
 Capture `tools/capture/jobs/mv_trial.steps.json` (2026-10-08, save `nvfdoc`: a level-1
