@@ -35,7 +35,7 @@ why = "#7893: a change to the script compiler or VM, or to the extender function
 paths = [
   "crates/fnv-script/src/lib.rs", "crates/fnv-script/src/compile/", "crates/fnv-script/src/vm.rs",
   "crates/fnv-script/src/vm/", "crates/fnv-script/src/table.rs", "crates/fnv-script/src/unit.rs",
-  "crates/fnv-game/src/nvse*.rs", "crates/fnv-game/src/knvse*.rs", "crates/fnv-game/src/jip*.rs",
+  "crates/fnv-extender/src/", "crates/fnv-game/src/knvse*.rs", "crates/fnv-game/src/jip*.rs",
   "crates/fnv-game/src/ext_*.rs", "crates/fnv-game/src/script_runner.rs", "crates/fnv-game/src/source_compile.rs",
 ]
 areas = ["extender", "nvse"]
@@ -108,6 +108,10 @@ baseline = ["pbr-selftest", "bc5-signed-normal-owned-field"]
 [[crate]]
 dir = "crates/fnv-esm"
 baseline = ["esm-coverage", "code-page-936"]
+
+[[crate]]
+dir = "crates/fnv-extender"
+baseline = ["script-sweep", "script-stubs-play"]
 
 [[crate]]
 dir = "crates/fnv-font"

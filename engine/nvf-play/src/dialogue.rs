@@ -112,6 +112,7 @@
 //! (`NVF_PLAY_SCRIPT_TRACE`) has the same as trace events, and a `talk_input` line for
 //! each thing the player or the aid did.
 
+use fnv_extender::traits::*;
 use crate::bindings::{Control, ControlInput};
 use crate::dialogue_menu::{ChoiceRow, DialogueMenu, MenuView, TAG_GAP};
 use crate::menu::ActiveMenu;
@@ -1531,7 +1532,7 @@ mod tests {
         // Full view_named path: percentage tag shown with short = false, hidden under no_skill_tags,
         // while a New Vegas check under threshold stays short = true.
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-        let mut g = Game::new(&data, world, fnv_game::game::GameConfig::default());
+        let mut g = fnv_extender::new_game(&data, world, fnv_game::game::GameConfig::default());
         g.dialogue = Some(fnv_game::dialogue::Conversation {
             actor: FormId(0x10),
             through: None,

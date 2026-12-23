@@ -1501,8 +1501,8 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
 - Checks: fnv-ai tests `an_actor_next_to_the_player_chatters_now_and_then`,
   `a_spectator_runs_from_a_fight_that_comes_too_close`; fnv-nav
   `places_to_avoid_cost_more_and_are_gone_round`; smoke `player-fire-comment` (Easy
-  Pete: "What in tarnation?") and `observe-combat-comment` (Easy Pete: "Look at 'em
-  go!" while a cazador fights the player, then runs from it).
+  Pete's comment) and `observe-combat-comment` (Easy Pete's comment while a cazador
+  fights the player, then runs from it).
 
 ### 7.7 Not built, and why
 
