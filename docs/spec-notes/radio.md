@@ -272,7 +272,7 @@ conditions are run on.
   `radio: Play Music off at exit; N songs begun unheard with it off`. Not covered: a
   Code Mod's own station (its stream is not known to be a song).
 - Pause: the Esc menu and loading screens hold sounds and programmes, as for placed
-  loops (audio.md §7).
+  loops (audio.md §7), but for the Pip-Boy radio behind a travel's loading screen (§8).
 - No subtitles: a station's talk lines are heard and never subtitled (owner, list 5
   item 27; until then the loudest talk line was subtitled [design]).
 - Log: `radio: <station> says <topic> <info>: <file> <seconds> s`, `radio: <receiver>
@@ -341,6 +341,29 @@ No texts are printed.
   world receivers do not turn the music down [hypothesis: observer check 266; design:
   the 8 s hold; audio.md §13.2 item 9]. With Play Music off the Pip-Boy's songs are
   silent (§6), so they do not count as heard here; the music is silent then anyway.
+- **Through a loading screen** (#8039): behind the screen of a travel (a door, fast
+  travel, a script moving the player, a seamless door's black) the Pip-Boy goes on with
+  what it plays, with no gap, while its station is received; where it is not received at
+  the destination it falls silent on arrival [hypothesis: a player's memory of the
+  original; observer check 8039-pipboy-radio-through-loading-screens]. How it is done
+  [design]:
+  - The line's or song's own sound is not touched, and the radios' clock runs with it to
+    the end of that line, its later responses too, and stops there. Ending a line runs its
+    end script and picks the next, and scripts do not run behind a loading screen: both
+    wait for it to come down, and the station then goes on after its usual pause with
+    nothing skipped or repeated. So a line that ends behind the screen is followed by
+    silence until the screen is down (short talk lines on a long load). A conversation a
+    script asked for waits the same way.
+  - Every other station stands still. Placed radios and actors made radios are held as
+    before; one on the Pip-Boy's own station stops instead and joins it again after the
+    screen, where it has got to.
+  - The Esc menu, a film, a save loading, the return to the main menu and the screen at the
+    start of a game hold or end the Pip-Boy radio as before.
+  - The place's music stays turned down under it. Other music already went on behind
+    loading screens and is unchanged (audio.md §13).
+  - In co-op each player's game does this for its own Pip-Boy; nothing is sent.
+  - Log: `pipboy radio: <station> goes on through the loading screen`.
+  - It always does: no settings row for the old silence (owner decision 2026-12-22, #9633).
 - **Controls** [design; there is no Pip-Boy screen yet]: `]` tunes to the next station
   received (off → first → … → last → off), `[` to the previous; not while a script has
   turned the Pip-Boy off (DisablePlayerControls). Turned on without a station it takes

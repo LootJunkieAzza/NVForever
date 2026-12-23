@@ -80,6 +80,7 @@ use std::f32::consts::FRAC_PI_4;
 
 mod guard_wander;
 mod knock_run;
+mod leaf_round;
 pub(crate) mod melee_knockback;
 mod sandbox_interrupt;
 
@@ -543,6 +544,8 @@ struct PhysMover<'a> {
     held: &'a HashSet<u32>,
     /// Stuck actors there was nowhere to move on to ([`skip_spot`]).
     refusals: &'a mut SkipRefusals,
+    /// Walks round the open leaves of doors.
+    rounds: &'a mut leaf_round::LeafRounds,
     /// Actors walking on with their AI off ([`Mover::coast`]).
     coasting: &'a mut HashMap<u32, Coasting>,
     /// People in combat (`Core::aims`, from the last update): physics walks them to the
@@ -623,7 +626,12 @@ const FALL_REACH: f32 = 4000.0;
 const FALL_MAX: f32 = 8.0;
 
 fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
-    match (walker.space, phys.space) {
+    loaded_space(walker.space, phys)
+}
+
+/// Whether `space` is the one whose collision `phys` has loaded.
+fn loaded_space(space: Space, phys: &PhysState) -> bool {
+    match (space, phys.space) {
         (Space::Interior(c), nvf_play::phys::cells::Space::Interior(i)) => c == i,
         (Space::World(w), nvf_play::phys::cells::Space::Exterior) => w == phys.worldspace,
         _ => false,
@@ -701,7 +709,13 @@ impl Mover for PhysMover<'_> {
             give_up(phys, walker, f);
             return None;
         }
-        let (event, velocity) = match f.steer(feet) {
+        let mut steer = f.steer(feet);
+        // On its way round a door's open leaf: along that, not along the path.
+        let round = matches!(steer, Steer::Walk { .. }).then(|| self.rounds.way(&leaf_round::Asks { id, feet, walker, now: self.now }, self.doors, &mut f)).flatten();
+        if let (Some((way, left)), Steer::Walk { dir, remaining, .. }) = (round, &mut steer) {
+            (*dir, *remaining) = (way, left.max(LAST_STRETCH));
+        }
+        let (event, velocity) = match steer {
             // Not at the goal's height: a new path from here, if it has one left.
             Steer::OffPath if let Some(new) = judged.then(|| walker.off_path(nav, feet, &f)).flatten() => {
                 f = new;
@@ -718,6 +732,7 @@ impl Mover for PhysMover<'_> {
             Steer::OpenDoor { door, .. } => {
                 if open_door(self.doors, door) {
                     f.door_opened();
+                    self.rounds.opened(id, door);
                     (WalkEvent::Moved, [0.0, 0.0])
                 } else {
                     (WalkEvent::WaitingForDoor(door), [0.0, 0.0])
@@ -793,7 +808,7 @@ impl Mover for PhysMover<'_> {
                 walker.turning = !walker.face(heading_of(dir), dt);
                 (WalkEvent::Turned, [0.0, 0.0])
             }
-            Steer::Walk { dir, remaining, .. } => match stuck_rule(self.unstuck, id, walker.moving_speed()).map_or(Advice::Head(dir), |u| u.advise_moved(feet, dir, dt)) {
+            Steer::Walk { dir, remaining, .. } => match self.rounds.advise(&leaf_round::Asks { id, feet, walker, now: self.now }, stuck_rule(self.unstuck, id, walker.moving_speed()), dir, dt, &f, nav, self.doors, phys) {
                 Advice::Head(h) => {
                     // The heading turns at the walking rate and the actor walks along it
                     // (an arc round a corner), slowing while it is off the way to go
@@ -803,7 +818,9 @@ impl Mover for PhysMover<'_> {
                         (h, 1.0)
                     } else {
                         walker.heading = turn_towards(walker.heading, heading_of(h), walker.turn_rate * dt);
-                        arc_step(walker.heading, h)
+                        // Round a leaf it keeps to its way: an arc would cut its corners.
+                        let (along, slow) = arc_step(walker.heading, h);
+                        (if round.is_some() { h } else { along }, slow)
                     };
                     let speed = walker.moving_speed().min(remaining / dt.max(1e-3)) * slow;
                     let want = [along[0] * speed, along[1] * speed];
@@ -1473,6 +1490,10 @@ struct Core {
     barred: HashMap<u32, u32>,
     coasting: HashMap<u32, Coasting>,
     skip_refusals: SkipRefusals,
+    /// Walks round the open leaves of doors (`leaf_round`).
+    leaf_rounds: leaf_round::LeafRounds,
+    /// Followers brought along through a door, to be given room for their bodies.
+    brought: BroughtAlong,
     /// Updates in which an actor was moved by physics; times physics gave up; the most
     /// actors moved by physics in one frame; stuck actors moved on along their paths.
     physics: [usize; 4],
@@ -2096,6 +2117,8 @@ impl Residents {
             barred: HashMap::new(),
             coasting: HashMap::new(),
             skip_refusals: SkipRefusals::default(),
+            leaf_rounds: Default::default(),
+            brought: BroughtAlong::default(),
             physics: [0; 4],
             jumps: [0; 3],
             seats: [0; 2],
@@ -2343,51 +2366,136 @@ const BROUGHT_REACH: [f32; 3] = [fnv_game::followers::BESIDE, 112.0, 64.0];
 const BROUGHT_CLEAR: f32 = 18.0;
 const BROUGHT_APART: f32 = 64.0;
 
-/// The actors the player's change of cells brought along (`Game::brought_along`), put
-/// beside the player at a fixed distance whatever stands there, are moved where they can
-/// stand when that place is not on the navmesh within a straight walk of the player: to
-/// the first place of [`BROUGHT_AROUND`] that is. Done before the AI takes up their move.
-/// Boone, brought out of the Freeside gate's door, was put 160 units to the player's left,
-/// inside a building's wall, 44 units off the navmesh [observed: player report
-/// R-U46HUZHD and `fnvtool nav near`, #5860]. An actor with no such place is left where
-/// it was put, and a player off the navmesh changes nothing.
-fn brought_onto_navmesh(game: &mut Game, nav: &NavGraph) {
-    if game.brought_along.is_empty() {
-        return;
-    }
-    let Some(player) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF) else { return };
-    let Some(from) = nav.locate(player.space, player.pos, 64.0) else { return };
-    let heading = game.world.peek(FormId::PLAYER_REF).map_or(0.0, |s| s.rot[2]);
+/// An actor brought along through a door whose body is still to be tried where it was put:
+/// the game moves the player and its followers before the physics has loaded the place
+/// ([`BroughtAlong::give_room`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Brought {
+    id: FormId,
+    space: Space,
+    /// Where it was put.
+    at: [f32; 3],
+}
+
+/// The actors brought along through a door that still have to be given room for their
+/// bodies.
+#[derive(Debug, Default)]
+struct BroughtAlong(Vec<Brought>);
+
+/// The places around `player` an actor brought along can take, in their order: `at`, where
+/// it was put, first, then those of [`BROUGHT_AROUND`]. Each on the navmesh within a
+/// straight walk of the player, at the navmesh's height, and clear of `taken`.
+fn brought_places<'a>(nav: &'a NavGraph, player: fnv_nav::Place, heading: f32, at: [f32; 3], taken: &'a [[f32; 3]]) -> impl Iterator<Item = [f32; 3]> + 'a {
     let (right, ahead) = ([heading.cos(), -heading.sin()], [heading.sin(), heading.cos()]);
-    let params = fnv_nav::PathParams::default();
-    let mut taken: Vec<[f32; 3]> = Vec::new();
-    let who: Vec<FormId> = game.brought_along.iter().copied().collect();
-    for id in who {
-        let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player.space).map(|p| p.pos) else { continue };
-        let stands = |p: [f32; 3], taken: &[[f32; 3]]| -> Option<[f32; 3]> {
-            let t = nav.locate(player.space, p, 96.0)?;
-            let q = [p[0], p[1], nav.height_on(t, p[0], p[1])];
-            nav.walkable_line(player.space, from, player.pos, q, BROUGHT_CLEAR, &params)?;
-            (!taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).then_some(q)
-        };
-        if stands(at, &taken).is_some() {
-            taken.push(at);
-            continue;
+    let around = BROUGHT_REACH.iter().flat_map(move |&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]));
+    let around = around.map(move |d| [player.pos[0] + d[0], player.pos[1] + d[1], player.pos[2]]);
+    let from = nav.locate(player.space, player.pos, 64.0);
+    std::iter::once(at).chain(around).filter_map(move |p| {
+        let t = nav.locate(player.space, p, 96.0)?;
+        let q = [p[0], p[1], nav.height_on(t, p[0], p[1])];
+        nav.walkable_line(player.space, from?, player.pos, q, BROUGHT_CLEAR, &fnv_nav::PathParams::default())?;
+        (!taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).then_some(q)
+    })
+}
+
+/// Put actor `id` at `q`, in the cell there.
+fn put_brought(game: &mut Game, id: FormId, q: [f32; 3]) {
+    let cell = game.world.peek(id).and_then(|s| s.cell);
+    let cell = cell.map(|c| game.world.placed.exterior_cell_at(c, q).unwrap_or(c));
+    if let Ok(s) = game.world.get(id) {
+        (s.cell, s.pos) = (cell, q);
+    }
+}
+
+impl BroughtAlong {
+    /// The actors the player's change of cells brought along (`Game::brought_along`), put
+    /// beside the player at a fixed distance whatever stands there, are moved where they
+    /// can stand when that place is not on the navmesh within a straight walk of the
+    /// player: to the first of [`brought_places`]. Done before the AI takes up their move.
+    /// Boone, brought out of the Freeside gate's door, was put 160 units to the player's
+    /// left, inside a building's wall, 44 units off the navmesh [observed: player report
+    /// R-U46HUZHD and `fnvtool nav near`, #5860]. An actor with no such place is left where
+    /// it was put, and a player off the navmesh changes nothing. Then their bodies are
+    /// tried ([`BroughtAlong::give_room`]).
+    fn brought_onto_navmesh(&mut self, game: &mut Game, nav: &NavGraph, phys: Option<&mut PhysState>) {
+        if game.brought_along.is_empty() && self.0.is_empty() {
+            return;
         }
-        let around = BROUGHT_REACH.iter().flat_map(|&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]));
-        let found = around.map(|d| [player.pos[0] + d[0], player.pos[1] + d[1], player.pos[2]]).find_map(|p| stands(p, &taken));
-        let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
-        let Some(q) = found else {
-            info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
-            continue;
-        };
-        taken.push(q);
-        let cell = game.world.peek(id).and_then(|s| s.cell);
-        let cell = cell.map(|c| game.world.placed.exterior_cell_at(c, q).unwrap_or(c));
-        if let Ok(s) = game.world.get(id) {
-            (s.cell, s.pos) = (cell, q);
+        let Some(player) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF) else { return };
+        let heading = game.world.peek(FormId::PLAYER_REF).map_or(0.0, |s| s.rot[2]);
+        if nav.locate(player.space, player.pos, 64.0).is_some() {
+            let mut taken: Vec<[f32; 3]> = Vec::new();
+            for id in game.brought_along.iter().copied().collect::<Vec<_>>() {
+                let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player.space).map(|p| p.pos) else { continue };
+                let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
+                let Some(q) = brought_places(nav, player, heading, at, &taken).next() else {
+                    info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
+                    continue;
+                };
+                let kept = [q[0], q[1]] == [at[0], at[1]];
+                let q = if kept { at } else { q };
+                taken.push(q);
+                if !kept {
+                    put_brought(game, id, q);
+                    info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player: put at ({:.0}, {:.0}, {:.0}) instead", at[0], at[1], at[2], q[0], q[1], q[2]);
+                }
+                // A fighter that came through the door by itself keeps the door's place
+                // (`fnv_game::door_pursuit`): the player may have gone on far from it.
+                if !game.door_pursuits.came_through.contains_key(&id) {
+                    self.0.retain(|b| b.id != id);
+                    self.0.push(Brought { id, space: player.space, at: q });
+                }
+            }
         }
-        info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player: put at ({:.0}, {:.0}, {:.0}) instead", at[0], at[1], at[2], q[0], q[1], q[2]);
+        if let Some(phys) = phys {
+            self.give_room(game, nav, player, heading, phys);
+        }
+    }
+
+    /// Once the collision around the player is loaded, each actor brought along is put on
+    /// the navmesh with room for its body, where it could walk from the player
+    /// ([`PhysState::npc_beside`]). The navmesh does not tell what stands on it: Waking
+    /// Cloud, brought out of Morning Glory Cave's door in a cliff, was put 160 units to
+    /// the player's left at the door's height, over the navmesh and inside the rock
+    /// [observed: player report R-RB2MGN7Z; that the rock stood there: hypothesis, #9224].
+    /// With room nowhere it is put on the navmesh where it was. One that has gone, or has
+    /// walked on, is left alone.
+    fn give_room(&mut self, game: &mut Game, nav: &NavGraph, player: fnv_nav::Place, heading: f32, phys: &mut PhysState) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.0.retain(|b| b.space == player.space);
+        if !loaded_space(player.space, phys) || !phys.ready_around(player.pos) {
+            return;
+        }
+        let mut taken: Vec<[f32; 3]> = Vec::new();
+        for b in std::mem::take(&mut self.0) {
+            let Some(at) = fnv_ai::goal::place_of_ref(game, b.id).filter(|p| p.space == b.space).map(|p| p.pos) else { continue };
+            if (0..3).map(|i| (at[i] - b.at[i]).powi(2)).sum::<f32>() > BROUGHT_APART * BROUGHT_APART {
+                continue;
+            }
+            let places: Vec<[f32; 3]> = brought_places(nav, player, heading, at, &taken).collect();
+            let Some(&first) = places.first() else { continue };
+            let found = phys.npc_beside(b.id.0, player.pos, &places);
+            let q = found.map_or(first, |(_, feet)| feet);
+            taken.push(q);
+            let moved = (q[0] - at[0]).hypot(q[1] - at[1]) > 1.0;
+            // Its character finds the ground under a place a step off it by itself.
+            if !moved && (q[2] - at[2]).abs() <= fnv_phys::CharacterParams::default().step_height {
+                continue;
+            }
+            let name = game.world.placed.get(b.id).and_then(|p| p.edid.clone()).unwrap_or_default();
+            let why = match (found, moved) {
+                (None, _) => "no room for its body anywhere beside the player",
+                (_, true) => "no room for its body there or on the way from the player",
+                (_, false) => "off the navmesh's height",
+            };
+            info!("followers: {name} {} brought along to ({:.0}, {:.0}, {:.0}), {why}: put at ({:.0}, {:.0}, {:.0}) instead", b.id, at[0], at[1], at[2], q[0], q[1], q[2]);
+            put_brought(game, b.id, q);
+            // The AI takes it up from there.
+            game.brought_along.insert(b.id);
+            game.teleported.insert(b.id);
+        }
     }
 }
 
@@ -2740,7 +2848,7 @@ impl Core {
     /// that is or will be: Sunny Smiles to the gas station). [Until 2026-10-11 the AI
     /// kept such an actor where it had stood: owner playtest.]
     fn take_moved(&mut self, game: &mut Game, all: bool, nav: &NavGraph, mut phys: Option<&mut PhysState>) {
-        brought_onto_navmesh(game, nav);
+        self.brought.brought_onto_navmesh(game, nav, phys.as_deref_mut());
         let refs = game.world.placed;
         for (id, ours) in self.ai.moved_by_scripts(game) {
             // An actor a script made (PlaceAtMe) is in no plugin's table of placed
@@ -3773,7 +3881,7 @@ impl Core {
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
+        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, rounds: &mut self.leaf_rounds, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).
@@ -7086,6 +7194,9 @@ pub(crate) mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "residents/brought_tests.rs"]
+mod brought_tests;
 #[cfg(test)]
 #[path = "residents/wait_door_tests.rs"]
 mod wait_door_tests;

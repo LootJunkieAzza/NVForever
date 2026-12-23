@@ -582,6 +582,26 @@ player gives way, `crate::blocking`), a blow's knockback and an attack clip's tr
 - What the original does with a knockback, a push or a fall during the attacks:
   `docs/handoff/observer-checks/8919-vats-player-still.md`.
 
+### 11.10 The body's aim at each shot (#9478)
+
+Two player reports had the third-person body crouch or bend over during the attacks
+[observed: reports R-7T5D8VDS, R-EJAUQEBJ]; no log said how it was posed.
+
+- **Which pitch:** the third-person aim clips (level, up, down) blend by `Player::pitch`
+  (`player_body.rs`, `aim_weights`). As each shot leaves, `face` sets it to the mark: the
+  line through the crosshair seen from outside, the eye's line in first person. The attack
+  cameras (`kill_cam.rs`) only read the player, the mouse is held, and a marked shot kicks
+  no view, so no camera's look gets into it. The weights stay within 0 and 1, so the body
+  bends no further than the aim-up and aim-down clips. For the reported shot (an ant 811
+  units away) the aim-down clip's share is under a tenth. The body does not turn to the
+  next mark until its shot leaves, as before [design].
+- **Log** (`player_body/vats_aim.rs`, the pose after each shot, seen from outside): `vats
+  mode: body aim at shot K: pitch P° (Q° from the eye to the mark), stance S; clips: NAME
+  weight (to target, faded in ease), …`, the clips being the hold's and the attack's. A mod's
+  own clip in their place is named here.
+- **Open:** what bent the body in the reports. A mod's animations in place of the aim or
+  attack clips are the likelier cause [hypothesis]; the line tells.
+
 ## 12. Script functions
 
 | Function | Opcode | Conditions in the masters | Returns with VATS mode |
