@@ -2185,9 +2185,28 @@ pub struct CloudShadowWork {
     /// (`None` while the volume does not want the cover).
     drift: [f64; 2],
     drift_phase: Option<[f64; 2]>,
+    /// What the seam walk-throughs so far moved the fields' frame by, in texture repeats (x, z):
+    /// the sum of `-render jump / repeat` ([`seam_anchor_step`]), already in [`Self::drift`]. The
+    /// fields ride on the world's coordinates, which jump with render space at a walk-through
+    /// (#8713); drift and anchor move together so the sky's clouds stay where they were.
+    anchor: [f64; 2],
+}
+
+/// The shift of the cloud fields' origin, in texture repeats, that keeps the clouds in the same
+/// sky directions across a seam walk-through (#8713) [design]: render space moved the camera and
+/// every position by `-seam_parent_transform(offset).translation` (`world::apply_place_swap`), and a
+/// field is read at `position + repeat x drift`, so the drift moves by the opposite.
+pub fn seam_anchor_step(offset: [f32; 3], repeat: f64) -> [f64; 2] {
+    let by = -crate::world::seam_parent_transform(offset).translation.as_dvec3();
+    [-by.x / repeat, -by.z / repeat]
 }
 
 impl CloudShadowWork {
+    /// The seam walk-throughs' accumulated shift of the fields' origin ([`seam_anchor_step`]).
+    pub fn anchor(&self) -> [f64; 2] {
+        self.anchor
+    }
+
     /// The flat layers' own mean transmittance ([`flat_transmittance`]) and their plane while Cloud
     /// shadows is on and the dome draws layers whose alpha is read: with the dome's own weights each
     /// frame, so through a weather fade it goes from the one weather's to the other's as the dome's
@@ -2535,8 +2554,16 @@ pub fn produce_cloud_shadows(
     // walk-through (#8713, `sky::SeamCrossed`) changes the worldspace with no
     // travel, so it is none: the output and ground reference are kept there.
     let ws = world.as_deref().map(|w| w.world);
-    let seam = ws.is_some_and(|w| seam.as_deref().is_some_and(|s| s.take(&mut seam_seen, w).is_some()));
-    if seam {
+    let seam = ws.and_then(|w| seam.as_deref().and_then(|s| s.take(&mut seam_seen, w)));
+    if let Some(crossed) = seam {
+        // The world coordinates jump with render space: the fields' origin moves with them.
+        let step = seam_anchor_step(crossed.offset, f64::from(cal.repeat));
+        if step.iter().all(|v| v.is_finite()) {
+            for i in 0..2 {
+                work.drift[i] += step[i];
+                work.anchor[i] += step[i];
+            }
+        }
         work.note_world_seam(ws);
     } else {
         work.note_world(ws, &mut published, &mut images);
@@ -2803,7 +2830,11 @@ pub fn produce_cloud_shadows(
     // image holds, or with them off what the volume's cover was composed from).
     let Some(shown) = work.shown.as_ref().or(work.cover_shown.as_ref()) else { return };
     let uv_scale = Vec2::splat(1.0 / cal.repeat);
-    let offset_now = uv_offset(phase, shown.ref_scroll);
+    // The ground projection is world-anchored too: the seam's shift in texture coordinates.
+    let mut offset_now = uv_offset(phase, shown.ref_scroll);
+    if work.anchor != [0.0; 2] {
+        offset_now = (offset_now + Vec2::new(work.anchor[0].rem_euclid(1.0) as f32, work.anchor[1].rem_euclid(1.0) as f32)).rem_euclid(Vec2::ONE);
+    }
     let plane_height = ground + cal.plane_above_ground;
     // The shadows' output only while Cloud shadows is on and its image holds the shown
     // composition (with the volume alone nothing of the shadow path may switch on:

@@ -1635,6 +1635,10 @@ pub struct VolumeInputs {
     pub uv_scale: Vec2,
     /// The producer's unwrapped drift (`CloudCoverOutput::drift`).
     pub drift: [f64; 2],
+    /// The part of `drift` that seam walk-throughs added (cloud_shadows.rs `seam_anchor_step`,
+    /// texture repeats): a pure shift of the world's frame, which the cross placement's own,
+    /// slower drift must follow one to one, not at its rate.
+    pub anchor: [f64; 2],
     /// The weather's amount: the mean of its composed cover (`CloudCoverOutput::mean_cover`).
     pub amount: f32,
     /// `PUFF`: the weight of the connected fair-weather lobes.
@@ -1702,7 +1706,13 @@ pub fn uniform(i: &VolumeInputs) -> CloudVolumeUniform {
         let shear = f64::from(crate::volumetric_clouds_model2::SHEAR);
         let drift = [i.drift[0] + shear * sx / sz * i.drift[1], i.drift[1] + shear * sz / sx * i.drift[0]];
         let place = cells_p * crate::volumetric_clouds_model2::place_frequency(unit(i.puff));
-        let cross = [0.75 * i.drift[0] - 0.29 * sx / sz * i.drift[1], 0.75 * i.drift[1] - 0.29 * sz / sx * i.drift[0]];
+        // The cross lattice drifts at its own rate; the anchor (a shift of the world's frame, not
+        // wind) moves it as it moves the placement, through the same shear.
+        let wind = [i.drift[0] - i.anchor[0], i.drift[1] - i.anchor[1]];
+        let cross = [
+            0.75 * wind[0] - 0.29 * sx / sz * wind[1] + i.anchor[0] + shear * sx / sz * i.anchor[1],
+            0.75 * wind[1] - 0.29 * sz / sx * wind[0] + i.anchor[1] + shear * sz / sx * i.anchor[0],
+        ];
         let phases = [1.0, PLACE_OCTAVES[0], PLACE_OCTAVES[1]].map(|octave| {
             let (frac, whole) = cell_offset(cross, place * octave);
             UVec4::new(frac.x.to_bits(), frac.y.to_bits(), whole.x as u32, whole.y as u32)
@@ -2418,7 +2428,7 @@ fn follow_volume(
     gate: Res<VolumeGate>,
     mut wanted: ResMut<CloudCoverWanted>,
     mut shown: ResMut<CloudVolumeShown>,
-    (cover, refused, empty): (Res<CloudCoverPublished>, Option<Res<crate::cloud_shadows::CloudCoverRefused>>, Option<Res<crate::cloud_shadows::CloudCoverEmpty>>),
+    (cover, refused, empty, work): (Res<CloudCoverPublished>, Option<Res<crate::cloud_shadows::CloudCoverRefused>>, Option<Res<crate::cloud_shadows::CloudCoverEmpty>>, Option<Res<crate::cloud_shadows::CloudShadowWork>>),
     sky: Option<Res<SkyState>>,
     (mut materials, mut meshes): (ResMut<Assets<CloudVolumeMaterial>>, ResMut<Assets<Mesh>>),
     mut request: ResMut<MediumRequest>,
@@ -2645,7 +2655,7 @@ fn follow_volume(
         [l.sky, v.atmosphere.resolve(false, sun_elev).sky_saturation, l.sun, l.ambient]
     });
     // The live tuning's effective aids on top of the start values (#3032 stage 2e).
-    let input = inputs(sky, c, &blended, temporal, cloud_preset);
+    let input = VolumeInputs { anchor: work.as_deref().map_or([0.0; 2], crate::cloud_shadows::CloudShadowWork::anchor), ..inputs(sky, c, &blended, temporal, cloud_preset) };
     let input = physical_sun_hue(aids.apply(input), nvf_assets::authored::physical_pbr());
     // The level's probe spacing (the far buffer's scale is the medium's, by the request's level).
     let input = drawn_inputs(VolumeInputs { probe: Some(level.probe_factor()), ..input });
