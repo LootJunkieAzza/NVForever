@@ -1746,6 +1746,17 @@ const SLOW_TAKE_MS: f64 = 4.0;
 /// frame [our choice, #5771 review N8; observed: smoke `seamless-door-arrival`].
 const STAGED_ARRIVAL_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
+/// A resident in a drawn cell with no body yet (`Residents::undrawn_in_cells`, for
+/// `state_json.rs`): `root` names the place root its cell is drawn under.
+pub(crate) struct Undrawn {
+    pub(crate) reference: u32,
+    pub(crate) base: u32,
+    pub(crate) creature: bool,
+    pub(crate) root: &'static str,
+    pub(crate) feet: [f32; 3],
+    pub(crate) failed: bool,
+}
+
 #[derive(Resource)]
 pub struct Residents {
     /// The game state of the package choice without `--play`.
@@ -2015,6 +2026,28 @@ impl Residents {
     pub(crate) fn motion_state(&self, actor: u32) -> Option<(fnv_ai::Activity, bool)> {
         let a = self.core.ai.agents.get(&FormId(actor))?;
         Some((a.activity, self.core.unstuck.get(&actor).is_some_and(Unstuck::is_stuck)))
+    }
+
+    /// For `state_json.rs`: the residents present in the world whose place stands in a cell
+    /// drawn now (`drawn_in`) and whose body is not drawn yet: `drive` spawns a body in the
+    /// first frame it is in a drawn cell, within its frame budget and once its parts are read
+    /// (`nav::show_actor`, `readahead::ready_to_draw`); these wait for one of those, or
+    /// failed to draw.
+    pub(crate) fn undrawn_in_cells(&self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>) -> Vec<Undrawn> {
+        self.core
+            .list
+            .iter()
+            .filter(|r| r.present && !r.spawned)
+            .filter_map(|r| {
+                let w = &self.core.ai.agents.get(&r.actor)?.walker;
+                let root = match drawn_in(world, streamer, staged, view, w.space, w.feet)? {
+                    Root::Current => "current",
+                    Root::Staged => "staged",
+                    Root::View => "view",
+                };
+                Some(Undrawn { reference: r.actor.0, base: r.base, creature: r.creature, root, feet: w.feet, failed: r.failed })
+            })
+            .collect()
     }
 
     /// The share of its speed `actor` moves at (crippled legs, `limping.rs`).

@@ -427,13 +427,13 @@ pub fn base_object_with_model(base: BaseObject, path: &str) -> BaseObject {
 
 /// A placed actor or creature of a loaded cell, drawn once its parts are read.
 pub struct WaitingActor {
-    cell: Entity,
+    pub(crate) cell: Entity,
     rt: Affine3A,
-    at: Vec3,
-    reference: u32,
-    base: u32,
-    creature: bool,
-    hidden: bool,
+    pub(crate) at: Vec3,
+    pub(crate) reference: u32,
+    pub(crate) base: u32,
+    pub(crate) creature: bool,
+    pub(crate) hidden: bool,
 }
 
 impl Streamer {

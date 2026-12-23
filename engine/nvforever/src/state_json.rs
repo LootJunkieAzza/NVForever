@@ -7,7 +7,9 @@
 //! the file exceeds 64 MiB at a write it is renamed to `<path>.1` (replacing) and
 //! a fresh file opened.
 //!
-//! Schema v3: every v2 key keeps its name and type; v3 adds keys.
+//! Schema v5: every v2-v4 key keeps its name and type; v3-v5 add keys (v5: per-actor cell
+//! and fade, the rig's own ranges, `first_drawn_frame`, the named parked actors, fade
+//! levels per cell, `blocks_fading`).
 //!
 //! Lines: every played frame is sampled (`PlayState::Playing` when that state
 //! exists; menus/paused frames are not), and a sample is written [`BURST`] played
@@ -61,8 +63,12 @@
 //! `seam.{staged,view}_plane` = that link's `near` `DoorFrame` (origin/normal in
 //! the door's own world game coords, as stored), `WorldGate` links only, else null.
 //! `streamers.*` = each streamer's `loaded`/`spawning` counts, its `loaded`,
-//! `spawning` and `fades` cells, and `waiting_actors`: its placed actors parked until
-//! their parts are read (`Streamer::waiting`). LOD entries = `LodState` / `StagedLod.0` /
+//! `spawning` and `fades` cells (`fading_cells`: coords only), `fade_levels` (the same
+//! cells with `Streamer::fades`' level 0..1, its dither step 0..16 and `dir`: "in" or
+//! "out"), `waiting_actors` (the count of `Streamer::waiting`, the placed actors parked
+//! until their parts are read) and `waiting_list` (those actors, nearest the seam
+//! opening or the player first, at most [`MAX_WAITING`]; see below). LOD entries =
+//! `LodState` / `StagedLod.0` /
 //! `ViewLod.0`: centre = `chosen_centre()`, pinned = `centre_override.is_some()`,
 //! rebuilds = `terrain_rebuilds`, `blocks_*` = `block_stats`. `sky` = `SkyState`
 //! (weather/climate FormIDs, hour, seam_hold). `shadow.donor`/`views` =
@@ -105,20 +111,63 @@
 //! `phys_staged` = a body in that physics world: a character (`PhysState::npcs`, what
 //! `residents` walks) or a reference body (`phys` = either). Schema 4 lists actors with
 //! no seam open too (3 left `actors` empty then; see `drawn_actors` for scale).
+//!
+//! Fade fields (schema 5). Per listed actor: `cell` = the grid cell whose entity the rig
+//! hangs under (found among the three streamers' `loaded` and `spawning` cells; null for
+//! an interior, `cell_interior` true, or when none is found), `cell_state` ("loaded",
+//! "spawning" or "none"), `cell_level` = what `Streamer::cell_level` reads (1 without a
+//! `fades` entry; 0 while the cell spawns; null without a cell) and `cell_fade` = that
+//! cell's `fade::CellFade` {level, step, dir} or null (no entry: fully drawn). `rig` =
+//! the rig's OWN ranges, read from the `VisibilityRange` of its descendant meshes (what
+//! the dither follows, not the cell's level): `meshes`, `ranged` (with a range), `step_min`
+//! / `step_max` (the lowest and highest fade step 0..16 of `fade::drawn` ranges; a
+//! draw-distance range counts as 16; null with none), `complement` (ranges of the
+//! LOD's fading-out kind). Without a range a mesh is fully drawn, so a rig spawned
+//! mid-fade shows `ranged` 0 until `fade::step_fades` next changes its cell's step.
+//! The other fade is a script's (`nvf_play::fade`: Enable/Disable with fade,
+//! MoveToMarkerWithFade): `presence` = the lowest see-through factor 0..1 on any of the
+//! rig's meshes (null: none is fading), `script_hidden` = meshes a fade out has hidden
+//! while the reference is still present (waiting for its move).
+//! `first_drawn_frame` = the frame this body (entity) was first seen drawn; a body
+//! already there at the stream's first sample reports that sample's frame (a lower
+//! bound). A restaged or re-drawn actor is a new body with a new first frame.
+//!
+//! Parked actors (`waiting_list`, one per `Streamer::waiting` entry): `id` (reference),
+//! `base`, `creature`, `hidden`, `space` (that streamer's world), the cell fields above
+//! for the cell entity it waits on, `pos` (its placed position, plus the place root's
+//! offset when the cell's root is found, so in the current place's frame) and `dist`
+//! (from the opening or player as for `actors`; null when no root was found),
+//! `since_frame` (first frame seen parked in this streamer) and `waited_frames`, and
+//! `why`: "cell_spawning" (its cell is still being spawned, hidden), "parts_or_budget"
+//! (its cell is loaded: `readahead::ready_to_draw` said no, or `draw_waiting_actors`'
+//! spawn slice ran out; the list cannot tell the two apart) or "cell_gone" (dropped at
+//! the next `draw_waiting_actors`). LOD entries add `blocks_fading` = object blocks with
+//! a per-cell part mid-crossfade (`LodState::blocks_fading`, step 1..15); the terrain
+//! chunks keep no fade state of their own (they are pushed behind the loaded terrain).
+//!
+//! Residents (`waiting_residents`, same entry shape, per streamer by the root its place
+//! is drawn under): an actor the AI runs is drawn by `residents` (`nav::show_actor`) under
+//! the place root, not parked in `Streamer::waiting` and not a child of its cell. Listed
+//! are the present ones standing in a cell drawn now with no body yet
+//! (`Residents::undrawn_in_cells`); `why` "resident_parts_or_budget" (parts still being
+//! read, or the frame's spawn budget) or "resident_failed". Such a body has `cell` null /
+//! `cell_state` "none" among `actors` and no range of its own: the cell fade never
+//! reaches it (`fade::step_fades` re-ranges the cell's descendants only).
 
 use bevy::app::AppExit;
-use bevy::camera::visibility::CascadesVisibleEntities;
+use bevy::camera::visibility::{CascadesVisibleEntities, VisibilityRange};
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::Screenshot;
 use nvf_play::bindings::Binding;
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use crate::fade;
 use crate::limbs::ActorRig;
 use crate::npc_combat::Fighters;
 use crate::place_layers::PlaceSlots;
@@ -141,6 +190,8 @@ const MARK_KEY: KeyCode = KeyCode::F11;
 const MARK_ENV: &str = "NVF_STATE_JSON_MARK_KEY";
 /// Actors reported at most (contract cap).
 const MAX_ACTORS: usize = 64;
+/// Parked actors listed per streamer at most.
+const MAX_WAITING: usize = 128;
 /// Rotate the JSONL past this size (checked per write).
 const ROTATE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -300,6 +351,11 @@ struct Sink {
     every: u64,
     mark_key: Option<KeyCode>,
     delay: Delay<Held>,
+    /// Bodies seen drawn: first and last frame seen, by entity ([`see`]).
+    first_seen: HashMap<Entity, (u32, u32)>,
+    /// Parked actors seen: first and last frame seen, by (streamer 0 current, 1 staged, 2
+    /// view; reference).
+    parked: HashMap<(u8, u32), (u32, u32)>,
 }
 
 impl Drop for Sink {
@@ -569,7 +625,10 @@ struct CountsSnap {
     loaded_cells: Vec<[i32; 2]>,
     spawning_cells: Vec<[i32; 2]>,
     fading_cells: Vec<[i32; 2]>,
+    fade_levels: Vec<FadeCellSnap>,
     waiting_actors: u64,
+    waiting_list: Vec<WaitingSnap>,
+    waiting_residents: Vec<WaitingSnap>,
 }
 
 #[derive(Default, Serialize)]
@@ -593,6 +652,7 @@ struct LodSnap {
     terrain_rebuilds: u64,
     blocks_spawned: u64,
     blocks_rebuilt: u64,
+    blocks_fading: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -669,6 +729,10 @@ struct ActorSnap {
     phys: bool,
     phys_current: bool,
     phys_staged: bool,
+    #[serde(flatten)]
+    cell: CellSnap,
+    rig: RigSnap,
+    first_drawn_frame: u32,
 }
 
 fn slot_name(slot: crate::place_layers::Slot) -> &'static str {
@@ -686,6 +750,7 @@ fn lod_snap(state: &crate::lod::LodState) -> LodSnap {
         terrain_rebuilds: state.terrain_rebuilds as u64,
         blocks_spawned: state.block_stats.spawned as u64,
         blocks_rebuilt: state.block_stats.rebuilt as u64,
+        blocks_fading: state.blocks_fading() as u64,
     }
 }
 
@@ -695,15 +760,195 @@ fn cell_list<'a>(cells: impl Iterator<Item = &'a (i32, i32)>) -> Vec<[i32; 2]> {
     list
 }
 
-fn counts_snap(streamer: &Streamer) -> CountsSnap {
+fn counts_snap(streamer: &Streamer, (waiting_list, waiting_residents): (Vec<WaitingSnap>, Vec<WaitingSnap>)) -> CountsSnap {
+    let mut fade_levels: Vec<FadeCellSnap> = streamer.fades.iter().map(|(&(x, y), f)| FadeCellSnap { cell: [x, y], fade: fade_snap(f) }).collect();
+    fade_levels.sort_unstable_by_key(|f| f.cell);
     CountsSnap {
         loaded: streamer.loaded.len() as u64,
         spawning: streamer.spawning.len() as u64,
         loaded_cells: cell_list(streamer.loaded.keys()),
         spawning_cells: cell_list(streamer.spawning.keys()),
         fading_cells: cell_list(streamer.fades.keys()),
+        fade_levels,
         waiting_actors: streamer.waiting.len() as u64,
+        waiting_list,
+        waiting_residents,
     }
+}
+
+/// A cell's fade: level 0..1, its dither step 0..16 and the direction.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct FadeSnap {
+    level: f32,
+    step: u8,
+    dir: &'static str,
+}
+
+fn fade_snap(f: &fade::CellFade) -> FadeSnap {
+    FadeSnap { level: f.level, step: f.step(), dir: if f.leaving { "out" } else { "in" } }
+}
+
+#[derive(Serialize)]
+struct FadeCellSnap {
+    cell: [i32; 2],
+    #[serde(flatten)]
+    fade: FadeSnap,
+}
+
+/// The cell a body or parked actor belongs to and how drawn it is (module notes).
+#[derive(Debug, Clone, Copy, Serialize)]
+struct CellSnap {
+    cell: Option<[i32; 2]>,
+    cell_interior: bool,
+    cell_state: &'static str,
+    cell_level: Option<f32>,
+    cell_fade: Option<FadeSnap>,
+}
+
+impl Default for CellSnap {
+    fn default() -> Self {
+        CellSnap { cell: None, cell_interior: false, cell_state: "none", cell_level: None, cell_fade: None }
+    }
+}
+
+/// A rig's own `VisibilityRange`s (module notes).
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct RigSnap {
+    meshes: u32,
+    ranged: u32,
+    step_min: Option<u8>,
+    step_max: Option<u8>,
+    complement: u32,
+    presence: Option<f32>,
+    script_hidden: u32,
+}
+
+/// A parked actor (module notes).
+#[derive(Default, Serialize)]
+struct WaitingSnap {
+    id: u32,
+    base: u32,
+    creature: bool,
+    hidden: bool,
+    space: u32,
+    #[serde(flatten)]
+    cell: CellSnap,
+    why: &'static str,
+    pos: [f32; 3],
+    dist: Option<f32>,
+    since_frame: u32,
+    waited_frames: u32,
+}
+
+/// Cell entities of the three streamers (0 current, 1 staged, 2 view): their grid key and
+/// whether the cell is still spawning.
+type CellIndex = HashMap<Entity, (usize, (i32, i32), bool)>;
+/// Each streamer's `fades`.
+type Fades<'a> = [Option<&'a HashMap<(i32, i32), fade::CellFade>>; 3];
+
+fn cell_index(streamers: &[Option<&Streamer>; 3]) -> CellIndex {
+    let mut index = CellIndex::new();
+    for (i, s) in streamers.iter().enumerate() {
+        let Some(s) = s else { continue };
+        index.extend(s.loaded.iter().map(|(&key, &e)| (e, (i, key, false))));
+        index.extend(s.spawning.iter().map(|(&key, spawn)| (spawn.entity, (i, key, true))));
+    }
+    index
+}
+
+/// What `entity` (a cell's) is: its key, state and fade.
+fn cell_snap(entity: Entity, index: &CellIndex, fades: &Fades) -> CellSnap {
+    let Some(&(i, key, spawning)) = index.get(&entity) else { return CellSnap::default() };
+    let interior = key == world::INTERIOR_KEY;
+    let cell_fade = (!spawning && !interior).then(|| fades[i].and_then(|f| f.get(&key))).flatten().map(fade_snap);
+    CellSnap {
+        cell: (!interior).then_some([key.0, key.1]),
+        cell_interior: interior,
+        cell_state: if spawning { "spawning" } else { "loaded" },
+        // As `Streamer::cell_level`: no entry, drawn; a spawning cell is hidden.
+        cell_level: Some(if spawning { 0.0 } else { cell_fade.map_or(1.0, |f| f.level) }),
+        cell_fade,
+    }
+}
+
+/// The cell `start` hangs under.
+fn cell_of_rig(start: Entity, parents: &Query<&ChildOf>, index: &CellIndex, fades: &Fades) -> CellSnap {
+    let mut e = start;
+    for _ in 0..32 {
+        if index.contains_key(&e) {
+            return cell_snap(e, index, fades);
+        }
+        let Ok(parent) = parents.get(e) else { break };
+        e = parent.parent();
+    }
+    CellSnap::default()
+}
+
+/// The step a range was given by `fade::drawn` (`false`) or `fade::complement` (`true`);
+/// a draw-distance range (`fade::drawn_within`) reads as fully drawn.
+fn range_step(r: &VisibilityRange) -> Option<(u8, bool)> {
+    (0..=fade::STEPS)
+        .find(|&k| fade::drawn(k).start_margin == r.start_margin)
+        .map(|k| (k, false))
+        .or_else(|| (0..=fade::STEPS).find(|&k| fade::complement(k).start_margin == r.start_margin).map(|k| (k, true)))
+}
+
+/// One mesh of a rig, as the snapshot reads it.
+#[derive(Default, Clone, Copy)]
+struct MeshFade<'a> {
+    range: Option<&'a VisibilityRange>,
+    presence: Option<f32>,
+    script_hidden: bool,
+}
+
+/// What a rig's meshes are drawn with (module notes).
+fn rig_snap<'a>(meshes: impl Iterator<Item = MeshFade<'a>>) -> RigSnap {
+    let mut rig = RigSnap::default();
+    for mesh in meshes {
+        rig.meshes += 1;
+        rig.script_hidden += u32::from(mesh.script_hidden);
+        if let Some(p) = mesh.presence {
+            rig.presence = Some(rig.presence.map_or(p, |m| m.min(p)));
+        }
+        let Some(range) = mesh.range else { continue };
+        rig.ranged += 1;
+        match range_step(range) {
+            Some((k, false)) => {
+                rig.step_min = Some(rig.step_min.map_or(k, |m| m.min(k)));
+                rig.step_max = Some(rig.step_max.map_or(k, |m| m.max(k)));
+            }
+            Some((_, true)) => rig.complement += 1,
+            None => {}
+        }
+    }
+    rig
+}
+
+/// Note `key` seen at `frame`; the frame it was first seen.
+fn see<K: Eq + std::hash::Hash>(seen: &mut HashMap<K, (u32, u32)>, key: K, frame: u32) -> u32 {
+    let entry = seen.entry(key).or_insert((frame, frame));
+    entry.1 = frame;
+    entry.0
+}
+
+/// Forget what was not seen at `frame`.
+fn sweep<K>(seen: &mut HashMap<K, (u32, u32)>, frame: u32) {
+    seen.retain(|_, v| v.1 == frame);
+}
+
+fn waiting_why(cell_state: &str) -> &'static str {
+    match cell_state {
+        "spawning" => "cell_spawning",
+        "loaded" => "parts_or_budget",
+        _ => "cell_gone",
+    }
+}
+
+/// The nearest [`MAX_WAITING`] parked actors of `found` (each with its distance), nearest first.
+fn nearest_waiting(mut found: Vec<(f32, WaitingSnap)>) -> Vec<WaitingSnap> {
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.truncate(MAX_WAITING);
+    found.into_iter().map(|(_, w)| w).collect()
 }
 
 fn plane_snap(link: Option<nvf_play::seamless::DoorLink>) -> Option<PlaneSnap> {
@@ -832,6 +1077,9 @@ type PlaceInputs<'w> = (
     Option<Res<'w, crate::residents::Residents>>,
 );
 
+/// The meshes of actor rigs: their fade ranges and the script fade on them.
+type RigMeshes<'w, 's> = Query<'w, 's, (Option<&'static VisibilityRange>, Option<&'static nvf_play::fade::Fading>, Has<nvf_play::fade::FadeHidden>), With<Mesh3d>>;
+
 /// The environment inputs (sky, rows, shadows, portals, clocks).
 type EnvInputs<'w> = (
     Option<Res<'w, SkyState>>,
@@ -862,6 +1110,7 @@ fn emit(
     parents: Query<&ChildOf>,
     root_kinds: RootKinds,
     transforms: Query<&Transform>,
+    rig_parts: (Query<&Children>, RigMeshes),
 ) {
     if !sink.tried {
         sink.open();
@@ -933,27 +1182,42 @@ fn emit(
         let openings = [staged_link, view].map(|l| l.filter(|l| l.kind == fnv_sim::refs::LinkKind::WorldGate).map(|l| l.near));
         let any_opening = openings.iter().any(Option::is_some);
         let centre = player.as_ref().map_or(camera.pos, |p| p.feet);
+        let reach_of = |feet: [f32; 3]| -> f32 {
+            // From the nearest open seam opening, or from the player with none open.
+            if any_opening {
+                openings.iter().flatten().map(|f| {
+                    let l = f.local(feet);
+                    l[0].hypot(l[1])
+                }).fold(f32::INFINITY, f32::min)
+            } else {
+                (feet[0] - centre[0]).hypot(feet[1] - centre[1])
+            }
+        };
+        let streamers_now = [streamer.as_deref(), staged_streamer.as_ref().map(|s| &s.0), view_streamer.as_ref().map(|s| &s.0)];
+        let fades_now: Fades = streamers_now.map(|s| s.map(|s| &s.fades));
+        let cells = cell_index(&streamers_now);
+        let (rig_children, rig_ranges) = &rig_parts;
         let mut found: Vec<(f32, ActorSnap)> = Vec::new();
         {
-            let previous = sink.delay.held.back().map(|(h, _)| h);
+            let Sink { delay, first_seen, .. } = &mut *sink;
+            let previous = delay.held.back().map(|(h, _)| h);
             let days = sim.as_ref().and_then(|s| s.world.calendar().ok()).map_or(0.0, |c| c.days_passed);
             for (entity, rig, global) in &actors_q {
+                let first_drawn_frame = see(first_seen, entity, frame);
                 let feet = world::bevy_to_game(global.translation()).to_array();
-                // From the nearest open seam opening, or from the player with none open.
-                let reach = if any_opening {
-                    openings.iter().flatten().map(|f| {
-                        let l = f.local(feet);
-                        l[0].hypot(l[1])
-                    }).fold(f32::INFINITY, f32::min)
-                } else {
-                    (feet[0] - centre[0]).hypot(feet[1] - centre[1])
-                };
+                let reach = reach_of(feet);
                 if reach > fnv_sim::seam::SEAM_REACH {
                     continue;
                 }
                 let id = rig.reference;
                 let form = fnv_sim::FormId(id);
                 let under = under_root(entity, &parents, &root_kinds, &transforms);
+                let cell = cell_of_rig(entity, &parents, &cells, &fades_now);
+                let rig_ranges_of = rig_snap(rig_children.iter_descendants(entity).filter_map(|d| rig_ranges.get(d).ok()).map(|(range, fading, hidden)| MeshFade {
+                    range,
+                    presence: fading.and_then(nvf_play::fade::Fading::presence),
+                    script_hidden: hidden,
+                }));
                 let (root, space) = if view_actors.as_ref().is_some_and(|v| v.0.contains(&id)) {
                     ("view", view_streamer.as_ref().map_or(0, |s| s.0.world))
                 } else if staged_actors.as_ref().is_some_and(|s| s.0.contains(&id)) {
@@ -993,13 +1257,82 @@ fn emit(
                     phys: phys_current || phys_staged,
                     phys_current,
                     phys_staged,
+                    cell,
+                    rig: rig_ranges_of,
+                    first_drawn_frame,
                 }));
             }
+            sweep(first_seen, frame);
         }
         let actors = nearest_by_id(found);
+        let mut waiting_lists: [Vec<WaitingSnap>; 3] = Default::default();
+        for (i, s) in streamers_now.iter().enumerate() {
+            let Some(s) = s else { continue };
+            let mut parked = Vec::with_capacity(s.waiting.len());
+            for w in &s.waiting {
+                let since_frame = see(&mut sink.parked, (i as u8, w.reference), frame);
+                let at = w.at.to_array();
+                let offset = under_root(w.cell, &parents, &root_kinds, &transforms).map(|u| u.1);
+                let pos = offset.map_or(at, |o| std::array::from_fn(|k| at[k] + o[k]));
+                let reach = if offset.is_some() { reach_of(pos) } else { f32::INFINITY };
+                let cell = cell_snap(w.cell, &cells, &fades_now);
+                parked.push((reach, WaitingSnap {
+                    id: w.reference,
+                    base: w.base,
+                    creature: w.creature,
+                    hidden: w.hidden,
+                    space: s.world,
+                    why: waiting_why(cell.cell_state),
+                    cell,
+                    pos,
+                    dist: reach.is_finite().then_some(reach),
+                    since_frame,
+                    waited_frames: frame.saturating_sub(since_frame),
+                }));
+            }
+            waiting_lists[i] = nearest_waiting(parked);
+        }
+        // Residents (drawn by `residents`, not parked in `Streamer::waiting`): in a drawn cell
+        // and not drawn yet.
+        let mut resident_found: [Vec<(f32, WaitingSnap)>; 3] = Default::default();
+        if let (Some(res), Some(world)) = (residents.as_ref(), world_data.as_ref()) {
+            if let Some(current) = streamers_now[0] {
+                for crate::residents::Undrawn { reference: id, base, creature, root, feet, failed } in res.undrawn_in_cells(world, current, streamers_now[1], streamers_now[2]) {
+                    let i = match root {
+                        "staged" => 1,
+                        "view" => 2,
+                        _ => 0,
+                    };
+                    let Some(s) = streamers_now[i] else { continue };
+                    let entity = s.loaded.get(&fnv_world::cell_of(feet[0], feet[1])).copied();
+                    let cell = entity.map_or_else(CellSnap::default, |e| cell_snap(e, &cells, &fades_now));
+                    let offset = entity.and_then(|e| under_root(e, &parents, &root_kinds, &transforms)).map(|u| u.1);
+                    let pos = offset.map_or(feet, |o| std::array::from_fn(|k| feet[k] + o[k]));
+                    let reach = if offset.is_some() { reach_of(pos) } else { f32::INFINITY };
+                    let since_frame = see(&mut sink.parked, (3 + i as u8, id), frame);
+                    resident_found[i].push((reach, WaitingSnap {
+                        id,
+                        base,
+                        creature,
+                        hidden: false,
+                        space: s.world,
+                        why: if failed { "resident_failed" } else { "resident_parts_or_budget" },
+                        cell,
+                        pos,
+                        dist: reach.is_finite().then_some(reach),
+                        since_frame,
+                        waited_frames: frame.saturating_sub(since_frame),
+                    }));
+                }
+            }
+        }
+        sweep(&mut sink.parked, frame);
+        let [waiting_current, waiting_staged, waiting_view] = waiting_lists;
+        let [resident_current, resident_staged, resident_view] = resident_found.map(nearest_waiting);
+        let (waiting_current, waiting_staged, waiting_view) = ((waiting_current, resident_current), (waiting_staged, resident_staged), (waiting_view, resident_view));
 
         let snap = Snapshot {
-            version: 4,
+            version: 5,
             seq: 0,
             frame,
             burst: false,
@@ -1039,9 +1372,9 @@ fn emit(
                 view_plane: plane_snap(view),
             },
             streamers: StreamersSnap {
-                current: streamer.as_ref().map_or_default(|s| counts_snap(s)),
-                staged: staged_streamer.as_ref().map_or_default(|s| counts_snap(&s.0)),
-                view: view_streamer.as_ref().map_or_default(|s| counts_snap(&s.0)),
+                current: streamer.as_ref().map_or_default(|s| counts_snap(s, waiting_current)),
+                staged: staged_streamer.as_ref().map_or_default(|s| counts_snap(&s.0, waiting_staged)),
+                view: view_streamer.as_ref().map_or_default(|s| counts_snap(&s.0, waiting_view)),
             },
             lod: LodAllSnap {
                 current: lod.as_ref().map_or_default(|l| lod_snap(l)),
@@ -1195,5 +1528,125 @@ mod tests {
         assert_eq!(ids, (937..=1000).collect::<Vec<u32>>());
         let twice = vec![(5.0, ActorSnap { id: 7, ..default() }), (1.0, ActorSnap { id: 7, ..default() }), (3.0, ActorSnap { id: 2, ..default() })];
         assert_eq!(nearest_by_id(twice).iter().map(|a| a.id).collect::<Vec<_>>(), [2, 7], "one line per id");
+    }
+
+    #[test]
+    fn a_rigs_range_reads_back_as_the_fade_step_it_was_given() {
+        for k in 0..=fade::STEPS {
+            assert_eq!(range_step(&fade::drawn(k)), Some((k, false)));
+            assert_eq!(range_step(&fade::complement(k)), Some((k, true)));
+        }
+        assert_eq!(range_step(&fade::drawn_within(Some(5000.0), 0.2)), Some((fade::STEPS, false)), "a draw-distance range is fully drawn");
+        assert_eq!(range_step(&VisibilityRange { start_margin: 1.0..2.0, end_margin: 3.0..4.0, use_aabb: false }), None);
+    }
+
+    #[test]
+    fn a_rig_without_ranges_is_told_from_one_mid_fade() {
+        let (low, high, out) = (fade::drawn(5), fade::drawn(9), fade::complement(3));
+        let ranged = |r| MeshFade { range: Some(r), ..default() };
+        assert_eq!(rig_snap([MeshFade::default(); 2].into_iter()), RigSnap { meshes: 2, ..default() }, "no range: fully drawn");
+        assert_eq!(
+            rig_snap([ranged(&low), MeshFade::default(), ranged(&high), ranged(&out)].into_iter()),
+            RigSnap { meshes: 4, ranged: 3, step_min: Some(5), step_max: Some(9), complement: 1, ..default() }
+        );
+        assert_eq!(rig_snap(std::iter::empty()), RigSnap::default());
+        // A script's fade: the faintest mesh's factor, and the meshes a fade out hid.
+        let faint = MeshFade { presence: Some(0.25), ..default() };
+        let fainter = MeshFade { presence: Some(0.1), script_hidden: true, ..default() };
+        assert_eq!(rig_snap([faint, fainter, MeshFade::default()].into_iter()), RigSnap { meshes: 3, presence: Some(0.1), script_hidden: 1, ..default() });
+    }
+
+    #[test]
+    fn a_cells_fade_direction_level_and_state_are_read_from_its_streamer() {
+        let e = |n: u32| Entity::from_raw_u32(n).unwrap();
+        let current = HashMap::from([((1, 2), fade::CellFade::new(0.5, false)), ((3, 4), fade::CellFade::new(0.25, true))]);
+        let staged = HashMap::new();
+        let fades: Fades = [Some(&current), Some(&staged), None];
+        let mut index = CellIndex::new();
+        index.insert(e(1), (0, (1, 2), false));
+        index.insert(e(2), (0, (5, 6), false));
+        index.insert(e(3), (0, (3, 4), false));
+        index.insert(e(4), (1, (7, 8), true));
+        index.insert(e(5), (1, world::INTERIOR_KEY, false));
+
+        let fading_in = cell_snap(e(1), &index, &fades);
+        assert_eq!((fading_in.cell, fading_in.cell_state, fading_in.cell_level), (Some([1, 2]), "loaded", Some(0.5)));
+        let f = fading_in.cell_fade.expect("fade");
+        assert_eq!((f.step, f.dir), (8, "in"));
+        let out = cell_snap(e(3), &index, &fades).cell_fade.expect("fade");
+        assert_eq!((out.step, out.dir), (4, "out"));
+        let drawn = cell_snap(e(2), &index, &fades);
+        assert!(drawn.cell_fade.is_none() && drawn.cell_level == Some(1.0), "no entry: fully drawn");
+        let spawning = cell_snap(e(4), &index, &fades);
+        assert_eq!((spawning.cell_state, spawning.cell_level, spawning.cell_fade.is_none()), ("spawning", Some(0.0), true));
+        let interior = cell_snap(e(5), &index, &fades);
+        assert!(interior.cell.is_none() && interior.cell_interior && interior.cell_level == Some(1.0));
+        let gone = cell_snap(e(9), &index, &fades);
+        assert_eq!((gone.cell_state, gone.cell_level), ("none", None));
+        assert_eq!((waiting_why("spawning"), waiting_why("loaded"), waiting_why("none")), ("cell_spawning", "parts_or_budget", "cell_gone"));
+    }
+
+    #[test]
+    fn a_body_keeps_its_first_frame_until_it_is_missed_for_a_sampled_frame() {
+        let mut seen: HashMap<u32, (u32, u32)> = HashMap::new();
+        assert_eq!(see(&mut seen, 7, 10), 10);
+        sweep(&mut seen, 10);
+        assert_eq!((see(&mut seen, 7, 11), see(&mut seen, 8, 11)), (10, 11));
+        sweep(&mut seen, 11);
+        // Neither seen at 12: both are forgotten, a body drawn again is a new one.
+        sweep(&mut seen, 12);
+        assert!(seen.is_empty());
+        assert_eq!(see(&mut seen, 7, 13), 13);
+    }
+
+    #[test]
+    fn past_the_cap_the_nearest_parked_actors_are_kept_nearest_first() {
+        let found = (0..200u32).map(|i| (200.0 - i as f32, WaitingSnap { id: i, ..default() })).collect();
+        let ids: Vec<u32> = nearest_waiting(found).iter().map(|w| w.id).collect();
+        assert_eq!(ids.len(), MAX_WAITING);
+        assert_eq!((ids[0], ids[MAX_WAITING - 1]), (199, 72));
+        let unknown = vec![(f32::INFINITY, WaitingSnap { id: 1, ..default() }), (3.0, WaitingSnap { id: 2, ..default() })];
+        assert_eq!(nearest_waiting(unknown).iter().map(|w| w.id).collect::<Vec<_>>(), [2, 1], "no known distance last");
+    }
+
+    #[test]
+    fn the_new_keys_are_written_beside_the_old_ones() {
+        let fading = fade::CellFade::new(0.5, false);
+        let snap = Snapshot {
+            version: 5,
+            streamers: StreamersSnap {
+                current: CountsSnap {
+                    fading_cells: vec![[1, 2]],
+                    fade_levels: vec![FadeCellSnap { cell: [1, 2], fade: fade_snap(&fading) }],
+                    waiting_actors: 1,
+                    waiting_list: vec![WaitingSnap { id: 9, why: "cell_spawning", dist: Some(12.0), since_frame: 3, ..default() }],
+                    ..default()
+                },
+                ..default()
+            },
+            lod: LodAllSnap { current: LodSnap { blocks_fading: 3, ..default() }, ..default() },
+            actors: vec![ActorSnap {
+                id: 5,
+                first_drawn_frame: 40,
+                cell: CellSnap { cell: Some([1, 2]), cell_state: "loaded", cell_level: Some(0.5), cell_fade: Some(fade_snap(&fading)), ..default() },
+                rig: RigSnap { meshes: 2, ranged: 2, step_min: Some(16), step_max: Some(16), ..default() },
+                ..default()
+            }],
+            ..default()
+        };
+        let v = serde_json::to_value(&snap).expect("json");
+        let current = &v["streamers"]["current"];
+        assert_eq!(current["fading_cells"], serde_json::json!([[1, 2]]), "the old key stays");
+        assert_eq!(current["fade_levels"], serde_json::json!([{"cell": [1, 2], "level": 0.5, "step": 8, "dir": "in"}]));
+        assert_eq!(current["waiting_actors"], 1);
+        assert_eq!((&current["waiting_list"][0]["id"], &current["waiting_list"][0]["why"], &current["waiting_list"][0]["since_frame"]), (&serde_json::json!(9), &serde_json::json!("cell_spawning"), &serde_json::json!(3)));
+        assert!(current["waiting_residents"].as_array().is_some_and(Vec::is_empty), "the residents' list is there, empty");
+        assert_eq!(v["lod"]["current"]["blocks_fading"], 3);
+        let actor = &v["actors"][0];
+        assert_eq!((&actor["cell"], &actor["cell_state"], &actor["cell_level"], &actor["first_drawn_frame"]), (&serde_json::json!([1, 2]), &serde_json::json!("loaded"), &serde_json::json!(0.5), &serde_json::json!(40)));
+        assert_eq!(actor["cell_fade"]["dir"], "in");
+        assert_eq!((&actor["rig"]["step_min"], &actor["rig"]["ranged"]), (&serde_json::json!(16), &serde_json::json!(2)));
+        let idle = serde_json::to_value(ActorSnap::default()).expect("json");
+        assert!(idle["cell"].is_null() && idle["cell_fade"].is_null() && idle["cell_level"].is_null(), "no cell: null");
     }
 }

@@ -511,6 +511,12 @@ impl BlockStats {
 }
 
 impl LodState {
+    /// Object blocks whose per-cell parts are mid-crossfade with their cells: some part's
+    /// fade step (fade.rs) is neither 0 (the LOD fully drawn) nor [`fade::STEPS`] (cut out).
+    pub fn blocks_fading(&self) -> usize {
+        self.block_entities.values().filter(|b| b.pieces.iter().any(|&(i, _)| (1..fade::STEPS).contains(&b.steps[i]))).count()
+    }
+
     /// What the distant land holds, for the memory budget's log (#5439): `land of <world>:
     /// <n> terrain chunks (<m> outgoing), <b> object blocks, meshes of <k> chunks`.
     pub fn held_text(&self) -> String {

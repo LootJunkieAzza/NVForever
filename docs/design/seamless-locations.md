@@ -565,3 +565,22 @@ camera is active, no quad is drawn, and every layer is as before [design].
   frame at a walk-through (`npc_combat::frame_shift`); a gunman fires
   through the opening (`shot_clear_seam`); creatures that cannot open
   doors still walk through a seam (it is walked, never opened).
+- What "NPCs fade in as you walk into the Strip" is: the gate door's own `OnActivate`
+  script (SCPT 0x00119787 on 0x00116425), which the walk-through runs, moves the arrival
+  crowd with `MoveToMarkerWithFade` and enables others with a fade. Behind the original's
+  loading screen that is presumably not seen [hypothesis]; here, 13 bodies drawn ~760 frames earlier dither from
+  full to nothing over frames 0..+87 (2 s, `nvf_play::fade`) and back in from +88, and
+  five more fade in from +12..+21. Walking out of the Strip shows none, and the East gate's
+  walk-in no script fade at the crossing [observed: state stream schema 5 (`rig.presence`),
+  frames and log, 2026-12-23, owner's ini].
+- Apart from that the far NPCs appear, they do not fade: the staged copy's cells go in
+  fully drawn (`fade_levels` stayed empty on the staged and view streamers), and a body is
+  drawn by one of two paths that give it no fade range of its own: a placed actor with no
+  AI is parked in `Streamer::waiting` until its cell is in and its parts are read
+  (`world::draw_waiting_actors`); an actor the AI runs is drawn by `residents`
+  (`nav::show_actor`) under the place root, not under its cell, once its cell is in
+  `Streamer::loaded`, within the frame's spawn budget and once its parts are read.
+  Staging begins only with no loading screen up (`stage::stage`, 5 Hz), so a run through
+  a gate that starts the moment the game does finds the copy still filling: 36-50 frames
+  for its cells and NPCs, the nearest (628 units behind the Strip's opening) 3-4 frames
+  after the first cell, the last 7-12 frames before the crossing [observed: as above].

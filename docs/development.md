@@ -255,6 +255,15 @@ fields.
 - F11 (or the key named by `NVF_STATE_JSON_MARK_KEY`) marks the moment something looks
   wrong: a `mark` event, the 15 frames before and after written one by one, a
   `state_json: mark <n> at frame <f>` log line and a picture, `<file>.mark-<n>.png`.
+- Schema 5 (every older key keeps its name and type) adds what an NPC that "loads in" at a
+  seam needs to be diagnosed from the file alone: per listed actor its `cell`, `cell_level`,
+  `cell_fade` {level, step, dir}, `rig` (its own `VisibilityRange` steps, since the cell's
+  fade reaches only meshes under the cell; `presence` and `script_hidden` for a script's
+  Enable/MoveToMarkerWithFade fade) and `first_drawn_frame`; per streamer `fade_levels`
+  (each fading cell's level and direction), `waiting_list` (the parked actors by id, nearest
+  the opening first, at most 128, with `why` and `since_frame`) and `waiting_residents` (the
+  actors the AI runs that stand in a drawn cell with no body yet); per LOD entry
+  `blocks_fading`. Line up a crossing with the `walk_through` event's `frame`.
 
 ```powershell
 $env:NVF_STATE_JSON = "$PWD\state.jsonl"
