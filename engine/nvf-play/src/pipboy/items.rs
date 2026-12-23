@@ -65,6 +65,7 @@
 //! - While a hotkey's key is held, the hotkey panel stands in the picture's place and a
 //!   left click (or Enter) puts the row's item in that slot (`super::hotkey_panel`).
 
+use fnv_extender::traits::*;
 use super::frame::{self, Align, Card, Ctx, Hint, Kit, LINE, MAIN, THICK};
 use super::hotkey_panel::HotkeyHold;
 use crate::hotkeys::Hotkeys;
@@ -237,7 +238,7 @@ pub fn card_damage(r: &fnv_combat::tuning::Rules, w: &fnv_combat::data::WeaponSt
 /// Damage a second on a weapon's card: [`card_damage`] plus the critical's share
 /// (`crit_chance` percent of the weapon's critical damage times its critical multiplier,
 /// that over the fire rate for an automatic weapon), times its shots a second, as
-/// JohnnyGuitar's `GetCalculatedWeaponDPS` reads (`fnv_game::nvse_gaps`) [observed:
+/// JohnnyGuitar's `GetCalculatedWeaponDPS` reads (`fnv_extender::nvse_gaps`) [observed:
 /// gaps7 and gaps9, that function's figures]. The critical's share does not fall with condition,
 /// which is how the original's 9mm Pistol card kept DPS 22 at 10 % where DAM fell to 5
 /// (34, 34, 29, 22 at 100, 75, 50, 10 %) [observed: #7273; hypothesis: that its card
@@ -362,7 +363,7 @@ fn ammo_card_effects(i: &mut Info, item: FormId, forms: &fnv_combat::data::Comba
 /// Value; `None` for no vector, or a row that is not a weapon (ext-one111.md §3.1).
 pub(crate) fn vector_value_mult(r: &Row, game: Option<&fnv_game::Game<'_>>) -> Option<f32> {
     let c = r.condition.filter(|_| r.kind == Some(fnv_sim::forms::ItemKind::Weapon))?;
-    game?.one111_weapon_stat(r.item, fnv_game::nvse_one111::vector::VALUE, c)
+    game?.one111_weapon_stat(r.item, fnv_extender::nvse_one111::vector::VALUE, c)
 }
 
 /// What the figures show of a row, from the records (the ITEMS page's, and the
@@ -486,7 +487,7 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
                     }
                 }
             }
-            i.beside = sim.forms.item(r.item).map(|it| format!("{:?}", it.armor_class));
+            i.beside = sim.forms.item(r.item).map(|it| super::labels::armour_class(it.armor_class).to_string());
         }
         _ => {}
     }

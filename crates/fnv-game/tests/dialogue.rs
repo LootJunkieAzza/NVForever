@@ -1,6 +1,7 @@
 //! Conversations (docs/spec-notes/dialogue.md §4–§6) on a synthetic plugin built in
 //! memory, one small test per rule; no game data. Real-data checks: `dialogue_data.rs`.
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -896,7 +897,7 @@ fn fixture_bytes(bytes: &[u8]) -> Fixture {
 
 fn game_seeded(f: &Fixture, seed: u64) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, seed, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, seed, ..GameConfig::default() });
     g.new_game();
     g
 }
@@ -2596,7 +2597,7 @@ fn a_farewell_survives_a_snapshot_and_runs_its_end_script_after_the_load() {
     let back: GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert!(h.dialogue.is_none());
     assert!(h.speech.iter().any(|s| s.farewell && s.info == FormId(C_BYE)));
     assert_eq!(out(&h), 2.0);
@@ -3081,7 +3082,7 @@ fn a_save_keeps_a_daily_line_held_on_the_same_clock() {
     let back: GameSnapshot = serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.said_day, g.said_day);
     assert!(!daily_line_free(&mut h));
     h.world.advance_hours(5.99).unwrap();
@@ -3102,7 +3103,7 @@ fn a_save_of_the_old_clock_drops_daily_holds_and_keeps_say_once() {
     let back: GameSnapshot = serde_json::from_str(&older).unwrap();
     assert!(!back.said_day_days_clock && !back.said_day.is_empty());
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert!(h.said_day.is_empty());
     assert!(!h.said.is_empty());
     assert_eq!(h.said, g.said);
@@ -3360,6 +3361,52 @@ fn a_package_say_to_line_leads_on_to_the_reply() {
     assert_eq!(h.say(a, Some(b), FormId(T_ARGUE), true), Some(FormId(K_OPEN)));
     run(&mut h);
     assert_eq!(said(&h), vec![(a, K_OPEN)], "a scripted SayTo is one line");
+}
+
+/// #9090: the player's talk with the listener of a conversation between actors that the AI
+/// started ends it (TTW's water standoff: the player talked to one settler while the other
+/// spoke, and their Dialogue package talk went on to its fight line after the player had
+/// settled it), the line cut without its end script; a script's conversation
+/// (StartConversation) goes on. (Talking to the speaker cut its line before: its greeting
+/// is a line of its own.)
+#[test]
+fn the_players_talk_ends_an_ai_conversation_but_not_a_scripts() {
+    let f = fixture();
+    let (a, b) = (actor(), FormId(NPC2_REF));
+    let mut g = game(&f);
+    assert_eq!(g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.start_dialogue(b, None).is_ok());
+    assert!(!g.in_actor_conversation(a), "{:?}", g.speech);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "cut", .. })));
+    g.end_dialogue();
+    for _ in 0..2_000 {
+        g.tick();
+    }
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(K_REPLY))), "the talk does not go on");
+
+    let mut h = game(&f);
+    assert_eq!(h.start_actor_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(h.start_dialogue(b, None).is_ok());
+    assert!(h.in_actor_conversation(a), "a script's conversation goes on");
+}
+
+/// #9090: an AI conversation that ends on its own leaves no talker behind in
+/// `Game::ai_talkers`, so the set does not grow with every chat that ran to its end.
+#[test]
+fn an_ai_conversation_that_ends_on_its_own_leaves_no_talkers() {
+    let f = fixture();
+    let (a, b) = (actor(), FormId(NPC2_REF));
+    let mut g = game(&f);
+    assert_eq!(g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.ai_talkers.contains(&a) && g.ai_talkers.contains(&b));
+    for _ in 0..4_000 {
+        g.tick();
+        if !g.in_actor_conversation(a) {
+            break;
+        }
+    }
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { .. })), "{:?}", g.speech);
+    assert!(g.ai_talkers.is_empty(), "{:?}", g.ai_talkers);
 }
 
 #[test]
@@ -3626,7 +3673,7 @@ fn a_conversation_survives_a_snapshot() {
     let back: GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.dialogue, g.dialogue);
     assert_eq!(h.said_day, g.said_day);
     listen(&mut g);
@@ -4229,7 +4276,7 @@ fn immediate_goodbye_between_actors_runs_its_end_when_the_line_is_over() {
         assert!(!g.speech[0].end_ran && g.speech[0].conversation.is_some());
         let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
         let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-        let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+        let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
         assert_eq!(h.speech, g.speech);
         for game in [&mut g, &mut h] {
             // Halfway through the line the end result has still not run.
@@ -4309,7 +4356,7 @@ fn immediate_say_to_and_hello_results_survive_completion_interruption_and_load()
             assert!(g.speech[0].end_ran);
             let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
             let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-            let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+            let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
             assert_eq!(h.speech, g.speech);
             for game in [&mut g, &mut h] {
                 if interrupt {

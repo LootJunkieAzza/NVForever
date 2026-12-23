@@ -1731,9 +1731,8 @@ mod tests {
         assert_eq!(ModelEmitter::placed_from("effects\\tests\\testsmokepillermesh01.nif", 1, 2.0).age, 2.0);
     }
 
-    /// `testsmokepillermesh01.nif`'s pSmokePuffs (radius 2,447.5, grows from 0.08 over
-    /// 20 s, no fade, life 21 s) at Riverboat Landing's references, scales 0.11 and 0.03
-    /// [observed: `fnvtool nif decode`, `fnvtool world refs`; #5841, #3673].
+    /// A listed model's particles take the reference's scale on their radius, at birth,
+    /// half way through their growth and at the end (#5841, #3673); made-up numbers.
     #[test]
     fn riverboat_landing_smoke_takes_its_reference_scale() {
         let born = |holder_scale: f32| {
@@ -1745,22 +1744,22 @@ mod tests {
             {
                 let mut p = s.world.resource_mut::<Particles>();
                 let live = p.systems.values_mut().flat_map(|v| v.iter_mut()).flatten().next().unwrap();
-                live.def.emitter.radius = 2447.5;
+                live.def.emitter.radius = 1000.0;
                 live.def.emitter.radius_variation = 0.0;
                 live.def.system_scale = 1.0;
-                (live.def.grow_time, live.def.fade_time, live.def.base_scale) = (20.0, 0.0, 0.08);
+                (live.def.grow_time, live.def.fade_time, live.def.base_scale) = (10.0, 0.0, 0.1);
             }
             s.frame(0.05);
             let live = s.live();
             let (def, q) = (&live.def, &live.particles[0]);
             // Its size at birth, half way through its growth and at the end of its life.
-            [0.0, 10.0, 21.0].map(|age| q.radius * def.scale(age, 21.0))
+            [0.0, 5.0, 12.0].map(|age| q.radius * def.scale(age, 12.0))
         };
         let near = |a: f32, b: f32| (a - b).abs() < 0.05;
-        let [birth, half, last] = born(0.11);
-        assert!(near(birth, 2447.5 * 0.11 * 0.08) && near(half, 2447.5 * 0.11 * 0.54) && near(last, 2447.5 * 0.11), "{birth} {half} {last}");
-        let [birth, _, last] = born(0.03);
-        assert!(near(birth, 5.874) && near(last, 73.425), "{birth} {last}");
+        let [birth, half, last] = born(0.5);
+        assert!(near(birth, 50.0) && near(half, 275.0) && near(last, 500.0), "{birth} {half} {last}");
+        let [birth, _, last] = born(0.25);
+        assert!(near(birth, 25.0) && near(last, 250.0), "{birth} {last}");
     }
 
     fn test_particle(pos: Vec3, trail: Vec<Vec3>) -> Particle {

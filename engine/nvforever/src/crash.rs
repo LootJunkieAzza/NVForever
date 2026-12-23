@@ -40,7 +40,9 @@
 //! line ([`note_device_lost`]), and from then on a panic is the loss's consequence: its
 //! crash report says `graphics device lost` (with the panic under it), the player is told
 //! the driver stopped ([`DEVICE_LOST_TEXT`]) and the run ends. Without a panic,
-//! [`render_error`] writes the same report and says the same.
+//! [`render_error`] writes the same report and says the same. A loss that comes after a GPU
+//! allocation failed ([`OOM_LINE`]) is the memory's: the report says `graphics device out
+//! of memory`, with the loss under it, and the player is told that instead (#9620).
 //!
 //! **Privacy.** Players send these files to us, so the player's home folder (which holds
 //! their account name: `C:\Users\<name>`) is written as `%USERPROFILE%` (`~` off Windows)
@@ -497,6 +499,17 @@ pub(crate) fn write_now(level: &str, target: &str, text: &str) {
 /// {reason:?} {str}`; the player report of #2934].
 const LOST_LINE: &str = "Caught DeviceLost error:";
 
+/// What Bevy logs when a GPU allocation fails [observed: bevy_render 0.19.1
+/// `error_handler.rs`, `Caught rendering error: {e}`; wgpu 30 `api/device.rs` writes the
+/// error as `Out of Memory`; the crash log of #9620].
+const OOM_LINE: &str = "Caught rendering error: Out of Memory";
+
+/// A crash report's message when the first GPU error was a failed allocation.
+const OOM_MESSAGE: &str = "graphics device out of memory";
+
+/// A GPU allocation failed before any loss of the device.
+static OOM_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What the player is told when the graphics device is lost (#2934), as for running out
 /// of GPU memory (#2754).
 pub const DEVICE_LOST_TEXT: &str = "The graphics driver stopped responding, so NVForever has to close. Update the graphics driver; if it happens again, lower the graphics settings (resolution, shadows, draw distances) and close other programs that use the graphics card.";
@@ -511,8 +524,12 @@ fn lost_in_line(line: &str) -> Option<&str> {
     line.split_once(LOST_LINE).map(|(_, rest)| rest.trim())
 }
 
-/// Note a lost device from a log line (the console writer sees every line).
+/// Note a lost device, or a GPU allocation that failed before it, from a log line (the
+/// console writer sees every line).
 fn note_device_lost(line: &str) {
+    if line.contains(OOM_LINE) && DEVICE_LOST.try_lock().is_ok_and(|l| l.is_none()) {
+        OOM_FIRST.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     if let Some(what) = lost_in_line(line) {
         // Never waits: a line logged while the lock is held is not the first.
         if let Ok(mut lost) = DEVICE_LOST.try_lock() {
@@ -531,9 +548,39 @@ pub fn device_lost() -> Option<String> {
 }
 
 /// A crash report's message for a lost device: the same words whatever panic followed, so
-/// the reports group under the loss.
-fn lost_message(what: &str) -> String {
-    format!("graphics device lost: {what}")
+/// the reports group under the loss. After a failed GPU allocation (`oom`) the loss is its
+/// consequence, and the report is the memory's (#9620).
+fn lost_message(what: &str, oom: bool) -> String {
+    if oom { OOM_MESSAGE.to_string() } else { format!("graphics device lost: {what}") }
+}
+
+/// Whether the lost device's first error was a failed allocation ([`OOM_FIRST`]).
+fn oom_first() -> bool {
+    OOM_FIRST.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What the player is told of a lost device, by its first error.
+fn lost_text(oom: bool) -> &'static str {
+    if oom { GPU_MEMORY_TEXT } else { DEVICE_LOST_TEXT }
+}
+
+/// The part of a report's detail that keeps the loss under the memory's message.
+fn lost_detail(what: &str, oom: bool, detail: &str) -> String {
+    if oom { format!("a GPU allocation failed, then the device was lost: {what}\n{detail}") } else { detail.to_string() }
+}
+
+/// [`lost_message`] as the report gives it: with the words of a known crash that was possible as the
+/// device was lost (mesh_blend_rule.rs, #8607), so that those losses are grouped apart from the rest
+/// (the message is what a crash's signature is made of, player-reports.md §3.2).
+fn lost_report_message(what: &str, oom: bool) -> String {
+    with_known_crash(lost_message(what, oom), crate::mesh_blend_rule::loss_note())
+}
+
+fn with_known_crash(message: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{message}; {note}"),
+        None => message,
+    }
 }
 
 /// A crash report's backtrace part for a lost device: the panic that followed, then its
@@ -962,7 +1009,7 @@ fn set_hook() {
         }
         let text = match &lost {
             Some(what) => {
-                report_text("the graphics driver", &lost_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_backtrace(&thread, &location, &message, &backtrace))
+                report_text("the graphics driver", &lost_report_message(what, oom_first()), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_detail(what, oom_first(), &lost_backtrace(&thread, &location, &message, &backtrace)))
             }
             None => report_text(&thread, &message, &location, &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &backtrace),
         };
@@ -997,11 +1044,11 @@ fn set_hook() {
         // frame cannot be finished, and the threads still drawing would only panic too).
         if lost.is_some() && !LOST_ENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
             #[cfg(target_os = "android")]
-            stop_android_gpu(DEVICE_LOST_TEXT);
+            stop_android_gpu(lost_text(oom_first()));
             // The report is written above; the watchdog ends the process should the message
             // box go unanswered or the exit below not return (#4926, lost_exit.rs).
             #[cfg(not(target_os = "android"))]
-            crate::lost_exit::end_run(|| {}, crate::lost_exit::arm, shows_player(false), || tell_player_at_start(DEVICE_LOST_TEXT, false), || {}, || crate::lost_exit::end_process(crate::lost_exit::NO_WATCHDOG));
+            crate::lost_exit::end_run(|| {}, crate::lost_exit::arm, shows_player(false), || tell_player_at_start(lost_text(oom_first()), false), || {}, || crate::lost_exit::end_process(crate::lost_exit::NO_WATCHDOG));
             // On Linux the process ends without the C runtime's exit path (#5282): `exit` runs
             // the libraries' destructors with every other thread still going, and NVIDIA's
             // driver tore its state down under the `gpu poll` thread's poll [observed: smoke
@@ -1103,7 +1150,8 @@ const GPU_MEMORY_TEXT: &str = "The graphics card ran out of memory, so NVForever
 fn report_device_loss(description: &str) {
     let what = device_lost().unwrap_or_else(|| description.to_owned());
     crate::rtgi_volume::entry::lost::device_lost();
-    write_gpu_report(&lost_message(&what), "none: no panic followed the loss");
+    let oom = oom_first();
+    write_gpu_report(&lost_report_message(&what, oom), &lost_detail(&what, oom, "none: no panic followed the loss"));
 }
 
 /// What the game does on a GPU error. Bevy's own choice is to close the game on any;
@@ -1123,14 +1171,20 @@ fn render_error(error: &bevy::render::error_handler::RenderError, main: &mut Wor
             return RenderErrorPolicy::Ignore;
         }
     }
-    error!("render: {:?} GPU error, the game stops: {}", error.ty, error.description);
+    if matches!(error.ty, ErrorType::DeviceLost) && oom_first() {
+        // Bevy asks about the loss first; the memory ran out before it (#9620).
+        error!("render: OutOfMemory GPU error, the game stops: the device was lost after it: {}", error.description);
+    } else {
+        error!("render: {:?} GPU error, the game stops: {}", error.ty, error.description);
+    }
     #[cfg(target_os = "android")]
     if let Some(reason) = android_gpu_reason(&error.ty, &LOST_ENDING) {
         if matches!(error.ty, ErrorType::DeviceLost) {
             report_device_loss(&error.description);
+            stop_android_gpu(lost_text(oom_first()));
         } else {
             // Bevy supplies an empty description for OutOfMemory.
-            write_gpu_report("graphics device out of memory", "none: GPU allocation failed");
+            write_gpu_report(OOM_MESSAGE, "none: GPU allocation failed");
         }
         stop_android_gpu(reason);
     }
@@ -1155,7 +1209,7 @@ fn render_error(error: &bevy::render::error_handler::RenderError, main: &mut Wor
             || report_device_loss(&error.description),
             crate::lost_exit::arm,
             shows_player(false),
-            || tell_player_at_start(DEVICE_LOST_TEXT, false),
+            || tell_player_at_start(lost_text(oom_first()), false),
             || {},
             || crate::lost_exit::end_process(crate::lost_exit::NO_WATCHDOG),
         );
@@ -1416,8 +1470,8 @@ mod tests {
         let what = lost_in_line(line).unwrap();
         let panic_a = lost_backtrace("Compute Task Pool (7)", "device.rs:72:18", "Failed to get mapped range for buffer", "frames");
         let panic_b = lost_backtrace("main", "other.rs:1:1", "another consequence", "frames");
-        let a = report_text("the graphics driver", &lost_message(what), "reported by wgpu", "cell", "command", None, &panic_a);
-        let b = report_text("the graphics driver", &lost_message(what), "reported by wgpu", "cell", "command", None, &panic_b);
+        let a = report_text("the graphics driver", &lost_message(what, false), "reported by wgpu", "cell", "command", None, &panic_a);
+        let b = report_text("the graphics driver", &lost_message(what, false), "reported by wgpu", "cell", "command", None, &panic_b);
         // The lines a report is grouped by are the loss's, the same for both panics.
         let head = |t: &str| t.lines().filter(|l| l.starts_with("thread: ") || l.starts_with("message: ") || l.starts_with("at: ")).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(head(&a), ["thread: the graphics driver", "message: graphics device lost: Unknown Unexpected error variant (driver implementation is at fault)", "at: reported by wgpu"]);
@@ -1425,6 +1479,31 @@ mod tests {
         // The panic is kept under it.
         assert!(a.contains("the panic that followed the loss, on thread 'Compute Task Pool (7)' at device.rs:72:18:\nFailed to get mapped range for buffer\n\nframes"));
         assert!(DEVICE_LOST_TEXT.contains("graphics driver stopped responding") && DEVICE_LOST_TEXT.contains("Update the graphics driver"));
+    }
+
+    /// #9620: a loss after a failed GPU allocation is reported, and told, as the memory's.
+    #[test]
+    fn a_loss_after_a_failed_allocation_is_reported_as_out_of_memory() {
+        assert!("2026-12-22T07:22:28.545Z ERROR bevy_render::error_handler: Caught rendering error: Out of Memory\n".contains(OOM_LINE));
+        assert!(!"ERROR bevy_render::error_handler: Caught rendering error: Validation Error".contains(OOM_LINE));
+        assert_eq!(lost_message("Unknown Device is lost", true), "graphics device out of memory");
+        assert_eq!(lost_message("Unknown Device is lost", false), "graphics device lost: Unknown Device is lost");
+        assert_eq!(lost_detail("Unknown Device is lost", true, "frames"), "a GPU allocation failed, then the device was lost: Unknown Device is lost\nframes");
+        assert_eq!(lost_detail("Unknown Device is lost", false, "frames"), "frames");
+        assert_eq!((lost_text(true), lost_text(false)), (GPU_MEMORY_TEXT, DEVICE_LOST_TEXT));
+    }
+
+    /// #8607: a loss with Blend meshes into ground on, on a card of its known-crash rule, has a
+    /// message of its own; any other keeps the one it had, and both keep the start the launcher
+    /// looks for.
+    #[test]
+    fn a_loss_with_the_mesh_blend_on_is_named_apart() {
+        let plain = with_known_crash(lost_message("Unknown Device is lost", false), None);
+        assert_eq!(plain, "graphics device lost: Unknown Device is lost");
+        let note = crate::mesh_blend_rule::LOSS_NOTE;
+        let blend = with_known_crash(lost_message("Unknown Device is lost", false), Some(note));
+        assert_eq!(blend, format!("{plain}; {note}"));
+        assert!(note.contains("#8607") && !note.contains('\n'), "one line, naming the issue");
     }
 
     #[test]

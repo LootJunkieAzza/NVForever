@@ -32,6 +32,7 @@ pub mod touch;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use fnv_extender::traits::*;
 use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;
@@ -478,7 +479,7 @@ impl TargetPicker<'_,'_,'_>{
     let mut far = None;
     let mut far_ref = None;
     let mut far_limb = None;
-    // The node of what the far ray meets (GetReticleNode, `fnv_game::nvse_jip13`).
+    // The node of what the far ray meets (GetReticleNode, `fnv_extender::nvse_jip13`).
     let mut far_node = None;
     let mut behind = None;
     // An actor behind bars or a fence the ray stops on (`see_through::actor_behind`).
@@ -727,22 +728,20 @@ impl TargetPicker<'_,'_,'_>{
         format!("pick: raw hit {:?}; boxes [{}]; set aside [{}]", hit.map(|h| (h.form_id.map(|id| format!("0x{id:08X}")), h.distance)), boxes.join(", "), aside.join(", "))
     });
     let raw_hit = hit;
-    let hit = pick::door_behind(hit, behind, |id| describe_once(id).is_some());
+    // Not through a barricade standing before the door: only a door inside the first
+    // hit's render box is promoted (#9056).
+    let hit = pick::door_behind(hit, behind, pick::box_exit(hit.and_then(|h| h.form_id), &bounds), |id| describe_once(id).is_some());
     // What is inside a container wins over it (an open locker's shelves, #3351), an item
     // over the activator it lies on (#3937), among the boxes the bed rule kept. When only
     // rough actor boxes remain, prefer the actor whose posed body segments are nearest the
     // crosshair ray (#3664).
     let kept: Vec<pick::BoxSpan> = bounds.iter().filter(|b| kept.iter().any(|k| k.0 == b.0)).copied().collect();
-    let rough_limit = hit.map_or(REACH, |h| (h.distance + pick::SURFACE_SLACK).min(REACH));
+    // As far as what the ray hits, and past the reach (`pick::BODY_RAY`).
+    let body_ray = hit.map_or(pick::BODY_RAY, |h| h.distance + pick::SURFACE_SLACK);
     let ray_origin = Vec3::from_array(eye);
     let ray_dir = Vec3::from_array(dir);
     let body_ray_distance = |actor: u32| {
-        let posed = parts.and_then(|p| p.by_ref.get(&actor)).filter(|p| !p.segments.is_empty())?;
-        posed
-            .segments
-            .iter()
-            .map(|s| pick::ray_segment_distance(ray_origin, ray_dir, rough_limit, Vec3::from_array(s.a), Vec3::from_array(s.b)))
-            .reduce(f32::min)
+        crate::hitvol::ray_miss(&parts?.by_ref.get(&actor)?.segments, ray_origin, ray_dir, body_ray)
     };
     let picked = pick::choose_inside_with_body(hit, raw_hit, kept, REACH, yields, body_ray_distance, |id| describe_once(id).is_some());
     // How far the sleeper's body is from the eye: its posed bones (`crate::hitvol::ActorParts`,

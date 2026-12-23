@@ -726,6 +726,28 @@ chains). When the armor is attached, the engine adds them under their parent bon
 so the mesh can skin to them. Whether `engine/nvf-assets/src/actor.rs` already does this
 is unchecked [hypothesis: probably not]. It is a prerequisite of the visual tier (phase M4).
 
+**The held weapon's nodes [design] (#8910).** The weapon in the player's hand is a model of
+its own, hung under the rig's `Weapon` bone; its clips move its nodes by name (`##Slide`,
+`##Clip`, `##Hammer`, `##Crank`: the Animator's extra nodes, animation.md §9.8). Each
+player rig's skeleton carries them too, the way worn parts' extra bones are carried:
+`bone-names` lists them after the skeleton's own bones and any worn part's, `bone` finds
+them by name (a name the skeleton already has still means the skeleton's bone), and
+`parent` leads from the model's top node to an unnamed holder bone (the model root's own
+transform, #4721) and from there to `Weapon`, so `world-transform` and `local-transform`
+read them like any bone. The model's unnamed nodes are there too, to keep the chain
+whole, but are found only through `parent`. `set-local-override` and `clear-override`
+work on them as on any bone: the clips still write the node each frame and the override
+is laid over that pose. When the weapon changes, the old model's nodes leave the
+skeleton, their indices are retired (a mod holding one gets nothing back, as for a
+removed outfit's bones, and its override goes), and the new model's nodes take new
+indices: look them up by name again after a weapon change. No WIT changed for this, so
+every API line (`0.1` on) sees it. `skeleton-of(PLAYER)` reads the third-person rig in
+both views (§8.11 is unchanged there); the first-person rig's skeleton carries its own
+weapon's nodes in the same way, for when a mod is given that rig. The `0.4` motion tier
+reads the same skeleton, so its skeleton of the player lists them too, its skeleton id
+changes with the weapon, and an upper-body or whole claim covers them as it covers any
+other name.
+
 ### 8.12 The guest world
 
 ```wit
@@ -862,8 +884,8 @@ another reload. The console lists time from the last completed script frame.
   stays inside: `^0.2` is "any 0.2 release", `^0.2.3` "0.2.3 or a later 0.2 release",
   `^0.0.3` "exactly 0.0.3", `>=0.2` "0.2 or later", `*` shows no version. A rule on a version
   above 0 names the whole major it allows (`^1.2` is "1.2 or a later 1.x release"). A rule with
-  no plain form (`<0.3`, a pre-release, several joined by commas) is shown as written; the
-  rule itself is the tooltip. `crates/nvf-launcher/src/codemods/version.rs` `in_words`.
+  no plain form (`<0.3`, a pre-release, several joined by commas) is shown as written; in
+  a mod's details the rule itself is the tooltip. `crates/nvf-launcher/src/codemods/version.rs` `in_words`.
 - **Deliberate `0.1` + `0.2` compatibility window [design].** The host accepts both
   `api = "0.1"` and `api = "0.2"` for `runtime = "wasm"`, `runtime = "luau"`, and
   `runtime = "script-host"`.

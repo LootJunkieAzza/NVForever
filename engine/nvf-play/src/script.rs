@@ -80,6 +80,7 @@
 //!   the engine shows closes as soon as it is on screen; a box with two or more buttons
 //!   stays for the player [decision: the flag never chooses an answer].
 
+use fnv_extender::traits::*;
 use crate::activate::outcome::{self, Destination, Effect};
 use crate::control::ControlLocks;
 use crate::menu::model::Mode;
@@ -754,7 +755,7 @@ fn source_compile_mode(unattended: bool) {
     }
 }
 
-/// The game INI text the script VM's INI functions read (`fnv_game::nvse_settings`),
+/// The game INI text the script VM's INI functions read (`fnv_extender::nvse_settings`),
 /// lowest precedence first. `--mo2` sets the profile's own INIs and `initweaks.ini`
 /// (#1526 phase 2b). The LAND default is added below these layers at load.
 static INI_TEXTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -794,7 +795,7 @@ fn land_friction_reads_defaults_profile_and_native_writes() {
     assert_eq!(crate::phys::land_friction(game), 3.75);
     for n in [0.0, 5.0, 2.5] {
         let args = [XVal::Str("fLandFriction:Landscape".into()), XVal::Num(n)];
-        let result = fnv_game::nvse::call(game, &fnv_game::game::RunCtx::default(), "setnumericinisetting", None, &args).unwrap().unwrap();
+        let result = fnv_extender::nvse::call(game, &fnv_game::game::RunCtx::default(), "setnumericinisetting", None, &args).unwrap().unwrap();
         assert!(matches!(result, XVal::Num(1.0)));
         assert_eq!(crate::phys::land_friction(game), n as f32);
     }
@@ -848,7 +849,7 @@ const SCRIPT_PUSH_SPEED: f32 = 2.3;
 /// fastest observed, 11,900 from a force of 5000].
 const SCRIPT_PUSH_MAX_SPEED: f32 = 20_000.0;
 
-/// Scripts' PushObject pushes (`fnv_game::nvse_gaps`): each loose body is pushed along the
+/// Scripts' PushObject pushes (`fnv_extender::nvse_gaps`): each loose body is pushed along the
 /// line from the push's origin to its centre (straight up from the origin itself).
 fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
     for (r, origin, force) in std::mem::take(&mut g.gaps.pushes) {
@@ -894,7 +895,7 @@ pub(crate) fn apply_clamps(g: &mut Game, phys: &mut PhysState, index: &fnv_world
 /// The landscape texture (LTEX) showing most at game-space `p` in exterior cell (`x`,
 /// `y`) of `world`: the BTXT and ATXT layers' coverage there; `None` where the default
 /// texture shows more than any one of them (as footsteps choose their sound, nvforever
-/// `anim_sounds.rs`) (JohnnyGuitar's GetLandTextureUnderFeet, `fnv_game::nvse_jg10`).
+/// `anim_sounds.rs`) (JohnnyGuitar's GetLandTextureUnderFeet, `fnv_extender::nvse_jg10`).
 fn land_texture_at(play: &PlayData, world: u32, x: i32, y: i32, p: [f32; 3]) -> Option<u32> {
     let cell = play.index.worldspaces.get(&world)?.grid.get(&(x, y))?;
     let land = play.index.cells.get(cell)?.land?;
@@ -1083,7 +1084,7 @@ impl Runtime {
         // packages' scripts and idles run from the first frame (the residents ask for the
         // same interval when they start).
         let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, ..GameConfig::default() };
-        let mut game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
+        let mut game = fnv_extender::new_game(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
         }
@@ -1135,6 +1136,11 @@ impl Runtime {
         let corpses = rt.game.extra.values().filter(|e| e.dead).count();
         info!("new game: {corpses} placed actors start dead (Base Health 0)");
         rt
+    }
+
+    /// Monotonic counter incremented when a save restore commits (unchanged on failed loads).
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
     }
 
     /// [`Runtime::children`] built over `refs` again (tests whose played world is not the
@@ -1203,7 +1209,18 @@ impl Runtime {
         // (`with_world`).
         let stand_in = World::new(sim.forms, sim.refs, world.config());
         // A refused snapshot must not drain the active game's session.
-        let mut restored = Game::restore(data, world, cfg, &s)?;
+        let mut restored = fnv_extender::restore(data, world, cfg, &s)?;
+        // The world's session edits (game settings, leveled lists, base containers, zone
+        // overrides changed by script) last for the run, not in the save
+        // (`fnv_sim::world::WorldSession`). Empty here as the game's session is: a load
+        // while playing starts a new run (`crate::save` module notes), where
+        // GetGameRestarted is true again and scripts make their session edits anew; kept
+        // for a restore within a run, and from start-menu frames. Handed over once the
+        // snapshot is taken and before the game's session: `put_session` pins the loaded
+        // actors the save has no leveled pins for at the levels this world reads (zone
+        // overrides, level-modifier settings), as the runner's save and load does
+        // (#8384).
+        restored.world.put_session(sim.world.take_session());
         let session = self.game.take_session();
         restored.put_session(session);
         // Preserve the host's separate-player-model mode across save restores so
@@ -1229,14 +1246,10 @@ impl Runtime {
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
         // or GetSitting and its kin go on reading the seat (#1573, #2797).
-        let mut world = std::mem::replace(&mut self.game.world, stand_in);
-        // The world's session edits (game settings, leveled lists, base containers changed
-        // by script) last for the run, not in the save (`fnv_sim::world::WorldSession`).
-        // Empty here as the game's session is: a load while playing starts a new run
-        // (`crate::save` module notes), where GetGameRestarted is true again and scripts
-        // make their session edits anew; kept for a restore within a run.
-        world.put_session(sim.world.take_session());
-        sim.world = world;
+        sim.world = std::mem::replace(&mut self.game.world, stand_in);
+        // The leveled pins are in place: the save's (`Game::restore`), and those of the
+        // loaded actors it had none for, pinned by `put_session` above on this same world
+        // with both sessions back (#8384).
         sim.world.set_inventory_sources(inventory_sources(data, sim, &self.game));
         self.opening_pending = false;
         self.new_game_files = false;
@@ -1515,6 +1528,48 @@ impl Runtime {
         };
         self.snapshot_inventory();
         Some(r)
+    }
+
+    /// Quick Loot's take from a container or body whose OnActivate block passes the
+    /// activation on (`fnv_game::data::Compiled::on_activate_passes_on`, #9700): the
+    /// player's activation of `target` as E makes it ([`Game::activate`], `ActMode::Hand`:
+    /// the extender's events, then the block with what it does), except that the default
+    /// action the block's own `Activate` reaches opens no menu: its
+    /// `Outcome::OpenedContainer` on `target` is skipped, as the list is what the player
+    /// takes from. Whether the take goes on: the block reached that default action
+    /// (`false`: refused, vetoed by a pre-activation handler, or not opened after all).
+    pub(crate) fn quick_loot_block(&mut self, target: FormId) -> bool {
+        if self.game.activation_refused(target) || self.game.parent_activate_only(target) {
+            return false;
+        }
+        self.observe_inventory();
+        let player = FormId::PLAYER_REF;
+        let from = self.game.events.len();
+        info!("script: a Quick Loot take from {target} runs its OnActivate block; the block's own Activate opens no menu");
+        let done = self.game.activate(player, target, ActMode::Hand);
+        let opened: Vec<usize> = self
+            .game
+            .events
+            .iter()
+            .enumerate()
+            .skip(from)
+            .filter_map(|(i, e)| match &e.kind {
+                EventKind::Activated { reference, by, outcome: Some(o) } if *reference == target && *by == player => {
+                    matches!(script_events::activation_from_json(o)?.outcome, Outcome::OpenedContainer { .. }).then_some(i)
+                }
+                _ => None,
+            })
+            .collect();
+        let reached = !opened.is_empty();
+        self.skip.extend(opened);
+        self.snapshot_inventory();
+        match done {
+            Ok(_) => reached,
+            Err(e) => {
+                warn!("script: the OnActivate block of {target} failed in a Quick Loot take: {e}");
+                false
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1948,7 +2003,7 @@ impl Runtime {
                 let on = if on == "-" { None } else { Some(resolve(g, on)?) };
                 let Some(opcode) = g.data.table.by_name(func) else {
                     // An extender's function has no number in the table: called by name, as a
-                    // compiled script's does (`fnv_game::nvse::call`, in lower case). Numbers and
+                    // compiled script's does (`fnv_extender::nvse::call`, in lower case). Numbers and
                     // quoted strings as below, anything else a reference.
                     use fnv_script::vm::XVal;
                     let mut values = Vec::new();
@@ -1963,7 +2018,7 @@ impl Runtime {
                     // The caller, as a compiled script's call names its own (`Game::other`):
                     // not the last script's (TogglePipBoy logs it, issue #5713).
                     (g.other.plugin, g.other.script) = ("test aid".to_string(), None);
-                    return match fnv_game::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
+                    return match fnv_extender::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
                         Some(Ok(value)) => {
                             info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
                             Ok(())
@@ -2239,7 +2294,7 @@ impl EffectCtx for PlayCtx<'_> {
     }
 
     fn objective_text(&self, quest: FormId, index: i32) -> Option<String> {
-        // SetObjectiveText's first (`fnv_game::nvse_jip10`).
+        // SetObjectiveText's first (`fnv_extender::nvse_jip10`).
         self.game.objective_text(quest, index).map(|t| self.game.expand_codes(&t))
     }
 
@@ -3425,10 +3480,10 @@ pub(crate) fn run_scripts(
                                 rt.game.bind_stewie_stat_settings(tweaks);
                             }
                             // SUP's GetSaveName and GetLoadedSaveSize read the last save
-                            // loaded (`fnv_game::nvse_sup4`).
+                            // loaded (`fnv_extender::nvse_sup4`).
                             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                             let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
+                            rt.game.save_files.loaded = Some(fnv_extender::nvse_sup4::SaveFile { name, bytes });
                             if let Some(doors) = doors.as_deref_mut() {
                                 doors.rest_as_restored(&sim);
                             }
@@ -3820,7 +3875,8 @@ pub(crate) fn run_scripts(
         rt.game.loading = loading;
         rt.game.player.live_capsule = player_capsule.map(|c| [c.radius, c.height]);
         if !rt.game.paused() {
-            crate::script_trigger::update(rt, &play, &phys, assets.as_deref(), player_capsule, joining.is_some());
+            let objects = crate::script_trigger::objects_on_traps(&rt.triggers, &rt.game, &mut phys);
+            crate::script_trigger::update(rt, &play, &phys, assets.as_deref(), player_capsule, joining.is_some(), &objects);
             if let Some(contacts) = crate::phys::itr_contacts::collect(&rt.game, &mut phys, &rt.triggers.inside) {
                 with_ray_caster(&mut phys, &play.0, location.world, || rt.game.update_itr_contacts(contacts));
             } else {
@@ -3828,7 +3884,7 @@ pub(crate) fn run_scripts(
             }
         }
         rt.game.cfg.frame_seconds = dt;
-        // Scripts' GetFallTimeElapsed (`fnv_game::nvse_gaps`).
+        // Scripts' GetFallTimeElapsed (`fnv_extender::nvse_gaps`).
         rt.game.gaps.air_times = phys
             .player
             .iter()
@@ -3956,7 +4012,13 @@ pub(crate) fn run_scripts(
     // A co-op guest's quests are the host's: the guest's game shows those messages
     // (nvforever `coop`), not its own.
     let guest = rt.game.coop_guest;
+    // Which script moved the player this frame; a move with no name (the engine's own) has none.
+    let mover = rt.game.player_moved_by.take();
     for e in effects {
+        if let ScriptEffect::Travel(t) = &e {
+            let by = mover.as_ref().map_or_else(|| "not a script's SetPos or MoveTo".to_string(), |(unit, function)| format!("{function} in {unit}"));
+            phys.script_move = Some((by, t.feet));
+        }
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
         let door = match e {
             ScriptEffect::DoorTravel(_, d) => Some(d),
@@ -4431,7 +4493,7 @@ impl ScriptState {
         let mut data = GameData::build(&lo, &schema, FunctionTable::load(&functions).unwrap(), &json, refs);
         tweak(&mut data);
         let data: &'static GameData = Box::leak(Box::new(data));
-        let game = Game::new(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
+        let game = fnv_extender::new_game(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,
             codemods: None,
@@ -4586,7 +4648,7 @@ mod restore_tests {
     /// The session fields that `take_session` drains survive a `Game::restore` refusal.
     #[test]
     fn a_refused_restore_keeps_active_save_file_session_sentinels() {
-        use fnv_game::nvse_sup4::{SaveFile, SaveFiles};
+        use fnv_extender::nvse_sup4::{SaveFile, SaveFiles};
         let (mut rt, mut sim, good) = in_fade();
         rt.game.save_files = SaveFiles {
             saved: Some(SaveFile { name: "owned-active-save".into(), bytes: 41 }),
@@ -4644,6 +4706,251 @@ mod restore_tests {
         assert_eq!(rt.game.furniture_use(ACTOR), None, "the NPC stands");
         assert_eq!(rt.game.furniture_use(FormId::PLAYER_REF), None, "the player stands");
         assert!(!rt.game.furniture_used_by_other(FormId::PLAYER_REF, MARKER), "the seat is free");
+    }
+
+    #[test]
+    fn start_menu_actor_list_edit_survives_restore_save() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+
+        const ALPHA_TOKEN: u32 = 0x951;
+        const BETA_TOKEN: u32 = 0x952;
+        const ALPHA_CITIZEN: u32 = 0x801;
+        const BETA_CITIZEN: u32 = 0x802;
+        const ALPHA_CRITTER: u32 = 0x811;
+        const BETA_CRITTER: u32 = 0x812;
+        const CITIZEN_POOL: u32 = 0x821;
+        const CRITTER_POOL: u32 = 0x831;
+        const PATCH_SCRIPT: u32 = 0x900;
+        const PATCH_QUEST: u32 = 0x901;
+        const CELL_ALPHA: u32 = 0xA00;
+        const LOADED_CRITTER: u32 = 0xA11;
+        const LOADED_CITIZEN: u32 = 0xA21;
+
+        let sub = |sig: &[u8; 4], data: Vec<u8>| Subrecord { sig: *sig, data, extended: false };
+        let z = |s: &str| [s.as_bytes(), &[0]].concat();
+        let rec = |sig: &[u8; 4], id: u32, subs: &[Subrecord]| {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &[0; 4], &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        };
+        let grup = |label: [u8; 4], gtype: i32, body: &[u8]| {
+            [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &gtype.to_le_bytes(), &[0; 8], body].concat()
+        };
+        let top = |sig: &[u8; 4], body: &[u8]| grup(*sig, 0, body);
+        let actor = |sig: &[u8; 4], id: u32, edid: &str, token: u32| {
+            rec(sig, id, &[sub(b"EDID", z(edid)), sub(b"CNTO", [token.to_le_bytes(), 1i32.to_le_bytes()].concat())])
+        };
+        let lvlo = |entry: u32| {
+            [1u16.to_le_bytes().to_vec(), vec![0; 2], entry.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), vec![0; 2]].concat()
+        };
+        let list = |sig: &[u8; 4], id: u32, edid: &str, entry: u32| {
+            rec(sig, id, &[sub(b"EDID", z(edid)), sub(b"LVLD", vec![0]), sub(b"LVLF", vec![0]), sub(b"LVLO", lvlo(entry))])
+        };
+        let placed_ref = |sig: &[u8; 4], id: u32, base: u32| {
+            rec(sig, id, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])])
+        };
+
+        // Minimal valid SCDA stub + extender SCTX so Auto mode compiles the MenuMode 1013 block.
+        let scda: Vec<u8> = [
+            0x1Du16.to_le_bytes().as_slice(),
+            &0u16.to_le_bytes(),
+            &0x10u16.to_le_bytes(),
+            &6u16.to_le_bytes(),
+            &0u16.to_le_bytes(),
+            &4u32.to_le_bytes(),
+            &0x11u16.to_le_bytes(),
+            &0u16.to_le_bytes(),
+        ]
+        .concat();
+        let mut schr = vec![0u8; 4];
+        schr.extend(0u32.to_le_bytes());
+        schr.extend((scda.len() as u32).to_le_bytes());
+        schr.extend(0u32.to_le_bytes());
+        schr.extend(1u16.to_le_bytes()); // Quest script
+        schr.extend(1u16.to_le_bytes());
+        let sctx = b"scn StartMenuPatchScript\n\
+string_var sMarker\n\
+Begin MenuMode 1013\n\
+    if GetGameRestarted\n\
+        LeveledListReplaceForm CritterPool AlphaCritter BetaCritter\n\
+        LeveledListReplaceForm CitizenPool AlphaCitizen BetaCitizen\n\
+    endif\n\
+End\n";
+        let scpt = rec(
+            b"SCPT",
+            PATCH_SCRIPT,
+            &[sub(b"EDID", z("StartMenuPatchScript")), sub(b"SCHR", schr), sub(b"SCDA", scda), sub(b"SCTX", sctx.to_vec())],
+        );
+        let qust = rec(
+            b"QUST",
+            PATCH_QUEST,
+            &[
+                sub(b"EDID", z("StartMenuPatchQuest")),
+                sub(b"SCRI", PATCH_SCRIPT.to_le_bytes().to_vec()),
+                sub(b"DATA", [1u8, 50, 0, 0, 0, 0, 0, 0].to_vec()), // bit 0 = Start game enabled
+            ],
+        );
+        let cell_alpha = [
+            rec(b"CELL", CELL_ALPHA, &[sub(b"EDID", z("CellAlpha")), sub(b"DATA", vec![1])]),
+            grup(
+                CELL_ALPHA.to_le_bytes(),
+                6,
+                &grup(
+                    CELL_ALPHA.to_le_bytes(),
+                    9,
+                    &[placed_ref(b"ACRE", LOADED_CRITTER, CRITTER_POOL), placed_ref(b"ACHR", LOADED_CITIZEN, CITIZEN_POOL)].concat(),
+                ),
+            ),
+        ]
+        .concat();
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
+            top(b"MISC", &[rec(b"MISC", ALPHA_TOKEN, &[sub(b"EDID", z("AlphaToken"))]), rec(b"MISC", BETA_TOKEN, &[sub(b"EDID", z("BetaToken"))])].concat()),
+            top(b"NPC_", &[actor(b"NPC_", ALPHA_CITIZEN, "AlphaCitizen", ALPHA_TOKEN), actor(b"NPC_", BETA_CITIZEN, "BetaCitizen", BETA_TOKEN)].concat()),
+            top(b"CREA", &[actor(b"CREA", ALPHA_CRITTER, "AlphaCritter", ALPHA_TOKEN), actor(b"CREA", BETA_CRITTER, "BetaCritter", BETA_TOKEN)].concat()),
+            top(b"LVLN", &list(b"LVLN", CITIZEN_POOL, "CitizenPool", ALPHA_CITIZEN)),
+            top(b"LVLC", &list(b"LVLC", CRITTER_POOL, "CritterPool", ALPHA_CRITTER)),
+            top(b"SCPT", &scpt),
+            top(b"QUST", &qust),
+            top(b"CELL", &grup(0i32.to_le_bytes(), 2, &grup(0i32.to_le_bytes(), 3, &cell_alpha))),
+        ]
+        .concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "StartMenuLeveled.esm".into()).unwrap();
+        let mut state = ScriptState::over_plugins(&[plugin]);
+        let mut rt = state.rt.take().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let mut sim = SimState { forms, refs, world: World::new(forms, refs, fnv_sim::SimConfig::default()) };
+
+        // Save snapshot made before the start-menu script edited the lists, with CellAlpha loaded.
+        let save = {
+            let mut pre = fnv_extender::new_game(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
+            pre.loaded_cells.insert(FormId(CELL_ALPHA));
+            pre.snapshot()
+        };
+
+        // Start-menu phase: start-game-enabled quest runs in MenuMode 1013 under GetGameRestarted.
+        with_world(&mut rt, &mut sim, |rt| {
+            rt.game.new_game();
+            assert!(rt.game.other.lev_actors.is_empty());
+            rt.game.page_tick(1013);
+        });
+        assert!(rt.game.other.lev_actors.contains_key(&FormId(CRITTER_POOL)));
+        assert!(rt.game.other.lev_actors.contains_key(&FormId(CITIZEN_POOL)));
+
+        // Restoring the save must preserve the start-menu LVLC/LVLN edits and apply them to
+        // display_base, runtime_template_source, inventory sources, and loaded actor pins.
+        rt.restore_save(&mut sim, save).unwrap();
+
+        let at = fnv_sim::zones::LevelAt::plain(1);
+        assert!(rt.game.other.lev_actors.contains_key(&FormId(CRITTER_POOL)));
+        assert!(rt.game.other.lev_actors.contains_key(&FormId(CITIZEN_POOL)));
+        assert_eq!(rt.game.display_base(FormId(CRITTER_POOL), FormId(LOADED_CRITTER)), FormId(BETA_CRITTER));
+        assert_eq!(rt.game.display_base(FormId(CITIZEN_POOL), FormId(LOADED_CITIZEN)), FormId(BETA_CITIZEN));
+        assert_eq!(
+            rt.game.runtime_template_source(FormId(CRITTER_POOL), FormId(LOADED_CRITTER), at, |d| d.template_stats).map(|(id, _)| id),
+            Some(FormId(BETA_CRITTER)),
+        );
+        assert_eq!(
+            rt.game.runtime_template_source(FormId(CITIZEN_POOL), FormId(LOADED_CITIZEN), at, |d| d.template_stats).map(|(id, _)| id),
+            Some(FormId(BETA_CITIZEN)),
+        );
+        assert_eq!(sim.world.item_count(FormId(LOADED_CRITTER), FormId(BETA_TOKEN)).unwrap(), 1);
+        assert_eq!(sim.world.item_count(FormId(LOADED_CRITTER), FormId(ALPHA_TOKEN)).unwrap(), 0);
+        assert_eq!(sim.world.item_count(FormId(LOADED_CITIZEN), FormId(BETA_TOKEN)).unwrap(), 1);
+        assert_eq!(sim.world.item_count(FormId(LOADED_CITIZEN), FormId(ALPHA_TOKEN)).unwrap(), 0);
+        assert_eq!(
+            rt.game.pinned_actor_picks().get(&FormId(LOADED_CRITTER)).and_then(|m| m.get(&FormId(CRITTER_POOL))).copied(),
+            Some(Some(FormId(BETA_CRITTER))),
+        );
+        assert_eq!(
+            rt.game.pinned_actor_picks().get(&FormId(LOADED_CITIZEN)).and_then(|m| m.get(&FormId(CITIZEN_POOL))).copied(),
+            Some(Some(FormId(BETA_CITIZEN))),
+        );
+    }
+
+    /// #8384: a load pins the loaded actors a save has no pins for (an older save) at the
+    /// level the played world reads with its session back: a level-modifier setting a
+    /// start-menu frame changed raises the actor's level, so its pick is the higher entry.
+    #[test]
+    fn restore_save_pins_unsaved_actors_at_the_world_sessions_level() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+
+        const LOW_CRITTER: u32 = 0x811;
+        const HIGH_CRITTER: u32 = 0x812;
+        const CRITTER_POOL: u32 = 0x831;
+        const BOSS_MULT: u32 = 0x960;
+        const CELL_ALPHA: u32 = 0xA00;
+        const BOSS_CRITTER: u32 = 0xA11;
+
+        let sub = |sig: &[u8; 4], data: Vec<u8>| Subrecord { sig: *sig, data, extended: false };
+        let z = |s: &str| [s.as_bytes(), &[0]].concat();
+        let rec = |sig: &[u8; 4], id: u32, subs: &[Subrecord]| {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &[0; 4], &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        };
+        let grup = |label: [u8; 4], gtype: i32, body: &[u8]| {
+            [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &gtype.to_le_bytes(), &[0; 8], body].concat()
+        };
+        let top = |sig: &[u8; 4], body: &[u8]| grup(*sig, 0, body);
+        let lvlo = |level: u16, entry: u32| {
+            [level.to_le_bytes().to_vec(), vec![0; 2], entry.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), vec![0; 2]].concat()
+        };
+        // Level 1: LowCritter; level 10: HighCritter. Made-up values throughout.
+        let pool = rec(
+            b"LVLC",
+            CRITTER_POOL,
+            &[sub(b"EDID", z("CritterPool")), sub(b"LVLD", vec![0]), sub(b"LVLF", vec![0]), sub(b"LVLO", lvlo(1, LOW_CRITTER)), sub(b"LVLO", lvlo(10, HIGH_CRITTER))],
+        );
+        // The Boss level modifier (XLCM 3) at the setting's record value 2: level 1 reads
+        // the list at 2 (LowCritter); the session's 10 reads it at 10 (HighCritter).
+        let boss = rec(
+            b"ACRE",
+            BOSS_CRITTER,
+            &[sub(b"NAME", CRITTER_POOL.to_le_bytes().to_vec()), sub(b"XLCM", 3i32.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])],
+        );
+        let cell_alpha = [
+            rec(b"CELL", CELL_ALPHA, &[sub(b"EDID", z("CellAlpha")), sub(b"DATA", vec![1])]),
+            grup(CELL_ALPHA.to_le_bytes(), 6, &grup(CELL_ALPHA.to_le_bytes(), 9, &boss)),
+        ]
+        .concat();
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
+            top(b"GMST", &rec(b"GMST", BOSS_MULT, &[sub(b"EDID", z("fLeveledActorMultBoss")), sub(b"DATA", 2.0f32.to_le_bytes().to_vec())])),
+            top(
+                b"CREA",
+                &[rec(b"CREA", LOW_CRITTER, &[sub(b"EDID", z("LowCritter"))]), rec(b"CREA", HIGH_CRITTER, &[sub(b"EDID", z("HighCritter"))])].concat(),
+            ),
+            top(b"LVLC", &pool),
+            top(b"CELL", &grup(0i32.to_le_bytes(), 2, &grup(0i32.to_le_bytes(), 3, &cell_alpha))),
+        ]
+        .concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "SessionLevel.esm".into()).unwrap();
+        let mut state = ScriptState::over_plugins(&[plugin]);
+        let mut rt = state.rt.take().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let mut sim = SimState { forms, refs, world: World::new(forms, refs, fnv_sim::SimConfig::default()) };
+
+        // A save with CellAlpha loaded and no pins (as an older save), no level fixed.
+        let save = {
+            let mut pre = fnv_extender::new_game(rt.game.data, World::new(forms, refs, fnv_sim::SimConfig::default()), rt.game.cfg);
+            pre.loaded_cells.insert(FormId(CELL_ALPHA));
+            assert_eq!(pre.display_base(FormId(CRITTER_POOL), FormId(BOSS_CRITTER)), FormId(LOW_CRITTER), "the record's share");
+            pre.snapshot()
+        };
+        assert!(save.actor_picks.is_empty());
+
+        // A start-menu frame changes the setting: a world session edit.
+        with_world(&mut rt, &mut sim, |rt| {
+            rt.game.world.change_setting("fLeveledActorMultBoss", fnv_sim::settings::Setting::Float(10.0)).unwrap();
+        });
+
+        rt.restore_save(&mut sim, save).unwrap();
+        assert_eq!(sim.world.setting_f32("fLeveledActorMultBoss"), Some(10.0), "the session's setting is kept");
+        assert_eq!(
+            rt.game.pinned_actor_picks().get(&FormId(BOSS_CRITTER)).and_then(|m| m.get(&FormId(CRITTER_POOL))).copied(),
+            Some(Some(FormId(HIGH_CRITTER))),
+            "pinned at the session's level, not the record's",
+        );
+        assert_eq!(rt.game.display_base(FormId(CRITTER_POOL), FormId(BOSS_CRITTER)), FormId(HIGH_CRITTER));
     }
 }
 

@@ -72,7 +72,7 @@ documented** in our sources. What the data shows:
   1, 2 … (0 for 2,086 pairs, 1 for 433, 2 for 80 …); 332 pairs belong to topics that
   have lines of their own. The topic the line is stored under has the same name (FULL)
   in 756 of the 3,206 pairs [observed: scratch survey over the ten masters, 2026-10-11].
-- Example: Red Lucy's choice "What's this place?" (`VMS38VMS38RedLucyTopic047`) has no
+- Example: Red Lucy's choice `VMS38VMS38RedLucyTopic047` (her question about the place) has no
   line; its one pair names the line of `VMS38VMS38RedLucyTopic004`, a topic of the same
   name, whose responses answer that question [observed: `fnvtool dialogue topics
   --topic …`].
@@ -414,7 +414,7 @@ lead to a line whose response says, word for word, a response of the line before
 greeting 0x0015E605 ("Heard your footsteps…" 1, "You a Courier? …" 2) leads to
 0x0015E608, which holds her choices and end script and only that second response again
 (numbered 2, with its own voice file); the sneaking greeting 0x0015E606 leads there too
-without saying it. Joana's Goodbye 0x0012589A ("Follow me, hon.") leads to the Goodbye
+without saying it. Joana's Goodbye 0x0012589A leads to the Goodbye
 line 0x001263FA of the same words. In 11 more links the follow-up's response numbers
 overlap its leader's, but the words differ (Colonel Moore, House, the Legate, Yes Man)
 and all are said. Runtime: a follow-up's first responses that only repeat a response
@@ -1158,6 +1158,19 @@ stage +1), and only Tom's answer from that topic (INFO 0A0574FE, Goodbye, at atr
 stage 1) sets the stage 3 his CG04TomHoldenDeathRun needs; before, Tom never answered
 and never ran].
 
+- **The player's talk ends the AI's conversations** [hypothesis, #9090]: a conversation
+  between actors that the AI started (a Dialogue package's, `Game::start_ai_conversation`
+  or `say_package_line`; a chat, §5.2) ends when the player talks to either side: the line
+  being said is cut without its end script (`ended::CUT`, `Game::open_dialogue`). Talking
+  to the side that speaks did so already, as its greeting cuts its own line; the listener
+  did not. TTW's water standoff (FFEU03, `FFEU03NPC1Dialogue`): the player talked one
+  settler into sharing while the other spoke, and their talk went on to its seventh line
+  (INFO 0x0A0320FB), whose end script starts the fight. The
+  persuasion's `EvaluatePackage` cannot end it: the package's conditions (GetStage,
+  `enc3Scene == 1`) do not read the outcome [observed: `fnvtool esm decode`, Fallout3.esm].
+  A script's conversation (StartConversation) goes on: a quest may wait on its lines' end
+  scripts. Not checked against the original.
+
 ### 5.2 Actors who talk on their own (`fnv_ai::social`)
 
 Two behaviours, each allowed by the actor's current package ("Enable Fallout Behavior":
@@ -1351,7 +1364,7 @@ up to C and F):
 8. Timing of the begin and end results against the sound; the end result when the
    player skips a line or leaves; Run Immediately on a chosen line.
 9. INFC/INFX: a "shared" line is taken as a line of the listing topic (§1.2); check it
-   in game (Red Lucy's "What's this place?") and where the Info Index puts it. Her list's
+   in game (Red Lucy's `VMS38VMS38RedLucyTopic047`) and where the Info Index puts it. Her list's
    first three entries match ours [observed 2026-10-19], but a topic with its own line has
    the same prompt and the list could not be scrolled (owner-decision-captures.md §7).
 10. Link From: taken as adding the topic to the links after the named topics' lines,

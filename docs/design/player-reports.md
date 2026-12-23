@@ -299,8 +299,12 @@ tells them apart is the process's exit code, which only another process can read
   frames in flight usually panic first on the dead device, so from Bevy's loss line on a
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:
   <reason>`, `at: reported by wgpu`, with the panic that followed and its backtrace under
-  `backtrace:`. The session's `end` is `panic` as before; the message, and so the
-  signature, is the loss's whatever panic followed. With no panic the handler Bevy asks
+  `backtrace:`. When a GPU allocation failed before the loss (#9620) the message is `graphics
+  device out of memory` instead, with the loss under `backtrace:`, and the player is told so.
+  The session's `end` is `panic` as before; the message, and so the
+  signature, is the loss's whatever panic followed. While Blend meshes into ground is on, on
+  a card of its known-crash rule (#8607, `mesh_blend_rule.rs`), the message ends with words
+  that say so, so those losses have a signature of their own. With no panic the handler Bevy asks
   writes the same report. The player gets a message saying the graphics driver stopped
   responding and what to try (not in unattended runs), as for GPU memory running out.
 - The run then ends within a few seconds (#4926, `engine/nvforever/src/lost_exit.rs`).
@@ -353,8 +357,8 @@ and the log's tick boxes; without reports on there is no summary, only the snaps
 no install ID. Sending follows §8: never from a developer or test run without
 `NVF_REPORTS_ENDPOINT`, the project's server only from an official build. The screenshot
 is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written for the
-report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
-[our choice: the player's text may be in any script]. Both fields have a caret (#6975):
+report under `<home>\reports\form\` and deleted once sent. The menus' sharp font draws
+the form, with the interface's Chinese and Korean fallback (`fonts.md` §2.3, #9748). Both fields have a caret (#6975):
 arrows, Home/End (Ctrl: the whole field) and Delete move and edit at it, drawn as a lit
 block over the character it stands before.
 
@@ -595,7 +599,7 @@ ineffective presses still raise one finding. The detector does not inspect pixel
 arbitrary scripted tile values; a page change entirely inside a mod's tile tree is not
 currently a progress signal.
 
-[design, #2403 / file refs: `reports/controls.rs`, `fnv-game/src/nvse_other.rs`]
+[design, #2403 / file refs: `reports/controls.rs`, `fnv-extender/src/nvse_other.rs`]
 The finding names the menu or speaker (reference and bounded name) and the current topic,
 INFO and response, if a line is active, plus up to ten offered topic IDs. It includes the
 locked groups, their known source API, and up to ten Alt-lock plugin sources, plus an

@@ -74,7 +74,7 @@ use fnv_sim::refs::PlacedRef;
 use fnv_sim::world::{Encumbrance, SimError};
 use fnv_game::xnvse_sell_event::Sale;
 use fnv_sim::{FormId, Pick, RefTable, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod search;
 pub use search::{SearchError, MAX_SEARCH_CHARS};
@@ -681,7 +681,7 @@ pub enum Mode {
 
 /// What a row stands for: its units, the reference a corpse's dropped weapon is, and which of
 /// rows alike it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RowKey {
     pub units: Units,
     pub reference: Option<FormId>,
@@ -705,6 +705,26 @@ impl RowKey {
                 .count() as u32,
         };
         Some(RowKey { units, reference, nth })
+    }
+
+    /// The key of every row in `rows`, in one pass; same keys as [`RowKey::at`] per index.
+    pub fn all(rows: &[Row]) -> Vec<RowKey> {
+        let mut nth_by_units: HashMap<(Units, Option<FormId>), u32> = HashMap::with_capacity(rows.len());
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (units, reference) = (row.units(), row.reference);
+            let nth = match row.folder {
+                Some(FolderRow::Open(Folder::Ysi(id))) => 0x8000_0000 | id,
+                _ => {
+                    let nth = nth_by_units.entry((units, reference)).or_insert(0);
+                    let current = *nth;
+                    *nth = nth.wrapping_add(1);
+                    current
+                }
+            };
+            out.push(RowKey { units, reference, nth });
+        }
+        out
     }
 }
 
@@ -812,7 +832,8 @@ pub struct Quantity {
     /// The row it is for.
     pub side: Side,
     pub row: usize,
-    /// Stable item identity when the list can reorder while the prompt is open (co-op barter).
+    /// Stable item identity: the list can be listed anew while the prompt is open (a co-op
+    /// barter, a script's RefreshItemsList, #9597).
     pub item: Option<FormId>,
     /// Stable row-units identity when multiple rows share `item` (condition/mods in co-op barter).
     pub units: Option<Units>,
@@ -873,7 +894,7 @@ pub struct Trade {
     /// sell them under, in row order.
     pub withheld: Vec<(FormId, &'static str)>,
     /// A script's price multipliers, buying and selling (SetBarterPriceMult,
-    /// `fnv_game::nvse_jip12`), in place of the rules'.
+    /// `fnv_extender::nvse_jip12`), in place of the rules'.
     pub mult_set: [Option<f32>; 2],
     /// Items hidden by `HideItemBarterEx` for this merchant (`1` hidden on vendor's side,
     /// `2` hidden on player's side, `3` hidden on both) [documented: HideItemBarterEx].
@@ -897,7 +918,7 @@ pub fn worth_with_vectors(vectors: &BTreeMap<FormId, Vec<(f64, f64)>>, prices: &
     let m = r
         .condition
         .filter(|_| r.kind == Some(ItemKind::Weapon))
-        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_game::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
+        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_extender::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
     match m {
         Some(m) => r.value.map(|v| v as f32 * m as f32 + r.mods_value as f32),
         None => r.worth(prices),
@@ -2645,8 +2666,8 @@ impl MenuModel {
             cmd,
             side: self.focus,
             row: self.selected[self.focus as usize],
-            item: None,
-            units: None,
+            item: Some(r.item),
+            units: Some(r.units()),
             max,
             amount: max,
             label: None,
@@ -2655,12 +2676,23 @@ impl MenuModel {
 
     /// The live row a quantity prompt targets, preferring its stable unit/item identity when set.
     pub fn quantity_row(&self, q: &Quantity) -> Option<&Row> {
+        self.list(q.side).rows.get(self.quantity_index(q)?)
+    }
+
+    /// Where [`MenuModel::quantity_row`] stands in its list: its own place while the row there
+    /// is still the one asked for (a barter can list the same units twice, as stock and as
+    /// put up), else the first row that is.
+    fn quantity_index(&self, q: &Quantity) -> Option<usize> {
         let rows = &self.list(q.side).rows;
-        match (q.units, q.item) {
-            (Some(units), _) => rows.iter().find(|r| r.units() == units),
-            (None, Some(item)) => rows.iter().find(|r| r.item == item),
-            (None, None) => rows.get(q.row),
+        let is = |r: &Row| match (q.units, q.item) {
+            (Some(units), _) => r.units() == units,
+            (None, Some(item)) => r.item == item,
+            (None, None) => true,
+        };
+        if rows.get(q.row).is_some_and(is) {
+            return Some(q.row);
         }
+        rows.iter().position(is).filter(|_| q.units.is_some() || q.item.is_some())
     }
 
     /// The weapon units an inventory drop is about to commit, if any.
@@ -2672,7 +2704,7 @@ impl MenuModel {
             if cmd != Command::AmountOk || q.cmd != Command::Drop {
                 return None;
             }
-            (self.lists[q.side as usize].rows.get(q.row)?, q.amount)
+            (self.quantity_row(&q)?, q.amount)
         } else {
             if !matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack)
                 || self.asks_quantity(world, cmd).is_some()
@@ -2696,10 +2728,15 @@ impl MenuModel {
             Command::AmountOk => {
                 let q = *q;
                 self.quantity = None;
-                // The rows stand still while the prompt is open.
+                // The rows can have been listed anew under the prompt: the item it was opened
+                // for is what moves, as many as are left, or nothing (#9597).
+                let Some((row, left)) = self.quantity_index(&q).map(|i| (i, self.list(q.side).rows[i].count)) else {
+                    self.status = Some("Nothing selected".into());
+                    return Applied::default();
+                };
                 self.focus = q.side;
-                self.selected[q.side as usize] = q.row;
-                self.amount = Some(q.amount);
+                self.selected[q.side as usize] = row;
+                self.amount = Some(q.amount.min(left));
                 return self.apply_with_pickup_guard(world, q.cmd, allow_take);
             }
             _ => {}

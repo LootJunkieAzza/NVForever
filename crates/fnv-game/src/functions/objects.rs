@@ -21,6 +21,7 @@ pub fn note_created(g: &mut Game, r: FormId) {
         Some(s) => (s.base, s.cell, s.pos),
         None => return,
     };
+    g.pin_actor_picks_at(base, g.pick_seed(r), g.leveled_at(r));
     // An actor whose base stands for another's carried items (a leveled actor list, a
     // template's Inventory source) carries that actor's, as a placed one does
     // (`GameData::inventory_sources`): the pick follows the reference as the engine draws it.

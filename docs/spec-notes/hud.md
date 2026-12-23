@@ -1573,11 +1573,13 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
   It is written when a message comes on, not every frame (#9217): a script that sets
-  `*:2`'s `filename` while a message shows (a corner-message handler's SetUIString, the
-  way an icon mod would change the picture) keeps its picture until the next message;
-  the same words again after a gap with no message count as a new one [hypothesis: the
-  original writes the copy when it shows a message; not read; observer check
-  9217-corner-message-icon-tile]. The hand-built HUD (the switch off) does not read the
+  `*:2`'s `filename` while a message shows keeps its picture until the next message
+  [observed: captures o49d, o49g, 2026-12-21/22; observer check
+  9217-corner-message-icon-tile]. In the original a corner-message handler runs when the
+  message is queued, before that write, so what it writes at once lands on the message
+  already showing, if any, and never on its own [observed: o49g]; ours runs ShowOff's
+  handlers on the next frame, so there it holds [design]. The same words again after a gap
+  with no message count as a new one [hypothesis]. The hand-built HUD (the switch off) does not read the
   tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
@@ -1782,10 +1784,19 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
 - **NVForever** (`engine/nvf-play/src/grenade_indicator.rs`): the picture at zoom 120 from
   the box's top left, cut to the box, as the tile renderer reads `zoom`; one mark per live
   grenade whose explosion radius + 64 reaches the player's feet (the rule actors use to
-  get away, combat-ai.md §17.7), the nearest 8; on the grenade upright while it is in
-  view, else on the view's edge 90 pixels in, turned so the point faces it
-  [hypothesis: all of the placing; observer check 190]. Not the player's own grenade in
-  its first 0.5 s. The Tweaks tab's three grenade-indicator switches (tweaks.md).
+  get away, combat-ai.md §17.7), the nearest 8 [hypothesis: the reach; observer check
+  190]. Not the player's own grenade in its first 0.5 s [design]. The Tweaks tab's three
+  grenade-indicator switches (tweaks.md).
+- **Its place and turn** [design: owner 2026-12-22, #9664]: the mark does not move. It
+  stays at `Explosive_positioning_rect`'s place, the middle of the view (W/2, 480
+  [documented: the menu file]), where the crosshair is, for every grenade, in view or not.
+  The picture turns about that point so its point faces the explosive: the way it lies on
+  the screen from the crosshair, and for one out of view or behind the camera the way it
+  lies from the line of sight (camera space: right and up). It follows the explosive as it
+  or the player moves. Exactly on the line of sight the point is up for one ahead and down
+  for one behind [design]. Several marks share the spot, each with its own turn; the
+  crosshair does not turn. (Until then the mark stood on the grenade while it was in view,
+  else on the view's edge, a guess.)
 
 
 ### Hover text consumers of the ammo copy's alpha

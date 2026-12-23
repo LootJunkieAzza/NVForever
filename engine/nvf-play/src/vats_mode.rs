@@ -61,6 +61,7 @@
 //! other kinds, and `closing on …` before a swing), `vats mode: preview …`, `vats mode: off (…)`, and at exit
 //! `vats mode summary: …`.
 
+use fnv_extender::traits::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fnv_combat::rng::SplitMix;
@@ -3535,7 +3536,7 @@ fn barred_for(melee: bool, mut script: Option<&mut ScriptState>, sim: &mut SimSt
             }
         }
     }
-    // SetVATSTargetable 0 (`fnv_game::nvse_jip14`): no target of the classic style either.
+    // SetVATSTargetable 0 (`fnv_extender::nvse_jip14`): no target of the classic style either.
     if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| !rt.game.actor_vats_targetable(FormId(actor))) {
         return Err(Bar::NoTarget("SetVATSTargetable 0"));
     }
@@ -4234,7 +4235,7 @@ fn mark_actor(
     special: bool,
     custom_weakpoint: Option<CustomWeakpointMark>,
 ) {
-    // SetVATSTargetable 0 (`fnv_game::nvse_jip14`).
+    // SetVATSTargetable 0 (`fnv_extender::nvse_jip14`).
     if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| !rt.game.actor_vats_targetable(FormId(actor))) {
         info!("vats mode: {actor:08X} is not a VATS target (SetVATSTargetable 0): not marked");
         return;
@@ -7331,7 +7332,7 @@ End)"#,
                     weapon: None,
                     segments: caps
                         .iter()
-                        .map(|c| PartSegment { part: c.part, limb: if c.part == 0 { fnv_combat::data::Limb::Head } else { fnv_combat::data::Limb::Torso }, a: c.a, b: c.b, radius: None })
+                        .map(|c| PartSegment { part: c.part, limb: if c.part == 0 { fnv_combat::data::Limb::Head } else { fnv_combat::data::Limb::Torso }, a: c.a, b: c.b, radius: None, fitted: false })
                         .collect(),
                 },
             );
@@ -8080,7 +8081,7 @@ End)"#,
                     weapon: None,
                     segments: caps
                         .iter()
-                        .map(|c| PartSegment { part: c.part, limb: if c.part == 0 { fnv_combat::data::Limb::Head } else { fnv_combat::data::Limb::Torso }, a: c.a, b: c.b, radius: None })
+                        .map(|c| PartSegment { part: c.part, limb: if c.part == 0 { fnv_combat::data::Limb::Head } else { fnv_combat::data::Limb::Torso }, a: c.a, b: c.b, radius: None, fitted: false })
                         .collect(),
                 },
             );
@@ -8572,6 +8573,31 @@ End)"#,
         dead_eye.update();
         assert_eq!(dead_eye.world().resource::<VatsMode>().phase, Phase::Off, "Dead Eye still refuses 0-AP entry");
         assert_eq!(dead_eye.world().resource::<HudMessage>().text(), Refusal::ActionPoints.message());
+    }
+
+    /// #9478: what the third-person body bends by in the playback is the aim at the mark. The
+    /// view a frame earlier (here straight down) leaves nothing in it, and seen from outside
+    /// it is the line through the crosshair, a degree or two off the eye's at a distance.
+    #[test]
+    fn a_shot_turns_the_players_pitch_onto_the_mark_whatever_the_view_was() {
+        let mut player = Player { heading: 1.0, pitch: -crate::player::MAX_PITCH, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+        // The reported shot: an ant's head 811 units away, low over the ground.
+        let mark = [0.0, 811.0, 40.0];
+        let to_mark = (mark[2] - player.eye()[2]).atan2(mark[1]);
+        face(&mut player, &PlayerControl::default(), mark);
+        assert!((player.pitch - to_mark).abs() < 1e-5, "first person: {}", player.pitch.to_degrees());
+
+        // Under the third-person camera with a gun aimed, placed while it looked down.
+        let pivot = [0.0, 0.0, 120.0];
+        let looked = -1.0;
+        let (_, at) = crate::control::third_person_spot(pivot, 1.0, looked, crate::control::AIM_SHOULDER, 150.0);
+        let control = PlayerControl { pov: crate::control::Pov::Third, crosshair: Some(Crosshair::placed(at, 1.0, looked, pivot)), ..Default::default() };
+        (player.heading, player.pitch) = (1.0, looked);
+        face(&mut player, &control, mark);
+        assert!((player.pitch - to_mark).abs() < 2f32.to_radians(), "third person: {}", player.pitch.to_degrees());
+        // Next to level: the aim-down clip has a small share of the body.
+        let [(_, level), (_, up), (_, down)] = fnv_actor::player_clips::aim_weights(player.pitch);
+        assert!(level > 0.9 && up == 0.0 && down < 0.1, "level {level}, down {down}");
     }
 
     #[test]

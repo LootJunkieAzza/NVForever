@@ -93,7 +93,7 @@ fn with_sandboxers(second: bool, test: impl FnOnce(&mut Ai, &mut Game)) {
     data.package_defs.insert(PACKAGE, def.clone());
     let mut forms = FormStore::build(&order, &schema);
     forms.settings.insert("faisocialchanceforconversationinterior".into(), Setting::Float(100.0));
-    let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+    let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
     game.set_actor_place(FormId::PLAYER_REF, Some(CELL), PLAYER.pos, 0.0).unwrap();
     let mut ai = Ai::new(Default::default());
     for actor in [FIRST, SECOND].into_iter().take(if second { 2 } else { 1 }) {

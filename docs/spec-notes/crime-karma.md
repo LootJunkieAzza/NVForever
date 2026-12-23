@@ -67,7 +67,7 @@ Code: `crates/fnv-game/src/crime.rs` (the rules, the script functions), the reco
 | Seconds between warnings | GMST `fAITrespassWarningTimer` | not in the plugin; 5 by the wiki [documented: Guard Package] |
 | Karma limits | GMST `iKarmaMin`, `iKarmaMax` [documented: RewardKarma] | not in the plugin: no limit applied [observed] |
 | Days a crime lasts | GMST `iCoolDownTimerSetting` [documented: Category:Crime] | not in the plugin [observed: `fnvtool esm decode --edid` finds no record]; 3 by the wiki [documented: Category:Crime; Complete List of GameSettings] |
-| Messages | GMST `sKarmaMajorGained`, `sKarmaMinorGained` ("You've gained Karma!"), `sKarmaMajorLost`, `sKarmaMinorLost` ("You've lost Karma!") and their `…Image` icons (`glow_karma_saintly`, `_good`, `_evil`, `_bad`) | [observed] |
+| Messages | GMST `sKarmaMajorGained`, `sKarmaMinorGained`, `sKarmaMajorLost`, `sKarmaMinorLost` (one sentence each for a gain and a loss) and their `…Image` icons (`glow_karma_saintly`, `_good`, `_evil`, `_bad`) | [observed] |
 | Sounds | SOUN `UIKarmaUp` 0x0005B53F (`fx\ui\ui_karma_up.wav`), `UIKarmaDown` 0x0005B540 | [observed] |
 | Crime dialogue | global `GenericCrimeKarmaDialogueChance` | 25 [observed]; not used |
 
@@ -199,6 +199,27 @@ a terminal that opens at its menu (unlocked, hacked before, password held) is no
   is "without provocation"]. Self-defence: it was hostile by its records, StartCombat or
   SetPCEnemyOfFaction; a fight the player started (an assault grudge) or a crime of the
   player's is no defence [design].
+- **An actor that attacks the player on sight is never murdered** (#9702) [design]: one
+  whose own Aggression against its factions' relation to the player's makes it attack on
+  sight (`Game::attacks_player_on_sight`, the last rule of `would_attack`: Aggressive
+  against an Enemy, Very Aggressive against anyone but an Ally or Friend, Frenzied) is
+  the aggressor whatever else holds: shot before it saw the player, lying knocked down
+  (when it can attack nobody and `would_attack` is false), holding a grudge from a hit
+  taken while down, or marked a crime enemy as the witness of an earlier crime. Before,
+  the grudge and the crime-enemy mark each made such a kill a murder (−25 for a Neutral,
+  §4), and the victim's allies that saw it became crime enemies in turn, so every later
+  kill of them was a murder too: a player's report from Big MT, "Killing the lobotomites
+  is removing my Karma" [observed: report R-LRAAZ583; `NVDLC03Lobotomite01Avg` holds
+  karma 0, is Very Aggressive, and its factions `NVDLC03LobotomiteFaction` and
+  `NVDLC03BigEmptyEnemyFaction` are each Enemy to PlayerFaction and Ally to themselves,
+  `fnvtool esm decode`, OldWorldBlues.esm; which of the paths the player took is not
+  known, the report's log holding no kill]. A hit on such an actor while it is down is
+  no assault either, and leaves no grudge (`Game::attacked_by`). The rule is narrow: a
+  Neutral NPC that would leave the player alone and fights only because the player hit
+  it is still murdered (#3401, owner-review.md).
+- **The log names the verdict** (#9702): every NPC the player kills leaves
+  `crime: the player killed <name> (<alignment>), karma <change>: <murder | no murder>:
+  <reason>` (`crime::Note::KillJudged`), after the kill's karma line when it has one.
 - IsPCAMurderer becomes 1. Witnesses (they see the player) who care about the victim —
   an ally or friend of it, a member of one of its factions or of its base
   (`Game::reaction_to`) — turn on the player and say **Murder** [documented: HelpCrime,
@@ -438,7 +459,8 @@ the original marks them or not; to be checked in the original, observer check
   and `w6d8p5_31d_karma_kill_gmsts_all` (`PROBE|w6d8p5_31d_karma_kill_gmsts_all|e=100 ve=2 g=-1 vg=-1 n=-1 mg=-1`);
   no DLL, PDB, or third-party source consulted]; a Neutral NPC murdered (§3.4) keeps −25,
   a quarter [design: the owner asked that killing innocents cost karma; original gave 0
-  for `Kill Player` on GSChet]; a Neutral actor in a fight it started 0. The alignment the karma reads is the **placed base's own ACBS
+  for `Kill Player` on GSChet]; a Neutral actor in a fight it started 0, and one that
+  attacks the player on sight by its records 0 however the fight began (§3.4, #9702). The alignment the karma reads is the **placed base's own ACBS
   karma** (a levelled base as drawn for the reference), not a template's whose traits it
   takes (`Game::kill_alignment`) [hypothesis, §4.1: the NCRCF convict]; whether it was
   a murder is judged by the alignment scripts read (GetIsAlignment, the template's)
