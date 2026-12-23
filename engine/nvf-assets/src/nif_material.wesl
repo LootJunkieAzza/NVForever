@@ -165,6 +165,12 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
     return select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), hit);
 }
 
+// [design] Legacy "PBR" support (NVF_LEGACY_PBR; docs/spec-notes/pbr-materials.md "Legacy
+// materials under Physical lighting"), a tuning value: the most reflectance a specular mask
+// alone gives, F0 = 0.16 x 0.7^2 = 0.078, the top of the dielectric range, so a mask never
+// makes a metal by itself.
+@if(NVF_LEGACY_PBR) const LEGACY_REFLECTANCE_MOST: f32 = 0.7;
+
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say
 // so: bevy_pbr also sets it for a view that sees a light-probe volume, and then leaves
 // `view_cubemap_index` at -1 (vendor/bevy_pbr/src/light_probe/mod.rs, the view's light probe
@@ -1325,7 +1331,19 @@ fn nif_fragment(
             let a_aa = r_cal * r_cal;
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
             pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
-            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            @if(!NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            // [design] Legacy "PBR" support (NVF_LEGACY_PBR; nvf-assets authored.rs
+            // `legacy_pbr`; docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+            // lighting"): two controls, read apart. The normal map's alpha is the highlight's
+            // strength (Bevy's specular texture, already in the reflectance): the mask's bright
+            // texels keep a dielectric's whole range (LEGACY_REFLECTANCE_MOST, F0 up to 0.078),
+            // so a worn edge painted into the mask still catches the light. The glossiness is
+            // its width: the roughness above is the glossiness's own (nif_spawn.rs `legacy`),
+            // dulled where the mask is dark. The metallic stays 0 and the base colour is
+            // untouched, since no map says what is metal. Reflections are not this row's: this
+            // block leaves environment-mapped shapes out, and an environment map is added
+            // further down as without the row. The values are dry: no wetness is derived here.
+            @if(NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(select(0.38, LEGACY_REFLECTANCE_MOST, (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u)));
         }
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off

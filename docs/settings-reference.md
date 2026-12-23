@@ -2217,6 +2217,20 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
+### `legacy-pbr`: Legacy "PBR" support - Experimental
+
+- On the page: On: mods' gloss masks keep worn edges and broad highlights under Physical lighting. Needs
+  Physical lighting and a restart. Not in the original.
+- In full: For textures made for the original's shading rather than a `textures\pbr\` set.
+  A lit, opaque shape with a specular mask and without a pack's materials takes its
+  highlight from its own maps: the normal map's alpha sets how strong the highlight is, the
+  material's glossiness how wide. Reflections are unchanged by this row: an
+  environment-mapped shape reflects exactly as with the row off. Nothing is treated as
+  metal. Skin, eyes, hair, outfits, glass and blended shapes are unchanged. Greyed while
+  Physical lighting is off. Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/spec-notes/pbr-materials.md "Legacy materials under Physical lighting"
+
 ### `subsurface-scattering`: Subsurface scattering (experimental)
 
 - On the page: On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and
