@@ -3566,6 +3566,53 @@ onto the landing.
   run into, from level ground and at the top of a stair. If the original climbs 32 from
   level ground, `step_height` itself should rise and this rule can go.
 
+### 6.9.7 Low shapes with sloped sides, and level floors beside a wall (issue #9495, 2026-12-23)
+
+Player reports (TTW, 0.10.1) had the player catch on the stairs of the Rivet City lab, at the
+foot of the pillars in Project Purity's rotunda and on a rubble heap in its gift shop. The
+collision of those pieces was not read (no game data on the machine that made the change):
+what follows was found on synthetic shapes, and that the reported places are these cases is
+[hypothesis].
+
+- **Steep faces with narrow tops** [observed: synthetic walks, `CharacterParams::default()`]:
+  a bump 8 to 23 high whose sides rise at 48-56°, with a top 0 to 10 wide, stopped the player
+  dead. Such a face is steeper than the slope limit (47°) and flatter than the cone bottom's
+  own face (57.7°, §6.4.1), so the cone's tip stands on the face itself. The step-up (§6.9)
+  looks for a walkable top under the axis and 19 ahead only, and missed a top between the two;
+  the crest rule (§6.9.2) refuses a contact with rising ground beyond it. Sides under 47°,
+  sides over 57.7° and tops 30 wide were walked over before too. A stair with leaning risers
+  and treads 6 to 14 deep failed the same way.
+  **Now** (`fnv_phys::character::on_low_face`) [design]: the step-up may also rest on a steep
+  face when the ground from the contact on, looked at every 1.5 units for 24, goes up without
+  a break and then levels out or falls away, and is nowhere higher than `step_height` (24)
+  above the height the run of step-ups started from. A slope that goes on rising stays too
+  steep.
+- **A run's base** [observed: a debug trace]: a cast onto a triangle's edge on a 52° face
+  reported a normal 28° from level. The controller took that for standing on walkable ground
+  and started the climb's height limit afresh from half way up. The base is now kept while the
+  ground straight under the feet is too steep and the contact is no tread.
+- **Level floors beside a wall** [observed: synthetic walks and debug traces]: on a level
+  floor made of triangles, a character pressing into a wall as it walked along it was held in
+  75 of 90 walks (60 to 520 units/s, heading 15-45° into the wall). Two causes:
+  - The cone meets an inner edge of the floor with its own face and the sweep reports that
+    face's normal; the wedge rule (§6.1) took it and the wall for a corner and dropped the
+    whole motion. **Now** (`ground_edge`) [design]: a contact no higher than the ground the
+    feet rest on, with nothing higher 1 unit beyond it, is no wall for that rule. Corners of
+    two walls, and of a wall and a steep face, still hold the character.
+  - rapier 0.36 drops the motion left over when its sweep meets an exactly level surface;
+    `plan_sweeps` makes it up, but did so only when nothing else was hit, so not after a slide
+    along a wall. **Now** what was lost along an upright wall is made up too.
+
+  After both, 1 of the 90 is held (below, Open).
+- **Checked**: `crates/fnv-phys/tests/low_lips.rs` (four of its five tests fail without the
+  change; the fifth holds that steep faces of 26 and more stay unclimbed), and the crate's
+  other tests unchanged. Not run (no game data): the three reported places, smoke, the parity
+  lab's `L4.phys.walk.*`.
+- **Open**: stairs with risers of 16 and more steeper than 60° and treads under 15 deep still
+  stop the player at some speeds (the cone never stands on a tread, so the crest limit counts
+  from the foot of the stair). At a sprint (520) along a wall a step can sink the feet about 2.5
+  into a floor without thickness, and the character then stalls [observed: 1 synthetic walk].
+
 ### 6.10 Heavy bodies do not give way to characters (playtest list 7 item 37, 2026-10-23)
 
 The cars could be pushed by running into them; the owner reports that in the game they
