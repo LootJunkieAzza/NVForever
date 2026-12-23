@@ -27,7 +27,7 @@ pub enum Light {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blend {
     pub light: Light,
-    paper: Color32,
+    pub paper: Color32,
     accent: Color32,
     /// Words for a light theme, in the order of [`crate::skin::Ink`]'s fields, for a style that has none
     /// of its own in every theme.

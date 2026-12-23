@@ -1109,6 +1109,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The pictures of `style` as they are drawn in the theme `p`.
+    pub(crate) fn painted(style: &BuiltIn, p: &Palette) -> BTreeMap<String, Decoded> {
+        read(style, 8192, p).unwrap_or_else(|| panic!("{} loads", style.id)).pictures.into_iter().map(|(name, d, _)| (name, d)).collect()
+    }
+
+    /// As the owner of the launcher picked them from pictures, one for each style.
+    #[test]
+    fn every_built_in_style_blends_as_picked() {
+        use crate::blend::Light;
+        let picked = [("riveted", Light::Theme, [216, 203, 166]), ("atomic", Light::Theme, [230, 219, 189]), ("dusk", Light::Both, [233, 204, 156])];
+        assert_eq!(STYLES.len(), picked.len());
+        for (id, light, [r, g, b]) in picked {
+            let style = STYLES.iter().find(|s| s.id == id).unwrap();
+            let blend = Blend::of(&serde_json::from_str(style.json).unwrap()).unwrap().unwrap_or_else(|| panic!("{id} blends"));
+            assert_eq!((blend.light, blend.paper), (light, Color32::from_rgb(r, g, b)), "{id}");
+            // Words on its dark parts are the style's own in a light theme, from one place or the other.
+            assert!(style.blends() && (blend.ink.is_some() != style.json.contains("\n  \"ink\"")), "{id}");
+        }
+    }
+
     #[test]
     fn every_built_in_style_is_complete() {
         for s in STYLES {
@@ -1116,7 +1136,7 @@ pub(crate) mod tests {
             let skin = Skin(map);
             assert!(skin.author().is_some(), "{}: nobody is credited", s.id);
             assert!(!skin.is_newer_format());
-            let known = |k: &str| ["format", "author", "metrics", "ink", "icons", "main_button", "button", "page_button"].contains(&k) || PARTS.iter().any(|(p, _)| *p == k);
+            let known = |k: &str| ["format", "author", "metrics", "ink", "blend", "icons", "main_button", "button", "page_button"].contains(&k) || PARTS.iter().any(|(p, _)| *p == k);
             for key in skin.0.keys() {
                 assert!(known(key), "{}: no part is called {key}", s.id);
             }

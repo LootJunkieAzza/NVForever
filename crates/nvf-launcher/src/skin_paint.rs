@@ -1890,4 +1890,69 @@ pub(crate) mod tests {
         }
         assert!(hidden.is_empty(), "too much of the art is covered: {hidden:#?}");
     }
+
+    /// The words of the window over the pixels as each theme has them, in the colours each theme gets.
+    #[test]
+    fn every_blended_style_reads_in_every_theme() {
+        use crate::blend::tests::{dark_themes, light_themes};
+        std::thread::scope(|threads| {
+            for style in skin::STYLES {
+                threads.spawn(move || {
+                    for (name, p) in dark_themes().into_iter().chain(light_themes()).chain(THEMES.iter().map(|t| (t.id, t.palette)).filter(|(_, p)| theme::dark_text(p))) {
+                        let w = skins::load_in(skin::STYLES, style.id, &p).0.worn().unwrap();
+                        let q = w.colours.unwrap_or_else(|| panic!("{} blends", style.id));
+                        theme::set_palette(q);
+                        blended_words_read(style, name, &w, &q, &skins::painted(style, &p));
+                    }
+                });
+            }
+        });
+    }
+
+    fn blended_words_read(style: &skin::BuiltIn, name: &str, w: &skin::Worn, p: &theme::Palette, pictures: &std::collections::BTreeMap<String, crate::theme_picture::Decoded>) {
+        use crate::button_look::{backing as plate_of, suited, State, HOVER_LIGHT, PRESSED_GREY};
+        let light = theme::dark_text(p);
+        let json: serde_json::Value = serde_json::from_str(style.json).unwrap();
+        let seen = |part: &serde_json::Value, text: Insets| {
+            let d = &pictures[part["file"].as_str().unwrap()];
+            let row = d.width as usize * 4;
+            let (left, right) = (text.left as usize * 4, row - text.right as usize * 4);
+            let rows = d.rgba.chunks_exact(row).take((d.height - text.bottom) as usize).skip(text.top as usize);
+            rows.flat_map(|r| r[left..right].chunks_exact(4)).map(|c| [c[0], c[1], c[2], c[3]]).collect::<std::collections::BTreeSet<_>>()
+        };
+        // As `least`, over pixels that are multiplied by their alpha already.
+        let worst = |colours: &std::collections::BTreeSet<[u8; 4]>, strength: u32, under: Color32, plate: Color32, alpha: u8, ink: Color32| {
+            let of = |v: u8| (v as u32 * strength / 255).min(255) as u8;
+            let shown = colours.iter().map(|c| under.blend(Color32::from_rgba_premultiplied(of(c[0]), of(c[1]), of(c[2]), c[3])));
+            shown.map(|s| theme::contrast(ink, if alpha == 0 { s } else { over(s, plate, alpha) })).fold(f32::MAX, f32::min)
+        };
+        for (key, fill, wish, other) in bare_words(w, p) {
+            let art = w.art(key).unwrap();
+            let ([ink], plate, alpha) = stand(art, fill, [wish], other);
+            let c = worst(&seen(&json[key], art.text), 255, fill, plate, alpha, ink);
+            assert!(c >= TEXT_RATIO, "{}, {name}: {ink:?} on {key} with a backing of {alpha}: {c}", style.id);
+            assert!(!(light && alpha > 0 && theme::luminance(plate) > 0.2), "{}, {name}: a pale box of {alpha} on {key}", style.id);
+        }
+        for (key, i, on, pairs) in labels(p) {
+            let look = w.looks[i].unwrap();
+            let rest = if on { State::Selected } else { State::Normal };
+            let [a, b] = pairs;
+            let (plate, ink) = suited(&look, rest, if plate_of(&look, rest, b.0, b.1) < plate_of(&look, rest, a.0, a.1) { b } else { a });
+            let own = on && look.selected.is_some();
+            let pic = if own { look.selected.unwrap() } else { look.normal };
+            let colours = seen(&json[key][if own { "selected" } else { "normal" }], pic.slice.unwrap().text);
+            let states: &[(State, u32)] = match (on, own) {
+                (true, true) => &[(State::Selected, 255)],
+                (true, false) => &[(State::Selected, PRESSED_GREY as u32)],
+                _ => &[(State::Normal, 255), (State::Hover, 255 + HOVER_LIGHT as u32), (State::Pressed, PRESSED_GREY as u32)],
+            };
+            for &(state, strength) in states {
+                let alpha = plate_of(&look, state, plate, ink);
+                for under in [p.bg, p.panel] {
+                    let c = worst(&colours, strength, under, plate, alpha, ink);
+                    assert!(c >= TEXT_RATIO, "{}, {name}: {ink:?} on {key}, {state:?}, with a plate of {alpha}: {c}", style.id);
+                }
+            }
+        }
+    }
 }

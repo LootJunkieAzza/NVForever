@@ -2,6 +2,7 @@
   "format": 1,
   "author": "Certified Unlucky",
   "metrics": {"top_bar_height": 88, "content_margin": 24, "card_margin": 16, "side_bar_margin": 17, "bottom_bar_height": 62, "bottom_bar_padding": 6, "warning_padding": 8},
+  "blend": {"light": "both", "dark": "style", "paper": "#E9CC9C", "accent": "#97430F", "play": {"light": 0.88}, "shade": [12, 10]},
   "ink": {"text": "#F6E2BC", "weak": "#E2CDA4", "accent": "#FFD59F", "good": "#B7D98A", "bad": "#FF9E6E", "plate": "#2A1E14"},
   "top_bar": {"file": "top_bar.webp", "insets": [468, 0, 346, 0], "text": [24, 14, 766, 18]},
   "top_bar_centre": {"file": "top_bar_centre.webp", "insets": [0, 0, 0, 0], "clear": true},
