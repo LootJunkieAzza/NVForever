@@ -1108,3 +1108,50 @@ fn root_in_reference_is_undone_by_the_drawn_turn() {
     let still = root_in_reference(Transform { translation: Vec3::from(pos), rotation: turn, scale: Vec3::ONE }, pos, angles);
     assert!(still.translation.length() < 1e-3 && still.rotation.angle_between(Quat::IDENTITY) < 1e-3);
 }
+
+/// #9267: a non-player rig's root is told in the reference's own frame, as the player's
+/// is. Its root entity carries the reference's world transform; publishing that raw and
+/// letting `node_place` add the reference's place again doubled the world position.
+#[test]
+fn a_non_player_rigs_root_is_told_in_the_references_own_frame() {
+    use crate::outfits::tests::{OTHER, actor_forms, asset_fixture, game as outfit_game};
+    let (z, bone_z) = (1000.0f32, 100.0f32);
+    let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(actor_forms(vec![])));
+    let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+    let mut sim_world = fnv_sim::World::new(forms, refs, Default::default());
+    let id = sim_world.place(OTHER, None, [0.0, 0.0, z], [0.0; 3], 1).unwrap();
+    let mut game_world = fnv_sim::World::new(forms, refs, Default::default());
+    assert_eq!(game_world.place(OTHER, None, [0.0, 0.0, z], [0.0; 3], 1).unwrap(), id);
+    let game = outfit_game(game_world);
+
+    let (mut app, _files) = asset_fixture();
+    let root = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, z), Visibility::Hidden)).id();
+    let bone = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, bone_z), ChildOf(root))).id();
+    let skel = nvf_assets::actor::PreparedSkeleton {
+        names: vec![Some("RigRoot".into()), Some("RigBone".into())],
+        parents: vec![None, Some(0)],
+        locals: vec![Transform::IDENTITY, Transform::from_xyz(0.0, 0.0, bone_z)],
+        ..Default::default()
+    };
+    app.world_mut().entity_mut(root).insert(ActorRig {
+        reference: id.0, base: OTHER.0, body: OTHER.0,
+        skeleton: "authored-rig.nif".into(), skel: Arc::new(skel), nodes: vec![root, bone], base_scale: 1.0,
+    });
+    app.insert_resource(nvf_play::sim::SimState { forms, refs, world: sim_world });
+    app.insert_resource(TestGame(game))
+        .insert_resource(TestMemory(Memory::default()))
+        .add_systems(Update, produce);
+    app.world_mut().resource_mut::<TestGame>().0.scene.watch(id);
+    app.update();
+
+    let root_node = published(&mut app, id, ModelView::Reference, "RigRoot").expect("published root");
+    assert!(root_node.translation.iter().all(|v| v.abs() < 1e-3), "root in the reference's frame: {:?}", root_node.translation);
+    let bone_node = published(&mut app, id, ModelView::Reference, "RigBone").expect("published bone");
+    assert!((bone_node.translation[2] - bone_z).abs() < 1e-3, "{:?}", bone_node.translation);
+    // node_place adds the reference's place once: world Z 1100, not 2100.
+    let world_z = fnv_game::nvse::call(
+        &mut app.world_mut().resource_mut::<TestGame>().0, &RunCtx::default(),
+        "getnifblocktranslation", Some(id), &[XVal::Str("RigBone".into()), XVal::Str("Z".into()), XVal::Num(1.0)],
+    ).unwrap().unwrap();
+    assert_eq!(world_z, XVal::Num(f64::from(z + bone_z)));
+}
