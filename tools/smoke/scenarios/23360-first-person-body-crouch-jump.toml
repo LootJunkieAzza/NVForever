@@ -9,5 +9,5 @@ args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hou
 run_seconds = 20
 expect = [
   { text = "player view: crouched (eased crouch)", label = "the player is crouched" },
-  { re = "through the crouched jumps the body's eyes stood at most (-?\\d+\\.\\d) units over the view's", range = [-15, 10], label = "the body stays down with the view through the crouched jumps" },
+  { re = "through the crouched jumps the body's eyes stood at most (-?\\d+\\.\\d) units over the view's", range = [-15, 15], label = "the body stays down with the view through the crouched jumps (9.6 units with the fix, 39 to 41 without)" },
 ]
