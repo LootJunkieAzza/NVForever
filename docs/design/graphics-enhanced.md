@@ -4229,23 +4229,46 @@ the original's frames. The row "Volumetric clouds (experimental)" (Graphics > Li
 Off, Performance, Normal, High) or `--graphics-only volumetric-clouds` (Normal;
 `volumetric-clouds-performance`, `volumetric-clouds-high`) turns it on.
 
-**Across a seamless gate** (#8713) [design; measured 2026-12-22, one run each, walks started 9 s
-in, shots every 20 ms]: the cloud field is anchored to world x and z, and a walk-through moves
-render space by the seam's offset (about 106,000 units at East), so the whole sky's clouds were
-looked up again far away at the crossing. With the row on, the share of sky pixels changing by
-more than 10 % between the shots either side of the swap was 94 % (East in), 59 % (North in),
-74 % (East out), 76 % (North out) and 59 % (Strip out), against 0 % for walking pairs; Strip in
-gave no pair. The producer (cloud_shadows.rs) now adds that jump, in texture repeats
-(`seam_anchor_step`), to the volume's unwrapped drift and to its own `anchor` at each crossing:
-the march, the light volume, the sun visibility's cloud volume source and the water reflection
-read the one drift; the cross placement lattice, which drifts at its own rate, takes the anchor
-whole; the cloud shadows' projection takes the same shift. After it the swap pair changed 0.7 %
-at East in and at most 5 %, 2 % and 6 % at East out, North out and Strip out; North in still
-showed 22 % in the pair 20 ms before the swap.
-What remains: the opening draws the weather's flat cloud layers, the main view the volume, so the
-portal turning off (a few frames before the swap) changes the sky by 73-96 % in the baseline and
-in the new build alike [observed]. Drawing the volume's proxy in the portal camera's view as well
-was tried and showed no cloud in the portal's sky (cause not found); it is not in the tree.
+**Across a seamless gate** (#8713) [design; measured 2026-12-23]: the cloud field is anchored to
+world x and z, its plane to the ground reference (Bevy y), and a walk-through moves render space,
+the camera with it, by the seam's offset (about 106,000 units across at East, and 3,327 units up
+or down at the East and North gates, whose outside stands that much above Freeside). The producer
+(cloud_shadows.rs) moves both with it at each crossing: the field's origin by the jump across,
+in texture repeats (`seam_anchor_step`), added to the volume's unwrapped drift and to its own
+`anchor` (the march, the light volume, the sun visibility's cloud volume source and the water
+reflection read the one drift; the cross placement lattice, which drifts at its own rate, takes
+the anchor whole; the cloud shadows' projection takes the same shift); the ground reference by
+the jump up (`seam_ground_step`), so the plane stays as high over the camera.
+
+Through the opening, while the volume draws, the portal camera stops drawing the weather's flat
+layers (`portal.rs` `portal_clouds`, in the frame `hide_flat_layers` moves them for the main view)
+and the quad adds the medium's far buffer (the volume the main view's trace marched, one ray per
+pixel) premultiplied over the pixels where the far view shows sky: the far-depth pass
+(`portal/far.rs`) writes the far world's depth into the main prepass at the opening, which the
+trace and the quad both read (sky: cleared, or at `sky::SKY_DEPTH_FROM`, per MSAA sample). The
+pass runs only while the volume draws.
+
+Measured [observed: the row Normal, walks started 9 s in, shots every 20 ms, one run each; the
+share of sky pixels changing by more than 10 % between consecutive shots. The shot aid fires
+before the "walked through" line in the swap frame's own update, so the swap frame's shot is the
+last one at or before that line; the figures of 2026-12-22 (0.7 % at East in, at most 6 % at the
+others) compared the swap frame with the frames after it, and missed the swap]:
+
+| walk | the portal turning off: the field moved across alone → now | the swap: across alone → now | other pairs within 0.35 s, now |
+|---|---|---|---|
+| East in | 95.5 % → 0.0 % | 40.5 % → 1.3 % | 0.0 % |
+| North in | 82.1 % → 3.3 % | 23.5 % → 0.7 % | 4.4 % |
+| East out | 82.1 % → 0.0 % | 47.5 % → 1.1 % | 0.0 % |
+| North out | 88.6 % → 0.0 % | 36.3 % → 0.5 % | 0.0 % |
+| Strip out | 83.7 % → 0.1 % | 0.0 % → 0.0 % | 0.0 % |
+| Strip in | no pair (the harness gets no shot of the swap frame) | | |
+
+The portal turning off was the flat layers giving way to the volume; with the opening composed
+alone the swap still changed 40.2 % and 47.0 % at East in and out, the plane standing still in
+render space while the camera rose or fell 3,327 units (the Strip gate's sides stand 30 units
+apart: 0 %).
+Open: at North in two pairs 70-160 ms before the swap change 4.4 % (a few cloud patches brighten
+for some frames and go back), cause not found.
 
 The clouds are the cloud source of the volumetric medium (docs/design/volumetric-medium.md: the far
 buffer, the levels, the tiles, the history, the upsample). The medium casts a ray per 3x3 tile of a

@@ -335,12 +335,18 @@ camera is active, no quad is drawn, and every layer is as before [design].
   its top behind the arch, where the near gate's own solid parts hide them;
   the near world in front of it (the gate's posts, its open leaves, the
   chain-link) covers it, and the near world behind it is hidden. Only the
-  main camera draws the quad (its own layer). In the depth prepass the quad
-  writes the far world's depth, normals and motion at the opening instead of
-  its own plane, so ambient occlusion, light shafts, the air, depth of field
-  and temporal anti-aliasing see the street beyond it, not a wall 8 units
-  away; the main pass keeps the quad's own depth for hiding (`portal/far.rs`;
-  `NVF_PORTAL_FAR_DEPTH=0` writes the plane's, to compare).
+  main camera draws the quad (its own layer). The main pass keeps the quad's
+  own depth for hiding what stands behind the gate plane. The far world's
+  depth, normals and motion go into the main view's prepass at the opening
+  (`portal/far.rs`, `portal_far.wesl`) only while the volumetric clouds draw
+  [design]: the medium's trace marches the cloud volume from that prepass, one
+  ray per pixel, and without the far depth the opening's pixels hold the quad's
+  wall 8 units away, which the trace takes for ground. With the row off the
+  pass does not run, and ambient occlusion, light shafts, the air, depth of
+  field and temporal anti-aliasing at the opening see the gate plane's depth
+  [observed 2026-12-23: the pass's pipeline was never queued before, as its
+  render-world query looked for a main-world marker; it matched nothing].
+  `NVF_PORTAL_FAR_DEPTH=0` skips the pass with the clouds on too.
 - Layers in a seam: the cameras that go with the player draw the near slot
   only; the sun and the other lights that go with the player light both
   places, so light runs on across the boundary [owner decision]. Sun
@@ -358,13 +364,13 @@ camera is active, no quad is drawn, and every layer is as before [design].
   walking frame pair's after]. `NVF_SEAM_SHADOWS=shared` gives every view
   every world's casters again, to compare. The sky dome, its clouds, the
   stars and the moon are seen from both slots (`SeamSky`). The volumetric
-  clouds' field moves with the walk-through's render jump, so the sky's clouds
-  keep their directions [observed 2026-12-22, row on: sky pixels changing by
-  more than 10 % between the shots 20 ms either side of the crossing, 59-94 %
-  before at five of the six walks, after it 0.7 % at East in and at most 6 %
-  at East out, North out and Strip out, 22 % at North in; graphics-enhanced.md
-  §3.23]; the portal turning off a few frames earlier still swaps the opening's
-  flat clouds for the volume (known gaps below). An NPC or
+  clouds' field and their plane move with the walk-through's render jump
+  (`cloud_shadows.rs` `seam_anchor_step` across, `seam_ground_step` up), so
+  the sky's clouds stay where they were [observed 2026-12-23, row on, the
+  shot of the swap frame against the one before it: 0-1.3 % of the sky's
+  pixels changed by more than 10 % at the five walks with a pair, against
+  23-48 % at the East and North gates with the field moved across alone;
+  graphics-enhanced.md §3.23]. An NPC or
   creature within the band of the opening (`SeamStraddle`) is on both
   slots, so each view draws its part on its own side of the plane.
 - The sky parts (clouds, stars, moon) carry a large sort bias so they draw
@@ -450,15 +456,25 @@ camera is active, no quad is drawn, and every layer is as before [design].
   the grade, heat haze) are the main camera's and apply once to the whole
   frame, the opening included; far actors moving in the opening carry the
   camera's motion only, not their own, for temporal anti-aliasing and
-  upscalers; volumetric clouds are drawn in the main view only (the portal
-  draws the flat clouds and the distance fog, so with the row on the opening
-  shows flat clouds beside the main view's volume, and the sky changes from
-  the one to the other as the camera passes the opening's plane; the volume's
-  own field is continuous across the walk-through, `cloud_shadows.rs`
-  `seam_anchor_step`); SSGI and SSR run on the main view only;
+  upscalers; the volumetric clouds through the opening are composed by the
+  quad (the entry below), not drawn by the portal; SSGI and SSR run on the main view only;
   far water through the opening reflects only the sky (the mirror camera
   follows the near world); the reflection cube is the main camera's only;
   a scope's lens and JIP extra cameras show the near world only.
+- The volumetric clouds (row `volumetric-clouds`) through the opening
+  [design; measured 2026-12-23]: while the volume draws, the portal camera
+  stops drawing the weather's flat cloud layers (`portal.rs` `portal_clouds`,
+  in the frame `hide_flat_layers` moves them for the main view and the far-depth
+  pass has drawn the opening), and the quad adds the medium's far buffer, the
+  volume the main view's trace marched, premultiplied over the pixels where the
+  far view shows sky (its prepass depth cleared or at `sky::SKY_DEPTH_FROM`,
+  tested per MSAA sample). The sky there is therefore the main view's volume,
+  the dome's sun, stars and moon beneath it. When the portal turns off, a few
+  frames before the swap, 0-3.3 % of the sky's pixels change by more than 10 %
+  (82-96 % while the opening drew the flat layers); at North in two pairs
+  70-160 ms earlier still change 4.4 % (a few cloud patches brighten for some
+  frames, cause not found). A proxy drawn in the portal camera's own view was
+  tried first and showed no cloud (cause not found); it is not in the tree.
 
 ## 6. Actors across the opening
 
