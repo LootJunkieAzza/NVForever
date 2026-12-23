@@ -130,6 +130,7 @@ mod cpu_placement;
 mod crash;
 /// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
 /// that faults on NVIDIA (#3065, #1825).
+use fnv_extender::traits::*;
 pub use crash::exit_now;
 mod events_log;
 mod creature_pace;
@@ -4420,7 +4421,7 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     }
     report_script_weather(g, &sky);
     // The scripts' wind and lightning (SetWindDirection, TriggerLightningFX;
-    // `fnv_game::nvse_jip12`); their climate and moons: `worldspace::script_sky`.
+    // `fnv_extender::nvse_jip12`); their climate and moons: `worldspace::script_sky`.
     let wind = g.script_wind();
     if sky.script_wind != wind {
         sky.script_wind = wind;

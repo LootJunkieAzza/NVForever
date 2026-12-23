@@ -311,13 +311,13 @@ impl Game<'_> {
 
     /// The space `r` is in: its cell's worldspace outdoors, the cell itself indoors (or
     /// when the cell's worldspace is not known).
-    pub(crate) fn space_of(&self, r: FormId) -> Option<FormId> {
+    pub fn space_of(&self, r: FormId) -> Option<FormId> {
         self.cell_of(r).map(|c| self.world.placed.world_of(c).unwrap_or(c))
     }
 
     /// Whether an enabled reference is in the loaded area and, when known, in the
     /// requested space. Headless runs can supply positions before loading any cells.
-    pub(crate) fn present_in_loaded_space(&self, r: FormId, space: Option<FormId>) -> bool {
+    pub fn present_in_loaded_space(&self, r: FormId, space: Option<FormId>) -> bool {
         let Some(cell) = self.cell_of(r) else {
             let player = FormId::PLAYER_REF;
             // Script-only combat can involve the implicit player before it is placed.

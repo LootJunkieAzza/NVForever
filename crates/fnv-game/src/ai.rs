@@ -335,7 +335,7 @@ impl<'a> Game<'a> {
     /// Day, nothing else ends it) has only its change script set the cake stage CG02 16
     /// the birthday party waits for; issue #2221. Most of the 99 packages of the TTW
     /// load order with both scripts give them the same lines].
-    pub(crate) fn set_package(&mut self, actor: FormId, package: Option<FormId>) {
+    pub fn set_package(&mut self, actor: FormId, package: Option<FormId>) {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
@@ -1095,7 +1095,7 @@ impl<'a> Game<'a> {
     /// Processing [hypothesis: the game goes on choosing for
     /// actors it has started; observed: actors in unloaded interiors changed package at
     /// their schedule, together, ai-observer.md §7].
-    pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
+    pub fn package_actors(&self) -> BTreeSet<FormId> {
         let placed = self.world.placed;
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
         let mut out: BTreeSet<FormId> = BTreeSet::new();

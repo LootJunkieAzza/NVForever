@@ -172,7 +172,7 @@ impl Game<'_> {
     }
 
     /// Reserve past clone IDs without restoring the corresponding temporary forms.
-    pub(crate) fn next_clone_identity(&mut self, local: bool) -> Result<FormId, String> {
+    pub fn next_clone_identity(&mut self, local: bool) -> Result<FormId, String> {
         // Guests start in the upper half of the smaller alias range, including
         // scripts run after joining but before the first host placement arrives.
         if self.coop_guest && self.coop_scene_partition {

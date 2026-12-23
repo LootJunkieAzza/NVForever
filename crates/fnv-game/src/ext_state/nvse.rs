@@ -10,13 +10,13 @@ use fnv_sim::FormId;
 /// (`MODL/`, `WNAM/`, `MWD1/`–`MWD7/`, `WNM1/`–`WNM7/`) and caches [`Game::weapon_model_stamp`]
 /// so per-frame renderer polls stay O(1) instead of scanning or hashing overrides every
 /// frame [design].
-pub(crate) struct FieldOverrides {
-    pub(crate) map: std::collections::HashMap<(FormId, String), XVal>,
-    pub(crate) weapon_model_keys: std::collections::HashSet<(FormId, String)>,
-    pub(crate) weapon_model_stamp_dirty: std::sync::atomic::AtomicBool,
-    pub(crate) weapon_model_stamp_cache: std::sync::atomic::AtomicU64,
+pub struct FieldOverrides {
+    pub map: std::collections::HashMap<(FormId, String), XVal>,
+    pub weapon_model_keys: std::collections::HashSet<(FormId, String)>,
+    pub weapon_model_stamp_dirty: std::sync::atomic::AtomicBool,
+    pub weapon_model_stamp_cache: std::sync::atomic::AtomicU64,
     /// [`next_revision`] at the last insert or removal of a weapon-model key; 0 before any.
-    pub(crate) weapon_model_rev: u64,
+    pub weapon_model_rev: u64,
 }
 
 /// The owner [`extender_registry`] names for a function the script VM, `Game::ext_call`'s
@@ -69,14 +69,14 @@ impl Game<'_> {
     }
 
     /// Sets the session's name of `form` (SetName and its family).
-    pub(crate) fn set_name_override(&mut self, form: FormId, name: String) {
+    pub fn set_name_override(&mut self, form: FormId, name: String) {
         self.name_overrides.insert(form, name);
         self.names_changed();
     }
 
     /// Notes a change to the set names (`name_overrides` or `forms.saved_names`) for
     /// [`Game::sync_world_names`].
-    pub(crate) fn names_changed(&mut self) {
+    pub fn names_changed(&mut self) {
         self.names_stamp += 1;
     }
 }
@@ -94,12 +94,12 @@ impl Default for FieldOverrides {
 }
 
 impl FieldOverrides {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     #[inline]
-    pub(crate) fn is_weapon_model_key(key: &str) -> bool {
+    pub fn is_weapon_model_key(key: &str) -> bool {
         matches!(
             key.as_bytes(),
             b"MODL/"
@@ -109,7 +109,7 @@ impl FieldOverrides {
         )
     }
 
-    pub(crate) fn insert(&mut self, k: (FormId, String), v: XVal) -> Option<XVal> {
+    pub fn insert(&mut self, k: (FormId, String), v: XVal) -> Option<XVal> {
         let is_wm = Self::is_weapon_model_key(&k.1);
         if is_wm {
             self.weapon_model_keys.insert(k.clone());
@@ -122,7 +122,7 @@ impl FieldOverrides {
         prev
     }
 
-    pub(crate) fn remove(&mut self, k: &(FormId, String)) -> Option<XVal> {
+    pub fn remove(&mut self, k: &(FormId, String)) -> Option<XVal> {
         let prev = self.map.remove(k);
         if prev.is_some() && Self::is_weapon_model_key(&k.1) {
             self.weapon_model_keys.remove(k);
@@ -135,16 +135,16 @@ impl FieldOverrides {
     /// The revision of the weapon-model keys (`MODL/` among them): 0 while none was ever
     /// set, else a [`next_revision`] taken at their last change.
     #[inline]
-    pub(crate) fn weapon_model_rev(&self) -> u64 {
+    pub fn weapon_model_rev(&self) -> u64 {
         self.weapon_model_rev
     }
 
-    pub(crate) fn weapon_model_keys(&self) -> impl Iterator<Item = (&(FormId, String), &XVal)> {
+    pub fn weapon_model_keys(&self) -> impl Iterator<Item = (&(FormId, String), &XVal)> {
         self.weapon_model_keys.iter().filter_map(|k| self.map.get_key_value(k))
     }
 
     #[inline]
-    pub(crate) fn cached_weapon_model_stamp(&self) -> Option<u64> {
+    pub fn cached_weapon_model_stamp(&self) -> Option<u64> {
         if self.weapon_model_stamp_dirty.load(std::sync::atomic::Ordering::Relaxed) {
             None
         } else {
@@ -153,7 +153,7 @@ impl FieldOverrides {
     }
 
     #[inline]
-    pub(crate) fn store_weapon_model_stamp(&self, stamp: u64) {
+    pub fn store_weapon_model_stamp(&self, stamp: u64) {
         self.weapon_model_stamp_cache.store(stamp, std::sync::atomic::Ordering::Relaxed);
         self.weapon_model_stamp_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -178,7 +178,7 @@ impl std::ops::Index<&(FormId, String)> for FieldOverrides {
 /// A number no earlier call in this process returned (never 0), for the revisions per-frame
 /// readers compare instead of rebuilding what they read: one from another `Game` of the
 /// same process never matches, and a later change is always the largest yet [design].
-pub(crate) fn next_revision() -> u64 {
+pub fn next_revision() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

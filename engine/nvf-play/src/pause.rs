@@ -4246,7 +4246,7 @@ fn open(
     // The stage's clock: nothing is due before it starts (`AidTime::stage_secs`).
     let by_aid = fire(&mut aid.open, time.stage_secs().unwrap_or(f32::NEG_INFINITY));
     // ShowOff's ShowPauseMenu: each new ask opens the menu, on the page its mode names
-    // (1 load, 3 settings; the others the main page) (`fnv_game::nvse_showoff5`).
+    // (1 load, 3 settings; the others the main page) (`fnv_extender::nvse_showoff5`).
     let asked = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.game.showoff.b5.pause_asks, rt.game.showoff.b5.pause_mode));
     let by_script = match asked {
         Some((n, mode)) if n != *seen => {

@@ -20,7 +20,7 @@ pub fn is_clone_alias(id: FormId) -> bool {
 }
 
 /// A new revision number, never handed out before in this process ([`Game::clones_revision`]).
-pub(crate) fn next_revision() -> u64 {
+pub fn next_revision() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -44,7 +44,7 @@ impl Game<'_> {
     /// edits carry onto `clone`, while post-clone edits to `source` remain isolated
     /// [observed: `w4g_02_tempcloneform_world_proj_csty`,
     /// `w4g_13_isidleplaying_and_idle_replace`].
-    pub(crate) fn snapshot_model_path(&mut self, source: FormId, clone: FormId) {
+    pub fn snapshot_model_path(&mut self, source: FormId, clone: FormId) {
         if let Some(val) = self.field_overrides.get(&(source, "MODL/".into())).cloned() {
             self.field_overrides.insert((clone, "MODL/".into()), val);
         }
@@ -102,7 +102,7 @@ impl SceneFields {
 }
 
 impl Game<'_> {
-    pub(crate) fn is_guest_scene_alias(&self, alias: FormId) -> bool {
+    pub fn is_guest_scene_alias(&self, alias: FormId) -> bool {
         self.coop_scene_clones.values().any(|&a| a == alias)
     }
 

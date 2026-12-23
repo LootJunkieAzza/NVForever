@@ -73,7 +73,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use fnv_game::nvse_data::is_clone_alias;
+use fnv_game::ext_state::nvse_data::is_clone_alias;
 use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Impact, ItemData, Loose, PoseBone, Shadow, Shot, ShotGate, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -521,7 +521,7 @@ fn fits_scenes((placements, aliases, bytes): (usize, usize, usize)) -> bool {
 
 impl SceneShadow {
     fn changes(&mut self, area: &[FormId], sweep: bool, mut describe: impl FnMut(FormId) -> Option<repl::Scene>) -> Vec<Change> {
-        use fnv_game::nvse_data::{CLONE_BASE, CLONE_LOCAL, WIRE_MAX};
+        use fnv_game::ext_state::nvse_data::{CLONE_BASE, CLONE_LOCAL, WIRE_MAX};
         let mut out = Vec::new();
         if !self.started {
             out.push(Change { reference: 0, value: Value::SceneGone });
@@ -606,7 +606,7 @@ fn follow_scene(game: &mut fnv_game::Game, host: FormId, scene: &repl::Scene) ->
         || !fits_scenes(game.scene_usage(host, wire, scene.fields.len())) {
         return None;
     }
-    let fields: fnv_game::nvse_data::SceneFields = serde_json::from_slice(&scene.fields).ok()?;
+    let fields: fnv_game::ext_state::nvse_data::SceneFields = serde_json::from_slice(&scene.fields).ok()?;
     if !fields.supported(game.data, game.world.forms.sig(original)?) {
         return None;
     }
@@ -3697,7 +3697,7 @@ mod tests {
         let mut host = crate::outfits::tests::game(two_worlds().0.world);
         host.data.upsert_runtime_form_meta(original, *b"MISC", None, None, None);
         let args = [XVal::Ref(original.0), XVal::Num(1.0)];
-        let made = fnv_game::nvse::call(&mut host, &Default::default(), "tempcloneform", None, &args).unwrap().unwrap();
+        let made = fnv_extender::nvse::call(&mut host, &Default::default(), "tempcloneform", None, &args).unwrap().unwrap();
         let XVal::Ref(alias) = made else { panic!("expected a temporary alias") };
         let descriptor = fnv_sim::world::TemporarySceneBase { original, model_override: None };
         let id = host.world.place_temporary_scene_base(FormId(alias), descriptor, None, [1.0; 3], [0.0; 3], 1).unwrap();
@@ -3908,7 +3908,7 @@ mod tests {
 
     #[test]
     fn guest_restart_resends_a_complete_compact_scene_set() {
-        use fnv_game::nvse_data::{CLONE_LOCAL, CLONE_BASE, WIRE_MAX};
+        use fnv_game::ext_state::nvse_data::{CLONE_LOCAL, CLONE_BASE, WIRE_MAX};
         let id = FormId(GUEST_CREATED);
         for base in [CLONE_LOCAL, CLONE_BASE] {
             let high = |_| Some(repl::Scene { alias: base + WIRE_MAX + 1, ..imported_prop() });
@@ -3940,6 +3940,7 @@ mod tests {
 
     #[test]
     fn scene_rejections_preserve_bindings_edits_and_capacity() {
+        use fnv_extender::traits::NvseDataGame as _;
         let mut g = scene_guest();
         let host = FormId(GUEST_CREATED);
         let mut prop = imported_prop();
@@ -3989,7 +3990,7 @@ mod tests {
             prop.fields = json.as_bytes().to_vec();
             assert!(follow_scene(&mut g, host, &prop).is_none(), "{json}");
         }
-        let bad_target = fnv_game::nvse_data::SceneFields {
+        let bad_target = fnv_game::ext_state::nvse_data::SceneFields {
             name: None, model: None, edits: [("DATA/light".into(), fnv_script::vm::XVal::Ref(0x1234))].into(),
         };
         assert!(!bad_target.supported(g.data, *b"PROJ"));
@@ -4004,10 +4005,10 @@ mod tests {
         let host = FormId(GUEST_CREATED);
         let mut prop = imported_prop();
         let own = [XVal::Ref(prop.original), XVal::Num(98.0)];
-        fnv_game::nvse::call(&mut g, &Default::default(), "setvaluealt", None, &own).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut g, &Default::default(), "setvaluealt", None, &own).unwrap().unwrap();
         let id = follow_scene(&mut g, host, &prop).unwrap();
         let alias = g.world.peek(id).unwrap().base;
-        let read = |g: &mut fnv_game::Game, id: u32| fnv_game::nvse::call(g, &Default::default(), "getvaluealt", None, &[XVal::Ref(id)]).unwrap().unwrap();
+        let read = |g: &mut fnv_game::Game, id: u32| fnv_extender::nvse::call(g, &Default::default(), "getvaluealt", None, &[XVal::Ref(id)]).unwrap().unwrap();
         assert_eq!(read(&mut g, alias.0), XVal::Num(0.0));
         prop.fields = br#"{"edits":{"DATA/value":{"Num":17}}}"#.to_vec();
         follow_scene(&mut g, host, &prop).unwrap();
@@ -4029,14 +4030,14 @@ mod tests {
         let make = |g: &mut fnv_game::Game| {
             g.data.upsert_runtime_form_meta(original, *b"MISC", None, None, None);
             let args = [XVal::Ref(original.0), XVal::Num(1.0)];
-            let result = fnv_game::nvse::call(g, &Default::default(), "tempcloneform", None, &args).unwrap().unwrap();
+            let result = fnv_extender::nvse::call(g, &Default::default(), "tempcloneform", None, &args).unwrap().unwrap();
             let XVal::Ref(id) = result else { panic!("expected a temporary alias") };
             FormId(id)
         };
         let alias = make(&mut host);
         assert_eq!(make(&mut guest), alias, "pre-join collision");
         let edits = [XVal::Ref(alias.0), XVal::Num(314.0)];
-        fnv_game::nvse::call(&mut host, &Default::default(), "setvaluealt", None, &edits).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut host, &Default::default(), "setvaluealt", None, &edits).unwrap().unwrap();
         let solo = guest.checked_snapshot().unwrap();
         guest.coop_guest = true;
         guest.coop_scene_partition = true;
@@ -4100,7 +4101,7 @@ mod tests {
         assert!(guest.clones().contains_key(&fresh));
         for body in [&saved, &merged] {
             let world = fnv_sim::World::restore(guest.world.forms, guest.world.placed, &body.sim).unwrap();
-            let back = fnv_game::Game::restore(guest.data, world, guest.cfg, body).unwrap();
+            let back = fnv_extender::restore(guest.data, world, guest.cfg, body).unwrap();
             assert!(back.clones().is_empty());
             back.checked_snapshot().unwrap();
         }
@@ -4113,7 +4114,7 @@ mod tests {
         seed.data.upsert_runtime_form_meta(original, *b"MISC", None, None, None);
         let mut before = seed.checked_snapshot().unwrap();
         before.format = "fnv.game.state/2-retired-scenes".into();
-        before.clone_sequence_floor = Some(alias.0 - fnv_game::nvse_data::CLONE_LOCAL);
+        before.clone_sequence_floor = Some(alias.0 - fnv_game::ext_state::nvse_data::CLONE_LOCAL);
         before.sim.next_dynamic = id.0 + 1;
         before.sim.deleted_created.insert(id, alias);
         before.retired_scene_bases.insert(alias, RetiredSceneBase { original, kind: *b"MISC", model_override: None });
@@ -4153,7 +4154,7 @@ mod tests {
         let before = retired_clone_save(&seed, id, alias, original);
         let load = |snapshot: &GameSnapshot| {
             let world = fnv_sim::World::restore(forms, refs, &snapshot.sim).unwrap();
-            fnv_game::Game::restore(seed.data, world, seed.cfg, snapshot).unwrap()
+            fnv_extender::restore(seed.data, world, seed.cfg, snapshot).unwrap()
         };
         let mut guest = load(&before);
         assert_eq!(guest.world.deleted_base(id), Some(alias));
@@ -4199,7 +4200,7 @@ mod tests {
         let (forms, refs) = (sim.forms, sim.refs);
         let load = |s: &GameSnapshot| {
             let world = fnv_sim::World::restore(forms, refs, &s.sim).unwrap();
-            fnv_game::Game::restore(seed.data, world, seed.cfg, s).unwrap()
+            fnv_extender::restore(seed.data, world, seed.cfg, s).unwrap()
         };
         let mut guest = load(&before);
         guest.coop_guest = true;
