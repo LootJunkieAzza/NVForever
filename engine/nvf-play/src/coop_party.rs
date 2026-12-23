@@ -99,7 +99,8 @@ const T_ACTIVATE: u8 = 6;
 /// A guest's button choice on a relayed message box (#8122).
 const T_BUTTON: u8 = 7;
 /// A guest's choice in a terminal, only to a host with the feature ([`Tables::terminals`]).
-const T_TERMINAL: u8 = 8;
+// 8 is the listen refresh of #9524, so either of the two can merge first.
+const T_TERMINAL: u8 = 9;
 /// Values a [`Msg::Stats`] carries at most [design: S.P.E.C.I.A.L., karma and the skills are
 /// 21, so this leaves room for more].
 const STATS_MAX: usize = 40;
