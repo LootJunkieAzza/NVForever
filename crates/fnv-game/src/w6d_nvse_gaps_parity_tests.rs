@@ -478,3 +478,27 @@ fn getispoison_rejects_non_alch_and_tracks_dynamic_addneweffect() {
     q(&mut g, "AddNewEffect GpPois GpHeal 5 10 0 0 1");
     assert_eq!(qn(&mut g, "GetIsPoison GpPois"), 0.0);
 }
+
+/// #9267: `SetPosEx` moves the player through the position path of `SetPos`: it tells the
+/// engine (`EventKind::Moved`) where the player went, instead of a bare position write the
+/// next frame wrote back.
+#[test]
+fn setposex_moves_the_player_through_the_position_path() {
+    use crate::trace::EventKind;
+    let bytes = [tes4(), top(b"NPC_", &record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]))].concat();
+    let f = build_fixture(&bytes, "W6dSetPosEx.esm");
+    let mut g = game(&f);
+    assert_eq!(qn(&mut g, "player.SetPosEx 10 20 30"), 0.0);
+    assert_eq!(g.world.get(FormId::PLAYER_REF).unwrap().pos, [10.0, 20.0, 30.0]);
+    let moved = |g: &Game<'_>| g.events.iter().filter_map(|e| match &e.kind {
+        EventKind::Moved { reference, pos, .. } if *reference == FormId::PLAYER_REF => Some(*pos),
+        _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(moved(&g), vec![[10.0, 20.0, 30.0]], "the engine hears of the player's move, as of SetPos");
+
+    // With the translate flag the offsets are in the reference's own frame (+Y ahead).
+    g.events.clear();
+    assert_eq!(qn(&mut g, "player.SetPosEx 5 7 9 1"), 0.0);
+    assert_eq!(g.world.get(FormId::PLAYER_REF).unwrap().pos, [15.0, 27.0, 39.0]);
+    assert_eq!(moved(&g), vec![[15.0, 27.0, 39.0]], "a translate move is told too");
+}
