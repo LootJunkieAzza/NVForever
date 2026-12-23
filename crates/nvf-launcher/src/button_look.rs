@@ -59,6 +59,8 @@ pub struct Look {
     pub pressed: Option<Pic>,
     pub selected: Option<Pic>,
     pub disabled: Option<Pic>,
+    /// The button stands on a page, not on one of the bars round it ([`look_for`] says so).
+    pub on_page: bool,
 }
 
 thread_local! {
@@ -83,7 +85,8 @@ pub fn look_for(ui: &egui::Ui, kind: Kind) -> Option<Look> {
         Kind::Tab => 2,
         Kind::Own => return None,
     };
-    LOOKS.with(|l| l.get())[i]
+    let on_page = ui.stack().contained_in(egui::UiKind::CentralPanel);
+    LOOKS.with(|l| l.get())[i].map(|look| Look { on_page, ..look })
 }
 
 /// How a button is drawn.
@@ -230,11 +233,11 @@ fn plate_alpha_for(ratio: f32, dark: Color32, light: Color32, plate: Color32, in
 }
 
 /// How solid (out of 255) the plate behind the label is on a button wearing `look`: what
-/// [`shapes`] draws there. None on a greyed-out picture with words of its own in a light theme: it
-/// has faded into the pale page, where the theme's dark words read.
+/// [`shapes`] draws there. None on a page's greyed-out picture with words of its own in a light theme:
+/// it has faded into the pale page, where the theme's dark words read. A bar is as dark as the picture.
 pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
     let (pic, show) = choose(look, state);
-    if show == State::Disabled && pic.ink.is_some() && theme::dark_text(&theme::p()) {
+    if show == State::Disabled && look.on_page && pic.ink.is_some() && theme::dark_text(&theme::p()) {
         return 0;
     }
     if pic.slice.is_none() {
@@ -404,7 +407,7 @@ mod tests {
     }
 
     fn only(normal: Pic) -> Look {
-        Look { normal, hover: None, pressed: None, selected: None, disabled: None }
+        Look { normal, hover: None, pressed: None, selected: None, disabled: None, on_page: true }
     }
 
     fn meshes(shapes: &[Shape]) -> Vec<&egui::Mesh> {
@@ -716,6 +719,28 @@ mod tests {
         assert!(backing(&only(cut(7, range(30, 60))), State::Disabled, light.button, light.text) > 0, "a picture without words of its own keeps it");
         let dark = theme::builtin("mojave").palette;
         assert_eq!(words(dark), [dark.text]);
+    }
+
+    #[test]
+    fn a_greyed_out_button_on_a_bar_keeps_its_pictures_own_words() {
+        let own = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
+        let look = only(Pic { ink: Some(own), ..cut(7, range(30, 60)) });
+        theme::set_palette(crate::skin_paint::tests::parchment());
+        set([Some(look); 3]);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::Panel::bottom("bar").show(ui, |ui| {
+                ui.disable();
+                let _ = ui.add(theme::button(Kind::Regular, "More"));
+            });
+        });
+        set([None; 3]);
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        // The bar under it is the style's picture, as dark as the button: "More" while the game runs.
+        assert_eq!(shapes.iter().flat_map(|c| ink_of(&c.shape)).collect::<Vec<_>>(), [own.1]);
     }
 
     /// The colours of the words in `shape`.

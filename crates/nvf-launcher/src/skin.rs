@@ -510,7 +510,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
     }
     let looks = buttons.map(|b| {
         let of = |s: ButtonState| b[s as usize];
-        of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled) })
+        of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled), on_page: true })
     });
     Worn { metrics: files.metrics, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
 }

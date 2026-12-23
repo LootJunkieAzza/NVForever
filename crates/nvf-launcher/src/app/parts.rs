@@ -80,6 +80,7 @@ impl App {
                 pressed: self.pictures.part_pic(show, k * 3 + 2),
                 selected: None,
                 disabled: None,
+                on_page: true,
             });
         }
         // A style dresses the buttons in place of the theme's pictures.
