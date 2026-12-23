@@ -667,7 +667,7 @@ impl Sandbox {
         // Not a marker whose idles are all another skeleton's (`marker_fits`): a person
         // left at a robot's marker played the protectron's clips (#1660).
         let skeleton = std::cell::OnceCell::new();
-        let fits = |base: FormId| marker_fits(game, skeleton.get_or_init(|| fnv_game::nvse_nx::skeleton_model(game, actor)), base);
+        let fits = |base: FormId| marker_fits(game, skeleton.get_or_init(|| fnv_game::live_reads::skeleton_model(game, actor)), base);
         let markers: Vec<&(FormId, [f32; 3], f32)> =
             objects.iter().filter(|o| refs.get(o.0).is_some_and(|p| data.idle_markers.contains_key(&p.base) && fits(p.base))).collect();
         let another = (self.allowed.furniture && seats.iter().any(fresh)) || (self.allowed.idle_markers && markers.iter().any(fresh));
@@ -898,7 +898,7 @@ mod game_settings_tests {
         let refs = RefTable::default();
         let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(),
             &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
-        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+        let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
         let mut sandbox = Sandbox::start(&game, ACTOR, FormId(0x802), &PackageDef::default(), &Goal::Inside { space: AT.space, at: AT }, AT);
         test(&mut game, &mut sandbox);
     }

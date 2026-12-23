@@ -835,7 +835,7 @@ mod tests {
     fn incomplete_or_missing_item_snapshot_refuses_as_busy_not_not_available() {
         use fnv_esm::{LoadOrder, Plugin, Schema};
         use fnv_game::game::GameConfig;
-        use fnv_game::{Game, GameData};
+        use fnv_game::GameData;
         use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
         let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
@@ -849,7 +849,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
         let data = GameData::build(&lo, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &json, &refs);
-        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
 
         let mut tables = Tables { on: true, host: true, ..Default::default() };
         tables.names.insert(1, "Guest".into());
@@ -888,7 +888,7 @@ mod tests {
     fn party_menu_wire_tags_do_not_collide_and_host_guest_flow_handles_busy_off_and_late_replies() {
         use fnv_esm::{LoadOrder, Plugin, Schema};
         use fnv_game::game::GameConfig;
-        use fnv_game::{Game, GameData};
+        use fnv_game::GameData;
         use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
         // Tags T_GREET (5), T_ACTIVATE (6), T_BUTTON (7) remain distinct on the wire.
@@ -922,7 +922,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
         let data = GameData::build(&lo, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &json, &refs);
-        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
 
         let mut tables = Tables { on: true, host: true, me: Some(0), ..Default::default() };
         tables.names.insert(1, "Guest".into());
@@ -980,7 +980,7 @@ mod tests {
 
         // Guest clears HOST_BOX, waiting, and menu_pending on party off, suppresses queued stale
         // Request::Button, preserves unrelated MessageBox, and handles late MenuReply safely after re-enable.
-        let mut g2 = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let mut g2 = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
         g2.coop_guest = true;
         g2.party.remote = true;
         g2.cfg.modal_message_boxes = true;

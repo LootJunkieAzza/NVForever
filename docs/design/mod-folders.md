@@ -156,7 +156,7 @@ into the profile; a save is only ever written to NVForever's own folder.
   Files are matched without case and read as lossy UTF-8 (the game's INIs are in the system
   code page). No file, or a profile with neither, means no INI text.
 - **What the text is used for.** The extender's INI functions read it: `GetNumericINISetting`,
-  `GetStringIniSetting` and the setters (`fnv_game::nvse_settings`) see the profile's values
+  `GetStringIniSetting` and the setters (`fnv_extender::nvse_settings`) see the profile's values
   under `--mo2`, where before they had none. The engine's own settings are *not* taken from
   it: its controls, LOD and graphics defaults stay its own (`bindings.rs`, `lod.rs`), and
   `NVForever.ini` keeps its place — merging MO2's INIs into NVForever's own settings is a

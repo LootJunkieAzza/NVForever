@@ -124,6 +124,7 @@
 //!   unless [`HitMarks`] says so: a cross at each impact and a line from the muzzle
 //!   along each hitscan shot.
 
+use fnv_extender::traits::*;
 use fnv_util::words::tr;
 use bevy::prelude::*;
 use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase, Timing};
@@ -514,7 +515,7 @@ fn spread_hit_areas(script: Option<&mut ScriptState>, sim: &mut SimState, stats:
 /// The WeaponIneffective and ArmorIneffective lines of a hit (`fnv_game::combat_lines`):
 /// what DT made of it.
 /// Whether a hit got past the target's DT, told before the hit is dealt so its OnHit
-/// block can ask (GetArmourPenetrated, `fnv_game::nvse_jip11`).
+/// block can ask (GetArmourPenetrated, `fnv_extender::nvse_jip11`).
 fn note_armour(script: Option<&mut ScriptState>, target: FormId, d: &damage::Damage) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
         rt.game.note_armour_penetrated(target, d.armour_penetrated);
@@ -1554,7 +1555,7 @@ struct Flying {
     /// The projectile's Impact Force (PROJ DATA), for [`OBJECT_PUSH`].
     force: f32,
     by: By,
-    /// The temporary reference scripts see it as (`fnv_game::nvse_proj`), and whether one
+    /// The temporary reference scripts see it as (`fnv_extender::nvse_proj`), and whether one
     /// was asked for; the speed multiplier last applied.
     rref: Option<FormId>,
     registered: bool,
@@ -1824,7 +1825,7 @@ pub struct Combat {
     /// same time: a scope's sway (docs/spec-notes/weapon-scopes.md §5).
     pub player_spread: Option<f32>,
     /// Seconds the player has held a thrown weapon's trigger (GetGrenadeHoldTime,
-    /// `fnv_game::nvse_jg9`): from the press while it is held, kept after it until the
+    /// `fnv_extender::nvse_jg9`): from the press while it is held, kept after it until the
     /// next press; and whether it is held now.
     pub grenade_hold: f32,
     grenade_held: bool,
@@ -3928,7 +3929,7 @@ pub(crate) fn player_count(sim: &SimState, item: Option<FormId>) -> u32 {
 /// gun too. A weapon that uses no ammo item, a regenerating one and god mode's full
 /// magazine have no rounds in the inventory to follow.
 /// ShowOff's shot switches as the scripts left them: the tracer override (`None` the
-/// chance rolls) and whether hitscan shots are drawn (`fnv_game::nvse_showoff5`).
+/// chance rolls) and whether hitscan shots are drawn (`fnv_extender::nvse_showoff5`).
 fn shot_switches(script: Option<&ScriptState>) -> (Option<bool>, bool) {
     script.and_then(|s| s.rt.as_ref()).map_or((None, false), |rt| (rt.game.showoff.b5.tracer_override, rt.game.showoff.b5.force_draw_hitscan))
 }
@@ -4986,7 +4987,7 @@ pub(crate) fn fire(
     c.crosshair_cone = None;
     c.crosshair_aim_cone = None;
     c.player_spread = None;
-    // Scripts' EjectCasing requests (`fnv_game::nvse_jg10`) are taken every frame, so
+    // Scripts' EjectCasing requests (`fnv_extender::nvse_jg10`) are taken every frame, so
     // those made with no gun out (or for other actors) do not pile up or fire later.
     let (asked, allow_attack, force_jam) = script
         .as_deref_mut()
@@ -5232,7 +5233,7 @@ pub(crate) fn fire(
         throw_casing(&mut casings, &anim, weapon_fx, id, &c.rules);
         info!("combat: {} ejects its casing at the clip's Eject key, {:.2} s after the shot", w.edid.as_deref().unwrap_or("?"), c.time - c.last_shot);
     }
-    // Scripts' EjectCasing on the player (`fnv_game::nvse_jg10`): a casing from the
+    // Scripts' EjectCasing on the player (`fnv_extender::nvse_jg10`): a casing from the
     // weapon's ShellCasingNode now. A node or model of the script's own and other
     // actors' casings are not drawn yet (docs/spec-notes/ext-jg10.md §3).
     if asked.iter().any(|r| r.actor == FormId::PLAYER_REF) {
@@ -6461,7 +6462,7 @@ fn remote_push(phys: &mut PhysState, c: &Combat, sim: &SimState, by: FormId, r: 
 }
 
 /// Where a shot or a blow struck `target`, for the scripts (JohnnyGuitar's
-/// Get3DDistanceFromHitToNiNode, `fnv_game::nvse_jg_nif`).
+/// Get3DDistanceFromHitToNiNode, `fnv_extender::nvse_jg_nif`).
 fn note_hit_point(script: Option<&mut ScriptState>, target: FormId, at: [f32; 3]) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
         rt.game.note_hit_point(target, at);
@@ -7964,7 +7965,7 @@ fn actor_attacks(
     }
 }
 
-/// SetNoGunWobble (`fnv_game::nvse_jip14`): 0 for an actor whose gun does not wobble
+/// SetNoGunWobble (`fnv_extender::nvse_jip14`): 0 for an actor whose gun does not wobble
 /// (no actor spread [hypothesis: the wobble the page names is the actor's spread, the
 /// aim's own unsteadiness]), else 1.
 pub fn wobble(script: Option<&ScriptState>, actor: FormId) -> f32 {
@@ -7981,7 +7982,7 @@ pub fn wobble(script: Option<&ScriptState>, actor: FormId) -> f32 {
 /// is the reference's origin, an actor's raised to its middle (half of 128 units)
 /// [hypothesis]; ahead is its heading (z, clockwise from north) tilted by its x angle,
 /// a positive x looking down [hypothesis: the game turns both clockwise]. The model's
-/// projectile node is not used yet; FireWeaponEx's node (`fnv_game::nvse_jip14`) gives
+/// projectile node is not used yet; FireWeaponEx's node (`fnv_extender::nvse_jip14`) gives
 /// the start when its place is known.
 fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32; 3]>) -> Option<ActorFire> {
     // A reference nothing has moved yet (a rigged shotgun) stands where it was placed.
@@ -8286,7 +8287,7 @@ fn fly(
             queue_destruction(c, &sim, r, &ch, None);
         }
     }
-    // Each shot is a temporary reference of its PROJ for scripts (`fnv_game::nvse_proj`):
+    // Each shot is a temporary reference of its PROJ for scripts (`fnv_extender::nvse_proj`):
     // made the frame it is fired, moved as it flies; a speed multiplier a script set
     // speeds the flight or the hit's arrival [observed: proj1].
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -8308,7 +8309,7 @@ fn fly(
                     f.speed_mult = m;
                 }
                 rt.game.projectile_moved(r, f.p.pos, f.p.age, f.p.travelled);
-                // GetDetonationTimer (`fnv_game::nvse_jip14`): a timed explosive's time
+                // GetDetonationTimer (`fnv_extender::nvse_jip14`): a timed explosive's time
                 // left; a mine or a proximity charge not set off, FLOAT_MAX [documented];
                 // none for the rest.
                 let fuse = match (f.p.explosion.is_some(), f.p.alt_trigger) {
@@ -8826,7 +8827,7 @@ fn fly(
         }
         // The blast's live reference for the scripts (ShowOff's GetExplosionRefRadius and
         // GetExplosionRefSource, and JIP's GetHitProjectile), gone after the frame
-        // (`fnv_game::nvse_showoff5`). A placed explosion's is the one PlaceAtMe made.
+        // (`fnv_extender::nvse_showoff5`). A placed explosion's is the one PlaceAtMe made.
         let source_actor = cause.map(|c| c.actor).or(source);
         let expl_ref = script
             .as_deref_mut()
@@ -9071,7 +9072,7 @@ fn fly(
         d
     };
     for mut p in due {
-        // What scripts set on the shot (`fnv_game::nvse_proj`): its base damage and its
+        // What scripts set on the shot (`fnv_extender::nvse_proj`): its base damage and its
         // source, who the hit counts as [observed: proj1, set values held to the hit].
         let struck = match (p.actor, p.object) {
             (Some(a), _) if a == PLAYER => FormId::PLAYER_REF,
@@ -9656,7 +9657,7 @@ mod tests {
         assert_eq!(weapon_wear(&rules, Some(&script), gun, &record, &[]), 0.005);
         let game = &mut script.rt.as_mut().expect("runtime").game;
         let args = [XVal::Ref(gun.0), XVal::Num(0.5)];
-        fnv_game::nvse::call(game, &RunCtx::default(), "setweapondegradationmult", None, &args).expect("known").expect("runs");
+        fnv_extender::nvse::call(game, &RunCtx::default(), "setweapondegradationmult", None, &args).expect("known").expect("runs");
         assert_eq!(weapon_wear(&rules, Some(&script), gun, &w, &[]), 0.5);
         assert_eq!(weapon_wear(&rules, Some(&script), gun, &record, &[]), 0.5);
         let hot = AmmoEffect { kind: Some("Weapon Condition Mod".into()), operation: Some("Multiply".into()), value: 2.0, ..AmmoEffect::default() };
@@ -9676,12 +9677,12 @@ mod tests {
         let refs = RefTable::default();
         let fresh = || World::new(&forms, &refs, SimConfig::default());
         let script = ScriptState::over_no_plugins();
-        let mut game = fnv_game::Game::new(script.rt.unwrap().game.data, fresh(), GameConfig::default());
+        let mut game = fnv_extender::new_game(script.rt.unwrap().game.data, fresh(), GameConfig::default());
         let dir = [0.25, -0.75, 0.5];
         assert_eq!(projectile_push(&game.world, dir), Some(vec::scale(dir, 280.0)));
         for (value, expected) in [(0.04, SHOT_PUSH), (0.0, 0.0), (0.02, 70.0), (-1.0, 0.0), (f64::NAN, 0.0), (f64::INFINITY, 0.0)] {
             let args = [XVal::Str(BIPED_IMPULSE.into()), XVal::Num(value)];
-            let result = fnv_game::nvse::call(&mut game, &RunCtx::default(), "setnumericgamesetting", None, &args).unwrap().unwrap();
+            let result = fnv_extender::nvse::call(&mut game, &RunCtx::default(), "setnumericgamesetting", None, &args).unwrap().unwrap();
             assert!(matches!(result, XVal::Num(1.0)));
             let want = (expected > 0.0).then(|| vec::scale(dir, expected).map(f32::to_bits));
             assert_eq!(projectile_push(&game.world, dir).map(|v| v.map(f32::to_bits)), want);
@@ -10815,7 +10816,7 @@ mod tests {
         }
 
         fn game<'a>(f: &'a Fixture, perks: &[u32]) -> Game<'a> {
-            let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+            let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
             g.new_game();
             g.player_entered(Some(FormId(CELL)));
             for &perk in perks {

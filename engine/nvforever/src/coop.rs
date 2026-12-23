@@ -6743,7 +6743,7 @@ mod tests {
         let no_refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
         let no_forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
         let data: &'static fnv_game::GameData = Box::leak(Box::new(fnv_game::GameData::build(empty.lo, empty.schema, functions, &json, no_refs)));
-        fnv_game::Game::new(data, fnv_sim::World::new(no_forms, no_refs, Default::default()), Default::default())
+        fnv_extender::new_game(data, fnv_sim::World::new(no_forms, no_refs, Default::default()), Default::default())
     }
 
     /// The host's ED-E (`NVDLC04EDEREF`, 0x04004D16) as the guest hears it.
@@ -7215,7 +7215,7 @@ mod tests {
         let no_refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
         let no_forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
         let data: &'static fnv_game::GameData = Box::leak(Box::new(fnv_game::GameData::build(empty.lo, empty.schema, functions, &json, no_refs)));
-        let mut g = fnv_game::Game::new(data, fnv_sim::World::new(no_forms, no_refs, Default::default()), Default::default());
+        let mut g = fnv_extender::new_game(data, fnv_sim::World::new(no_forms, no_refs, Default::default()), Default::default());
         // The guest's own game: every ganger killed.
         for r in [ALIVE, KILLED, GONE, UNPLACED] {
             g.extra.entry(FormId(r)).or_default().dead = true;
@@ -7302,7 +7302,7 @@ mod tests {
         // The real world has state for the live creature; the stand-in world does not.
         assert_eq!(world.item_count(FormId(BEAST), FormId(MEAT)).unwrap(), 0);
         let stand_in = fnv_sim::World::new(&forms, &table, Default::default());
-        let mut g = fnv_game::Game::new(&data, stand_in, Default::default());
+        let mut g = fnv_extender::new_game(&data, stand_in, Default::default());
         let mut npcs = HashMap::new();
         let mut t = NpcTrack::default();
         t.samples.push_back((10.0, net::NpcState { reference: BEAST, feet: [10.0, 20.0, 30.0], heading: 0.0, pitch: 0.0, flags: npc_flag::DEAD, weapon: 0, attacks: 0, blocks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 0 }));
@@ -7355,7 +7355,7 @@ mod tests {
         assert_eq!(world.remove_item(FormId(ALIVE), FormId(ITEM), 1).unwrap(), 1);
         assert_eq!(world.item_count(FormId(ALIVE), FormId(ITEM)).unwrap(), 0);
         let stand_in = fnv_sim::World::new(&forms, &table, Default::default());
-        let mut g = fnv_game::Game::new(&data, stand_in, Default::default());
+        let mut g = fnv_extender::new_game(&data, stand_in, Default::default());
         g.extra.entry(FormId(ALIVE)).or_default().dead = true;
         let mut npcs = HashMap::new();
         let mut t = NpcTrack::default();

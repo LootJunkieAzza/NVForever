@@ -4613,7 +4613,7 @@ fn format_at(lname: &str) -> Option<usize> {
     match lname {
         "addtilefromtemplate" => Some(0),
         // [documented: ShowTextInputMenu `callback width height "title" values…`,
-        // SetTextInputString `"text" values…`] (fnv_game::nvse_jip12).
+        // SetTextInputString `"text" values…`] (fnv_extender::nvse_jip12).
         "settextinputstring" => Some(0),
         "showtextinputmenu" => Some(3),
         "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" | "modelhasblock" | "cccsetstring" => Some(1),
@@ -4647,7 +4647,7 @@ fn out_params(lname: &str) -> Option<&'static [usize]> {
         "getangleex" => &[0, 1, 2],
         // [documented: GetActorVelocityAlt, "placed into the 3 specified Script Variables"].
         "getactorvelocityalt" => &[0, 1, 2],
-        // JIP batch 13 (fnv_game::nvse_jip13).
+        // JIP batch 13 (fnv_extender::nvse_jip13).
         "getangularvelocityalt" | "getlinearvelocityalt" => &[1, 2, 3],
         "getreticleposalt" => &[0, 1, 2],
         "getanglesbetweenpoints" => &[6, 7],
