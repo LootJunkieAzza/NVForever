@@ -929,7 +929,7 @@ impl Game<'_> {
             .iter()
             .filter(|e| {
                 data.effect_items.get(&e.source).and_then(|l| l.get(e.index)).is_some_and(|i| !i.conditions.is_empty())
-                    || (!self.one111.lists.is_empty() && self.one111.lists.contains_key(&crate::nvse_one111::ListKey::Two(e.source, e.index as i32)))
+                    || (!self.one111.lists.is_empty() && self.one111.lists.contains_key(&crate::ext_state::nvse_one111::ListKey::Two(e.source, e.index as i32)))
             })
             .map(|e| (e.id, e.target, e.source, e.index, e.caster, e.inactive))
             .collect();
@@ -937,7 +937,7 @@ impl Game<'_> {
             let Some(item) = data.effect_items.get(&source).and_then(|l| l.get(index)) else { continue };
             let label = format!("{} effect {index}", data.name(source));
             // A list a script changed (One111's SetConditionFormTwo…, `crate::nvse_one111`).
-            let conds = self.condition_list(crate::nvse_one111::ListKey::Two(source, index as i32), &item.conditions);
+            let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::Two(source, index as i32), &item.conditions);
             let pass = self.conditions_pass(&conds, Some(target), caster, &label);
             if pass && inactive {
                 self.activate_effect(id);

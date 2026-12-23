@@ -5,7 +5,7 @@
 //! See docs/spec-notes/temporary-scene-bases.md for the bounded save policy.
 
 use crate::game::{Game, GameSnapshot, RetiredSceneBase};
-use crate::nvse_data::{CLONE_BASE, CLONE_LOCAL};
+use crate::ext_state::nvse_data::{CLONE_BASE, CLONE_LOCAL};
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
 

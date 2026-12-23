@@ -39,16 +39,6 @@ fn reff(f: Option<FormId>) -> XVal {
 }
 
 impl Game<'_> {
-    /// A note as it is now: the session's edits, else the record.
-    pub fn note(&self, id: FormId) -> Option<&NoteDef> {
-        self.note_edits.get(&id).or_else(|| self.data.notes.get(&id))
-    }
-
-    /// What a note plays now ([`crate::holotapes::tape_of`]), the session's edits applied.
-    pub fn note_tape(&self, id: FormId) -> Option<crate::holotapes::Tape> {
-        crate::holotapes::tape_of(self.data, self.note(id)?)
-    }
-
     /// Whether the player has read a note: SetNoteRead's session change, else the saved
     /// flag ([`Game::mark_note_read`]).
     pub fn note_read(&self, id: FormId) -> bool {

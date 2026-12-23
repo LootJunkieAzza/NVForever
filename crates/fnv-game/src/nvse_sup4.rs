@@ -9,7 +9,8 @@ use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 use rand_core::RngCore;
-use std::collections::BTreeSet;
+// This module's state in `Game` is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_sup4::{SaveFile, SaveFiles, Sup4State};
 
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {
@@ -32,26 +33,8 @@ fn list(g: &mut Game, items: Vec<XVal>) -> XVal {
     XVal::Array(g.ext.new_array(ArrayKind::List, entries))
 }
 
-/// A save file tracked by the engine: its file stem and size in bytes.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SaveFile {
-    pub name: String,
-    pub bytes: u64,
-}
 
-/// The last save written and the last one loaded this session; the engine sets them
-/// (`nvf_play::save`), and they outlast a load (`Game::take_session`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SaveFiles {
-    pub saved: Option<SaveFile>,
-    pub loaded: Option<SaveFile>,
-}
 
-/// Batch 4's state that a load clears: the scripts MarkScriptOnLoad marked since it.
-#[derive(Debug, Clone, Default)]
-pub struct Sup4State {
-    pub marked: BTreeSet<FormId>,
-}
 
 /// The array's entries, `None` for no array.
 fn entries(g: &Game, v: Option<&XVal>) -> Option<Vec<(XKey, XVal)>> {

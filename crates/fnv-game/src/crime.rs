@@ -1501,7 +1501,7 @@ pub fn is_actor_a_victim(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
 /// wiki IsActorEvil, notes].
 pub fn is_actor_evil(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    if crate::nvse_nx::is_creature(g, r) == Some(true) {
+    if crate::live_reads::is_creature(g, r) == Some(true) {
         return yes(false);
     }
     let mut evil_factions = 0;
