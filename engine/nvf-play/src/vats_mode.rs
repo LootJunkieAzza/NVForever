@@ -8575,6 +8575,31 @@ End)"#,
         assert_eq!(dead_eye.world().resource::<HudMessage>().text(), Refusal::ActionPoints.message());
     }
 
+    /// #9478: what the third-person body bends by in the playback is the aim at the mark. The
+    /// view a frame earlier (here straight down) leaves nothing in it, and seen from outside
+    /// it is the line through the crosshair, a degree or two off the eye's at a distance.
+    #[test]
+    fn a_shot_turns_the_players_pitch_onto_the_mark_whatever_the_view_was() {
+        let mut player = Player { heading: 1.0, pitch: -crate::player::MAX_PITCH, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+        // The reported shot: an ant's head 811 units away, low over the ground.
+        let mark = [0.0, 811.0, 40.0];
+        let to_mark = (mark[2] - player.eye()[2]).atan2(mark[1]);
+        face(&mut player, &PlayerControl::default(), mark);
+        assert!((player.pitch - to_mark).abs() < 1e-5, "first person: {}", player.pitch.to_degrees());
+
+        // Under the third-person camera with a gun aimed, placed while it looked down.
+        let pivot = [0.0, 0.0, 120.0];
+        let looked = -1.0;
+        let (_, at) = crate::control::third_person_spot(pivot, 1.0, looked, crate::control::AIM_SHOULDER, 150.0);
+        let control = PlayerControl { pov: crate::control::Pov::Third, crosshair: Some(Crosshair::placed(at, 1.0, looked, pivot)), ..Default::default() };
+        (player.heading, player.pitch) = (1.0, looked);
+        face(&mut player, &control, mark);
+        assert!((player.pitch - to_mark).abs() < 2f32.to_radians(), "third person: {}", player.pitch.to_degrees());
+        // Next to level: the aim-down clip has a small share of the body.
+        let [(_, level), (_, up), (_, down)] = fnv_actor::player_clips::aim_weights(player.pitch);
+        assert!(level > 0.9 && up == 0.0 && down < 0.1, "level {level}, down {down}");
+    }
+
     #[test]
     fn classic_vats_with_the_detached_camera_takes_targets_where_the_camera_looks() {
         use bevy::camera::{CameraProjection, RenderTargetInfo};

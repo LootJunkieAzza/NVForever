@@ -1554,6 +1554,23 @@ fn load_only(g: &mut Game, cell: u32) {
     g.set_loaded([FormId(cell)].into_iter().collect());
 }
 
+/// #9615: a script's move of the player is kept with its unit and function for the engine's
+/// log; a move of another reference is not.
+#[test]
+fn a_scripted_move_of_the_player_names_its_script() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.run_source("TestNpcREF.SetPos Z 100", Default::default()).unwrap();
+    assert!(g.player_moved_by.is_none());
+    g.run_source("player.SetPos Z -26000", Default::default()).unwrap();
+    let (unit, function) = g.player_moved_by.take().expect("the move's script");
+    assert_eq!(function, "SetPos");
+    assert!(!unit.is_empty());
+    g.run_source("player.MoveTo TestNpcREF", Default::default()).unwrap();
+    assert_eq!(g.player_moved_by.take().map(|m| m.1), Some("MoveTo"));
+}
+
 /// [design: game.rs scripted_refs_in] A scripted door move registers an NPC for
 /// destination GameMode and OnLoad selection, including after a save is restored.
 #[test]
