@@ -91,7 +91,7 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, content_v04, dialogue_v04,
+    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, content_v04, coop_revive_v04, dialogue_v04,
     events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
@@ -102,6 +102,9 @@ pub use combat_vats::{VatsPartSpec, VatsTarget};
 pub use content_v04::{PerkExtras, PerkRequirement};
 pub use dialogue_v04::{
     DialogueChoiceSpec, DialogueLayout, DialogueSceneSpec, DialogueStageSpec,
+};
+pub use coop_revive_v04::{
+    CoopPeerEvent, CoopReviveEvent, CoopReviveEventKind, CoopReviveGivenEvent, CoopRevivedEvent,
 };
 pub use events_v04::{
     CutsceneFinishedEvent, DialogueChoiceEvent as DialogueV04ChoiceEvent, DialogueCloseReason,
@@ -261,6 +264,9 @@ pub trait CodeModV04 {
     fn on_sounds_stop(_ids: Vec<SoundId>) {}
 
     fn on_event_v04(_event: EventV04) {}
+
+    /// A co-op revive event this mod subscribed to (`coop_revive_v04::subscribe`).
+    fn on_coop_revive_event(_event: CoopReviveEvent) {}
 }
 
 /// Export one API 0.4 guest entry point from a `cdylib`. Keep the invocation
@@ -357,6 +363,9 @@ macro_rules! export_codemod_v04 {
             }
             fn on_event_v04(event: $crate::v04::EventV04) {
                 <$guest as $crate::v04::CodeModV04>::on_event_v04(event);
+            }
+            fn on_coop_revive_event(event: $crate::v04::CoopReviveEvent) {
+                <$guest as $crate::v04::CodeModV04>::on_coop_revive_event(event);
             }
         }
 

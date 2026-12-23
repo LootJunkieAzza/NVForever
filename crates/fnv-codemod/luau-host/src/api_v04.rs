@@ -203,6 +203,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_anim_ik_v04(lua, &nvf)?;
     install_dialogue_v04(lua, &nvf)?;
     install_content_v04(lua, &nvf)?;
+    install_coop_revive_v04(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1099,6 +1100,85 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
     )?;
     nvf.set("dialogue_v04", m)?;
     Ok(())
+}
+
+/// `nvf.coop_revive_v04`: `set_revive_item(item or nil)` and `downed_peers()` (#9740).
+fn install_coop_revive_v04(lua: &Lua, nvf: &Table) -> Result<()> {
+    use nvforever_codemod::v04::coop_revive_v04;
+    let m = lua.create_table()?;
+    m.set(
+        "set_revive_item",
+        lua.create_function(|lua, item: Option<f64>| {
+            let item = item.map(|v| checked_u32(v, "item")).transpose()?;
+            match coop_revive_v04::set_revive_item(item) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "downed_peers",
+        lua.create_function(|lua, ()| {
+            let t = lua.create_table()?;
+            for (i, peer) in coop_revive_v04::downed_peers().into_iter().enumerate() {
+                t.set(i + 1, peer)?;
+            }
+            Ok(t)
+        })?,
+    )?;
+    for (name, on) in [("subscribe", true), ("unsubscribe", false)] {
+        m.set(
+            name,
+            lua.create_function(move |_, kind: String| {
+                let kind = parse_coop_revive_kind(&kind)?;
+                if on {
+                    coop_revive_v04::subscribe(kind);
+                } else {
+                    coop_revive_v04::unsubscribe(kind);
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    nvf.set("coop_revive_v04", m)?;
+    Ok(())
+}
+
+fn parse_coop_revive_kind(name: &str) -> Result<nvforever_codemod::v04::CoopReviveEventKind> {
+    use nvforever_codemod::v04::CoopReviveEventKind as K;
+    match name {
+        "player_downed" | "player-downed" => Ok(K::PlayerDowned),
+        "player_up" | "player-up" => Ok(K::PlayerUp),
+        "revive_given" | "revive-given" => Ok(K::ReviveGiven),
+        "revived" => Ok(K::Revived),
+        other => Err(Error::runtime(format!("unknown coop_revive_v04 kind {other:?}"))),
+    }
+}
+
+/// A co-op revive event as the Luau callback `on_coop_revive_event(e)` gets it.
+pub fn coop_revive_event_to_lua(lua: &Lua, event: nvforever_codemod::v04::CoopReviveEvent) -> Result<Table> {
+    use nvforever_codemod::v04::CoopReviveEvent as E;
+    let t = lua.create_table()?;
+    match event {
+        E::PlayerDowned(e) => {
+            t.set("kind", "player_downed")?;
+            t.set("peer_id", e.peer_id)?;
+        }
+        E::PlayerUp(e) => {
+            t.set("kind", "player_up")?;
+            t.set("peer_id", e.peer_id)?;
+        }
+        E::ReviveGiven(e) => {
+            t.set("kind", "revive_given")?;
+            t.set("target_peer", e.target_peer)?;
+            t.set("item", e.item)?;
+        }
+        E::Revived(e) => {
+            t.set("kind", "revived")?;
+            t.set("by_peer", e.by_peer)?;
+        }
+    }
+    Ok(t)
 }
 
 /// `nvf.content_v04.define_perk(spec)`: 0.2's `content.define_perk` fields plus

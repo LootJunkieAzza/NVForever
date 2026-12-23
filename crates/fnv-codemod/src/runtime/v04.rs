@@ -95,6 +95,7 @@ pub(super) use wit_v04::nvforever::api0_4_0::{
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
 };
+pub(super) use wit_v04::nvforever::api0_4_0::coop_revive_v04;
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
 /// `on-event-v04`: `(event) -> ()`.
@@ -2492,6 +2493,65 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl coop_revive_v04::Host for Data {
+    /// A claim on what this player's co-op revives use (#9740). The engine checks the
+    /// item where it picks one; here only the stage, the permission and the form id.
+    fn set_revive_item(&mut self, item: Option<u32>) -> Result<(), types::Error> {
+        self.v04_claim_stage("coop-revive-v04", "game.write")?;
+        if item == Some(0) {
+            return Err(invalid_arg("item form-id must be non-zero"));
+        }
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal() as usize;
+        self.scope.state().record_phase2c_command(
+            &owner,
+            crate::phase2c::Phase2cCommand::SetReviveItem { owner: owner.clone(), load_ordinal, item },
+        );
+        Ok(())
+    }
+
+    fn downed_peers(&mut self) -> Vec<u32> {
+        if self.v04_read_stage("coop-revive-v04", "game.read").is_err() {
+            return Vec::new();
+        }
+        self.phase2c_host().map(|host| host.coop_downed_peers()).unwrap_or_default()
+    }
+
+    fn subscribe(&mut self, kind: coop_revive_v04::CoopReviveEventKind) {
+        if self.api >= crate::ApiVersion::V04 && self.permissions.contains("events") {
+            self.extensions.coop_revive_mask |= coop_revive_kind_bit(kind);
+        }
+    }
+
+    fn unsubscribe(&mut self, kind: coop_revive_v04::CoopReviveEventKind) {
+        if self.api >= crate::ApiVersion::V04 && self.permissions.contains("events") {
+            self.extensions.coop_revive_mask &= !coop_revive_kind_bit(kind);
+        }
+    }
+}
+
+fn coop_revive_kind_bit(kind: coop_revive_v04::CoopReviveEventKind) -> u32 {
+    use crate::phase2c::CoopReviveEvent as E;
+    match kind {
+        coop_revive_v04::CoopReviveEventKind::PlayerDowned => E::PlayerDowned { peer_id: 0 }.bit(),
+        coop_revive_v04::CoopReviveEventKind::PlayerUp => E::PlayerUp { peer_id: 0 }.bit(),
+        coop_revive_v04::CoopReviveEventKind::ReviveGiven => E::ReviveGiven { target_peer: 0, item: 0 }.bit(),
+        coop_revive_v04::CoopReviveEventKind::Revived => E::Revived { by_peer: 0 }.bit(),
+    }
+}
+
+pub(super) fn to_wit_coop_revive_event(event: crate::phase2c::CoopReviveEvent) -> coop_revive_v04::CoopReviveEvent {
+    use crate::phase2c::CoopReviveEvent as E;
+    match event {
+        E::PlayerDowned { peer_id } => coop_revive_v04::CoopReviveEvent::PlayerDowned(coop_revive_v04::CoopPeerEvent { peer_id }),
+        E::PlayerUp { peer_id } => coop_revive_v04::CoopReviveEvent::PlayerUp(coop_revive_v04::CoopPeerEvent { peer_id }),
+        E::ReviveGiven { target_peer, item } => {
+            coop_revive_v04::CoopReviveEvent::ReviveGiven(coop_revive_v04::CoopReviveGivenEvent { target_peer, item })
+        }
+        E::Revived { by_peer } => coop_revive_v04::CoopReviveEvent::Revived(coop_revive_v04::CoopRevivedEvent { by_peer }),
     }
 }
 

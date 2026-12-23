@@ -993,6 +993,13 @@ pub enum Phase2cCommand {
         actor: u32,
         enabled: bool,
     },
+    /// `coop-revive-v04.set-revive-item` (#9740): this player's co-op revives use
+    /// `item` in place of the engine's choice; `None` takes the owner's claim back.
+    SetReviveItem {
+        owner: OwnerScope,
+        load_ordinal: usize,
+        item: Option<u32>,
+    },
     SetAggressionLayer {
         owner: OwnerScope,
         load_ordinal: usize,
@@ -1054,6 +1061,33 @@ pub enum Phase2cAction {
     Scope(ScopeEvent),
 }
 
+/// What a co-op revive tells the mods (`coop-revive-v04`, #9740). No mod owns one:
+/// every mod subscribed to its kind gets it (`Host::dispatch_coop_revive_event`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoopReviveEvent {
+    /// Another co-op player went down, as this game sees it.
+    PlayerDowned { peer_id: u32 },
+    /// Another co-op player got up.
+    PlayerUp { peer_id: u32 },
+    /// On the reviver's game: the downed player's game took the revive and `item` was
+    /// used.
+    ReviveGiven { target_peer: u32, item: u32 },
+    /// On the revived player's game, as the player gets up.
+    Revived { by_peer: u32 },
+}
+
+impl CoopReviveEvent {
+    /// The kind's bit in a mod's subscription mask.
+    pub const fn bit(&self) -> u32 {
+        match self {
+            Self::PlayerDowned { .. } => 1 << 0,
+            Self::PlayerUp { .. } => 1 << 1,
+            Self::ReviveGiven { .. } => 1 << 2,
+            Self::Revived { .. } => 1 << 3,
+        }
+    }
+}
+
 /// Engine bridge for Code Mods 0.2 Phase 2C.
 pub trait Phase2cHost: Send + Sync {
     /// Allocate or return the existing durable runtime FormID for `(mod_id, key)`.
@@ -1074,6 +1108,12 @@ pub trait Phase2cHost: Send + Sync {
 
     /// Deliver committed commands and scope events in exact chronological order.
     fn apply_actions(&self, actions: &[Phase2cAction]);
+
+    /// The co-op players who are down now, as this game sees them (`coop-net` peer
+    /// ids; `coop-revive-v04.downed-peers`).
+    fn coop_downed_peers(&self) -> Vec<u32> {
+        Vec::new()
+    }
 
     /// Drain transient handles that expired or failed asynchronously on the engine side.
     fn drain_finished_handles(&self) -> Vec<(OwnerScope, HandleToken)> {

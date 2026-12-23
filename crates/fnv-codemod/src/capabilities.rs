@@ -109,12 +109,13 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
             "globals",
             "spatial-query",
             "spatial-query-ext",
+            "coop-revive-v04",
         ],
     ),
     v01(
         "game.write",
         "Change the game world",
-        &["refs", "actors", "inventory", "quests", "globals", "script"],
+        &["refs", "actors", "inventory", "quests", "globals", "script", "coop-revive-v04"],
     ),
     v01(
         "events",
@@ -427,6 +428,7 @@ const V04_GATED: &[&str] = &[
     "anim-ik-v04",
     "dialogue-v04",
     "content-v04",
+    "coop-revive-v04",
     "events-v04",
 ];
 
@@ -622,6 +624,11 @@ pub(crate) fn import_any_permissions(
         },
         "dialogue-v04" => &["dialogue.scene"],
         "content-v04" => &["content.define"],
+        "coop-revive-v04" => match function {
+            Some("set-revive-item") => &["game.write"],
+            Some("subscribe" | "unsubscribe") => &["events"],
+            _ => &["game.read"],
+        },
         "events-v04" => &["events"],
         _ => &[],
     }

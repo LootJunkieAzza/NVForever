@@ -24,6 +24,8 @@ pub(super) struct State {
     pub(super) events_v03_mask: u32,
     pub(super) events_v031_mask: u32,
     pub(super) events_v04_mask: u32,
+    /// `coop-revive-v04.subscribe` (`crate::phase2c::CoopReviveEvent::bit`).
+    pub(super) coop_revive_mask: u32,
     pub(super) pre_damage_subscribed: bool,
     pub(super) hooks: u8,
     schema: ConfigSchema,

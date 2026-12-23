@@ -1087,6 +1087,59 @@ interface content-v04 {
     define-perk-v04: func(spec: perk-def, extras: perk-extras) -> result<runtime-form-result, error>;
 }
 
+// Gated by `game.write` (`set-revive-item`), `game.read` (`downed-peers`) and
+// `events` (`subscribe`), api = "0.4". Gameplay tier (Wasm & Luau). What a co-op
+// revive lets a mod do (#9740); the revive itself is the engine's. Its events come
+// through the optional export `on-coop-revive-event`, not `on-event-v04`: a case
+// added to `event-v04` would stop every mod compiled before it from loading.
+interface coop-revive-v04 {
+    use nvforever:api/types@0.1.0.{form-id, error};
+
+    // This player's revives use `item` in place of the engine's choice (a Stimpak);
+    // none takes the claim back. The engine checks the claim each time it picks: an
+    // ingestible the player carries, else its own choice stands. One claim per mod;
+    // the last mod in load order with a claim wins; it goes with its mod.
+    set-revive-item: func(item: option<form-id>) -> result<_, error>;
+
+    // The co-op players who are down now, as this game sees them (`coop-net` peer ids).
+    downed-peers: func() -> list<u32>;
+
+    // Another co-op player went down or got up, as this game sees it.
+    record coop-peer-event {
+        peer-id: u32,
+    }
+
+    // On the reviver's game: the downed player's game took the revive and `item`
+    // was used.
+    record coop-revive-given-event {
+        target-peer: u32,
+        item: form-id,
+    }
+
+    // On the revived player's game, as the player gets up.
+    record coop-revived-event {
+        by-peer: u32,
+    }
+
+    enum coop-revive-event-kind {
+        player-downed,
+        player-up,
+        revive-given,
+        revived,
+    }
+
+    variant coop-revive-event {
+        player-downed(coop-peer-event),
+        player-up(coop-peer-event),
+        revive-given(coop-revive-given-event),
+        revived(coop-revived-event),
+    }
+
+    // Every mod that subscribed to a kind gets its events (`events`).
+    subscribe: func(kind: coop-revive-event-kind);
+    unsubscribe: func(kind: coop-revive-event-kind);
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1109,6 +1162,7 @@ world code-mod-host-v04 {
     import anim-ik-v04;
     import dialogue-v04;
     import content-v04;
+    import coop-revive-v04;
     import events-v04;
 }
 
@@ -1133,6 +1187,7 @@ world code-mod-v04 {
     import anim-ik-v04;
     import dialogue-v04;
     import content-v04;
+    import coop-revive-v04;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};
@@ -1142,4 +1197,7 @@ world code-mod-v04 {
     export on-pose-finalize: func(dt: f32, posts: list<actor-post>) -> list<pose-out>;
     // Gameplay tier 0.4 extension events.
     export on-event-v04: func(e: event-v04);
+    use coop-revive-v04.{coop-revive-event};
+    // Co-op revive events (`coop-revive-v04.subscribe`). Optional, as every export.
+    export on-coop-revive-event: func(e: coop-revive-event);
 }

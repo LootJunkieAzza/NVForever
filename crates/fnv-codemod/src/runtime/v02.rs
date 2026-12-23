@@ -2907,7 +2907,7 @@ pub(super) fn from_wit_dialogue_response(
 }
 
 impl Data {
-    fn phase2c_host(&self) -> Option<std::sync::Arc<dyn Phase2cHost>> {
+    pub(super) fn phase2c_host(&self) -> Option<std::sync::Arc<dyn Phase2cHost>> {
         self.scope.state().phase2c()
     }
 

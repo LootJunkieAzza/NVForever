@@ -1772,6 +1772,19 @@ declare nvf: {
         close_dialogue_scene: (scene: number) -> (boolean?, HostError?),
     },
 
+    -- A co-op revive (the revive itself is the engine's). Its events come to the
+    -- global function on_coop_revive_event(e), with e.kind one of "player_downed" /
+    -- "player_up" ({ peer_id }), "revive_given" ({ target_peer, item }) and
+    -- "revived" ({ by_peer }).
+    coop_revive_v04: {
+        -- This player's revives use `item` (an ingestible carried) instead of a
+        -- Stimpak; nil takes the claim back.
+        set_revive_item: (item: number?) -> (boolean?, HostError?),
+        downed_peers: () -> { number },
+        subscribe: (kind: "player-downed" | "player-up" | "revive-given" | "revived") -> (),
+        unsubscribe: (kind: "player-downed" | "player-up" | "revive-given" | "revived") -> (),
+    },
+
     content_v04: {
         -- content.define_perk's fields (key, name, description, clone_from, min_level,
         -- ranks, playable) plus a picture, requirements and "only in co-op".

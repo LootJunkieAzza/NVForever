@@ -61,6 +61,7 @@ fn normalize_commands(actions: &[Phase2cAction]) -> Vec<String> {
         .iter()
         .filter_map(|a| match a {
             Phase2cAction::Command(cmd) => Some(match cmd {
+                Phase2cCommand::SetReviveItem { item, .. } => format!("revive-item:{item:?}"),
                 Phase2cCommand::DefineRuntimeForm { form_id, spec, .. } => {
                     format!("define:{:08x}:{}:{}", form_id, spec.kind().as_str(), spec.key())
                 }
@@ -660,4 +661,140 @@ function-prefix = "P2cP_"
     for key in ["bad-icon", "bad-ext", "bad-av", "bad-least", "bad-many"] {
         assert!(p2c.resolve_runtime_form("p2c-perk-v04", key).is_none(), "{key} got a form");
     }
+}
+
+/// A co-op players list for `coop-revive-v04.downed-peers`, over the recording host.
+struct DownedHost {
+    inner: Arc<RecordingPhase2cHost>,
+    down: Vec<u32>,
+}
+
+impl Phase2cHost for DownedHost {
+    fn allocate_runtime_form(&self, mod_id: &str, key: &str, kind: crate::phase2c::RuntimeFormKind) -> Result<u32, String> {
+        self.inner.allocate_runtime_form(mod_id, key, kind)
+    }
+    fn resolve_runtime_form(&self, mod_id: &str, key: &str) -> Option<u32> {
+        self.inner.resolve_runtime_form(mod_id, key)
+    }
+    fn allocate_world_ref(&self, base: u32) -> Result<u32, String> {
+        self.inner.allocate_world_ref(base)
+    }
+    fn apply_actions(&self, actions: &[Phase2cAction]) {
+        self.inner.apply_actions(actions);
+    }
+    fn coop_downed_peers(&self) -> Vec<u32> {
+        self.down.clone()
+    }
+}
+
+fn coop_revive_package(dir: &Path, id: &str, permissions: &str, script: &str) -> Package {
+    fs::write(dir.join("main.luau"), script).unwrap();
+    fs::write(
+        dir.join("codemod.toml"),
+        format!(
+            r#"id = "{id}"
+name = "Co-op revive"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "coop-revive-v04"
+permissions = [{permissions}]
+function-prefix = "CoRv_"
+"#
+        ),
+    )
+    .unwrap();
+    Package::open(dir).unwrap()
+}
+
+/// Code Mods 0.4 `coop-revive-v04` from Luau (#9740): the item claim reaches the engine
+/// bridge (set, changed, taken back), `downed-peers` answers the bridge's list, and the
+/// four co-op events reach a mod through `on_coop_revive_event`, and only the kinds it
+/// is subscribed to.
+#[test]
+fn luau_v04_coop_revive_claim_peers_and_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = coop_revive_package(
+        dir.path(),
+        "coop-revive-mod",
+        r#""game.read", "game.write", "events", "save""#,
+        r#"
+local seen = {}
+function on_init()
+    local peers = nvf.coop_revive_v04.downed_peers()
+    storage.set("peers", tostring(#peers) .. ":" .. tostring(peers[1]) .. "," .. tostring(peers[2]))
+    local ok, err = nvf.coop_revive_v04.set_revive_item(0x1234)
+    assert(ok and err == nil, "claim failed: " .. tostring(err and err.message))
+    assert(nvf.coop_revive_v04.set_revive_item(0x1235))
+    assert(nvf.coop_revive_v04.set_revive_item(nil))
+    local bad, e = nvf.coop_revive_v04.set_revive_item(0)
+    assert(bad == nil and e.code == "invalid-arg", "form id 0 must be refused")
+    nvf.coop_revive_v04.subscribe("player-downed")
+    nvf.coop_revive_v04.subscribe("player-up")
+    nvf.coop_revive_v04.unsubscribe("player-up")
+    nvf.coop_revive_v04.subscribe("revive-given")
+    nvf.coop_revive_v04.subscribe("revived")
+end
+function on_coop_revive_event(e)
+    if e.kind == "player_downed" then seen[#seen + 1] = "down:" .. tostring(e.peer_id)
+    elseif e.kind == "player_up" then seen[#seen + 1] = "up:" .. tostring(e.peer_id)
+    elseif e.kind == "revive_given" then seen[#seen + 1] = "given:" .. tostring(e.target_peer) .. ":" .. tostring(e.item)
+    elseif e.kind == "revived" then seen[#seen + 1] = "revived:" .. tostring(e.by_peer)
+    end
+    storage.set("seen", table.concat(seen, " "))
+end
+"#,
+    );
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let recording = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::new(DownedHost { inner: Arc::clone(&recording), down: vec![2, 5] }) as Arc<dyn Phase2cHost>).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("coop-revive-mod"));
+    assert_eq!(h.snapshot()["coop-revive-mod"].storage["peers"], b"2:2,5");
+    let claims: Vec<String> = normalize_commands(&recording.actions()).into_iter().filter(|c| c.starts_with("revive-item")).collect();
+    assert_eq!(claims, ["revive-item:Some(4660)", "revive-item:Some(4661)", "revive-item:None"]);
+
+    use crate::phase2c::CoopReviveEvent;
+    for event in [
+        CoopReviveEvent::PlayerDowned { peer_id: 2 },
+        CoopReviveEvent::PlayerUp { peer_id: 2 },
+        CoopReviveEvent::ReviveGiven { target_peer: 2, item: 0x15 },
+        CoopReviveEvent::Revived { by_peer: 1 },
+    ] {
+        h.dispatch_coop_revive_event(event, Some(&mut game));
+    }
+    assert_eq!(h.snapshot()["coop-revive-mod"].storage["seen"], b"down:2 given:2:21 revived:1", "player-up was unsubscribed from");
+}
+
+/// Without `game.write` the item claim is refused, and nothing reaches the bridge.
+#[test]
+fn luau_v04_coop_revive_claim_needs_game_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = coop_revive_package(
+        dir.path(),
+        "coop-revive-ro",
+        r#""game.read", "save""#,
+        r#"
+function on_init()
+    local ok, err = nvf.coop_revive_v04.set_revive_item(0x1234)
+    storage.set("claim", ok and "taken" or tostring(err and err.code))
+    storage.set("peers", tostring(#nvf.coop_revive_v04.downed_peers()))
+end
+"#,
+    );
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let recording = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    let snap = h.snapshot();
+    assert_eq!(snap["coop-revive-ro"].storage["claim"], b"denied");
+    assert_eq!(snap["coop-revive-ro"].storage["peers"], b"0");
+    assert!(normalize_commands(&recording.actions()).iter().all(|c| !c.starts_with("revive-item")));
 }

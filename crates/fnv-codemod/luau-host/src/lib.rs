@@ -112,6 +112,7 @@ mod bindings {
             "nvforever:api/anim-ik-v04@0.4.0": nvforever_codemod::v04::anim_ik_v04,
             "nvforever:api/dialogue-v04@0.4.0": nvforever_codemod::v04::dialogue_v04,
             "nvforever:api/content-v04@0.4.0": nvforever_codemod::v04::content_v04,
+            "nvforever:api/coop-revive-v04@0.4.0": nvforever_codemod::v04::coop_revive_v04,
             "nvforever:api/events-v04@0.4.0": nvforever_codemod::v04::events_v04,
         },
     });
@@ -511,6 +512,21 @@ impl Guest for GuestHost {
                     "on_event_v04",
                     move |lua| {
                         let t = api_v04::event_v04_to_lua(lua, e)?;
+                        Ok(MultiValue::from_iter([LuaValue::Table(t)]))
+                    },
+                    |_, _| Ok(()),
+                )
+            }));
+        }
+    }
+
+    fn on_coop_revive_event(e: nvforever_codemod::v04::CoopReviveEvent) {
+        if is_v04() {
+            log_error(with_host(|host| {
+                host.callback(
+                    "on_coop_revive_event",
+                    move |lua| {
+                        let t = api_v04::coop_revive_event_to_lua(lua, e)?;
                         Ok(MultiValue::from_iter([LuaValue::Table(t)]))
                     },
                     |_, _| Ok(()),

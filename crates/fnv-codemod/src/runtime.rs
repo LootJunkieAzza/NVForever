@@ -1798,6 +1798,10 @@ impl Host {
             .get_func(&mut store, "on-event-v04")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_coop_revive_event = instance
+            .get_func(&mut store, "on-coop-revive-event")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_interop_call = instance
             .get_func(&mut store, "on-interop-call")
             .map(|f| f.typed(&store))
@@ -1906,6 +1910,7 @@ impl Host {
             on_pipboy_input,
             on_event_v031,
             on_event_v04,
+            on_coop_revive_event,
             on_interop_call,
             on_pre_damage,
             on_dialogue_choice,
@@ -2546,6 +2551,40 @@ impl Host {
                 index,
                 game.as_deref_mut(),
                 GuestCall::EventV04(v04::to_wit_event_v04(&event)),
+            );
+        }
+    }
+
+    /// Deliver a co-op revive event (`coop-revive-v04`, #9740) to every API 0.4 mod
+    /// that subscribed to its kind and exports `on-coop-revive-event`.
+    pub fn dispatch_coop_revive_event(
+        &mut self,
+        event: crate::phase2c::CoopReviveEvent,
+        game: Option<&mut Game<'_>>,
+    ) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let kind_bit = event.bit();
+        let mut game = game;
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_coop_revive_event.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V04
+                || !data.permissions.contains("events")
+                || (data.extensions.coop_revive_mask & kind_bit) == 0
+            {
+                continue;
+            }
+            let _ = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::CoopReviveEvent(v04::to_wit_coop_revive_event(event)),
             );
         }
     }
@@ -3527,6 +3566,7 @@ struct Tier {
     on_pipboy_input: Option<TypedFunc<(String,), ()>>,
     on_event_v031: Option<TypedFunc<(v031::events_v031::ExtensionEvent,), ()>>,
     on_event_v04: Option<v04::EventV04Func>,
+    on_coop_revive_event: Option<TypedFunc<(v04::coop_revive_v04::CoopReviveEvent,), ()>>,
     on_interop_call: Option<InteropCallFunc>,
     on_pre_damage: Option<
         TypedFunc<

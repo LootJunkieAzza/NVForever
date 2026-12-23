@@ -162,6 +162,24 @@ pub fn dispatch_event_v04(
     });
 }
 
+/// Dispatch a co-op revive event (`coop-revive-v04`, #9740) to the API 0.4 mods that
+/// subscribed to its kind.
+pub fn dispatch_coop_revive_event(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    event: fnv_codemod::phase2c::CoopReviveEvent,
+) {
+    let Some(host) = rt.codemods.as_deref().and_then(|s| s.host.as_ref()).cloned() else {
+        return;
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return;
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.dispatch_coop_revive_event(event, Some(&mut rt.game));
+    });
+}
+
 mod preferences;
 mod ui_xml;
 pub(crate) use preferences::display as config_value_text;

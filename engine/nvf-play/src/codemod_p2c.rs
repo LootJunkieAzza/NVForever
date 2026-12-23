@@ -245,6 +245,12 @@ struct Phase2cState {
     pending_ai_clear: Vec<u32>,
     /// Companion registrations owned by mods (`actor -> active owners`).
     companion_owners: BTreeMap<u32, BTreeSet<OwnerScope>>,
+    /// `coop-revive-v04.set-revive-item` claims (#9740): each owner's item with its
+    /// mod's place in the load order.
+    revive_items: Vec<(OwnerScope, usize, u32)>,
+    /// The co-op players down now, as `nvforever`'s co-op tells it
+    /// (`coop-revive-v04.downed-peers`).
+    coop_downed: Vec<u32>,
     dirty_companions: BTreeSet<u32>,
     /// Layered aggression / confidence overrides + dirty actor sets (applied nonpersistently on `Game`).
     aggression_layers: BTreeMap<u32, Vec<StatLayerEntry>>,
@@ -380,6 +386,7 @@ impl Phase2cState {
             let live = self.bridge_to_world.get(&actor).copied().unwrap_or(actor);
             self.pending_ai_clear.push(live);
         }
+        self.revive_items.retain(|(o, _, _)| o != owner);
         // Retire companions BEFORE clearing `bridge_to_world`.
         let mut dirty_comp = Vec::new();
         for (&actor, owners) in self.companion_owners.iter_mut() {
@@ -551,6 +558,23 @@ pub struct Phase2cBridge {
 }
 
 impl Phase2cBridge {
+    /// What a mod claimed this player's co-op revives use (`coop-revive-v04`, #9740):
+    /// the claim of the last mod in load order that has one. The caller checks the item
+    /// (`crate::coop_mates::revive_item`).
+    pub fn revive_item_claim(&self) -> Option<FormId> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.revive_items.iter().max_by_key(|(owner, ordinal, _)| (*ordinal, owner.mod_id.to_string())).map(|(_, _, item)| FormId(*item))
+    }
+
+    /// The co-op players down now (their `coop-net` peer ids), for
+    /// `coop-revive-v04.downed-peers`; `nvforever`'s co-op keeps it.
+    pub fn set_coop_downed_peers(&self, peers: Vec<u32>) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.coop_downed != peers {
+            st.coop_downed = peers;
+        }
+    }
+
     /// Reset per-world runtime overlays and pending queues on save load or new game while
     /// preserving durable `(mod_id, content_key) -> form_id` bindings.
     pub(crate) fn reset_for_new_session(&self, world_instance: u64) {
@@ -569,6 +593,8 @@ impl Phase2cBridge {
         st.pending_ai_set.clear();
         st.pending_ai_clear.clear();
         st.companion_owners.clear();
+        st.revive_items.clear();
+        st.coop_downed.clear();
         st.dirty_companions.clear();
         st.aggression_layers.clear();
         st.confidence_layers.clear();
@@ -999,6 +1025,10 @@ impl Phase2cHost for Phase2cBridge {
             .copied()
     }
 
+    fn coop_downed_peers(&self) -> Vec<u32> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).coop_downed.clone()
+    }
+
     fn allocate_world_ref(&self, _base: u32) -> Result<u32, String> {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         st.ensure_allocators();
@@ -1244,6 +1274,12 @@ impl Phase2cHost for Phase2cBridge {
                     Phase2cCommand::ClearAiOrders { actor, .. } => {
                         st.ai_orders.remove(actor);
                         st.pending_ai_clear.push(*actor);
+                    }
+                    Phase2cCommand::SetReviveItem { owner, load_ordinal, item } => {
+                        st.revive_items.retain(|(o, _, _)| o != owner);
+                        if let Some(item) = item {
+                            st.revive_items.push((owner.clone(), *load_ordinal, *item));
+                        }
                     }
                     Phase2cCommand::SetCompanion {
                         owner,
@@ -3131,6 +3167,45 @@ mod tests {
         let sheet = PerkSheet::of_player(&mut rt.game, 10);
         assert!(sheet.perks.contains(&medic) && !sheet.can_take(medic));
         rt.game.coop_session = false;
+    }
+
+    /// `coop-revive-v04.set-revive-item` (#9740): one claim per mod, the last mod in load
+    /// order wins, `none` takes a claim back, and a claim goes with its mod and with the
+    /// session. `downed-peers` answers what the co-op side last told the bridge.
+    #[test]
+    fn revive_item_claims_follow_load_order_and_go_with_their_mod() {
+        let bridge = Phase2cBridge::default();
+        let (first, last) = (test_owner("mod-a", 1), test_owner("mod-b", 1));
+        let claim = |owner: &OwnerScope, load_ordinal: usize, item: Option<u32>| {
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::SetReviveItem { owner: owner.clone(), load_ordinal, item })]);
+        };
+        let retire = |owner: &OwnerScope| {
+            bridge.apply_actions(&[Phase2cAction::Scope(ScopeEvent::OwnerRetired {
+                owner: owner.clone(),
+                reason: RetireReason::Unload,
+                targets: Vec::new(),
+                released: Vec::new(),
+            })]);
+        };
+        assert_eq!(bridge.revive_item_claim(), None);
+        claim(&last, 1, Some(0x20));
+        claim(&first, 0, Some(0x10));
+        assert_eq!(bridge.revive_item_claim(), Some(FormId(0x20)), "the later mod's");
+        claim(&last, 1, Some(0x21));
+        assert_eq!(bridge.revive_item_claim(), Some(FormId(0x21)), "a mod's new claim replaces its old one");
+        claim(&last, 1, None);
+        assert_eq!(bridge.revive_item_claim(), Some(FormId(0x10)));
+        claim(&last, 1, Some(0x20));
+        retire(&last);
+        assert_eq!(bridge.revive_item_claim(), Some(FormId(0x10)), "a retired mod's claim is gone");
+        bridge.reset_for_new_session(1);
+        assert_eq!(bridge.revive_item_claim(), None);
+
+        assert!(bridge.coop_downed_peers().is_empty());
+        bridge.set_coop_downed_peers(vec![2, 3]);
+        assert_eq!(bridge.coop_downed_peers(), vec![2, 3]);
+        bridge.reset_for_new_session(2);
+        assert!(bridge.coop_downed_peers().is_empty());
     }
 
     #[test]
