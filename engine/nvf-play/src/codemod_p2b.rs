@@ -835,6 +835,8 @@ pub struct CameraLayerState {
     pace: Option<(String, fnv_codemod::phase2b::WeaponPace)>,
     motion: Vec<String>,
     smoothing: Vec<String>,
+    /// The detached camera a mod asks for (`third-person-camera`, 0.4).
+    free: Option<(String, fnv_codemod::phase2b::FreeCamera)>,
 }
 
 /// `owner` joins or leaves the mods that ask for something.
@@ -862,6 +864,7 @@ impl CameraLayerState {
             && self.pace.is_none()
             && self.motion.is_empty()
             && self.smoothing.is_empty()
+            && self.free.is_none()
     }
 
     /// `owner` puts the third-person camera at `spot`, or gives it back (`None`). A mod that
@@ -926,6 +929,21 @@ impl CameraLayerState {
     /// The ground inertia's weight a mod has set.
     pub fn ground_weight(&self) -> Option<f32> {
         self.ground.as_ref().map(|(_, w)| *w)
+    }
+
+    /// `owner` detaches the third-person camera as `camera`, or lets go of it (another mod's
+    /// stays); the latest mod to ask has it.
+    pub fn set_free_camera(&mut self, owner: &str, camera: Option<fnv_codemod::phase2b::FreeCamera>) {
+        match camera.and_then(|c| c.bounded().ok()) {
+            Some(c) => self.free = Some((owner.to_owned(), c)),
+            None if self.free.as_ref().is_some_and(|(o, _)| o == owner) => self.free = None,
+            None => {}
+        }
+    }
+
+    /// The detached camera a mod asks for.
+    pub fn free_camera(&self) -> Option<fnv_codemod::phase2b::FreeCamera> {
+        self.free.as_ref().map(|(_, c)| *c)
     }
 
     /// `owner` sets the weapon's pace, or gives it back to the settings (another mod's stays);
@@ -1186,6 +1204,10 @@ impl CameraLayerState {
         }
         if self.pace.as_ref().is_some_and(|(o, _)| o == owner) {
             self.pace = None;
+            removed += 1;
+        }
+        if self.free.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.free = None;
             removed += 1;
         }
         for asked in [&mut self.motion, &mut self.smoothing] {
@@ -3079,6 +3101,7 @@ struct InputSnapshotMirror {
     body: Option<fnv_codemod::phase2b::BodyState>,
     gait: Option<fnv_codemod::phase2b::GaitState>,
     feel: Option<fnv_codemod::phase2b::WeaponFeel>,
+    posture: Option<fnv_codemod::phase2b::Posture>,
 }
 
 /// Maximum number of navmesh waypoints returned by `spatial-query.find-navmesh-path`.
@@ -3106,6 +3129,8 @@ pub struct Phase2bBridge {
     gait_asked: Arc<std::sync::atomic::AtomicBool>,
     /// The same for the weapon in hand (`first-person-feel`).
     feel_asked: Arc<std::sync::atomic::AtomicBool>,
+    /// The same for what the player does (`third-person-camera`).
+    posture_asked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Phase2bBridge {
@@ -3197,6 +3222,16 @@ impl Phase2bBridge {
         self.input.write().unwrap_or_else(PoisonError::into_inner).gait = gait;
     }
 
+    /// Whether a mod has asked what the player does (`publish_posture`).
+    pub fn posture_asked(&self) -> bool {
+        self.posture_asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the player does this frame (`crate::control::detach_camera`).
+    pub fn publish_posture(&self, posture: Option<fnv_codemod::phase2b::Posture>) {
+        self.input.write().unwrap_or_else(PoisonError::into_inner).posture = posture;
+    }
+
     /// Whether a mod has asked about the weapon in hand (`publish_weapon_feel`).
     pub fn weapon_feel_asked(&self) -> bool {
         self.feel_asked.load(std::sync::atomic::Ordering::Relaxed)
@@ -3219,6 +3254,11 @@ impl Phase2bBridge {
 }
 
 impl Phase2bHost for Phase2bBridge {
+    fn posture(&self) -> Option<fnv_codemod::phase2b::Posture> {
+        self.posture_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.input.read().unwrap_or_else(PoisonError::into_inner).posture
+    }
+
     fn weapon_feel(&self) -> Option<fnv_codemod::phase2b::WeaponFeel> {
         self.feel_asked.store(true, std::sync::atomic::Ordering::Relaxed);
         self.input.read().unwrap_or_else(PoisonError::into_inner).feel
@@ -3597,6 +3637,7 @@ fn drive_phase2b_play(
                     }
                 }
                 Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
+                Phase2bCommand::SetFreeCamera { owner, camera: free } => camera.set_free_camera(&owner.mod_id, free),
                 Phase2bCommand::SetWeaponPace { owner, pace } => camera.set_weapon_pace(&owner.mod_id, pace),
                 Phase2bCommand::SetCameraMotion { owner, on } => camera.set_camera_motion(&owner.mod_id, on),
                 Phase2bCommand::SetClipSmoothing { owner, on } => camera.set_clip_smoothing(&owner.mod_id, on),
@@ -4108,12 +4149,18 @@ mod tests {
         layers.set_weapon_pace("b", Some(pace(9.0)));
         layers.set_weapon_pace("a", None);
         assert_eq!(layers.weapon_pace().map(|p| p.draw), Some(4.0), "the latest's, held to the bounds");
+        let free = |lean| fnv_codemod::phase2b::FreeCamera { body: fnv_codemod::phase2b::BodyTurn::Travel, travel_share: 9.0, face_share: 0.2, lean };
+        layers.set_free_camera("b", Some(free(false)));
+        layers.set_free_camera("a", Some(free(true)));
+        layers.set_free_camera("b", None);
+        assert!(layers.free_camera().is_some_and(|c| c.lean && c.travel_share == 1.0), "the latest's, within bounds");
         for (owner, on) in [("a", true), ("a", true), ("b", true), ("b", false)] {
             layers.set_camera_motion(owner, on);
             layers.set_clip_smoothing(owner, on);
         }
         assert!(layers.camera_motion() && layers.clip_smoothing());
-        assert_eq!(layers.retire_owner("a"), 2);
+        assert_eq!(layers.retire_owner("a"), 3);
+        assert!(layers.free_camera().is_none());
         assert!(!layers.camera_motion() && !layers.clip_smoothing() && layers.weapon_pace().is_some());
         assert_eq!(layers.retire_owner("b"), 1);
         assert!(layers.is_empty());

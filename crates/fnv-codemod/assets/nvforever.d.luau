@@ -1788,6 +1788,20 @@ declare nvf: {
         -- The turns are multiples of how far the mouse turns the view.
         start_orbit: (orbit: { turn_across: number, turn_up_down: number, max_distance: number? }) -> (boolean?, HostError?),
         stop_orbit: () -> (boolean?, HostError?),
+        -- game.read. What the player does; nil until they are in the world (and on the first call).
+        posture: () -> ({
+            sneaking: boolean, weapon_out: boolean, aiming: boolean, firing: boolean, idling: boolean,
+        }?, HostError?),
+        -- input.bind. The look turns the camera around the player, and the body turns to the way
+        -- it moves, to face where the camera looks, or holds its heading. Kept until set again or
+        -- nil. The shares are of the turn left, made each 60th of a second (0.02 to 1; 0.1 and
+        -- 0.2 when left out).
+        set_free: (camera: {
+            body: "travel" | "face" | "hold",
+            travel_share: number?,
+            face_share: number?,
+            lean: boolean?,
+        }?) -> (boolean?, HostError?),
     },
 
     first_person_feel: {

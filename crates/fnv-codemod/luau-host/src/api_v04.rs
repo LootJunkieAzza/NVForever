@@ -1105,7 +1105,8 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
     Ok(())
 }
 
-/// `nvf.third_person_camera` (#9752): `state()`, `set_spot(spot or nil)`, `start_orbit(orbit)`
+/// `nvf.third_person_camera` (#9752): `state()`, `set_spot(spot or nil)`,
+/// `posture()`, `set_free(camera or nil)`, `start_orbit(orbit)`
 /// and `stop_orbit()`.
 fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
     let m = lua.create_table()?;
@@ -1171,6 +1172,47 @@ fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
         lua.create_function(|lua, ()| match third_person_camera::stop_orbit() {
             Ok(()) => multi_ok_unit(),
             Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "posture",
+        lua.create_function(|lua, ()| match third_person_camera::get_posture() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(p)) => {
+                let t = lua.create_table()?;
+                t.set("sneaking", p.sneaking)?;
+                t.set("weapon_out", p.weapon_out)?;
+                t.set("aiming", p.aiming)?;
+                t.set("firing", p.firing)?;
+                t.set("idling", p.idling)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_free",
+        lua.create_function(|lua, camera: Option<Table>| {
+            use third_person_camera::{BodyTurn, FreeCamera};
+            let camera = camera
+                .map(|t| {
+                    Ok::<_, Error>(FreeCamera {
+                        body: match t.get::<Option<String>>("body")?.as_deref() {
+                            Some("travel") => BodyTurn::Travel,
+                            Some("face") => BodyTurn::Face,
+                            Some("hold") => BodyTurn::Hold,
+                            _ => return Err(Error::runtime("body must be travel, face or hold")),
+                        },
+                        travel_share: opt_f32(&t, "travel_share")?.unwrap_or(0.1),
+                        face_share: opt_f32(&t, "face_share")?.unwrap_or(0.2),
+                        lean: t.get::<Option<bool>>("lean")?.unwrap_or(false),
+                    })
+                })
+                .transpose()?;
+            match third_person_camera::set_free_camera(camera) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
         })?,
     )?;
     nvf.set("third_person_camera", m)?;

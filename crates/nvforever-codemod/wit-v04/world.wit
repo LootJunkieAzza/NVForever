@@ -1094,6 +1094,33 @@ interface third-person-camera {
         max-distance: option<f32>,
     }
 
+    // What the player does, for a detached camera to go by.
+    record posture {
+        sneaking: bool,
+        weapon-out: bool,
+        // Aiming or blocking.
+        aiming: bool,
+        // The attack control is held with the weapon out.
+        firing: bool,
+        // An idle animation plays on the player: a script's, drinking at a tap, a fidget.
+        idling: bool,
+    }
+
+    // What the body does under a detached camera: it turns to the way it moves and goes
+    // straight ahead; it turns to face where the camera looks, and the camera is behind it
+    // again; or it holds its heading. In the last two the keys move it as the camera sees them.
+    enum body-turn { travel, face, hold }
+
+    record free-camera {
+        body: body-turn,
+        // How quickly it turns to travel and to face: the share of the turn left made each
+        // 60th of a second, 0.02 to 1 (at once).
+        travel-share: f32,
+        face-share: f32,
+        // The body leans into starts, stops and turns as it travels with the weapon away.
+        lean: bool,
+    }
+
     // Requires `game.read`. None until the player is in the world.
     get-camera-state: func() -> result<option<camera-state>, error>;
     // Requires `input.bind`. The third-person camera goes to `spot` and stays until the
@@ -1108,6 +1135,13 @@ interface third-person-camera {
     start-orbit: func(orbit: camera-orbit) -> result<_, error>;
     // Requires `input.bind`. Ends the mod's own orbit, if it is on.
     stop-orbit: func() -> result<_, error>;
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-posture: func() -> result<option<posture>, error>;
+    // Requires `input.bind`. In third person the look turns the camera around the player, not
+    // the player, and the body does as `body` says; from travel only does the camera come away.
+    // Kept until the mod sets another or none, which turns the player to the camera's way. It
+    // goes before the settings' own detached camera. The latest mod to set one has it.
+    set-free-camera: func(camera: option<free-camera>) -> result<_, error>;
 }
 
 // Gated per function (api = "0.4"). Gameplay tier.

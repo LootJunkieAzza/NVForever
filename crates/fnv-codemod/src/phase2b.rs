@@ -518,6 +518,48 @@ impl CameraOrbit {
     }
 }
 
+/// What the player does, as `third-person-camera.get-posture` gives it (API 0.4, #9799).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Posture {
+    pub sneaking: bool,
+    pub weapon_out: bool,
+    pub aiming: bool,
+    pub firing: bool,
+    pub idling: bool,
+}
+
+/// What the body does under a mod's detached camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyTurn {
+    Travel,
+    Face,
+    Hold,
+}
+
+/// The detached camera a mod asks for (`third-person-camera.set-free-camera`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreeCamera {
+    pub body: BodyTurn,
+    pub travel_share: f32,
+    pub face_share: f32,
+    pub lean: bool,
+}
+
+impl FreeCamera {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        if !self.travel_share.is_finite() || !self.face_share.is_finite() {
+            return Err("free camera: every number must be finite");
+        }
+        let share = |v: f32| v.clamp(0.02, 1.0);
+        Ok(FreeCamera {
+            travel_share: share(self.travel_share),
+            face_share: share(self.face_share),
+            ..self
+        })
+    }
+}
+
 /// Where a mod puts the third-person camera (`set-camera-spot`): right and up of the
 /// pivot, game units, and no farther behind than `max_distance`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -729,6 +771,12 @@ pub enum Phase2bCommand {
     SetGroundWeight {
         owner: OwnerScope,
         weight: Option<f32>,
+    },
+    /// Detach the third-person camera (`Some`), or put it behind the player again (`None`)
+    /// (`third-person-camera`, 0.4).
+    SetFreeCamera {
+        owner: OwnerScope,
+        camera: Option<FreeCamera>,
     },
     /// The weapon's pace (`Some`), or as the settings have it (`None`) (`first-person-feel`, 0.4).
     SetWeaponPace {
@@ -1006,6 +1054,11 @@ pub trait Phase2bHost: Send + Sync {
         None
     }
 
+    /// What the player does (`third-person-camera`, API 0.4); `None` with no player.
+    fn posture(&self) -> Option<Posture> {
+        None
+    }
+
     /// The weapon in hand (`first-person-feel`, API 0.4); `None` with no player.
     fn weapon_feel(&self) -> Option<WeaponFeel> {
         None
@@ -1113,6 +1166,7 @@ struct RecordingState {
     body: Option<BodyState>,
     gait: Option<GaitState>,
     feel: Option<WeaponFeel>,
+    posture: Option<Posture>,
     actors_in_radius: Vec<u32>,
     refs_in_radius: Vec<u32>,
     navmesh_path: Vec<[f32; 3]>,
@@ -1135,6 +1189,10 @@ impl RecordingPhase2bHost {
 
     pub fn set_gait_state(&self, gait: Option<GaitState>) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).gait = gait;
+    }
+
+    pub fn set_posture(&self, posture: Option<Posture>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).posture = posture;
     }
 
     pub fn set_weapon_feel(&self, feel: Option<WeaponFeel>) {
@@ -1354,6 +1412,10 @@ impl Phase2bHost for RecordingPhase2bHost {
 
     fn gait_state(&self) -> Option<GaitState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).gait
+    }
+
+    fn posture(&self) -> Option<Posture> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).posture
     }
 
     fn weapon_feel(&self) -> Option<WeaponFeel> {

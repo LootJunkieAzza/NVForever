@@ -2723,6 +2723,48 @@ impl third_person_camera::Host for Data {
     fn stop_orbit(&mut self) -> Result<(), types::Error> {
         self.set_camera_orbit(None)
     }
+
+    fn get_posture(&mut self) -> Result<Option<third_person_camera::Posture>, types::Error> {
+        self.v04_read_stage("third-person-camera", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.posture()).map(|p| third_person_camera::Posture {
+            sneaking: p.sneaking,
+            weapon_out: p.weapon_out,
+            aiming: p.aiming,
+            firing: p.firing,
+            idling: p.idling,
+        }))
+    }
+
+    fn set_free_camera(
+        &mut self,
+        camera: Option<third_person_camera::FreeCamera>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{BodyTurn, FreeCamera, Phase2bCommand};
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        let camera = camera
+            .map(|c| {
+                FreeCamera {
+                    body: match c.body {
+                        third_person_camera::BodyTurn::Travel => BodyTurn::Travel,
+                        third_person_camera::BodyTurn::Face => BodyTurn::Face,
+                        third_person_camera::BodyTurn::Hold => BodyTurn::Hold,
+                    },
+                    travel_share: c.travel_share,
+                    face_share: c.face_share,
+                    lean: c.lean,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetFreeCamera { owner: owner.clone(), camera },
+        );
+        Ok(())
+    }
 }
 
 impl Data {

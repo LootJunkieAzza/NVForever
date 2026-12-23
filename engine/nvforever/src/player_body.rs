@@ -6901,6 +6901,10 @@ fn drive_body(
     // A code mod that poses the player's body (`pose-control`) leans it itself: the lean
     // into starts, stops and turns stands aside (`nvf_play::codemod_p4a::PlayerPosedByMod`).
     let mut settings = state.third_motion;
+    // A code mod's detached camera says itself whether the body leans (`set-free-camera`).
+    if let Some(free) = cam_layers.as_deref().and_then(|c| c.free_camera()) {
+        settings.accel_lean = free.lean;
+    }
     settings.accel_lean &= !posed_by_mod.as_deref().is_some_and(|m| m.0);
     // A mod that moves the body itself (`third-person-body`) takes the main switch's place, so
     // the two never add up.

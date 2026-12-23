@@ -801,3 +801,102 @@ end
     assert_eq!((said[1].as_str(), said[2].as_str(), said[7].as_str()), ("denied", "ok", "denied"));
     assert_eq!((paces.len(), switches.len()), (3, 0));
 }
+
+/// `third-person-camera`'s detached camera (API 0.4, #9799): the posture as the engine gives
+/// it, the camera as commands within their bounds, each behind its own permission.
+#[test]
+fn free_camera_reads_the_posture_and_sets_what_the_body_does() {
+    use crate::phase2b::{BodyTurn, FreeCamera, Posture};
+    let run = |permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                r#"id = "free-camera"
+name = "Free camera"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "free camera fixture"
+permissions = ["script.functions", {permissions}]
+function-prefix = "Free_"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+local cam = nvf.third_person_camera
+local ids = {}
+function on_init()
+    for _, name in { "Posture", "Travel", "Far", "Bad", "Which", "Clear" } do
+        ids[script.register_function("Free_" .. name, {}, "text")] = name
+    end
+end
+local function said(ok, err) return if ok then "ok" else err.code end
+function on_call(id)
+    local name = ids[id]
+    if name == "Posture" then
+        local p, err = cam.posture()
+        if err then return err.code end
+        return if p == nil then "none" else `{p.sneaking} {p.weapon_out} {p.aiming} {p.firing} {p.idling}`
+    elseif name == "Travel" then
+        return said(cam.set_free({ body = "travel", lean = true }))
+    elseif name == "Far" then
+        return said(cam.set_free({ body = "face", travel_share = 0, face_share = 9 }))
+    elseif name == "Bad" then
+        return if pcall(cam.set_free, { body = "hold", face_share = 0 / 0 }) then "ok" else "refused"
+    elseif name == "Which" then
+        return if pcall(cam.set_free, { travel_share = 0.5 }) then "ok" else "refused"
+    end
+    return said(cam.set_free(nil))
+end
+"#,
+        )
+        .unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let p2b = Arc::new(RecordingPhase2bHost::default());
+        let mut h = host();
+        h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+        h.load_package_in_game(&Package::open(dir.path()).unwrap(), dir.path(), None, &mut game)
+            .unwrap();
+        let mut ask =
+            |name: &str| match h.call_function(&mut game, name, &ctx(), Vec::new()).unwrap() {
+                XVal::Str(s) => s.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+        let mut said = vec![ask("Free_Posture")];
+        p2b.set_posture(Some(Posture { weapon_out: true, firing: true, ..Default::default() }));
+        for name in ["Posture", "Travel", "Far", "Bad", "Which", "Clear"] {
+            said.push(ask(&format!("Free_{name}")));
+        }
+        let cameras: Vec<_> = p2b
+            .commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Phase2bCommand::SetFreeCamera { camera, .. } => Some(camera),
+                _ => None,
+            })
+            .collect();
+        (said, cameras)
+    };
+    let (said, cameras) = run("\"game.read\", \"input.bind\"");
+    let posture = "false true false true false";
+    assert_eq!(said, ["none", posture, "ok", "ok", "refused", "refused", "ok"]);
+    let free = |body, travel_share, face_share, lean| {
+        Some(FreeCamera { body, travel_share, face_share, lean })
+    };
+    assert_eq!(
+        cameras,
+        [free(BodyTurn::Travel, 0.1, 0.2, true), free(BodyTurn::Face, 0.02, 1.0, false), None]
+    );
+    let (said, cameras) = run("\"game.read\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), cameras.len()), (posture, "denied", 0));
+    let (said, cameras) = run("\"input.bind\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), cameras.len()), ("denied", "ok", 3));
+}

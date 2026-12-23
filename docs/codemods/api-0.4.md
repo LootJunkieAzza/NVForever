@@ -269,6 +269,16 @@ are Wasm-only.
   at most 20), and an optional farthest distance. It lasts until `stop-orbit`, or until the
   player moves, leaves third person or opens a menu, or another camera takes the view; it
   does not start while one of those holds. `camera-state.orbiting` tells whether it is on.
+- `get-posture` (`game.read`) tells whether the player sneaks, has the weapon out, aims, holds the
+  attack control with it out, and whether an idle animation plays on them. None on the first call.
+- `set-free-camera` (`input.bind`) detaches the camera (360-degree movement): in third person the
+  look turns the camera, not the player. `body` says what the body does: `travel` turns it to the
+  way it is pushed, as the camera sees it, and it goes straight ahead; `face` turns it to where the
+  camera looks, after which the camera is behind it again; `hold` keeps its heading. Only `travel`
+  takes the camera away from the player's back. The shares say how quickly it turns: how much of
+  the turn left is made each 60th of a second (0.02 to 1). Set it when it should change; it stays
+  until the mod sets another or none, or is unloaded, and goes before the settings' own detached
+  camera. First person, furniture, conversations and cinematics are left alone.
 
 ```lua
 function on_event(kind, _data)

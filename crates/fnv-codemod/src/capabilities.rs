@@ -645,8 +645,10 @@ pub(crate) fn import_any_permissions(
             _ => &["game.read", "input.bind"],
         },
         "third-person-camera" => match function {
-            Some("get-camera-state") => &["game.read"],
-            Some("set-camera-spot" | "start-orbit" | "stop-orbit") => &["input.bind"],
+            Some("get-camera-state" | "get-posture") => &["game.read"],
+            Some("set-camera-spot" | "start-orbit" | "stop-orbit" | "set-free-camera") => {
+                &["input.bind"]
+            }
             _ => &["game.read", "input.bind"],
         },
         "events-v04" => &["events"],

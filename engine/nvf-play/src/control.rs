@@ -70,6 +70,7 @@ use crate::sim::SimState;
 use crate::{space, PlayState, PlayerCamera};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
+use fnv_codemod::phase2b::BodyTurn;
 use fnv_phys::Filter;
 use std::time::Duration;
 
@@ -1707,7 +1708,9 @@ fn set_free(orbit: &mut Orbit, player: &mut Player, free: bool) {
 /// what [`free_mode`] says: turning it to the way it moves, which plays the forward clips
 /// whichever way that is, or to face where the camera looks before the camera goes behind it
 /// again, or holding it while a special idle plays. Going off (first person, the switch) turns
-/// the player to where the camera looked at once.
+/// the player to where the camera looked at once. A code mod's detached camera
+/// (`third-person-camera.set-free-camera`, API 0.4, #9799) goes before the rows: the mod says
+/// which of the three the body does, and its shares replace theirs; the rest is the same.
 #[allow(clippy::too_many_arguments)]
 pub fn detach_camera(
     time: Res<Time>,
@@ -1716,6 +1719,7 @@ pub fn detach_camera(
     seat: Res<crate::furniture::PlayerSeat>,
     driven: Option<Res<crate::player::ViewDriven>>,
     script: Option<Res<crate::script::ScriptState>>,
+    (layers, bridge): (Option<Res<crate::codemod_p2b::CameraLayerState>>, Option<Res<crate::codemod_p2b::Phase2bBridge>>),
     mut control: ResMut<PlayerControl>,
     mut player: ResMut<Player>,
     mut intent: ResMut<MoveIntent>,
@@ -1727,11 +1731,30 @@ pub fn detach_camera(
     }
     let c = *control;
     let dt = time.delta_secs();
+    let by_mod = layers.as_deref().and_then(|l| l.free_camera());
+    let settings = by_mod.map_or(*settings, |m| DetachedCamera { on: true, turn: m.travel_share, face_turn: m.face_share, ..*settings });
+    if let Some(b) = bridge.as_deref().filter(|b| b.posture_asked()) {
+        b.publish_posture(Some(fnv_codemod::phase2b::Posture {
+            sneaking: c.sneak,
+            weapon_out: c.weapon_out,
+            aiming: c.aiming,
+            firing: c.trigger && c.weapon_out,
+            idling: special_idle(script.as_deref()),
+        }));
+    }
     let applies = settings.on && c.pov == Pov::Third && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
     // The hold ends with the weapon put away or the detached camera not applying: a quick
     // redraw or a return to third person starts without it.
     turn.fired = if applies && c.weapon_out { fire_hold(turn.fired, c.trigger, dt) } else { 0.0 };
-    let want = if applies { free_mode(&settings, &c, settings.pause_for_idles && special_idle(script.as_deref()), turn.fired > 0.0) } else { FreeMode::Behind };
+    let want = match by_mod {
+        _ if !applies => FreeMode::Behind,
+        Some(m) => match m.body {
+            BodyTurn::Travel => FreeMode::Travel,
+            BodyTurn::Face => FreeMode::Face,
+            BodyTurn::Hold => FreeMode::Paused,
+        },
+        None => free_mode(&settings, &c, settings.pause_for_idles && special_idle(script.as_deref()), turn.fired > 0.0),
+    };
     // Detached while it turns to travel, and while a face turn or a pause began detached.
     let free = match want {
         FreeMode::Travel => true,
@@ -2538,6 +2561,63 @@ mod tests {
         let s = app.world().resource::<FreeTurnStats>();
         assert!(s.travel[0] > 0 && s.face > 0 && s.behind[1] > 0 && s.travel[2] == 0, "{s:?}");
         assert!(s.away[0] > 170f32.to_radians() && s.away[2] < 1e-3, "{s:?}");
+    }
+
+    /// #9799: a code mod's detached camera works with the row off and does as the mod says:
+    /// travel turns the body to the way it runs, face turns it back and puts the camera behind
+    /// it; let go of while detached, the player faces the camera's way at once.
+    #[test]
+    fn a_code_mods_detached_camera_turns_the_body_as_it_says() {
+        use crate::codemod_p2b::{CameraLayerState, Phase2bBridge};
+        use fnv_codemod::phase2b::{FreeCamera, Phase2bHost};
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .init_resource::<Time>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<FreeTurn>()
+            .init_resource::<FreeTurnStats>()
+            .init_resource::<DetachedCamera>()
+            .init_resource::<CameraLayerState>()
+            .init_resource::<Phase2bBridge>()
+            .insert_resource(PlayerControl { pov: Pov::Third, ..default() })
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 120.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .add_systems(Update, detach_camera);
+        let frames = |app: &mut App, n: usize| {
+            for _ in 0..n {
+                *app.world_mut().resource_mut::<MoveIntent>() = MoveIntent { forward: -1.0, ..default() };
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                app.update();
+            }
+        };
+        let set = |app: &mut App, body: Option<BodyTurn>| {
+            let free = body.map(|body| FreeCamera { body, travel_share: 0.1, face_share: 0.2, lean: true });
+            app.world_mut().resource_mut::<CameraLayerState>().set_free_camera("mod", free);
+        };
+        let heading = |app: &App| app.world().resource::<Player>().heading;
+        frames(&mut app, 5);
+        assert!(!control(&app).orbit.free && heading(&app) == 0.0, "no mod asks and the row is off");
+        // The posture is told once a mod has asked.
+        assert_eq!(app.world().resource::<Phase2bBridge>().posture(), None);
+        app.world_mut().resource_mut::<PlayerControl>().sneak = true;
+        set(&mut app, Some(BodyTurn::Travel));
+        frames(&mut app, 60);
+        assert!(app.world().resource::<Phase2bBridge>().posture().is_some_and(|p| p.sneaking && !p.weapon_out));
+        assert!(control(&app).orbit.free && wrap_angle(heading(&app) - std::f32::consts::PI).abs() < 3f32.to_radians());
+        set(&mut app, Some(BodyTurn::Hold));
+        let held = heading(&app);
+        frames(&mut app, 10);
+        assert!(heading(&app) == held && control(&app).orbit.free);
+        set(&mut app, Some(BodyTurn::Face));
+        frames(&mut app, 60);
+        assert!(!control(&app).orbit.free && wrap_angle(heading(&app)).abs() < 1f32.to_radians());
+        set(&mut app, Some(BodyTurn::Travel));
+        frames(&mut app, 30);
+        assert!(control(&app).orbit.free);
+        set(&mut app, None);
+        frames(&mut app, 1);
+        assert!(!control(&app).orbit.free && wrap_angle(heading(&app)).abs() < 1e-3, "{}", heading(&app));
     }
 
     /// The fire hold (#8374): fire, the hold is full; held (an automatic), it stays full; let

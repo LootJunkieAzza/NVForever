@@ -119,7 +119,7 @@ pub use radio_audio::{
 pub use first_person_feel::{WeaponFeel, WeaponPace};
 pub use player_gait::{GaitState, Heartbeat, Sprint};
 pub use third_person_body::{BodyOffset, BodyState as PlayerBodyState};
-pub use third_person_camera::{CameraOrbit, CameraSpot, CameraState};
+pub use third_person_camera::{BodyTurn, CameraOrbit, CameraSpot, CameraState, FreeCamera, Posture};
 pub use vfx_render_v04::{BatchInstance, ReflectionProbeSpec, StaticBatchSpec, TextureCaps};
 pub use world_builder_v04::{
     CellDefSpec, HeightfieldSpec, LightingVolumeShape, LightingVolumeSpec, PlaceKey,

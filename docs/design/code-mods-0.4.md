@@ -362,7 +362,7 @@ lapses whenever `allow_hosts` changes.*
 ## 11.1 The third-person camera (`third-person-camera`) [design]
 
 For the camera features that leave the settings page (#9744, #9752). No new permission:
-`get-camera-state` is under `game.read`, the other three under `input.bind`.
+`get-camera-state` and `get-posture` are under `game.read`, the others under `input.bind`.
 
 - The state is published once a frame, before the mods run and only while a mod is loaded
   (`publish_camera_state`, `engine/nvf-play/src/codemod_p2b.rs`).
@@ -375,6 +375,10 @@ For the camera features that leave the settings page (#9744, #9752). No new perm
   `max-distance` and the wheel's distance.
 - An orbit is the vanity camera on a key (`engine/nvf-play/src/vanity.rs`) with the mod's
   values, so both start and end on the same rules. There is one; the latest mod to ask has it.
+- A free camera is the detached camera (`control::detach_camera`, #9799) with the mod's choice of
+  what the body does in place of `free_mode` and its shares in place of the rows'. The mod
+  chooses a frame ahead; the steering, the look and the keys stay in the engine, before the
+  crosshair ray and the shot line of the same frame. It says itself whether the body leans.
 
 ## 11.2 The player's third-person body (`third-person-body`) [design]
 
