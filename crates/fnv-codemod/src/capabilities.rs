@@ -407,7 +407,7 @@ const V031_GATED: &[&str] = &[
 
 /// Interfaces in `nvforever:api@0.4.0` that need no manifest token
 /// (`motion-types` holds only types).
-const V04_UNGATED: &[&str] = &["motion-types"];
+const V04_UNGATED: &[&str] = &["motion-types", "lang-v04"];
 
 /// Gated interfaces in `nvforever:api@0.4.0`.
 const V04_GATED: &[&str] = &[

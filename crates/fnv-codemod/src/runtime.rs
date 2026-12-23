@@ -481,6 +481,8 @@ pub struct ComponentInfo {
 
 pub struct Host {
     config_home: Option<PathBuf>,
+    /// The player's chosen language (`lang-v04`); "en" until the engine says.
+    language: String,
     engine: &'static Engine,
     script_engine: &'static Engine,
     linker: Linker<Data>,
@@ -680,6 +682,7 @@ impl Host {
         });
         Ok(Self {
             config_home: None,
+            language: crate::lang::ENGLISH.to_owned(),
             engine,
             script_engine,
             linker,
@@ -785,6 +788,13 @@ impl Host {
         );
         ownership::lock(&self.scope).set_phase2b1(adapter);
         Ok(())
+    }
+
+    /// The player's chosen language, by the id of NVForever's `lang/` files, for the
+    /// mods loaded after this call (`lang-v04`). An id that could not name a file is
+    /// taken as English.
+    pub fn set_language(&mut self, id: &str) {
+        self.language = if crate::lang::valid_language_id(id) { id.to_owned() } else { crate::lang::ENGLISH.to_owned() };
     }
 
     /// Install the Phase 2C engine bridge (`content`, `ai-patrols`, `dialogue-audio`).
@@ -1370,7 +1380,7 @@ impl Host {
                     &package.manifest,
                     source.borrow(),
                     game.as_deref_mut(),
-                    extensions::State::from_package(package, &ini)?,
+                    extensions::State::from_package(package, &ini, &self.language)?,
                     reactivate,
                     |engine| TICKERS.acquire(engine),
                 )
@@ -2280,7 +2290,7 @@ impl Host {
             manifest,
             source.borrow(),
             Some(game),
-            extensions::State::from_package(package, &ini)?,
+            extensions::State::from_package(package, &ini, &self.language)?,
             true,
             |engine| TICKERS.acquire(engine),
         )

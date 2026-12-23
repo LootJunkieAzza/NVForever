@@ -1160,6 +1160,12 @@ fn install_second_action_and_world_read(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("world_read_v04", m)?;
+
+    // `nvf.lang_v04`: the mod's own words in the chosen language (#6540).
+    let m = lua.create_table()?;
+    m.set("language", lua.create_function(|_, ()| Ok(nvforever_codemod::v04::lang_v04::language()))?)?;
+    m.set("translate", lua.create_function(|_, text: String| Ok(nvforever_codemod::v04::lang_v04::translate(&text)))?)?;
+    nvf.set("lang_v04", m)?;
     Ok(())
 }
 

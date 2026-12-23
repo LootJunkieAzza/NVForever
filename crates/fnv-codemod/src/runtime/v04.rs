@@ -98,7 +98,7 @@ pub(super) use wit_v04::nvforever::api0_4_0::{
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
 };
-pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, second_action_v04, world_read_v04};
+pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, lang_v04, second_action_v04, world_read_v04};
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
 /// `on-event-v04`: `(event) -> ()`.
@@ -2496,6 +2496,24 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl lang_v04::Host for Data {
+    fn language(&mut self) -> String {
+        if self.extensions.language.is_empty() {
+            crate::lang::ENGLISH.to_owned()
+        } else {
+            self.extensions.language.clone()
+        }
+    }
+
+    /// The package's own line for `text` in the chosen language, else `text`.
+    fn translate(&mut self, text: String) -> String {
+        if self.api < crate::ApiVersion::V04 {
+            return text;
+        }
+        self.extensions.words.get(&text).cloned().unwrap_or(text)
     }
 }
 

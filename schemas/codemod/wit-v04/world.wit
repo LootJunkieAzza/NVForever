@@ -1170,6 +1170,19 @@ interface world-read-v04 {
     script-forms: func(base: form-id) -> result<list<form-id>, error>;
 }
 
+// Always available (api = "0.4"), no permission: the mod reads only its own
+// package. Gameplay tier (Wasm & Luau). The mod's own words in the player's
+// chosen language (#6540).
+interface lang-v04 {
+    // The chosen language's id, as NVForever's `lang/` files name it ("en", "de",
+    // "pt-br", ...).
+    language: func() -> string;
+
+    // `text` in the chosen language: its line in the package's
+    // `assets/lang/<id>.toml` (`[words]`, "English" = "translation"), else `text`.
+    translate: func(text: string) -> string;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1195,6 +1208,7 @@ world code-mod-host-v04 {
     import coop-revive-v04;
     import second-action-v04;
     import world-read-v04;
+    import lang-v04;
     import events-v04;
 }
 
@@ -1222,6 +1236,7 @@ world code-mod-v04 {
     import coop-revive-v04;
     import second-action-v04;
     import world-read-v04;
+    import lang-v04;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

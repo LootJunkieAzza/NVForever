@@ -1257,6 +1257,8 @@ impl Session {
                             host.set_phase2b1_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
+                        // The mods' own words follow the game's language (`lang-v04`).
+                        host.set_language(fnv_util::words::language());
                         if let Some(bridge) = &launch.phase2c {
                             host.set_phase2c_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");

@@ -1792,6 +1792,13 @@ declare nvf: {
         clear: () -> (),
     },
 
+    -- The mod's own words in the player's language: assets/lang/<id>.toml in the
+    -- package, [words] "English" = "translation". No permission.
+    lang_v04: {
+        language: () -> string,
+        translate: (text: string) -> string,
+    },
+
     -- Two reads of the world (game.read).
     world_read_v04: {
         -- The enabled references in `of`'s cell within `radius`, nearest first,

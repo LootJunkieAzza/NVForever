@@ -379,8 +379,8 @@ lapses whenever `allow_hosts` changes.*
   game's `PerkDef`; `GameData::perk_coop_only` is the mark the level-up list
   (`PerkSheet::of_player`) and the perk lists (ITR's GetAllPerks) read. With no mod
   using it nothing changes: the mark lives in the runtime overlay behind its flag.
-- **Not here yet:** text in the chosen language from the mod's own `lang` files,
-  effects (entry points), and ids that agree between co-op players (#6540).
+- **Not here yet:** effects (entry points), and ids that agree between co-op players
+  (#6540). Text in the chosen language is `lang-v04` (§11d).
 
 ## 11b. `coop-revive-v04`: what a co-op revive tells a mod, and the item it uses (#9740) [design]
 
@@ -551,6 +551,25 @@ mod (`Host::dispatch_second_action`); `reticle.rs` `Prompt::with_mod_second` sho
 Where the engine's own second action stands (a cold campfire with the `light-campfires`
 row on) it keeps the prompt and the press, so the two never show at once.
 
+## 11d. `lang-v04`: a mod's own words in the chosen language (#6540) [design]
+
+- **Why:** the perks and the campfire words NVForever moved into a mod were shown in the
+  chosen language while they were the engine's (`fnv_util::words::tr`, `lang/*.toml`).
+  A mod had no such thing, so moving them would have made them English only.
+- **Files:** `assets/lang/<id>.toml` in the package, in the form of NVForever's own
+  `lang/` files (`[words]`, `"English" = "translation"`). Under `assets/` because that
+  folder is already packaged (`fnvtool codemod package`, the catalog generator) and
+  read confined to the package (`Package::read_asset`); nothing in the tools changes.
+- **API:** `language() -> string` and `translate(text) -> string`. No permission: a mod
+  reads only its own package. Ungated in the capability tables (`V04_UNGATED`).
+- **Host:** `Host::set_language` (nvf-play gives `fnv_util::words::language()` when it
+  makes the host); the words are read once per mod at load (`crate::lang`,
+  `Package::lang_words`) and kept with its config state. English reads no file.
+- **Limits:** 256 KiB a file, 4096 lines, 2048 bytes a side; a file that is not a words
+  table is logged and not read.
+- **Not done:** the language is taken when the session starts; a change in the settings
+  reaches a mod at the next game start.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -567,5 +586,5 @@ implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motio
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
 `vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `content_v04`, `coop_revive_v04`, `second_action_v04`, `world_read_v04`,
-`events_v04`). Motion-tier
+`lang_v04`, `events_v04`). Motion-tier
 interfaces remain Wasm-only.

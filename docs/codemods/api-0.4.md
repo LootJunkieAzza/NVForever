@@ -40,6 +40,7 @@ checks.
 | `game.write` / `game.read` *(0.1+)* | `coop-revive-v04` | The item a co-op revive uses; who is down |
 | `input.bind` *(0.2+)* | `second-action-v04` | A second action on an object, beside its own |
 | `game.read` *(0.1+)* | `world-read-v04` | References near a reference; what a script names |
+| none | `lang-v04` | The mod's own words in the player's language |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -116,6 +117,7 @@ permissions = ["events", "audio.radio"]
 | `coop-revive-v04` | `nvf.coop_revive_v04` | `v04::coop_revive_v04` |
 | `second-action-v04` | `nvf.second_action_v04` | `v04::second_action_v04` |
 | `world-read-v04` | `nvf.world_read_v04` | `v04::world_read_v04` |
+| `lang-v04` | `nvf.lang_v04` | `v04::lang_v04` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -317,3 +319,18 @@ with no mod at all. A mod can do two things around it.
   has no script.
 - Luau: `nvf.world_read_v04.refs_near(ref, 150, { "LIGH", "MSTT" }, 16)`,
   `nvf.world_read_v04.script_forms(base)`.
+
+### 15. Your mod's words in the player's language (`lang-v04`, no permission)
+- Put one file per language in the package: `assets/lang/<id>.toml`, with the ids of
+  NVForever's own `lang/` files (`de`, `es`, `fr`, `it`, `ko`, `pt-br`, `ru`, `zh`):
+  ```toml
+  name = "Deutsch"
+  [words]
+  "Light fire" = "Feuer anzünden"
+  ```
+  The English text is the key, so write your mod in English and it shows English
+  wherever a line or a language is missing. A file is at most 256 KiB and 4096 lines.
+- `translate(text)` gives the line for the chosen language, else `text`.
+  `language()` gives the language's id (`"en"` for English).
+- The language is the one chosen when the game session starts.
+- Luau: `nvf.lang_v04.translate("Light fire")`, `nvf.lang_v04.language()`.

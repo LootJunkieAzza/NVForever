@@ -916,3 +916,40 @@ end
     assert_eq!(forms, "list:0", "a base with no script names nothing");
     assert_eq!(bad, "invalid-arg,invalid-arg,invalid-arg");
 }
+
+/// Code Mods 0.4 `lang-v04` from Luau (#6540): a mod's own words come in the chosen
+/// language from its `assets/lang/<id>.toml`; a line it has no translation for, a
+/// language it has no file for, and English all give the mod's own text. It needs no
+/// permission.
+#[test]
+fn luau_v04_mod_words_follow_the_chosen_language() {
+    let script = r#"
+function on_init()
+    storage.set("language", nvf.lang_v04.language())
+    storage.set("known", nvf.lang_v04.translate("Light fire"))
+    storage.set("unknown", nvf.lang_v04.translate("No such line"))
+end
+"#;
+    let run = |language: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("assets/lang")).unwrap();
+        fs::write(dir.path().join("assets/lang/de.toml"), "name = \"Deutsch\"\n[words]\n\"Light fire\" = \"Feuer anzünden\"\n").unwrap();
+        fs::write(dir.path().join("assets/lang/it.toml"), "[words").unwrap();
+        let pkg = v04_package(dir.path(), "lang-mod", r#""save""#, script);
+        let world = WorldFixture::new();
+        let mut game = world.game();
+        let mut h = host();
+        if let Some(language) = language {
+            h.set_language(language);
+        }
+        h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+        let storage = h.snapshot()["lang-mod"].storage.clone();
+        let text = |k: &str| String::from_utf8(storage[k].clone()).unwrap();
+        (text("language"), text("known"), text("unknown"))
+    };
+    assert_eq!(run(None), ("en".into(), "Light fire".into(), "No such line".into()));
+    assert_eq!(run(Some("de")), ("de".into(), "Feuer anzünden".into(), "No such line".into()));
+    assert_eq!(run(Some("fr")), ("fr".into(), "Light fire".into(), "No such line".into()), "no file for French");
+    assert_eq!(run(Some("it")).1, "Light fire", "a file that is not a words table is not read");
+    assert_eq!(run(Some("../de")).0, "en", "an id that could not name a file is English");
+}
