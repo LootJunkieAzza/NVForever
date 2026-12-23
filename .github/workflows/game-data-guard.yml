@@ -47,7 +47,7 @@ jobs:
       # winit/examples/data/gradient.png SHA256 8f80c21867a59959b84f9ced19ff3aba7bf4e1cf0e2c24dea2c8465c8705c7ca
       # winit/examples/data/icon.png SHA256 4340d72fb8b5d95a10e3b2c02230f1060dff0950a137bd1d830c63dbc020dd45
       # crates/nvf-launcher/skins/: the pictures of the launcher's styles, by the artist Certified Unlucky and
-      # used with their permission; not under the GPL (LEGAL.md, "Licence"; CREDITS in each folder).
+      # used with their permission; no game art went into them (LEGAL.md, "Licence"; CREDITS in each folder).
       # The contributor's AI-generated Classic frame is project-owned art (see its README).
       - name: Verify Classic dialogue artwork
         run: echo '8c84a4dffd64c6ef85a560a355da5c11d08db9ece1af4f5f1519a428c4561b46  engine/nvf-play/assets/dialogue/classic.png' | sha256sum --check --strict

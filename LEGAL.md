@@ -209,10 +209,11 @@ not part of NVForever's code, and keep their own licences; the owner allowed the
 
 The pictures of the launcher's styles (`crates/nvf-launcher/skins/`: *Riveted Metal*, *Atomic Radio* and
 *Desert Dusk*, #6949) are built into the program. They are the work of the artist Certified Unlucky, or were
-drawn for the launcher after it, and are used with the artist's permission of 2026-12-09. They are not under
-NVForever's licence: `CREDITS` in each folder says how they were made and what their licence is, and until the
-artist has settled it, all rights stay with the artist. Each picture is named in the allow-list of
-[game-data-guard.yml](.github/workflows/game-data-guard.yml), so that none is added unseen.
+drawn for the launcher after it, and are used with the artist's permission of 2026-12-09. They carry no licence
+of their own: the author of the pull request that adds them states that the artist gave the go-ahead, that they
+were generated freely and that no game art went into them. `CREDITS` in each folder says how they were made. Each
+picture is named in the allow-list of [game-data-guard.yml](.github/workflows/game-data-guard.yml), so that none
+is added unseen.
 
 `crates/nvf-dlss-files/src/nvngx_dlss.license.txt` is NVIDIA's licence text for
 its DLSS files, copied unchanged from NVIDIA's Streamline 2.14.16 release archive. It is

@@ -357,11 +357,13 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     `pressed`, `disabled` and `selected`.
   - `icons.<key>`: `home`, `settings`, `mods`, `code_mods`, `game`, `coop`, `benchmark`, `website`, `github`,
     `introduction`; `selected` inside one is the icon of the open page.
-  - A picture is `{ file, insets, text, edge, density, … }`. `insets` (`[left, top, right, bottom]`, pixels) say
+  - A picture is `{ file, insets, text, edge, density, … }`; only `file` is needed. `insets` (`[left, top, right, bottom]`, pixels) say
     where it is cut in nine, `text` how far in the words stand on it, `edge` whether the pieces between the
     corners are stretched (`"stretch"`, the default) or repeated (`"tile"`: the edges, `"repeat"`: the middle too).
-    `anchor` is the corner of `content_decoration`; `"around": true` lays an ornament round its words;
-    `"clear": true` leaves the top bar's centre out where it would meet the pieces at the bar's ends.
+    `density` is how many pixels make a point (`1`, the default, or `2`). `anchor` is the corner of
+    `content_decoration`; `"around": true` lays an ornament round its words; `"clear": true` leaves the top bar's
+    centre out where it would meet the pieces at the bar's ends; `"mark": true` keeps the launcher's triangle on
+    the picture of `main_button`.
   - `light` inside a part is another whole part, worn while the theme's page is light.
   - `ink` is a style's own words (`text`, `weak`, `accent`, `good`, `bad`) and the backing's colour (`plate`);
     inside a button's picture it is `text` and `plate`. See "Readable" below.
@@ -378,14 +380,14 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   style its colours are exactly its own. Mojave amber, which the styles were made for, stays as it is, pictures
   and all. Lamps and neon shine in their own colours in every theme: Atomic Radio's tubes (`top_bar_centre`) and
   Desert Dusk's bulbs and neon (`top_bar`, `top_bar_centre`, `bottom_bar_strip`) say `keep`.
-- **Sizes (`metrics`, in points):** `top_bar_height` 60 to 120, `top_bar_padding` 4 to 24, `content_margin` 8 to
-  48, `card_margin` 8 to 32, `side_bar_margin` 8 to 32, `bottom_bar_height` 48 to 160 (the default height: the
-  player's own wins), `bottom_bar_padding` 4 to 24, `warning_padding` 4 to 16. In a small window they shrink
-  towards the least until the page keeps 500 x 300.
+- **Sizes (`metrics`, in points):** `top_bar_height`, `content_margin`, `card_margin`, `side_bar_margin`,
+  `bottom_bar_height` (the default height: the player's own wins), `bottom_bar_padding` and `warning_padding`. In a
+  small window the top bar shrinks down to 60, the page's margin to 8 and the bottom bar to 48, until the page
+  keeps 500 x 300.
 - **Drawing (`src/skin_geometry.rs`, `src/skin_paint.rs`, `src/button_look.rs`):** pieces meet on whole screen
   pixels. A bar of any width repeats its texture; scenery keeps its size at the sides and plain sky fills the
-  middle. The largest picture is 3840 pixels wide for bars, the strip, the scene and the top bar's centre, 1024 for
-  frames and buttons, 256 for icons and ornaments; a style's textures may take 64 MiB in all.
+  middle. A test keeps the built-in pictures small: at most 3840 pixels a side for what belongs to a bar and for
+  the scene, 1024 for frames and buttons, 256 for icons and ornaments, and 64 MiB of textures for a style in all.
 - **Readable:** every word keeps 4.5:1 on the art, in a theme with scanlines also under strong ones. The launcher
   measures the darkest and brightest colours of a picture where its words stand and puts a backing behind them,
   only as solid as they need. Where the theme's words would need so much of it that the picture is hidden, the
