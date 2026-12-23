@@ -536,6 +536,20 @@ fn lost_message(what: &str) -> String {
     format!("graphics device lost: {what}")
 }
 
+/// [`lost_message`] as the report gives it: with the words of a known crash that was possible as the
+/// device was lost (mesh_blend_rule.rs, #8607), so that those losses are grouped apart from the rest
+/// (the message is what a crash's signature is made of, player-reports.md §3.2).
+fn lost_report_message(what: &str) -> String {
+    with_known_crash(lost_message(what), crate::mesh_blend_rule::loss_note())
+}
+
+fn with_known_crash(message: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{message}; {note}"),
+        None => message,
+    }
+}
+
 /// A crash report's backtrace part for a lost device: the panic that followed, then its
 /// backtrace.
 fn lost_backtrace(thread: &str, location: &str, message: &str, backtrace: &str) -> String {
@@ -784,10 +798,22 @@ pub const FOREIGN_THREAD: &str = "native crash on a thread that ran no NVForever
 /// Modules named in that line at most [design].
 const THREAD_MODULES_AT_MOST: usize = 8;
 
+/// The graphics drivers' user-mode modules, lower case: a driver's worker thread runs no
+/// NVForever code by design (#9503) [documented: `nvoglv64.dll` is NVIDIA's Vulkan driver
+/// (#5441, #5855); hypothesis: `nvgpucomp64.dll` NVIDIA's shader compiler, `amdvlk64.dll`
+/// AMD's and `igvk64.dll` Intel's Vulkan drivers].
+const GPU_DRIVER_MODULES: &[&str] = &["nvoglv64.dll", "nvgpucomp64.dll", "amdvlk64.dll", "igvk64.dll"];
+
+/// Windows' own modules that every thread's stack ends in, lower case [design].
+const WINDOWS_MODULES: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "ucrtbase.dll"];
+
+/// The end of the line for a crash on the graphics driver's own thread (#9503).
+const DRIVER_THREAD: &str = "It crashed in the graphics driver: update the graphics driver; if it happens again, lower the graphics settings (resolution, shadows, draw distances)";
+
 /// The run log's lines for a native crash: the exception, the dump and where the code was;
 /// then, when that was in a known overlay, which and what the player can do; then, when
 /// none of the crashing thread's frames were NVForever's, the modules they were in.
-fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread: Option<&ThreadFrames<'_>>) -> Vec<String> {
+fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread: Option<&ThreadFrames<'_>>, foreign_said: bool) -> Vec<String> {
     let dump = dump.map_or_else(|| "no dump written".to_string(), |p| format!("dump written to {p}"));
     let mut line = format!("native crash, exception 0x{code:08X}; {dump}");
     if let Some(at) = at {
@@ -801,9 +827,16 @@ fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread:
         let shown = t.modules.iter().take(THREAD_MODULES_AT_MOST).cloned().collect::<Vec<_>>().join(", ");
         let more = t.modules.len().saturating_sub(THREAD_MODULES_AT_MOST);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        lines.push(format!(
-            "{FOREIGN_THREAD}its frames were in {shown}{more}. Code another program put into the game (see the \"foreign modules\" line) is the likely cause: test without it"
-        ));
+        let is = |list: &[&str], m: &String| list.iter().any(|l| m.eq_ignore_ascii_case(l));
+        let driver = t.modules.iter().any(|m| is(GPU_DRIVER_MODULES, m)) && t.modules.iter().all(|m| is(GPU_DRIVER_MODULES, m) || is(WINDOWS_MODULES, m));
+        let advice = if driver {
+            DRIVER_THREAD.to_string()
+        } else if foreign_said {
+            "Code another program put into the game (see the \"foreign modules\" line) is the likely cause: test without it".to_string()
+        } else {
+            "Code another program put into the game is the likely cause: test without it".to_string()
+        };
+        lines.push(format!("{FOREIGN_THREAD}its frames were in {shown}{more}. {advice}"));
     }
     lines
 }
@@ -816,7 +849,7 @@ fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread:
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>>, thread: Option<&ThreadFrames<'_>>) {
     let dump = dump.map(|p| redact(&p.display().to_string()).into_owned());
-    let lines = native_lines(code, dump.as_deref(), at, thread);
+    let lines = native_lines(code, dump.as_deref(), at, thread, crate::foreign_modules::line_written());
     // The console too, after its queued lines when they can be had at once: the smoke runner
     // reads it.
     let to_console = |e: &mut dyn Write| {
@@ -854,8 +887,9 @@ pub fn early_exit(why: &str) {
     });
 }
 
-/// A reason the game stops at the start that the player must see (a damaged archive): a
-/// message box before the game ends, as there is no window yet. None in unattended runs
+/// A reason at the start that the player must see (a damaged archive, which stops it; a
+/// home folder Windows refuses writes to, setup.rs, #9225): a message box, as there is no
+/// window yet. None in unattended runs
 /// (a test aid drives them; they would wait on it) or in a handoff's new run, whose old
 /// run shows the reason it reads from this run's log (handoff.rs).
 pub fn tell_player_at_start(text: &str, handoff: bool) {
@@ -942,7 +976,7 @@ fn set_hook() {
         }
         let text = match &lost {
             Some(what) => {
-                report_text("the graphics driver", &lost_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_backtrace(&thread, &location, &message, &backtrace))
+                report_text("the graphics driver", &lost_report_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_backtrace(&thread, &location, &message, &backtrace))
             }
             None => report_text(&thread, &message, &location, &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &backtrace),
         };
@@ -996,13 +1030,10 @@ fn set_hook() {
             // any panic); the smoke scenario covers the test aid's route, which logs it itself.
             // Outside Android, a loss with no panic takes `render_error` below (#2934): it sends
             // `AppExit`, so `main` returns and stops the poll thread (`gpu_poll::stop`) first.
-            #[cfg(target_os = "linux")]
-            // SAFETY: libc's `_exit` ends the process at once with status 1; nothing after it runs.
-            unsafe {
-                libc::_exit(1)
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            std::process::exit(1);
+            // The one end of the process ([`end_process`], #8480) closes a running frame
+            // capture first: the App's teardown, which otherwise writes its trailer, is skipped.
+            #[cfg(not(target_os = "android"))]
+            end_process(1, EndBy::Exit);
         }
     }));
 }
@@ -1086,7 +1117,7 @@ const GPU_MEMORY_TEXT: &str = "The graphics card ran out of memory, so NVForever
 fn report_device_loss(description: &str) {
     let what = device_lost().unwrap_or_else(|| description.to_owned());
     crate::rtgi_volume::entry::lost::device_lost();
-    write_gpu_report(&lost_message(&what), "none: no panic followed the loss");
+    write_gpu_report(&lost_report_message(&what), "none: no panic followed the loss");
 }
 
 /// What the game does on a GPU error. Bevy's own choice is to close the game on any;
@@ -1219,9 +1250,67 @@ pub fn exit_now(exit: AppExit) -> ! {
     // The run log and the console are queued `Lines` (log_queue.rs); their writer threads end
     // with the process, so drain them here: `_exit` runs no destructor.
     flush_logs();
+    end_process(code, EndBy::Exit)
+}
+
+/// How [`end_process`] ends the process on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndBy {
+    /// `std::process::exit` (Windows' normal exit: its driver, Streamline and the exit
+    /// watcher tear down there).
+    Exit,
+    /// `TerminateProcess` on itself, which runs no DLL's detach code (lost_exit.rs).
+    Terminate,
+}
+
+/// The run log's last line on Linux, written just before `_exit` (#8480): the exit watcher
+/// that logs the exit code is Windows only (exit_watch.rs), so without it a Linux log could
+/// not show whether the work after "the game exited normally" finished.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn tail_line(code: i32) -> String {
+    format!("exit: tail done, code {code}")
+}
+
+/// The one rule for ending the process (#8480): [`exit_now`], the panic hook's lost device and
+/// the lost device's watchdog (`lost_exit::end_process`) all end here, so the three cannot
+/// drift. First a frame capture still running is closed with a bounded wait (the App's
+/// teardown, which closes it otherwise, is skipped on the last two routes); then, on Linux,
+/// [`tail_line`]; then the process ends: `_exit` on Linux ([`exit_now`]'s comment, #1825),
+/// `TerminateProcess` on Windows for [`EndBy::Terminate`], else `std::process::exit`. Its
+/// lines are written at once ([`write_now`], the run log's lock waited on for at most 200 ms),
+/// as the queued ones may not be drained again. Takes no other engine lock and makes no GPU
+/// call.
+pub(crate) fn end_process(code: i32, by: EndBy) -> ! {
+    const TARGET: &str = "nvforever::crash";
+    match crate::frame_telemetry::finish_at_process_end() {
+        Some(true) => write_now("INFO", TARGET, "frame telemetry: capture closed at the process end"),
+        Some(false) => write_now(
+            "WARN",
+            TARGET,
+            &format!(
+                "frame telemetry: the capture's writer had not ended {} ms after the process end began; its file may have no trailer",
+                crate::frame_telemetry::PROCESS_END_WAIT.as_millis()
+            ),
+        ),
+        None => {}
+    }
+    #[cfg(target_os = "linux")]
+    write_now("INFO", TARGET, &tail_line(code));
+    #[cfg(windows)]
+    if by == EndBy::Terminate {
+        // SAFETY: ends this process with `code`; nothing after it runs. When it fails,
+        // `std::process::exit` below.
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), code as u32);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = by;
     // `libc` is a Linux-only dependency (`engine/nvforever/Cargo.toml`), so this branch is
     // gated on Linux, not on `unix`: Android and macOS are unix too and would fail to build.
     #[cfg(target_os = "linux")]
+    // SAFETY: libc's `_exit` ends the process at once with `code`; nothing after it runs.
     unsafe {
         libc::_exit(code)
     }
@@ -1232,6 +1321,13 @@ pub fn exit_now(exit: AppExit) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #8480: the Linux log's last line names the exit code.
+    #[test]
+    fn the_tail_line_names_the_exit_code() {
+        assert_eq!(tail_line(0), "exit: tail done, code 0");
+        assert_eq!(tail_line(1), "exit: tail done, code 1");
+    }
 
     #[test]
     fn android_gpu_exit_only_the_first_fatal_error_owns_the_handoff() {
@@ -1258,15 +1354,15 @@ mod tests {
     #[test]
     fn a_native_crash_names_its_module_and_a_known_overlay() {
         let at = FaultAt { address: 0x7FFA_1234_271E, module: "RTSSHooks64.dll", offset: 0x7271E };
-        let lines = native_lines(0xC000_0005, Some("<home>\\logs\\crash-1.dmp"), Some(&at), None);
+        let lines = native_lines(0xC000_0005, Some("<home>\\logs\\crash-1.dmp"), Some(&at), None, true);
         assert_eq!(lines[0], "native crash, exception 0xC0000005; dump written to <home>\\logs\\crash-1.dmp; at 0x7FFA1234271E RTSSHooks64.dll+0x7271E");
         assert!(lines[1].starts_with(OVERLAY_CRASH) && lines[1].contains("RivaTuner Statistics Server") && lines[1].contains("exclude nvforever.exe"), "{lines:?}");
         let log = format!("20261128-213823 ERROR nvforever::crash: {}\n", lines.join("\n20261128-213823 ERROR nvforever::crash: "));
         assert!(overlay_said(&log).is_some_and(|s| s.starts_with("RivaTuner Statistics Server")), "{log}");
         // Our own code, or no module found: no overlay line.
         let ours = FaultAt { address: 0x10, module: "nvforever.exe", offset: 0x10 };
-        assert_eq!(native_lines(0xC000_0005, None, Some(&ours), None).len(), 1);
-        assert_eq!(native_lines(0xC000_0005, None, None, None), ["native crash, exception 0xC0000005; no dump written"]);
+        assert_eq!(native_lines(0xC000_0005, None, Some(&ours), None, true).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, None, None, true), ["native crash, exception 0xC0000005; no dump written"]);
         assert_eq!(overlay_of("C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSSHooks64.dll"), overlay_of("rtsshooks64.dll"));
         assert!(overlay_said("no such line\n").is_none());
     }
@@ -1276,16 +1372,34 @@ mod tests {
         // #6058: an access violation in bcrypt.dll called from OptiScaler's runtime.
         let at = FaultAt { address: 0x7FFA_0000_6A5B, module: "bcrypt.dll", offset: 0x6A5B };
         let modules: Vec<String> = ["bcrypt.dll", "MochizukiNrRuntime.dll", "D3D12Core.dll", "D3D12.dll", "KERNEL32.DLL", "ntdll.dll"].map(String::from).to_vec();
-        let lines = native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &modules }));
+        let lines = native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &modules }), true);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[1].starts_with(FOREIGN_THREAD) && lines[1].contains("its frames were in bcrypt.dll, MochizukiNrRuntime.dll, D3D12Core.dll, D3D12.dll, KERNEL32.DLL, ntdll.dll."), "{lines:?}");
         // A frame of our own: nothing more said; nor with no frames found.
-        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: true, modules: &modules })).len(), 1);
-        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &[] })).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: true, modules: &modules }), true).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &[] }), true).len(), 1);
         // A long stack is cut and counted.
         let many: Vec<String> = (0..11).map(|i| format!("m{i}.dll")).collect();
-        let lines = native_lines(0xC000_0005, None, None, Some(&ThreadFrames { ours: false, modules: &many }));
+        let lines = native_lines(0xC000_0005, None, None, Some(&ThreadFrames { ours: false, modules: &many }), true);
         assert!(lines[1].contains("m7.dll and 3 more."), "{lines:?}");
+    }
+
+    #[test]
+    fn a_crash_on_the_graphics_drivers_thread_gives_driver_advice() {
+        // #9503: NVIDIA's Vulkan driver's own thread, with no foreign module in the run.
+        let at = FaultAt { address: 0x7FF9_0151_493C, module: "nvoglv64.dll", offset: 0x151_493C };
+        let modules: Vec<String> = ["nvoglv64.dll", "KERNEL32.DLL", "ntdll.dll"].map(String::from).to_vec();
+        let lines = native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &modules }), false);
+        assert!(lines[1].starts_with(FOREIGN_THREAD) && lines[1].ends_with(DRIVER_THREAD), "{lines:?}");
+        assert!(!lines[1].contains("another program") && !lines[1].contains("foreign modules"), "{lines:?}");
+        // A driver frame beside foreign code is still the other program's.
+        let mixed: Vec<String> = ["nvoglv64.dll", "OptiScaler.dll", "ntdll.dll"].map(String::from).to_vec();
+        let lines = native_lines(0xC000_0005, None, None, Some(&ThreadFrames { ours: false, modules: &mixed }), false);
+        assert!(lines[1].contains("another program") && !lines[1].contains("foreign modules"), "{lines:?}");
+        // Windows' modules alone are no driver.
+        let windows: Vec<String> = ["KERNEL32.DLL", "ntdll.dll"].map(String::from).to_vec();
+        let lines = native_lines(0xC000_0005, None, None, Some(&ThreadFrames { ours: false, modules: &windows }), true);
+        assert!(lines[1].contains("see the \"foreign modules\" line"), "{lines:?}");
     }
 
     struct ReportDir(PathBuf);
@@ -1325,6 +1439,19 @@ mod tests {
         // The panic is kept under it.
         assert!(a.contains("the panic that followed the loss, on thread 'Compute Task Pool (7)' at device.rs:72:18:\nFailed to get mapped range for buffer\n\nframes"));
         assert!(DEVICE_LOST_TEXT.contains("graphics driver stopped responding") && DEVICE_LOST_TEXT.contains("Update the graphics driver"));
+    }
+
+    /// #8607: a loss with Blend meshes into ground on, on a card of its known-crash rule, has a
+    /// message of its own; any other keeps the one it had, and both keep the start the launcher
+    /// looks for.
+    #[test]
+    fn a_loss_with_the_mesh_blend_on_is_named_apart() {
+        let plain = with_known_crash(lost_message("Unknown Device is lost"), None);
+        assert_eq!(plain, "graphics device lost: Unknown Device is lost");
+        let note = crate::mesh_blend_rule::LOSS_NOTE;
+        let blend = with_known_crash(lost_message("Unknown Device is lost"), Some(note));
+        assert_eq!(blend, format!("{plain}; {note}"));
+        assert!(note.contains("#8607") && !note.contains('\n'), "one line, naming the issue");
     }
 
     #[test]

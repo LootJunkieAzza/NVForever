@@ -18,6 +18,9 @@ pub struct Jip6State {
     pub destruction: HashMap<FormId, DestructionDef>,
     /// A creature's model list with each model on or off (ToggleCreatureModel), by base.
     pub creature_models: HashMap<FormId, Vec<(String, bool)>>,
+    /// `crate::nvse::next_revision` at the last change of `creature_models`; 0 before any.
+    /// Whatever changes `creature_models` sets it ([`Game::creature_model_stamp`]).
+    pub creature_models_rev: u64,
     /// Messages SetMessageDisabled turned off.
     pub disabled_messages: HashSet<FormId>,
     /// ToggleCraftingMessages 0.
@@ -110,6 +113,53 @@ impl Game<'_> {
             _ => Vec::new(),
         };
         list.into_iter().filter(|s| !s.is_empty()).map(|s| (s, true)).collect()
+    }
+}
+
+/// A creature base's skeleton and model list as scripts changed them (see
+/// [`Game::creature_model_changes`]); `None`: the record's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreatureModelChange {
+    /// SetCRESkeletonModel's path, as given (relative to `meshes\`).
+    pub skeleton: Option<String>,
+    /// ToggleCreatureModel's list: the models turned on, in list order.
+    pub models: Option<Vec<String>>,
+}
+
+impl Game<'_> {
+    /// Every creature base whose skeleton (SetCRESkeletonModel, the MODL override) or
+    /// model list (ToggleCreatureModel) a script changed this session, for the renderer:
+    /// a creature drawn after the change is drawn from it (docs/spec-notes/actors.md
+    /// §10.7, #9134).
+    pub fn creature_model_changes(&self) -> std::collections::BTreeMap<FormId, CreatureModelChange> {
+        let mut out: std::collections::BTreeMap<FormId, CreatureModelChange> = std::collections::BTreeMap::new();
+        for ((f, key), v) in self.field_overrides.weapon_model_keys() {
+            if let (b"MODL/", XVal::Str(p)) = (key.as_bytes(), v) {
+                if self.data.sig(*f) == Some(*b"CREA") {
+                    out.entry(*f).or_default().skeleton = Some(p.clone());
+                }
+            }
+        }
+        for (f, list) in &self.other.jip6.creature_models {
+            let on = list.iter().filter(|(_, on)| *on).map(|(m, _)| m.clone()).collect();
+            out.entry(*f).or_default().models = Some(on);
+        }
+        out
+    }
+
+    /// A number that changes whenever [`Self::creature_model_changes`] could give something
+    /// else, read without building it: the renderer asks every frame, and building the
+    /// list walks every weapon-model override (`MODL/` of any form) with a record lookup
+    /// each, about 0.5 ms a frame with a 250-plugin load order [observed: Tracy span
+    /// `appearance::creature_model_changes`, 536 µs mean over 3,192 frames].
+    ///
+    /// Its inputs are the weapon-model keys of the field overrides and ToggleCreatureModel's
+    /// lists, each with a revision from `crate::nvse::next_revision`; the larger of the two
+    /// is returned. A change always takes a revision larger than any before it, in any
+    /// `Game` of the process, so the stamp moves on every change and a stamp from another
+    /// game never matches. 0 means neither input was ever set: no changes [design].
+    pub fn creature_model_stamp(&self) -> u64 {
+        self.field_overrides.weapon_model_rev().max(self.other.jip6.creature_models_rev)
     }
 }
 
@@ -349,6 +399,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             };
             if changed {
                 g.other.jip6.creature_models.insert(c, list);
+                g.other.jip6.creature_models_rev = crate::nvse::next_revision();
             }
             yes(changed)
         }

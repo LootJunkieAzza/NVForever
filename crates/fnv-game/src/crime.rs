@@ -1049,6 +1049,12 @@ impl Game<'_> {
         if !murder {
             return change;
         }
+        // xNVSE's OnMurder: the murdered actor, then the murderer [documented: NVSE Event
+        // Handling; ext-events.md §2.1]. Here, where the engine judges the kill a murder,
+        // before the victim is dead and before the crime is counted [hypothesis: that
+        // moment; observer check 9153-on-murder-moment]; the victim as the calling reference, as OnDeath.
+        let victim_val = fnv_script::vm::XVal::Ref(victim.0);
+        self.dispatch_event("OnMurder", vec![victim_val, fnv_script::vm::XVal::Ref(FormId::PLAYER_REF.0)], Some(victim));
         self.player.murderer = true;
         self.count_crime(victim, Kind::Murder);
         let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
@@ -1749,3 +1755,7 @@ mod tests {
 #[cfg(test)]
 #[path = "w6d8_kill_karma_tests.rs"]
 mod w6d8_kill_karma_tests;
+
+#[cfg(test)]
+#[path = "xnvse_murder_event_tests.rs"]
+mod xnvse_murder_event_tests;

@@ -1,6 +1,8 @@
 //! Targeting, activation and visual sync in a small Bevy app over a hand-built
 //! simulation (forms and references in memory) and physics world (no game data).
 
+mod itr_pre_pickup;
+
 use super::*;
 use bevy::camera::primitives::Aabb;
 use crate::phys::PhysState;
@@ -15,10 +17,12 @@ use fnv_world::{Cell, WorldIndex};
 
 mod creature_onactivate_tests;
 mod crosshair_bars_tests;
+mod crosshair_barricade_tests;
 mod crosshair_bed_item_tests;
 mod crosshair_prompt_tests;
 mod crosshair_sleeper_tests;
 mod crosshair_water_tests;
+mod open_water_tests;
 mod perk_choice_tests;
 mod recipe_activation_tests;
 mod reticle_limb_tests;
@@ -323,6 +327,24 @@ fn an_empty_chest_is_marked_empty_until_it_holds_something() {
 }
 
 #[test]
+fn a_light_that_cannot_be_carried_leaves_its_holder_empty() {
+    // #9520: the store keeps such a LIGH's signature alone.
+    const LAMP: u32 = 0x1A0;
+    let from = sim();
+    let mut forms = FormStore::default();
+    forms.bases = from.forms.bases.clone();
+    forms.sigs = from.forms.sigs.clone();
+    forms.sigs.insert(FormId(LAMP), *b"LIGH");
+    let forms: &'static FormStore = Box::leak(Box::new(forms));
+    let mut sim = SimState { forms, refs: from.refs, world: World::new(forms, from.refs, SimConfig::default()) };
+    sim.world.inventory_mut(FormId(CHEST_REF)).unwrap().add(FormId(LAMP), 1);
+    assert!(holds_nothing(None, &mut sim, CHEST_REF, &Action::Open));
+    // A form with no record is listed by its FormID, so it counts.
+    sim.world.inventory_mut(FormId(CHEST_REF)).unwrap().add(FormId(0xABC), 1);
+    assert!(!holds_nothing(None, &mut sim, CHEST_REF, &Action::Open));
+}
+
+#[test]
 fn a_body_whose_weapon_lies_beside_it_is_not_empty() {
     // The chest stands in for a body that dropped its only item as it died (#1032): its
     // loot menu lists the dropped reference, so the prompt is not "[Empty]".
@@ -591,4 +613,28 @@ fn restored_unloaded_changes_are_summarised_while_live_and_drawn_changes_log_ind
     msgs.write(RefChanged::new(0x0099_0003));
     app.update();
     assert_eq!(app.world().get::<Visibility>(stim), Some(&Visibility::Hidden));
+}
+
+/// jojokengly's review of #8889: E on a code mod's own prompt (a mod vehicle's seat, no
+/// reference behind it) activates nothing and shows no "reference not found" line.
+#[test]
+fn e_on_a_mods_own_prompt_activates_nothing() {
+    let mut app = scene(&[]);
+    let mods_prompt = |mut target: ResMut<Target>| {
+        target.0 = Some(Targeted {
+            form_id: 0,
+            name: "Test Car".into(),
+            action: Action::Custom("Drive".into()),
+            distance: 40.0,
+            source: Source::Mod,
+            crime: false,
+            empty: false,
+            through: None,
+        });
+    };
+    app.add_systems(Update, mods_prompt.after(find_target).before(activate));
+    press_e(&mut app);
+    assert_eq!(app.world().resource::<HudMessage>().text, "");
+    assert!(drain::<RefChanged>(&mut app).is_empty());
+    assert!(drain::<crate::world_sounds::Activated>(&mut app).is_empty());
 }
