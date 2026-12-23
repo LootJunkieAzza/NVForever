@@ -4229,6 +4229,24 @@ the original's frames. The row "Volumetric clouds (experimental)" (Graphics > Li
 Off, Performance, Normal, High) or `--graphics-only volumetric-clouds` (Normal;
 `volumetric-clouds-performance`, `volumetric-clouds-high`) turns it on.
 
+**Across a seamless gate** (#8713) [design; measured 2026-12-22, one run each, walks started 9 s
+in, shots every 20 ms]: the cloud field is anchored to world x and z, and a walk-through moves
+render space by the seam's offset (about 106,000 units at East), so the whole sky's clouds were
+looked up again far away at the crossing. With the row on, the share of sky pixels changing by
+more than 10 % between the shots either side of the swap was 94 % (East in), 59 % (North in),
+74 % (East out), 76 % (North out) and 59 % (Strip out), against 0 % for walking pairs; Strip in
+gave no pair. The producer (cloud_shadows.rs) now adds that jump, in texture repeats
+(`seam_anchor_step`), to the volume's unwrapped drift and to its own `anchor` at each crossing:
+the march, the light volume, the sun visibility's cloud volume source and the water reflection
+read the one drift; the cross placement lattice, which drifts at its own rate, takes the anchor
+whole; the cloud shadows' projection takes the same shift. After it the swap pair changed 0.7 %
+at East in and at most 5 %, 2 % and 6 % at East out, North out and Strip out; North in still
+showed 22 % in the pair 20 ms before the swap.
+What remains: the opening draws the weather's flat cloud layers, the main view the volume, so the
+portal turning off (a few frames before the swap) changes the sky by 73-96 % in the baseline and
+in the new build alike [observed]. Drawing the volume's proxy in the portal camera's view as well
+was tried and showed no cloud in the portal's sky (cause not found); it is not in the tree.
+
 The clouds are the cloud source of the volumetric medium (docs/design/volumetric-medium.md: the far
 buffer, the levels, the tiles, the history, the upsample). The medium casts a ray per 3x3 tile of a
 buffer a share of the render size and calls the march once for each; the proxy in the main pass
@@ -4844,6 +4862,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     done: a temporal filter, the cost of the light volume's reads, the moon, local lights, FSR's reactive
     mask and the jitter offset, a whole-frame time against a frame without the light. Smoke:
     `volumetric-light`, `-taa`, `-fsr`, `-night`, `-off`, `-row`, `-clouds`.
+  - *Through a seamless gate* (#8713; docs/design/seamless-locations.md §5): the opening's pixels are composed
+    in the portal view, which carries the camera's `AirCamera` with a grid of its own (`follow_portal_air`,
+    at most 96 columns), on the far world's own sun cascades and its oblique lens; the main view's composite
+    passes them through. Off with the row; nothing is made for a portal then.
 - **What follows the weather** (from `SkyState` and the cover every frame, through weather
   fades: no weather names, no per-weather result kept): the amount (so the threshold, the types and the
   share of sky move smoothly through a fade), the drift (the layers' ONAM speeds along the wind, as the

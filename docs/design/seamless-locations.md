@@ -357,7 +357,14 @@ camera is active, no quad is drawn, and every layer is as before [design].
   vanishing at the crossing 2.6–31 % of the view before, at or below a
   walking frame pair's after]. `NVF_SEAM_SHADOWS=shared` gives every view
   every world's casters again, to compare. The sky dome, its clouds, the
-  stars and the moon are seen from both slots (`SeamSky`). An NPC or
+  stars and the moon are seen from both slots (`SeamSky`). The volumetric
+  clouds' field moves with the walk-through's render jump, so the sky's clouds
+  keep their directions [observed 2026-12-22, row on: sky pixels changing by
+  more than 10 % between the shots 20 ms either side of the crossing, 59-94 %
+  before at five of the six walks, after it 0.7 % at East in and at most 6 %
+  at East out, North out and Strip out, 22 % at North in; graphics-enhanced.md
+  §3.23]; the portal turning off a few frames earlier still swaps the opening's
+  flat clouds for the volume (known gaps below). An NPC or
   creature within the band of the opening (`SeamStraddle`) is on both
   slots, so each view draws its part on its own side of the plane.
 - The sky parts (clouds, stars, moon) carry a large sort bias so they draw
@@ -414,13 +421,41 @@ camera is active, no quad is drawn, and every layer is as before [design].
   under the staged root, traded at the walk-through, so nothing is built
   again there; the view-only seam through the other gate draws its cells
   only.
+- The light in the air (row `volumetric-light`, `medium_air*`) through the
+  opening is composed in the portal view, on the far world's own light:
+  each active portal camera carries the main camera's `AirCamera` with a grid
+  of its own (`medium_air_grid.rs` `follow_portal_air`, `portal_grid`: the
+  main grid's slices over at most 96 columns), so the grid, filter and
+  composite passes run in the portal view, on the portal's own sun cascades
+  (the far world's casters), over its sub-view's rays and through its oblique
+  lens (the composite reads its depth through `portal::depth_distance_terms`).
+  The main view's composite passes the opening's pixels through (a pixel whose
+  depth samples all lie at or behind the quad's plane, at most 12 units in
+  front of it: `air_in_opening`), so the air is composed once there, and a
+  gate leaf, fence or post in front of the opening is composed in the main
+  view. The air's constants, share, fog and light direction are the main
+  camera's; the local lamps and ground haze (Physical lighting) stay the main
+  view's. Not done: a portal view reads neither the terrain shadow map (made
+  from the current world's heights, `sun_heightfield.rs`) nor the cloud shadow
+  image, so the air through the opening is shadowed by the far world's
+  cascades alone. Measured with the row on, the sun low, the six walk-ins and
+  walk-outs [observed 2026-12-22: frames 40 units before the plane, 20 units
+  before it and 20 past the far door with the row off as the truth; mean
+  |Δ ln R| of the air's effect]: the crossing changed the view by 0.021-0.038
+  before, 0.006-0.022 now, against 0.006-0.024 for 40 units of walking; one
+  case, out of Freeside to the Strip, still changes 2.4 times as much as its
+  walk (the opening's air 0.048 against 0.033 after the crossing). TAA, FSR and
+  4x MSAA give the same at the East gate.
 - Known gaps [design]: post effects (bloom, light shafts, auto exposure,
   the grade, heat haze) are the main camera's and apply once to the whole
   frame, the opening included; far actors moving in the opening carry the
   camera's motion only, not their own, for temporal anti-aliasing and
-  upscalers; volumetric clouds and the
-  medium's air are drawn in the main view only (the portal draws the flat
-  clouds and the distance fog); SSGI and SSR run on the main view only;
+  upscalers; volumetric clouds are drawn in the main view only (the portal
+  draws the flat clouds and the distance fog, so with the row on the opening
+  shows flat clouds beside the main view's volume, and the sky changes from
+  the one to the other as the camera passes the opening's plane; the volume's
+  own field is continuous across the walk-through, `cloud_shadows.rs`
+  `seam_anchor_step`); SSGI and SSR run on the main view only;
   far water through the opening reflects only the sky (the mirror camera
   follows the near world); the reflection cube is the main camera's only;
   a scope's lens and JIP extra cameras show the near world only.
