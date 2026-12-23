@@ -141,9 +141,8 @@ fn bounds(range: Range) -> (Color32, Color32) {
     let p = theme::p();
     let (d1, l1) = range.over(p.bg);
     let (d2, l2) = range.over(p.panel);
-    let lo = |a: Color32, b: Color32| Color32::from_rgb(a.r().min(b.r()), a.g().min(b.g()), a.b().min(b.b()));
-    let hi = |a: Color32, b: Color32| Color32::from_rgb(a.r().max(b.r()), a.g().max(b.g()), a.b().max(b.b()));
-    (lo(d1, d2), hi(l1, l2))
+    let of = |f: fn(u8, u8) -> u8, a: Color32, b: Color32| Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()));
+    (of(u8::min, d1, d2), of(u8::max, l1, l2))
 }
 
 /// The darkest and brightest colour `pic` shows once `tint` is laid over it.
@@ -186,27 +185,14 @@ fn plate_alpha_for(ratio: f32, dark: Color32, light: Color32, plate: Color32, in
             theme::contrast(ink, c) >= ratio && (a == 0 || side(c) == want)
         })
     };
+    // Easy to read on without a plate, if both ends are on one side of the ink.
+    if ok(0) && side(dark) == side(light) {
+        return 0;
+    }
     // One step past the first that passes, as the doc above says — but rounding can dip the
     // very next step under the ratio again, so step up until the returned alpha itself passes.
-    let stepped = |a: u8| {
-        let mut a = a.saturating_add(1);
-        while a < 255 && !ok(a) {
-            a += 1;
-        }
-        a
-    };
-    match (0..=255u8).find(|&a| ok(a)) {
-        Some(0) => {
-            // Easy to read on without a plate, if both ends are on one side of the ink.
-            if side(dark) == side(light) {
-                0
-            } else {
-                (1..=255u8).find(|&a| ok(a)).map_or(255, stepped)
-            }
-        }
-        Some(a) => stepped(a),
-        None => 255,
-    }
+    let from = |a: u8| (a..=255).find(|&a| ok(a)).unwrap_or(255);
+    from(from(1).saturating_add(1))
 }
 
 /// How solid (out of 255) the plate behind the label is on a button wearing `look`: what
@@ -222,7 +208,7 @@ pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
         return plate_alpha(dark, light, plate, ink);
     }
     let (dark, light) = bounds(at_strength(pic.range, strength_of(show)));
-    plate_alpha_for(CUT_RATIO, dark, light, plate, ink)
+    cut_alpha(dark, light, plate, ink)
 }
 
 /// The plate and the label colour for a button wearing `look`: `pair`, unless that would hide too much

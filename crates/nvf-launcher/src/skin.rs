@@ -342,23 +342,23 @@ pub struct Worn {
     /// Play keeps the launcher's triangle on the style's picture.
     pub play_mark: bool,
     /// All its pictures, by the names of [`File::pictures`].
-    art: BTreeMap<String, Art>,
+    art: BTreeMap<String, Rc<Art>>,
 }
 
 impl Worn {
     /// The picture `name`, or the one it has for `case` while that is so.
-    fn get(&self, name: &str, case: &str, so: bool) -> Option<&Art> {
+    fn get(&self, name: &str, case: &str, so: bool) -> Option<&Rc<Art>> {
         let other = if so { self.art.get(&format!("{name}.{case}")) } else { None };
         other.or_else(|| self.art.get(name))
     }
 
     /// The picture of a part, as it suits the theme in use.
-    pub fn art(&self, part: &str) -> Option<&Art> {
+    pub fn art(&self, part: &str) -> Option<&Rc<Art>> {
         self.get(part, "light", theme::dark_text(&theme::p()))
     }
 
     /// The picture of a page button; `open`: its page is the open one, which can have its own.
-    pub fn icon(&self, key: &str, open: bool) -> Option<&Art> {
+    pub fn icon(&self, key: &str, open: bool) -> Option<&Rc<Art>> {
         self.get(&format!("icon.{key}"), "selected", open)
     }
 }
@@ -512,7 +512,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         let texture = textures[file].clone();
         let label = part.ink.map(|own| (own.plate, own.text)).or(ink.map(|i| (i.plate, i.text)));
         pics.insert(name.clone(), Pic { id: texture.id(), range, slice: Some(cut), ink: label });
-        art.insert(name, Art { texture, cut, anchor: part.anchor, around: part.around, clear: part.clear, range, ink });
+        art.insert(name, Rc::new(Art { texture, cut, anchor: part.anchor, around: part.around, clear: part.clear, range, ink }));
     }
     let looks = ["main_button", "button", "page_button"].map(|kind| {
         let of = |state: &str| pics.get(&format!("{kind}.{state}")).copied();
