@@ -346,7 +346,81 @@ camera is active, no quad is drawn, and every layer is as before [design].
   field and temporal anti-aliasing at the opening see the gate plane's depth
   [observed 2026-12-23: the pass's pipeline was never queued before, as its
   render-world query looked for a main-world marker; it matched nothing].
-  `NVF_PORTAL_FAR_DEPTH=0` skips the pass with the clouds on too.
+  Measured for everyone (`NVF_PORTAL_FAR_DEPTH=all` against the default, clouds
+  off, the East, North and Strip gates, the portal drawing the near world
+  through `NVF_PORTAL_PARITY=1` for the standing views, the walk-ins frame-aligned
+  as above; the owner's quality, 4x MSAA or TAA) [observed 2026-12-23]: the
+  opening's mean |Δ| (of 255) between the two builds with the sun shafts on
+  is 0.003, 0.025 and 0.000 (East, Strip, North), with the light in the air
+  on 0.022, 0.036 and 0.31 (North's two builds with the air off differ by 0.34
+  as well: run to run); Quality ambient occlusion darkens 1.7 % of the opening
+  with the pass against 1.2 % without, 1.7 % beside it (East, standing; not
+  measured standing at the other two), but across the walk-ins it appears or
+  vanishes on 0.05-0.8 % of the view either way (appears / vanishes, without
+  the pass then with it: East 0.22 / 0.06 and 0.05 / 0.20; North 0.31 / 0.15
+  and 0.14 / 0.13; Strip 0.20 / 0.82 and 0.54 / 0.15), no better. 4x MSAA
+  shows no artifact (the two builds differ by 0.04-0.09 over the view in the
+  parity pose, 0.18-0.61 in the plain one, which is the fire's particles and
+  the grass). Under TAA the walk-ins' frame-to-frame change over the view
+  goes from 2.1 to 4.2 (East) and 1.7 to 3.6 (North) per shot and the picture
+  from |Laplacian| 6.6 to 8.1 and 7.2 to 8.8 (the far side's own walk: 5.8
+  and 6.6), though the middle of the opening alone changes less at Strip (0.85
+  to 0.67) and more at East and North (0.90 to 1.17, 0.48 to 0.57). The pass is
+  left as it was, on only while the clouds draw: it brought no measurable gain
+  to the other effects and, under TAA, more change and a harder picture;
+  far actors moving in the opening and depth of field were not measured
+  apart. The quads themselves (the light in the air's openings) are written
+  whenever a portal is on, clouds or not: only the pass is gated. `NVF_PORTAL_FAR_DEPTH=0`
+  skips both, `quads` writes the quads without the pass, `all` runs the pass
+  whenever a portal is on (measurement only). From 306613841 until this
+  change the quads were written only while the clouds drew, so with the
+  clouds off the light in the air's openings were empty and the main view
+  composed its air over the opening as well, on top of the portal's own (its
+  log line said the openings were "left to this view") [observed 2026-12-23];
+  what doubled is the stretch from the eye to the gate plane, the quad's depth
+  [from the code]. Standing at the East, North and Strip gates (same pose, two
+  runs each) the opening's air factor (on / off) was 1.055, 1.048, 1.073 with
+  the quads gated and 1.055, 1.066, 1.072 without, the builds 0.13-0.5 of 255
+  apart in the opening, as two runs of one build are (0.2-1.1): that stretch is
+  short at those poses.
+- The portal views' temporal jitter and mip bias [observed 2026-12-23]: the
+  portal cameras carry `TemporalJitter` and `MipBias` while the main camera
+  does (`portal.rs` `view`), but only the main view's are written each frame
+  (the upscaler's `prepare`, or `taa.rs`); the portal views' stay at
+  offset (0, 0) and bias 0 in every mode (a log line from the render world,
+  `NVF_PORTAL_JITTER_LOG=1`, under FSR Quality: main view jitter (0.25, -0.17), bias -1.59
+  at 853 x 533, the portal view (0, 0), 0.0 at 1280 x 800; under TAA the same, bias -0.5).
+  So the opening is drawn unjittered at full target size, resolved by the
+  main view's TAA or upscaler as one more sample position, with a mip bias 0.5-1.6
+  above the main view's. `portal/far.rs` `follow_jitter`, which should copy
+  them scaled to the target, never ran (it filtered the render world by main-world
+  markers); it now finds the views by their render entities and runs with
+  `NVF_PORTAL_FOLLOW_JITTER=1`. Measured on, against off (standing at each gate,
+  16 frames, the opening's interior; the far side's own view as truth), TAA:
+  sharpness |Laplacian| East 15.5 off, 11.6 on, truth 10.6; North 16.1, 11.9,
+  11.6; Strip 19.2, 13.4, 10.0 (closer to truth on); frame-to-frame |Δ| East
+  0.135, 0.581, truth 0.342; North 0.410, 0.838, 0.630; Strip 0.158, 0.711,
+  0.381 (off is calmer than truth, on is 1.3-1.9 times truth); FSR Quality
+  |Laplacian| East 10.8, 10.6, truth 12.1; North 11.6, 11.0, 13.3; Strip 12.2,
+  11.2, 11.8 (no gain) and |Δ| 0.108, 0.146, truth 0.156 (East; North 0.170,
+  0.409, 0.310; Strip 0.139, 0.203, 0.159). The walk-in's swap pair varies
+  more between two runs (East TAA, on: 1.65 and 3.68; off: 3.79 and 4.30) than
+  between the arms. Left off: the sharper picture is closer to the truth under
+  TAA only, and costs flicker above it; DLSS is not on this machine (its files
+  are not in the dlss folder), so it is untested. The followed offset is the
+  main view's scaled by the target's size over the main pass's: Bevy applies a
+  view's jitter in its own viewport's pixels (for a portal its rect, in target
+  pixels) and the quad reads the portal's texture at each main-pass pixel's
+  place, so that offset moves the opening's content as far on screen as the
+  main view's jitter moves the world around it [from the code]. Why the
+  followed opening flickers more than the truth under TAA, where the ratio is 1
+  and the offset the main view's own, is not found. A smaller offset (scaled by
+  the rect instead of the target, tried in measurement and not kept) gave,
+  under TAA, standing, the portal drawing the near world, frame-to-frame |Δ|
+  0.243, 0.294, 0.207 (East, North, Strip) against the direct view's 0.270,
+  0.253, 0.278 and the target-scaled 0.314, 0.436, 0.357, but |Laplacian|
+  10.7, 12.1, 10.5 against 7.2, 6.8, 7.6 (target-scaled 8.8, 9.9, 8.6;
+  unfollowed 8.1, 9.1, 8.7): less jitter, calmer and harder. Still off.
 - Layers in a seam: the cameras that go with the player draw the near slot
   only; the sun and the other lights that go with the player light both
   places, so light runs on across the boundary [owner decision]. Sun
@@ -456,7 +530,11 @@ camera is active, no quad is drawn, and every layer is as before [design].
   the grade, heat haze) are the main camera's and apply once to the whole
   frame, the opening included; far actors moving in the opening carry the
   camera's motion only, not their own, for temporal anti-aliasing and
-  upscalers; the volumetric clouds through the opening are composed by the
+  upscalers, and the opening is drawn unjittered, at mip bias 0, whatever
+  the main view's jitter and bias are (the entry above: following them is
+  measured and left off; under TAA the opening is then harder and calmer than
+  the far side's own picture, and flickers more than it with them); the
+  volumetric clouds through the opening are composed by the
   quad (the entry below), not drawn by the portal; SSGI and SSR run on the main view only;
   far water through the opening reflects only the sky (the mirror camera
   follows the near world); the reflection cube is the main camera's only;
