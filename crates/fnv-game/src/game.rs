@@ -4238,6 +4238,19 @@ pub const ANIM_SCRIPT_LINE_MAX_BYTES: usize = 16 * 1024;
 /// Maximum number of distinct KF ScriptLines retained for a game [design].
 pub const ANIM_SCRIPT_LINE_MAX_ENTRIES: usize = 1024;
 
+/// A KF `ScriptLine:` key's text as the statements it stands for: `%r` is a line break and
+/// `%q` a double quote [documented: kNVSE Text keys reference, `scriptLine:`], so one key
+/// can hold several lines, a block among them, and quoted strings. The reference does not
+/// say whether the two are read inside a quoted string; they are read everywhere, as its
+/// own example writes both quotes of a string as `%q` [design].
+pub fn script_line_text(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.contains("%r") || src.contains("%q") {
+        src.replace("%r", "\n").replace("%q", "\"").into()
+    } else {
+        src.into()
+    }
+}
+
 /// The compiler's view of a running game: names as the winning records give them, a
 /// form's script by [`Game::instance_of`] (`fnv_script::compile::Env`).
 pub struct GameEnv<'g, 'a> {
@@ -5540,7 +5553,7 @@ impl<'a> Game<'a> {
     /// Compiled units are cached for the session under a bounded budget (1024 distinct
     /// lines) using mod-runtime syntax and an empty plugin identity so public `*` AuxVars
     /// and reference/extender calls work without inventing a private AuxVar namespace
-    /// [design].
+    /// [design]. `%r` and `%q` in the line are read first ([`script_line_text`]).
     pub fn run_anim_script_line(&mut self, actor: FormId, src: &str) -> Result<Vec<String>, String> {
         let src = src.trim();
         if src.is_empty() {
@@ -5555,7 +5568,7 @@ impl<'a> Game<'a> {
                 if self.anim_script_lines.len() >= ANIM_SCRIPT_LINE_MAX_ENTRIES {
                     return Err("animation ScriptLine cache exceeds 1024 distinct lines in one game".into());
                 }
-                let compiled = self.compile_statements(src, "", "KF");
+                let compiled = self.compile_statements(&script_line_text(src), "", "KF");
                 self.anim_script_lines.insert(src.to_string(), compiled.clone());
                 compiled
             }

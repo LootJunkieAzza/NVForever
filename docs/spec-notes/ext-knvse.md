@@ -196,18 +196,32 @@ or source code was inspected or consulted.
 
 ## 6. KF `ScriptLine:` text keys
 
-- [hypothesis] kNVSE interprets a KF text key of the form `ScriptLine: <command>`
-  as a statement to run on the actor at the key time. The original extension's
-  case, whitespace, callable syntax, and execution context remain unverified.
+- [documented: kNVSE Text keys reference, `scriptLine:`
+  (<https://korri123.github.io/kNVSE/reference/text-keys/>)] The key "Compiles and runs
+  inline NVSE script code on the actor at the key's timestamp." "Use `%r` for a line
+  break and `%q` for a double quote"; the examples write an `if` block over three lines
+  with `%r`, and a string with a `%q` at each end. Local variable declarations cannot be
+  used in it (a user function called with `Script:` can have them). The colon must
+  follow `scriptLine` at once, the whole key should stay under 260 characters, and
+  compile errors go to `kNVSE.log`.
+- [documented: the same, `Script:` and `scriptLine:`] For the player, "keys in the hidden
+  view only fire if the currently visible view's animation has no `Script:` keys of its
+  own"; `scriptLine:` uses the same rule, tracked apart from `Script:`.
 - [design] NVForever splits at the first `:`, compares the trimmed prefix
-  ASCII-case-insensitively, and ignores empty commands. It compiles nonempty
-  statements as mod-runtime syntax with the animated actor as `self` and an
-  empty plugin identity for public AuxVars.
-- [design] The shown player rig and drawn NPCs dispatch keys at their clip
-  times independently of audio and its weight threshold. Both player rigs'
-  clocks are tracked so switching POV does not replay earlier keys. A new
-  one-shot clip includes its initial keys, and a newly tracked looping clip
-  includes them only within 0.5 seconds of its start.
+  ASCII-case-insensitively, and ignores empty commands. It reads `%r` as a line break
+  and `%q` as a double quote (#9363) everywhere in the command, inside quoted strings too (the
+  reference does not say; its own example writes both quotes of a string with `%q`). It
+  compiles the result as mod-runtime syntax with the animated actor as `self` and an
+  empty plugin identity for public AuxVars. A local declaration is compiled as in any
+  mod's runtime text, so it runs; what the original does with one is not documented.
+- [design] The player's rigs and drawn NPCs dispatch keys at their clip times
+  independently of audio and its weight threshold. Both player rigs' clocks are tracked
+  so switching POV does not replay earlier keys. The shown rig's keys run; the hidden
+  rig's run only while no layer of the shown rig has a `ScriptLine:` key (the rule
+  above, the shown view's "animation" read as any layer it plays; #9363). A new one-shot clip
+  includes its initial keys, and a newly tracked looping clip includes them only within
+  0.5 seconds of its start.
+- Not read: `Script:` keys, which call a user function by its editor ID.
 - [design] The per-game compilation cache and the once-per-command diagnostic
   set each retain at most 1,024 entries, with at most 16 KiB of source per entry.
   The engine fixtures use authored commands and timelines.

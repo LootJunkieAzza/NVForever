@@ -569,7 +569,10 @@ fn script_keys_of<'a>(
 }
 
 /// Track both rigs' clocks so changing POV cannot replay previously passed keys.
-/// The shown rig alone contributes commands [design].
+/// The shown rig's commands run. The hidden rig's run only while nothing the shown rig
+/// plays has a `ScriptLine:` key of its own [documented: kNVSE Text keys reference,
+/// `Script:` and `scriptLine:`, the player's 1st/3rd-person fallback]; the shown view's
+/// "animation" is read as any layer of the shown rig [design].
 fn player_script_lines(
     first: Option<&nvf_assets::anim_blend::Animator>,
     third: Option<&nvf_assets::anim_blend::Animator>,
@@ -578,6 +581,8 @@ fn player_script_lines(
     seen: &mut Vec<(Playing, f32)>,
     queued: &mut Vec<(FormId, String)>,
 ) {
+    let mut shown_has_keys = false;
+    let mut hidden = Vec::new();
     for (first_person, animator) in [(true, first), (false, third)] {
         let Some(a) = animator else { continue };
         for l in &a.layers {
@@ -589,13 +594,18 @@ fn player_script_lines(
             }
             let playing = (Who::Player(first_person), Arc::as_ptr(&l.clip) as usize, l.tag);
             let now = l.sample_time(a.phase);
-            if first_person == first_shown {
-                let keys = script_keys_of(last, seen, playing, &l.clip, now, l.mode == Mode::Once);
-                queued.extend(keys.into_iter().filter_map(parse_script_line).map(|cmd| (FormId::PLAYER_REF, cmd.to_owned())));
+            let keys = script_keys_of(last, seen, playing, &l.clip, now, l.mode == Mode::Once);
+            let into = if first_person == first_shown {
+                shown_has_keys = true;
+                &mut *queued
             } else {
-                seen.push((playing, now));
-            }
+                &mut hidden
+            };
+            into.extend(keys.into_iter().filter_map(parse_script_line).map(|cmd| (FormId::PLAYER_REF, cmd.to_owned())));
         }
+    }
+    if !shown_has_keys {
+        queued.append(&mut hidden);
     }
 }
 
@@ -607,7 +617,8 @@ fn remember_script_failure(failed: &mut HashSet<String>, cmd: &str) -> bool {
         && failed.insert(cmd.to_owned())
 }
 
-/// Execute KF `ScriptLine:` text keys passed on the shown player rig and drawn NPCs.
+/// Execute KF `ScriptLine:` text keys passed on the player's rigs (the hidden one's as
+/// [`player_script_lines`] says) and drawn NPCs.
 /// Runs independently of audio (`Sfx`) and without the `HEARD_WEIGHT` audio threshold so
 /// keys near `BlendIn` or `BlendOut` always fire [design].
 fn run_script_lines(
@@ -1479,6 +1490,71 @@ mod tests {
         execute_script_lines(&mut game, queued, &mut failed);
         assert!(failed.is_empty());
         assert_eq!(game.console_out, ["special ScriptLine fired"], "a POV change must not replay the command");
+    }
+
+    /// A game with no plugins, for the commands the keys run (the hidden view's tests).
+    fn with_empty_game(f: impl FnOnce(&mut fnv_game::Game<'_>)) {
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&order, &schema);
+        let refs = fnv_sim::RefTable::build(&order, &schema);
+        let data = fnv_game::GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        let world = fnv_sim::World::new(&forms, &refs, Default::default());
+        f(&mut fnv_game::Game::new(&data, world, Default::default()));
+    }
+
+    /// A rig playing `keys` once, `at` seconds in.
+    fn rig_playing(keys: &[(f32, &str)], at: f32) -> (Arc<Clip>, nvf_assets::anim_blend::Animator) {
+        let clip = Arc::new(clip(keys));
+        let mut animator = nvf_assets::anim_blend::Animator::new(Arc::default(), Vec::new(), None);
+        let layer = animator.want(&clip, 1001, 1.0, Mode::Once, 0.0);
+        animator.layers[layer].time = at;
+        (clip, animator)
+    }
+
+    // kNVSE's text keys reference: a key of the player's hidden view runs when the shown
+    // view's animation has no key of that kind of its own.
+
+    #[test]
+    fn a_hidden_view_key_runs_when_the_shown_view_has_none_of_its_own() {
+        with_empty_game(|game| {
+            let (_held, first) = rig_playing(&[(0.04, r#"ScriptLine: PrintC "arms rig key""#)], 0.05);
+            let (_held2, third) = rig_playing(&[(0.04, "Sound: BodyOnlySound")], 0.05);
+            let (mut seen, mut queued, mut failed) = (Vec::new(), Vec::new(), HashSet::new());
+            // Third person shown: the body's animation has no ScriptLine key.
+            player_script_lines(Some(&first), Some(&third), false, &HashMap::new(), &mut seen, &mut queued);
+            execute_script_lines(game, queued, &mut failed);
+            assert!(failed.is_empty());
+            assert_eq!(game.console_out, ["arms rig key"]);
+            // Back to first person: the key already passed is not run again.
+            let last = seen.drain(..).collect();
+            let mut queued = Vec::new();
+            player_script_lines(Some(&first), Some(&third), true, &last, &mut seen, &mut queued);
+            execute_script_lines(game, queued, &mut failed);
+            assert_eq!(game.console_out, ["arms rig key"]);
+        });
+    }
+
+    #[test]
+    fn a_hidden_view_key_waits_while_the_shown_view_has_its_own() {
+        with_empty_game(|game| {
+            let (_held, first) = rig_playing(&[(0.04, r#"ScriptLine: PrintC "arms rig key""#)], 0.05);
+            let (_held2, third) = rig_playing(&[(0.03, r#"ScriptLine: PrintC "body key""#), (0.5, r#"ScriptLine: PrintC "later body key""#)], 0.05);
+            let (mut seen, mut queued, mut failed) = (Vec::new(), Vec::new(), HashSet::new());
+            player_script_lines(Some(&first), Some(&third), false, &HashMap::new(), &mut seen, &mut queued);
+            execute_script_lines(game, queued, &mut failed);
+            assert_eq!(game.console_out, ["body key"]);
+            // Shown in first person, the arms rig's own keys run and the body's do not.
+            let (_held3, first) = rig_playing(&[(0.04, r#"ScriptLine: PrintC "arms rig key""#), (0.6, r#"ScriptLine: PrintC "later arms key""#)], 0.7);
+            let (_held4, third) = rig_playing(&[(0.5, r#"ScriptLine: PrintC "later body key""#)], 0.7);
+            let mut queued = Vec::new();
+            player_script_lines(Some(&first), Some(&third), true, &HashMap::new(), &mut seen, &mut queued);
+            execute_script_lines(game, queued, &mut failed);
+            assert_eq!(game.console_out, ["body key", "arms rig key", "later arms key"]);
+        });
     }
 
     #[test]
