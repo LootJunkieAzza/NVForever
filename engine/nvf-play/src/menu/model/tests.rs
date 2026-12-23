@@ -2579,3 +2579,88 @@ fn script_switches_reach_the_open_menu() {
     run(&mut app, "Begin Function { }\nToggleItemQuantitySuffix 0\nToggleContainerMenuItemTransfer 0\nEnd\n");
     assert_eq!(state(&app), (true, false));
 }
+
+/// #9697: the player barter menu prices its rows through the Code Mods `barter-price`
+/// hook — buying for the merchant's column (`buying = true`), selling for the player's —
+/// once on each row's price after the trade's rules, so the shown price, the balance and
+/// what Accept settles carry the same quote.
+#[test]
+fn barter_prices_its_rows_through_the_code_mod_barter_price_hook() {
+    let f = fixture();
+    let forms: &'static FormStore = Box::leak(Box::new(f.forms));
+    let refs: &'static RefTable = Box::leak(Box::new(f.refs));
+    let mut w = World::new(forms, refs, SimConfig::default());
+    let mut m = barter(&mut w);
+    let mut asked: Vec<(FormId, FormId, bool, f32)> = Vec::new();
+    {
+        let mut quote = |_: &mut fnv_sim::World<'static>, vendor: FormId, item: FormId, buying: bool, caps: f32| {
+            asked.push((vendor, item, buying, caps));
+            caps * 2.0
+        };
+        m.refresh_with_quote(&mut w, &mut quote).unwrap();
+    }
+    let price = |m: &MenuModel, side: Side, name: &str| {
+        m.list(side).rows.iter().find(|r| r.name == name).and_then(|r| r.price).map(barter::price_text).unwrap_or_default()
+    };
+    // Barter 100: the Pistol sells at 90, the Varmint Rifle buys at 330; the hook doubles both.
+    assert_eq!((price(&m, Side::Player, "Pistol"), price(&m, Side::Container, "Varmint Rifle")), ("180".to_string(), "660".to_string()));
+    assert!(asked.iter().any(|&(v, i, b, c)| v == FormId(BOX_REF) && i == FormId(PISTOL) && !b && (c - 90.0).abs() < 1.0), "{asked:?}");
+    assert!(asked.iter().any(|&(v, i, b, c)| v == FormId(BOX_REF) && i == FormId(RIFLE) && b && (c - 330.0).abs() < 1.0), "{asked:?}");
+    // Offering the Pistol: the balance is its hooked price; Accept settles the same 180.
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut w, Command::One);
+    let mut quote = |_: &mut fnv_sim::World<'static>, _: FormId, _: FormId, _: bool, caps: f32| caps * 2.0;
+    m.refresh_with_quote(&mut w, &mut quote).unwrap();
+    assert_eq!(m.trade.as_ref().unwrap().balance, 180);
+    m.apply(&mut w, Command::Accept);
+    assert_eq!(m.status.as_deref(), Some("Traded: received 180 caps"));
+    assert_eq!(count(&mut w, 0x14, CAPS), 185);
+    // Offering the Varmint Rifle: the hooked 660, more than the player can pay.
+    select(&mut m, Side::Container, "Varmint Rifle");
+    m.apply(&mut w, Command::One);
+    let mut quote = |_: &mut fnv_sim::World<'static>, _: FormId, _: FormId, _: bool, caps: f32| caps * 2.0;
+    m.refresh_with_quote(&mut w, &mut quote).unwrap();
+    assert_eq!(m.trade.as_ref().unwrap().balance, -660);
+    m.apply(&mut w, Command::Accept);
+    assert_eq!(m.status.as_deref(), Some("You don't have enough caps."));
+    assert_eq!(count(&mut w, 0x14, RIFLE), 0);
+}
+
+/// #9697: with a Code Mods `barter-price` hook registered (the hooks.wat fixture doubles
+/// the quote), the live barter menu's quotes come through the hook in both directions:
+/// selling the Pistol pays 180 (double its 90), buying the Varmint Rifle asks 660 (double
+/// 330), and Accept settles the hooked caps.
+#[test]
+fn the_barter_price_hook_doubles_the_live_barter_quotes() {
+    let f = fixture();
+    let forms: &'static FormStore = Box::leak(Box::new(f.forms));
+    let refs: &'static RefTable = Box::leak(Box::new(f.refs));
+    let mut sim = crate::sim::SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) };
+    let mut script = crate::script::ScriptState::over_no_plugins();
+    crate::codemods::m3b_tests::load_hooks(&mut script);
+    let rt = script.rt.as_mut().unwrap();
+    let mut m = MenuModel::open_barter(&mut sim.world, FormId(BOX_REF), FormId(BOX_REF), FormId(CAPS), 100.0, 0).unwrap();
+    let price = |m: &MenuModel, side: Side, name: &str| {
+        m.list(side).rows.iter().find(|r| r.name == name).and_then(|r| r.price).map(barter::price_text).unwrap_or_default()
+    };
+    // Without the hook: the rules' own prices.
+    assert_eq!((price(&m, Side::Player, "Pistol"), price(&m, Side::Container, "Varmint Rifle")), ("90".to_string(), "330".to_string()));
+    crate::menu::price_barter_with_hook(&mut m, rt, &mut sim);
+    assert_eq!((price(&m, Side::Player, "Pistol"), price(&m, Side::Container, "Varmint Rifle")), ("180".to_string(), "660".to_string()));
+    // Offer the Pistol: the balance is the hooked 180, and Accept moves 180 caps.
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut sim.world, Command::One);
+    crate::menu::price_barter_with_hook(&mut m, rt, &mut sim);
+    assert_eq!(m.trade.as_ref().unwrap().balance, 180);
+    m.apply(&mut sim.world, Command::Accept);
+    assert_eq!(m.status.as_deref(), Some("Traded: received 180 caps"));
+    assert_eq!(count(&mut sim.world, 0x14, CAPS), 185);
+    // Offer the Varmint Rifle: the hooked 660, more than the player can pay.
+    select(&mut m, Side::Container, "Varmint Rifle");
+    m.apply(&mut sim.world, Command::One);
+    crate::menu::price_barter_with_hook(&mut m, rt, &mut sim);
+    assert_eq!(m.trade.as_ref().unwrap().balance, -660);
+    m.apply(&mut sim.world, Command::Accept);
+    assert_eq!(m.status.as_deref(), Some("You don't have enough caps."));
+    assert_eq!(count(&mut sim.world, 0x14, RIFLE), 0);
+}

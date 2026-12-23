@@ -998,6 +998,14 @@ unchanged, and physical-phone acceptance remains open.
 [design] The crate-level barter quote uses `BarterPriceInput { vendor: u32,
 item: u32, buying: bool, base: f64 }`, returning
 `BarterPriceOutput { caps: f64 }` in the inclusive range 0–u32::MAX.
+[design, #9697] In the player barter menu every row's price after the trade's rules
+(`Prices`, `SetBarterPriceMult`, the Barter Prices by Kind tweak and the free-item price)
+goes through `Game::barter_quote` once — `buying = true` for the merchant's column (what
+the player pays), `false` for the player's (what the player is paid), `vendor` the
+merchant and `item` the row's item, `base` the computed caps — before the row price goes
+into the trade's lines and balance; the shown row price, the balance and what Accept
+settles all carry the same quoted value. With no Code Mod registering the hook the quote
+is the value it was given.
 
 ### Tiled BarterMenu without filter arrows
 
