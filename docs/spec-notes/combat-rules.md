@@ -2209,7 +2209,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     was not read]. The DPS column falls less than DAM (22 of 34 where the condition's
     share is 0.56): the card's DPS is `(DAM + Critical Chance % × critical damage ×
     critical multiplier) × shots a second`, as JohnnyGuitar's `GetCalculatedWeaponDPS`
-    reads (`fnv_game::nvse_gaps`), whose critical part does not fall with condition; a
+    reads (`fnv_extender::nvse_gaps`), whose critical part does not fall with condition; a
     rate of 2.94 a second and 2.19 a shot from criticals fit all four rows [hypothesis:
     fitted, the record's rate and the player's Critical Chance were not read].
   - An NPC's weapons and armour start at the condition its leveled lists give them:

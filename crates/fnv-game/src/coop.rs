@@ -1235,7 +1235,7 @@ impl Game<'_> {
         if !self.is_coop_actor(player) {
             return 0;
         }
-        let kept: BTreeSet<FormId> = perks.iter().map(|&p| FormId(p)).filter(|p| self.data.is_perk(*p)).collect();
+        let kept: BTreeSet<FormId> = perks.iter().map(|&p| FormId(p)).filter(|p| self.data.perks.contains_key(p)).collect();
         let n = kept.len();
         self.coop_player_perks.insert(player, kept);
         n
@@ -1260,11 +1260,11 @@ impl Game<'_> {
         let (icon, seconds) = (def.icon, def.display_seconds);
         let text = self.expand_codes(&text);
         self.emit(crate::trace::EventKind::MessageShown { message: m, text: Some(text.clone()), buttons: Vec::new(), hidden: Vec::new() });
-        let icon = match icon.and_then(|i| crate::nvse::record_value(self, i, "ICON", "")) {
+        let icon = match icon.and_then(|i| crate::live_reads::record_value(self, i, "ICON", "")) {
             Some(fnv_script::vm::XVal::Str(p)) => p,
             _ => String::new(),
         };
-        self.queue_corner_message(&text, &icon, seconds.map_or(crate::nvse_hud::CORNER_SECONDS, f64::from));
+        (crate::ext_calls::EXTENDER.queue_corner_message)(self, &text, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
         true
     }
 

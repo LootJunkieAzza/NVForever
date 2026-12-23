@@ -127,7 +127,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(ROOM)));
     g
 }
@@ -459,7 +459,7 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     q(&mut g, "SetPerkLevel TestPerk 8");
     let snap: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.checked_snapshot().unwrap()).unwrap()).unwrap();
     let fresh_world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut fresh = Game::restore(&f.data, fresh_world, GameConfig::default(), &snap).unwrap();
+    let mut fresh = fnv_extender::restore(&f.data, fresh_world, GameConfig::default(), &snap).unwrap();
     assert_eq!(n(&mut fresh, "GetPerkLevel TestPerk"), 1.0);
     assert_eq!(n(&mut fresh, "GetPerkFlag TestPerk 0"), 0.0);
     assert_eq!(n(&mut fresh, "IsTrait TestPerk"), 0.0);
@@ -471,7 +471,7 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     let world_session = g.world.take_session();
     let mut same_world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
     same_world.put_session(world_session);
-    let mut same_run = Game::restore(&f.data, same_world, GameConfig::default(), &snap).unwrap();
+    let mut same_run = fnv_extender::restore(&f.data, same_world, GameConfig::default(), &snap).unwrap();
     same_run.put_session(session);
     assert_eq!(n(&mut same_run, "GetPerkLevel TestPerk"), 8.0);
     assert_eq!(n(&mut same_run, "GetPerkFlag TestPerk 0"), 1.0);

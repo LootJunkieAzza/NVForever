@@ -260,7 +260,7 @@ pub fn party_perks<'a>(others: impl IntoIterator<Item = &'a [FormId]>) -> Vec<Fo
 pub fn sync_party_perks(g: &mut Game, mirrored: &mut Vec<FormId>, want: &[FormId]) -> (Vec<FormId>, Vec<FormId>) {
     let mut given = Vec::new();
     for &p in want {
-        if !mirrored.contains(&p) && g.data.is_perk(p) && mirror_perk(g, p) {
+        if !mirrored.contains(&p) && g.data.perks.contains_key(&p) && mirror_perk(g, p) {
             mirrored.push(p);
             given.push(p);
         }
@@ -282,7 +282,7 @@ pub fn mirror_perk(g: &mut Game, perk: FormId) -> bool {
     }
     g.coop_story.record_perk(perk, 0);
     crate::perks::gain_rank(g, perk);
-    g.perk_event(perk, true, 0, 1);
+    (crate::ext_calls::EXTENDER.perk_event)(g, perk, true, 0, 1);
     g.sync_perk_abilities_of(FormId::PLAYER_REF);
     true
 }
@@ -291,7 +291,7 @@ pub fn mirror_perk(g: &mut Game, perk: FormId) -> bool {
 pub fn unmirror_perk(g: &mut Game, perk: FormId) {
     g.player.perk_order.retain(|&held| held != perk);
     if g.player.perks.remove(&perk).is_some() {
-        g.perk_event(perk, false, 0, 0);
+        (crate::ext_calls::EXTENDER.perk_event)(g, perk, false, 0, 0);
         g.sync_perk_abilities_of(FormId::PLAYER_REF);
     }
     if g.coop_story.perks.get(&perk) == Some(&0) {

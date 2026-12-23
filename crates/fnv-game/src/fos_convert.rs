@@ -12,7 +12,7 @@ use crate::actor_values::{CARRY_WEIGHT, HEALTH, LIMB_CONDITIONS, SPECIALS};
 use crate::aid::{grows as av_grows, ChangeKind, RAD_LEVEL, USAGE_MONITOR};
 use crate::chargen::Look;
 use crate::game::{ActiveEffect, Game, GameConfig, GameSnapshot, InstKey};
-use crate::nvse_jip10::ADDED_VAR_BASE;
+use crate::ext_state::nvse_jip10::ADDED_VAR_BASE;
 use crate::GameData;
 use fnv_save::fos::{
     Fos, FosCreatedActor, FosItem, FosItemEntry, FosScriptVars, VarValue, FORM_DEAD, FORM_DELETED,
