@@ -1,6 +1,7 @@
 //! What `nvse_jg_nif` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_sim::FormId;
 
 /// Engine-owned runtime reference FormIDs for JohnnyGuitar NVSE's built-in 3D camera
@@ -26,4 +27,12 @@ pub fn camera_overlay_edid(f: FormId) -> Option<&'static str> {
 /// Whether `f` is one of JohnnyGuitar's built-in camera overlay references.
 pub fn is_camera_overlay_ref(f: FormId) -> bool {
     camera_overlay_edid(f).is_some()
+}
+
+impl Game<'_> {
+    /// The engine tells where a hit on `target` struck, in the world (a shot's or a blow's
+    /// point of impact), for Get3DDistanceFromHitToNiNode.
+    pub fn note_hit_point(&mut self, target: FormId, at: [f32; 3]) {
+        self.extra.entry(target).or_default().hit_point = Some(at);
+    }
 }

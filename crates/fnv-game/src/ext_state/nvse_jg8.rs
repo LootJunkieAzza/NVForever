@@ -1,6 +1,7 @@
 //! What `nvse_jg8` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use std::collections::HashMap;
@@ -61,4 +62,11 @@ pub struct Jg8State {
     pub sleep_menu: bool,
     /// TuneRadioRef's stations, by radio reference.
     pub radio_tuned: HashMap<FormId, FormId>,
+}
+
+impl Game<'_> {
+    /// Whether a handler of `ev` is set (to skip the work of an event no one hears).
+    pub fn jg8_listening(&self, ev: Ev) -> bool {
+        self.other.jg8.handlers.iter().any(|h| h.ev == ev)
+    }
 }

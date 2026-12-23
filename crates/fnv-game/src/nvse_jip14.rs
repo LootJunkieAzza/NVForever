@@ -137,35 +137,6 @@ pub enum EffectSlot {
 }
 
 impl<'a> Game<'a> {
-    /// A magic item's effects as scripts list them: AddNewEffect's at the top, newest
-    /// first, the record's RemoveNthEffect left, AddNewEffect's appended. Every
-    /// Nth-effect function indexes this list (`EffectSlot`, #2016).
-    pub fn effect_list(&self, item: FormId) -> std::borrow::Cow<'a, [EffectItem]> {
-        let data: &'a crate::data::GameData = self.data;
-        let own = data.effect_items.get(&self.unclone(item)).map(Vec::as_slice).unwrap_or(&[]);
-        let added = self.other.jip14.added_effects.get(&item);
-        if added.is_none() && !self.other.jip11.removed_effects.contains_key(&item) {
-            return std::borrow::Cow::Borrowed(own);
-        }
-        let kept = self.effect_indices(item).into_iter().map(|i| own[i].clone());
-        match added {
-            None => std::borrow::Cow::Owned(kept.collect()),
-            Some((front, back)) => std::borrow::Cow::Owned(front.iter().rev().cloned().chain(kept).chain(back.iter().cloned()).collect()),
-        }
-    }
-
-    /// A magic item's effects as they are applied: the record's at their own places (the
-    /// active effects keep a record index), then AddNewEffect's [decision: the order the
-    /// effects take hold in is not the list's].
-    pub fn applied_effects(&self, item: FormId) -> std::borrow::Cow<'a, [EffectItem]> {
-        let data: &'a crate::data::GameData = self.data;
-        let own = data.effect_items.get(&self.unclone(item)).map(Vec::as_slice).unwrap_or(&[]);
-        match self.other.jip14.added_effects.get(&item) {
-            None => std::borrow::Cow::Borrowed(own),
-            Some((front, back)) => std::borrow::Cow::Owned(own.iter().chain(front.iter().rev()).chain(back).cloned().collect()),
-        }
-    }
-
     /// Snapshot `source`'s session magic-item effect list edits (`AddNewEffect`,
     /// `RemoveNthEffect`, `SetNthEffectBase`, `SetNthEffectTraitNumeric`) onto its
     /// `TempCloneForm` `clone` so pre-clone edits carry over while post-clone edits stay

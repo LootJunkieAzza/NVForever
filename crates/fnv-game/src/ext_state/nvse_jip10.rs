@@ -1,6 +1,8 @@
 //! What `nvse_jip10` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
+use crate::game::InstKey;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
@@ -52,4 +54,58 @@ pub struct Jip10State {
     pub extra: BTreeMap<FormId, BTreeMap<u8, BTreeMap<u8, XVal>>>,
     /// AddRefMapMarker's references, for the map.
     pub map_markers: BTreeSet<FormId>,
+}
+
+impl Game<'_> {
+    /// An objective's target references: the scripts' list, else the record's (QSTA)
+    /// in record order.
+    pub fn objective_targets(&self, quest: FormId, objective: i32) -> Vec<FormId> {
+        if let Some(t) = self.other.jip10.objective_targets.get(&(quest, objective)) {
+            return t.clone();
+        }
+        self.data.quests.get(&quest).and_then(|q| q.objectives.get(&objective)).map(|o| o.targets.iter().filter_map(|t| t.target).collect()).unwrap_or_default()
+    }
+
+    /// Whether the scripts changed an objective's target list.
+    pub fn objective_targets_changed(&self, quest: FormId, objective: i32) -> bool {
+        self.other.jip10.objective_targets.contains_key(&(quest, objective))
+    }
+
+    /// The index AddScriptVariable gave `name` in `script`, if it did.
+    pub fn added_var_index(&self, script: FormId, name: &str) -> Option<u16> {
+        let names = self.other.jip10.added_vars.get(&script)?;
+        names.iter().position(|n| !n.is_empty() && n.eq_ignore_ascii_case(name)).map(|i| ADDED_VAR_BASE + i as u16)
+    }
+
+    /// Whether a script's blocks are not to run: SetScriptDisabled's script, or the
+    /// event's block switched off for the instance's reference or its base
+    /// (SetScriptEventDisabled), unless FakeScriptEvent runs it.
+    ///
+    /// Asked before every block run of every script, so the forms to check are a pair in
+    /// place, not a vector: once a mod had switched off any one event, each run of any
+    /// script allocated one [observed: 2026-12-12, the script profiler, 244-plugin load
+    /// order: scripts average 2.1 ms a frame, some run 186 times a frame; that this was a
+    /// visible part is a hypothesis].
+    pub(crate) fn script_blocked(&self, key: InstKey, script: FormId, event: u16) -> bool {
+        let j = &self.other.jip10;
+        if j.disabled_scripts.contains(&script) {
+            return true;
+        }
+        if j.faking || j.disabled_events.is_empty() {
+            return false;
+        }
+        let pair: [FormId; 2];
+        let forms: &[FormId] = match key {
+            InstKey::Ref { reference } => {
+                pair = [reference, crate::functions::base_of(self, reference).unwrap_or(reference)];
+                &pair
+            }
+            InstKey::Item { item, .. } => {
+                pair = [item, item];
+                &pair[..1]
+            }
+            _ => &[],
+        };
+        forms.iter().any(|f| j.disabled_events.get(f).is_some_and(|e| e.contains(&event)))
+    }
 }

@@ -46,46 +46,6 @@ fn yes(b: bool) -> XVal {
 pub const DRINK_SECONDS: f64 = 1.0;
 
 impl Game<'_> {
-    /// A blast of `base` at `at`: its live reference, which GetExplosionRefRadius and
-    /// GetExplosionRefSource read until the next frame; `None` when none could be placed.
-    /// The engine reads [`Game::explosion_radius`] back before working out who it reaches.
-    pub fn explosion_placed(&mut self, base: FormId, source: Option<FormId>, at: [f32; 3], radius: f32) -> Option<FormId> {
-        let cell = source.and_then(|s| self.cell_of(s)).or_else(|| self.cell_of(FormId::PLAYER_REF));
-        let place_base = self.unclone(base);
-        let r = self.world.place(place_base, cell, at, [0.0; 3], 1).ok()?;
-        self.note_live_explosion(r, base, source, radius, false);
-        Some(r)
-    }
-
-    fn note_live_explosion(&mut self, r: FormId, base: FormId, source: Option<FormId>, radius: f32, placed: bool) {
-        let radius = self.explosion_radius_override(base).unwrap_or(radius);
-        let until = self.time + self.cfg.frame_seconds;
-        self.showoff.b5.explosions.insert(r, LiveExplosion { source, radius, until, placed });
-    }
-
-    /// The blast of an explosion a script placed (`CombatRequest::Explode`): the reference
-    /// `placed`, which PlaceAtMe returned, is the blast's live reference, and goes after the
-    /// blast's frame as any blast's does [hypothesis, observer check
-    /// 9550-placed-explosion-reference: that the two are one, and when it goes]. When the
-    /// script has removed it since, the blast gets one of its own ([`Game::explosion_placed`]).
-    pub fn placed_explosion_goes_off(&mut self, placed: FormId, base: FormId, source: Option<FormId>, at: [f32; 3], radius: f32) -> Option<FormId> {
-        if self.world.peek(placed).is_none_or(|s| s.deleted()) {
-            return self.explosion_placed(base, source, at, radius);
-        }
-        self.note_live_explosion(placed, base, source, radius, true);
-        Some(placed)
-    }
-
-    /// The reference PlaceAtMe made for an explosion goes: its blast is over, or was
-    /// dropped before it went off. The value a script holds still names it (deleted) until
-    /// a load. The engine is told ([`Game::take_removed_explosions`]).
-    pub fn remove_placed_explosion(&mut self, r: FormId) {
-        self.showoff.b5.explosions.remove(&r);
-        if self.world.peek(r).is_some_and(|s| !s.deleted()) && self.world.set_deleted(r, true).is_ok() {
-            self.showoff.b5.removed.push(r);
-        }
-    }
-
     /// The placed explosions' references removed since the last call, for the engine to
     /// take away any collision it made for them when they were placed.
     pub fn take_removed_explosions(&mut self) -> Vec<FormId> {

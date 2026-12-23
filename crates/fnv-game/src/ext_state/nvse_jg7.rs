@@ -1,6 +1,7 @@
 //! What `nvse_jg7` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use std::collections::BTreeSet;
 use fnv_sim::FormId;
 use std::collections::HashMap;
@@ -81,4 +82,18 @@ pub struct Jg7State {
     /// SetCustomMapMarkerIcon's paths, by map marker reference.
     pub marker_icons: HashMap<FormId, String>,
     pub requests: Vec<Request>,
+}
+
+impl Game<'_> {
+    /// GetYieldTimer's value: what is left of a positive SetYieldTimer (down to 0), a
+    /// negative one raw, 0 when never set (the `getyieldtimer` arm's notes).
+    /// `Game::player_yields` refuses the yield while it is above 0 (#7066).
+    pub fn yield_timer(&self) -> f64 {
+        self.other.jg7.yield_timer.map_or(0.0, |(v, at)| if v < 0.0 { v } else { (v - (self.time - at)).max(0.0) })
+    }
+
+    /// Whether the level-up menu is enabled (`ToggleLevelUpMenu`, on by default) [documented].
+    pub fn level_up_menu_enabled(&self) -> bool {
+        !self.other.jg7.level_up_menu_off
+    }
 }

@@ -30,35 +30,11 @@ fn yes(b: bool) -> XVal {
 
 
 impl Game<'_> {
-    /// The original a clone was made from, through clones of clones; the form itself
-    /// otherwise.
-    pub fn unclone(&self, mut f: FormId) -> FormId {
-        while let Some(&o) = self.clones.get(&f) {
-            f = o;
-        }
-        f
-    }
-
     /// Read-only view of active `TempCloneForm` alias -> parent mappings.
     /// A number that changes whenever the clone list does and is never the same in two
     /// games: a reader keyed on it walks `clones` only when it changed (#9315).
     pub fn clones_revision(&self) -> u64 {
         self.clones_revision
-    }
-
-    pub fn clones(&self) -> &std::collections::HashMap<FormId, FormId> {
-        &self.clones
-    }
-
-    /// Snapshot `source`'s session `MODL/` override (if any) onto `clone` at
-    /// `TempCloneForm` creation time so pre-clone `SetModelPath` / `SetIdleAnimPath`
-    /// edits carry onto `clone`, while post-clone edits to `source` remain isolated
-    /// [observed: `w4g_02_tempcloneform_world_proj_csty`,
-    /// `w4g_13_isidleplaying_and_idle_replace`].
-    pub(crate) fn snapshot_model_path(&mut self, source: FormId, clone: FormId) {
-        if let Some(val) = self.field_overrides.get(&(source, "MODL/".into())).cloned() {
-            self.field_overrides.insert((clone, "MODL/".into()), val);
-        }
     }
 }
 

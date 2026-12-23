@@ -1,6 +1,7 @@
 //! The state `nvse_lu3` keeps in `Game`: plain data, apart from the functions that
 //! work on it (#9648).
 
+use crate::game::Game;
 use crate::data::PerkDef;
 use fnv_sim::FormId;
 use std::collections::HashMap;
@@ -19,4 +20,12 @@ pub struct Lu3State {
     /// The player's cell at the last frame, for OnCellEnter and OnCellExit; `None` in a
     /// game just started or loaded, so its first cell is entered (`Game::lu3_tick`).
     pub last_cell: Option<FormId>,
+}
+
+impl Game<'_> {
+    /// A perk's definition as the session has it: the copy a script changed, else the
+    /// record's.
+    pub fn perk_def(&self, perk: FormId) -> Option<&PerkDef> {
+        self.lu3.perk_edits.get(&perk).or_else(|| self.data.perks.get(&perk))
+    }
 }

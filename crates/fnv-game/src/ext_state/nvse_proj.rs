@@ -1,6 +1,7 @@
 //! What `nvse_proj` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_sim::FormId;
 use std::collections::HashMap;
 
@@ -38,4 +39,12 @@ pub struct ProjState {
     pub position_sets: HashMap<FormId, [f32; 3]>,
     /// Shots over: their references are no longer valid forms (IsFormValid 0).
     pub gone: std::collections::HashSet<FormId>,
+}
+
+impl Game<'_> {
+    pub(crate) fn projectile_placed_by_script(&mut self, r: FormId, at: [f32; 3]) {
+        if self.gaps.projs.shots.contains_key(&r) {
+            self.gaps.projs.position_sets.insert(r, at);
+        }
+    }
 }

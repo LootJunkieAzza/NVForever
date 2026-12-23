@@ -249,16 +249,6 @@ struct Eligibility {
 }
 
 impl Game<'_> {
-    /// SetRaceAlt's race for a reference (`Game::actor_race` reads it first).
-    pub(crate) fn itr_race(&self, r: FormId) -> Option<FormId> {
-        self.other.itr2.races.get(&r).copied()
-    }
-
-    /// ForceCombatTarget's target while it is alive (`Game::combat_target_of`).
-    pub(crate) fn itr_forced_target(&self, actor: FormId) -> Option<FormId> {
-        self.other.itr2.forced_targets.get(&actor).copied().filter(|&t| !self.is_dead(t))
-    }
-
     /// The dialogue menu's entries as ITR's rules leave them (`Game::build_choices`): the
     /// hidden topics and lines dropped, the ordered ones first by their order (ties and
     /// the rest keeping theirs) [documented: SetDialogueTopicHidden; SetDialogueTopicOrder];

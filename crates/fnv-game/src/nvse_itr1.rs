@@ -190,29 +190,6 @@ impl Game<'_> {
         }
     }
 
-    /// The fall damage multiplier of an actor: its override, else the global one, 1 when
-    /// neither was set [documented: GetFallDamageMult]. The engine's falls apply it.
-    pub fn fall_damage_mult(&self, actor: FormId) -> f64 {
-        let k = &self.other.itr.kept;
-        k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
-    }
-
-    /// Whether SetNoWeaponSearch switched off `actor`'s search for items in combat: it
-    /// fetches no weapon or ammunition (`fnv_ai::rearm`) and uses no stimpak
-    /// (`npc_stimpaks`) [documented: SetNoWeaponSearch, as #7379 reads the page;
-    /// docs/spec-notes/ext-itr.md §2].
-    pub fn no_weapon_search(&self, actor: FormId) -> bool {
-        self.other.itr.kept.no_weapon_search.contains(&actor)
-    }
-
-    /// Whether SetPreventWeaponSwitch stopped the combat AI's own weapon choices for
-    /// `actor`: no swap by combat style, by distance or into an empty hand, no body-weapon
-    /// switch; EquipItem still works [documented: SetPreventWeaponSwitch, as #7379 reads
-    /// the page; docs/spec-notes/ext-itr.md §2].
-    pub fn prevent_weapon_switch(&self, actor: FormId) -> bool {
-        self.other.itr.kept.prevent_weapon_switch.contains(&actor)
-    }
-
     /// Whether any ITR handlers are listening for a landing.
     pub fn has_itr_actor_landed_handlers(&self) -> bool {
         self.handled("itr:onactorlanded")
@@ -223,18 +200,6 @@ impl Game<'_> {
         if self.has_itr_actor_landed_handlers() {
             self.dispatch_event("ITR:OnActorLanded", vec![XVal::Ref(actor.0), XVal::Num(f64::from(air_time))], Some(actor));
         }
-    }
-
-    /// Crouching as ITR rules it: `Some(true/false)` ForceCrouch's word, `Some(false)`
-    /// DisableCrouching, `None` the game's own rule ([`Game::sneaks`]).
-    pub(crate) fn itr_crouch(&self, actor: FormId) -> Option<bool> {
-        let s = &self.other.itr;
-        s.crouch.get(&actor).copied().or_else(|| s.no_crouch.contains(&actor).then_some(false))
-    }
-
-    /// Whether SetAlertNS holds the actor alert.
-    pub(crate) fn itr_alert(&self, actor: FormId) -> bool {
-        self.other.itr.alerts.contains_key(&actor)
     }
 
     /// A topic info's DATA flags as the dialogue reads them: a script's change first
@@ -265,17 +230,6 @@ impl Game<'_> {
         *last = track.map(|(station, form, file, injected)| (station, form, file.to_owned(), injected));
         let (file, injected) = track.map_or(("", false), |(_, _, file, injected)| (file, injected));
         self.dispatch_event("ITR:OnRadioTrackChange", vec![XVal::Str(file.to_owned()), XVal::Num(f64::from(u8::from(injected)))], None);
-    }
-
-    /// A station's line starts or ends (`crate::radio`): what GetPlayingRadioTrack reads
-    /// while the engine has said nothing else.
-    pub(crate) fn itr_radio_line(&mut self, station: FormId, info: FormId, begins: bool) {
-        let s = &mut self.other.itr;
-        if begins {
-            s.radio_playing = Some(RadioPlaying { track: Some(info), file: String::new(), station: Some(station) });
-        } else if s.radio_playing.as_ref().is_some_and(|p| p.track == Some(info)) {
-            s.radio_playing = None;
-        }
     }
 
     /// The alpha maps and texture offsets of tiles no longer loaded: an unloaded tile's

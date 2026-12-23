@@ -1,6 +1,7 @@
 //! The state `nvse_pp` keeps in `Game`: plain data, apart from the functions that
 //! work on it (#9648).
 
+use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
@@ -116,3 +117,10 @@ pub struct PpSession {
 
 /// The most distinct texts EvaluateString compiles in one game (`Game::evaluate_string`).
 pub const EVALUATE_MAX: usize = 1_024;
+
+impl Game<'_> {
+    /// An object's base form, through references and inventory references.
+    pub(crate) fn pp_base(&self, f: FormId) -> FormId {
+        crate::functions::base_of(self, f).unwrap_or(f)
+    }
+}

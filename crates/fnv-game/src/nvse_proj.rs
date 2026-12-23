@@ -19,12 +19,6 @@ use fnv_sim::FormId;
 pub use crate::ext_state::nvse_proj::{ProjState, Shot};
 
 impl Game<'_> {
-    pub(crate) fn projectile_placed_by_script(&mut self, r: FormId, at: [f32; 3]) {
-        if self.gaps.projs.shots.contains_key(&r) {
-            self.gaps.projs.position_sets.insert(r, at);
-        }
-    }
-
     /// A shot was fired: its temporary reference of the PROJ base `proj` at `at`, in the
     /// shooter's cell; `None` when none could be placed.
     pub fn projectile_fired(&mut self, proj: FormId, source: FormId, weapon: FormId, damage: f32, at: [f32; 3]) -> Option<FormId> {

@@ -1,6 +1,7 @@
 //! What `nvse_jip3` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use std::collections::HashMap;
@@ -35,4 +36,14 @@ pub struct Jip3State {
     pub render_clock: Option<f64>,
     /// Transient `RefreshItemsList` request for the engine's open item/recipe menu.
     pub refresh_items_list: bool,
+}
+
+impl Game<'_> {
+    /// The player used door `door`: kept when it stands outside (GetPCLastExteriorDoor).
+    pub(crate) fn note_player_door(&mut self, door: FormId) {
+        let outside = self.cell_of(door).is_some_and(|c| self.world.placed.world_of(c).is_some());
+        if outside {
+            self.gaps.jip3.last_exterior_door = Some(door);
+        }
+    }
 }

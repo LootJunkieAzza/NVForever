@@ -17,11 +17,6 @@ pub use crate::ext_state::nvse_jg8::Ev;
 pub use crate::ext_state::nvse_jg8::{Handler, Jg8State};
 
 impl Game<'_> {
-    /// Whether a handler of `ev` is set (to skip the work of an event no one hears).
-    pub fn jg8_listening(&self, ev: Ev) -> bool {
-        self.other.jg8.handlers.iter().any(|h| h.ev == ev)
-    }
-
     /// Whether filter `f` lets `v` through: a form matches itself, a reference its base,
     /// and a form list its members (and their references) [documented: "Formlists are
     /// also accepted as filters"]; a number matches an equal number.

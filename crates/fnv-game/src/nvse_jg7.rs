@@ -42,13 +42,6 @@ impl Game<'_> {
         std::mem::take(&mut self.other.jg7.requests)
     }
 
-    /// GetYieldTimer's value: what is left of a positive SetYieldTimer (down to 0), a
-    /// negative one raw, 0 when never set (the `getyieldtimer` arm's notes).
-    /// `Game::player_yields` refuses the yield while it is above 0 (#7066).
-    pub fn yield_timer(&self) -> f64 {
-        self.other.jg7.yield_timer.map_or(0.0, |(v, at)| if v < 0.0 { v } else { (v - (self.time - at)).max(0.0) })
-    }
-
     /// HideItemBarterEx's flag for `item` at `vendor`: 0 shown, 1 shown on the player's
     /// side only, 2 on the vendor's only, 3 hidden on both [documented]; the vendor
     /// reference's own entry first, then its base form's, then the one for every vendor
@@ -81,11 +74,6 @@ impl Game<'_> {
     /// Whether a script has disabled saving (ToggleDisableSaves) [documented].
     pub fn saves_disabled(&self) -> bool {
         !self.other.jg7.saves_disabled_by.is_empty()
-    }
-
-    /// Whether the level-up menu is enabled (`ToggleLevelUpMenu`, on by default) [documented].
-    pub fn level_up_menu_enabled(&self) -> bool {
-        !self.other.jg7.level_up_menu_off
     }
 
     /// The `SOUN` FormID set by `SetUIUpdateSound` for notification `kind` (`1` quest

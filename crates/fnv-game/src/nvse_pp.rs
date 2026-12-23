@@ -96,11 +96,6 @@ fn type_code(v: Option<&Option<XVal>>) -> f64 {
 }
 
 impl Game<'_> {
-    /// An object's base form, through references and inventory references.
-    fn pp_base(&self, f: FormId) -> FormId {
-        crate::functions::base_of(self, f).unwrap_or(f)
-    }
-
     /// A new instance of `parent`, with the editor ID "Inst" and a count [observed: pp
     /// probe inst, "Inst1" for the first; the page puts the base's editor ID first]. The
     /// count rises with every instance made in the game and is never reused, so no two

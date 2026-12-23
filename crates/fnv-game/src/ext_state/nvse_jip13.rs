@@ -1,6 +1,7 @@
 //! What `nvse_jip13` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -88,4 +89,25 @@ pub struct Jip13State {
     pub turns: Vec<(FormId, f32)>,
     /// Travel packages made for TravelToRef and MoveAwayFrom.
     pub made_packages: u32,
+}
+
+impl Game<'_> {
+    /// A watched reference's physics this frame (`None`: not in the physics world).
+    pub fn set_phys_view(&mut self, r: FormId, v: Option<PhysView>) {
+        match v {
+            Some(v) => self.other.jip13.views.insert(r, v),
+            None => self.other.jip13.views.remove(&r),
+        };
+    }
+
+    pub(crate) fn view(&mut self, r: FormId) -> Option<&PhysView> {
+        // The first question about `r`: the engine's answerer, when one is lent, tells its
+        // physics now, so the answer does not wait for the next frame (#7900).
+        if self.other.jip13.watched.insert(r) && !self.other.jip13.views.contains_key(&r) {
+            if let Some(Some(v)) = crate::phys_ask::view(r) {
+                self.other.jip13.views.insert(r, v);
+            }
+        }
+        self.other.jip13.views.get(&r)
+    }
 }

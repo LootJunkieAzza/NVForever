@@ -1,6 +1,7 @@
 //! What `nvse_jip9` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use fnv_sim::FormId;
@@ -61,4 +62,18 @@ pub struct Jip9State {
     pub immortal: u8,
     /// SetInteractionDisabledType's form type codes.
     pub disabled_types: BTreeSet<i32>,
+}
+
+impl Game<'_> {
+    /// The player's immortal mode (ToggleImmortalMode): 0 off, 1 Health not below 1,
+    /// 2 no Health or limb damage.
+    pub fn immortal_mode(&self) -> u8 {
+        // Another byte value is kept and read back and holds nothing [observed: jip9
+        // immortal.5; w4d_18_immortal_mode_oob: mode 3 lets DamageAV Health 10 drop
+        // HP 200.0->190.0].
+        match self.other.jip9.immortal {
+            m @ (1 | 2) => m,
+            _ => 0,
+        }
+    }
 }

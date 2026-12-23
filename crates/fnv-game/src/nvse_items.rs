@@ -27,19 +27,6 @@ fn yes(b: bool) -> XVal {
 }
 
 impl Game<'_> {
-    /// The ammo a weapon can load: its NAM0, an AMMO or a form list of them.
-    pub(crate) fn weapon_ammo(&self, weapon: FormId) -> Vec<FormId> {
-        let a = match crate::nvse::record_value(self, weapon, "NAM0", "") {
-            Some(XVal::Ref(r)) if r != 0 => FormId(r),
-            _ => return Vec::new(),
-        };
-        if self.data.sig(a) == Some(*b"FLST") {
-            crate::functions::list_members(self, a)
-        } else {
-            vec![a]
-        }
-    }
-
     /// The ammo an actor's weapon uses: the first of its ammo the actor carries, else the
     /// first (the engine's rule, fnv-combat `CombatForms::ammo_for`).
     pub(crate) fn ammo_in_use(&mut self, actor: FormId) -> Option<FormId> {
@@ -375,11 +362,6 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
 }
 
 impl Game<'_> {
-    /// A reference's position and rotation (radians).
-    pub fn ref_pos_rot(&mut self, r: FormId) -> Option<([f32; 3], [f32; 3])> {
-        self.world.get(r).ok().map(|s| (s.pos, s.rot))
-    }
-
     /// The cells within `depth` grid squares of an exterior cell (the cell itself only
     /// indoors).
     pub(crate) fn cells_within(&self, cell: FormId, depth: i64) -> Vec<FormId> {

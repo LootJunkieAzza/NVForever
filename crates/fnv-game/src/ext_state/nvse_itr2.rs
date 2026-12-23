@@ -1,6 +1,7 @@
 //! What `nvse_itr2` and the rules share: plain data, apart from the functions that work
 //! on it (#9648).
 
+use crate::game::Game;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 
@@ -70,4 +71,16 @@ pub struct Itr2State {
     pub primitives_shown: bool,
     /// Waiting for the live renderer to consume them.
     pub(crate) temp_particles: Vec<TempParticleRequest>,
+}
+
+impl Game<'_> {
+    /// SetRaceAlt's race for a reference (`Game::actor_race` reads it first).
+    pub(crate) fn itr_race(&self, r: FormId) -> Option<FormId> {
+        self.other.itr2.races.get(&r).copied()
+    }
+
+    /// ForceCombatTarget's target while it is alive (`Game::combat_target_of`).
+    pub(crate) fn itr_forced_target(&self, actor: FormId) -> Option<FormId> {
+        self.other.itr2.forced_targets.get(&actor).copied().filter(|&t| !self.is_dead(t))
+    }
 }

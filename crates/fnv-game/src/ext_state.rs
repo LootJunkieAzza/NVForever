@@ -1,7 +1,7 @@
-//! The extender functions' state in `Game`, as plain data, apart from the functions that
-//! work on it: one module for each `nvse_*` module that keeps state (#9648). `Game` and
-//! the rules read these types; the functions stay in the modules they are named after,
-//! which show each type under its old path.
+//! What the extender functions and the rules share, one module for each `nvse_*` module
+//! that has some (#9648): the state in `Game`, and the `Game` methods and helpers that only
+//! read or set it or the records. What runs a script or raises an event stays in the module
+//! the file is named after, which shows the names here under its own path too.
 
 pub mod ext_probes;
 pub mod nvse;
@@ -11,6 +11,7 @@ pub mod nvse_anim_folders;
 pub mod nvse_data;
 pub mod nvse_gaps;
 pub mod nvse_hud;
+pub mod nvse_items;
 pub mod nvse_itr1;
 pub mod nvse_itr2;
 pub mod nvse_jg10;
@@ -28,6 +29,7 @@ pub mod nvse_jip14;
 pub mod nvse_jip2;
 pub mod nvse_jip3;
 pub mod nvse_jip4;
+pub mod nvse_jip5;
 pub mod nvse_jip6;
 pub mod nvse_jip7;
 pub mod nvse_jip8;
@@ -40,11 +42,14 @@ pub mod nvse_leveled;
 pub mod nvse_lu2;
 pub mod nvse_lu3;
 pub mod nvse_lutana;
+pub mod nvse_notes;
 pub mod nvse_nx;
 pub mod nvse_one111;
 pub mod nvse_other;
+pub mod nvse_plugins;
 pub mod nvse_pp;
 pub mod nvse_proj;
+pub mod nvse_refs;
 pub mod nvse_settings;
 pub mod nvse_showoff;
 pub mod nvse_showoff3;

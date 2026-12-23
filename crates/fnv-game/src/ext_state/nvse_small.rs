@@ -1,6 +1,7 @@
 //! The state `nvse_small` keeps in `Game`: plain data, apart from the functions that
 //! work on it (#9648).
 
+use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 use std::collections::HashMap;
@@ -103,4 +104,125 @@ pub struct Typewriter {
     pub out: bool,
     /// Modes 5 and 6 inverted: the letters fade out (then in).
     pub reverse_alpha: bool,
+}
+
+impl Game<'_> {
+    /// Cached `Data\NVSE\Plugins\yUI.ini` (with `Data\menus\ySI\ySI.ini` overlay) settings,
+    /// or `None` when neither INI file is installed (`docs/spec-notes/yui-ini.md`).
+    pub fn yui_config(&self) -> Option<crate::yui_ini::YuiConfig> {
+        crate::ysi_filename::yui_config(self)
+    }
+
+    /// Override the session's cached `yUI.ini` configuration (primarily for isolated tests).
+    pub fn set_yui_config(&mut self, cfg: Option<crate::yui_ini::YuiConfig>) {
+        crate::ysi_filename::set_yui_config(self, cfg);
+    }
+
+    /// Whether `menus/ySI/ySI.xml` menu injection is permitted by `yUI.ini`
+    /// (`[General] bSortingIcons`; defaults to allowed when `yUI.ini` is absent so
+    /// standalone `ySI.xml` tests and installs keep working) [design:
+    /// `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_xml_enabled(&self) -> bool {
+        self.yui_config().is_none_or(|c| c.sorting_icons)
+    }
+
+    /// Whether ySI configuration, session `ySISetTrait` overrides, or injected `ySI` UI
+    /// tiles are active in this session. Returns `false` with zero menu overhead in vanilla
+    /// sessions without ySI, or when `yUI.ini` explicitly disables `[General] bSortingIcons`
+    /// [design: `docs/spec-notes/ysi-filename.md`, `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_active(&mut self) -> bool {
+        if self.yui_config().is_some_and(|c| !c.sorting_icons) {
+            return false;
+        }
+        !self.small.ysi_tag.is_empty()
+            || !self.small.ysi_icon.is_empty()
+            || !self.small.ysi_icon_by_tag.is_empty()
+            || self.ui_tree.find_tile("HUDMainMenu/ySI").is_some()
+            || self.ui_tree.find_tile("InventoryMenu/ySI").is_some()
+            || crate::ysi_filename::has_loaded_book(self)
+    }
+
+    /// Whether replacing hotkey icons with ySI icons is active (`[Sorting and Icons]
+    /// bReplaceHotkeyIcons`, gated by `bSortingIcons`; off when `yUI.ini` is absent so
+    /// vanilla hotkey icons remain unchanged) [design: `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_replace_hotkey_icons(&self) -> bool {
+        self.yui_config().is_some_and(|c| c.effective_replace_hotkey_icons())
+    }
+
+    /// Whether JSON-defined Pip-Boy inventory categories and subfolders are active
+    /// (`[Sorting and Icons] bEnableCategories`, gated by `bSortingIcons`; off when
+    /// `yUI.ini`/`ySI.ini` are absent so vanilla Misc folders remain unchanged) [design:
+    /// `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_categories_enabled(&mut self) -> bool {
+        self.ysi_active() && self.yui_config().is_some_and(|c| c.effective_enable_categories())
+    }
+
+    /// Resolved Pip-Boy ySI categories/subfolders and tag memberships for this session, or
+    /// `None` when categories are disabled, `yUI.ini`/`ySI.ini` are absent, or no categories
+    /// are defined in `menus/ySI/*.json` [design: `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_categories(&mut self) -> Option<crate::ysi_filename::YsiCategoryIndex> {
+        if !self.ysi_categories_enabled() {
+            return None;
+        }
+        crate::ysi_filename::json_categories(self)
+    }
+
+    /// Resolves an item's ySI icon filename for hotkey icon replacement when
+    /// `[General] bSortingIcons = 1` and `[Sorting and Icons] bReplaceHotkeyIcons = 1`
+    /// (`None` when disabled, when `yUI.ini` is absent, or when the item has no ySI icon)
+    /// [design: `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_hotkey_icon_path(&self, item: FormId) -> Option<String> {
+        if !self.ysi_replace_hotkey_icons() {
+            return None;
+        }
+        self.ysi_item_display_readonly(item).and_then(|d| d.icon)
+    }
+
+    pub(crate) fn ysi_item_display_readonly(&self, item: FormId) -> Option<crate::ui_ysi::YsiItemDisplay> {
+        let orig = self.unclone(item);
+        let base = if self.world.forms.item(orig).is_some() {
+            orig
+        } else {
+            self.unclone(crate::functions::base_of(self, item).unwrap_or(item))
+        };
+        let tag = if let Some(override_tag) = self.small.ysi_tag.get(&base) {
+            (!override_tag.is_empty()).then(|| override_tag.clone())
+        } else {
+            crate::ysi_filename::json_tag(self, base).filter(|t| !t.is_empty())
+        };
+        let (icon, rule_template) = match tag.as_deref() {
+            Some(t) => {
+                if let Some(override_icon) = self.small.ysi_icon_by_tag.get(t) {
+                    let icon = (!override_icon.is_empty()).then(|| override_icon.clone());
+                    let tpl = crate::ysi_filename::json_icon_spec(self, t).and_then(|(_, tpl)| tpl);
+                    (icon, tpl)
+                } else if let Some((filename, tpl)) = crate::ysi_filename::json_icon_spec(self, t) {
+                    ((!filename.is_empty()).then_some(filename), tpl)
+                } else {
+                    let icon = self
+                        .small
+                        .ysi_icon
+                        .get(&base)
+                        .filter(|s| !s.is_empty())
+                        .cloned();
+                    (icon, None)
+                }
+            }
+            None => {
+                let icon = self
+                    .small
+                    .ysi_icon
+                    .get(&base)
+                    .filter(|s| !s.is_empty())
+                    .cloned();
+                (icon, None)
+            }
+        };
+        if tag.is_none() && icon.is_none() {
+            return None;
+        }
+        let template =
+            crate::ui_ysi::row_template_or_default(rule_template.as_deref(), tag.is_some() || icon.is_some());
+        Some(crate::ui_ysi::YsiItemDisplay { tag, icon, template })
+    }
 }

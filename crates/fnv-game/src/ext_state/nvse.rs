@@ -1,6 +1,8 @@
 //! The state `nvse` keeps in `Game`: plain data, apart from the functions that
 //! work on it (#9648).
 
+use crate::game::Game;
+use crate::live_reads::record_value;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 
@@ -43,4 +45,38 @@ pub fn extender_registry() -> &'static [(&'static str, &'static str)] {
             .filter_map(|l| l.split_once('\t'))
             .collect()
     })
+}
+
+impl Game<'_> {
+    /// Effective `DNAM/flags1` bitmask for a `WEAP` (session override first, else
+    /// authored record; `0` when the weapon has no `DNAM`), or `None` for non-weapons.
+    pub fn weapon_flags1(&self, weapon: FormId) -> Option<u8> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        match record_value(self, weapon, "DNAM", "flags1") {
+            Some(XVal::Num(n)) if n.is_finite() => Some((n.trunc() as i64 as u64 & 0xFF) as u8),
+            _ => Some(0),
+        }
+    }
+
+    /// The name a script gave `form` (SetName, SetNameEx, SetFullNameAlt, LNSetName: the
+    /// session's) or a save baked in, which GetName reads before the record's FULL
+    /// ([`shown_name`]). `None`: the record's name stands.
+    pub fn renamed(&self, form: FormId) -> Option<&str> {
+        self.name_overrides.get(&form).or_else(|| self.forms.saved_names.get(&form)).map(String::as_str)
+    }
+
+    /// Sets the session's name of `form` (SetName and its family).
+    pub(crate) fn set_name_override(&mut self, form: FormId, name: String) {
+        self.name_overrides.insert(form, name);
+        self.names_changed();
+    }
+
+    /// Notes a change to the set names (`name_overrides` or `forms.saved_names`) for
+    /// [`Game::sync_world_names`].
+    pub(crate) fn names_changed(&mut self) {
+        self.names_stamp += 1;
+    }
 }

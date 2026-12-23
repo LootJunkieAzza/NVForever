@@ -139,14 +139,6 @@ pub(crate) fn legacy_world_to_screen(view: Option<&CameraView>, args: &[XVal]) -
     }
 }
 
-impl Game<'_> {
-    /// The engine tells where a hit on `target` struck, in the world (a shot's or a blow's
-    /// point of impact), for Get3DDistanceFromHitToNiNode.
-    pub fn note_hit_point(&mut self, target: FormId, at: [f32; 3]) {
-        self.extra.entry(target).or_default().hit_point = Some(at);
-    }
-}
-
 /// The anim group code of a name (`Game::anim_group_name`'s table read back).
 fn group_code_of(g: &Game, name: &str) -> Option<u16> {
     (0..=600u16).find(|&c| g.anim_group_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name)))

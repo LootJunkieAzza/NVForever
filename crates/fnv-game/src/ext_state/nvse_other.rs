@@ -1,6 +1,7 @@
 //! The state `nvse_other` keeps in `Game`: plain data, apart from the functions that
 //! work on it (#9648).
 
+use crate::game::Game;
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -153,4 +154,45 @@ pub struct OtherState {
     pub jg9: crate::ext_state::nvse_jg9::Jg9State,
     /// JohnnyGuitar batch 10's requests and switches for the engine (`nvse_jg10`).
     pub jg10: crate::ext_state::nvse_jg10::Jg10State,
+}
+
+impl Game<'_> {
+    /// A base form's script, RemoveScript's and SetScript's changes first.
+    pub fn base_script(&self, base: FormId) -> Option<FormId> {
+        match self.other.scripts.get(&base) {
+            Some(s) => (*s).filter(|&id| self.data.enabled_script(id).is_some()),
+            None => self.data.script_of_base(base),
+        }
+    }
+
+    /// Whether the script calling with `ctx` tells a story: a quest's script or stage
+    /// result, a dialogue result (each runs for a quest), or the script of a trigger
+    /// volume (a placed reference whose script has a trigger block: the level designers'
+    /// story triggers). An object script on anything else (an activator, a companion, a
+    /// terminal) is the player's own business there.
+    pub fn is_story_caller(&self, ctx: &crate::functions::Ctx) -> bool {
+        if ctx.quest.is_some() {
+            return true;
+        }
+        let Some(r) = ctx.self_ref else { return false };
+        let Some(base) = self.world.placed.get(r).map(|p| p.base) else { return false };
+        let Some(unit) = self.data.script_of_base(base).and_then(|s| self.data.script(s)) else { return false };
+        [crate::game::event::ON_TRIGGER_ENTER, crate::game::event::ON_TRIGGER, crate::game::event::ON_TRIGGER_LEAVE].iter().any(|&b| unit.has_block(b))
+    }
+
+    /// The control groups locked now: DisablePlayerControls', every plugin's
+    /// DisablePlayerControlsAlt's and, on a co-op guest, the host's scene's
+    /// ([`Game::coop_host_locks`]) (the engine reads this).
+    pub fn controls_locked(&self) -> [bool; 7] {
+        let mut out = self.player.controls_disabled;
+        for (o, l) in out.iter_mut().zip(self.coop_host_locks) {
+            *o |= l;
+        }
+        for locks in self.other.alt_locks.values() {
+            for (o, l) in out.iter_mut().zip(locks) {
+                *o |= l;
+            }
+        }
+        out
+    }
 }

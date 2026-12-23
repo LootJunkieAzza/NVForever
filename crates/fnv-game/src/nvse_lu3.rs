@@ -40,12 +40,6 @@ fn text(args: &[XVal], k: usize) -> String {
 
 
 impl Game<'_> {
-    /// A perk's definition as the session has it: the copy a script changed, else the
-    /// record's.
-    pub fn perk_def(&self, perk: FormId) -> Option<&PerkDef> {
-        self.lu3.perk_edits.get(&perk).or_else(|| self.data.perks.get(&perk))
-    }
-
     /// Mutable session copy of a perk's definition (cloned from the authored record on
     /// first edit); `None` when `perk` is not a `PERK` form.
     pub(crate) fn perk_def_mut(&mut self, perk: FormId) -> Option<&mut PerkDef> {

@@ -153,14 +153,6 @@ impl Game<'_> {
         self.other.jip13.watched.iter().copied()
     }
 
-    /// A watched reference's physics this frame (`None`: not in the physics world).
-    pub fn set_phys_view(&mut self, r: FormId, v: Option<PhysView>) {
-        match v {
-            Some(v) => self.other.jip13.views.insert(r, v),
-            None => self.other.jip13.views.remove(&r),
-        };
-    }
-
     /// The scripts' requests since the last frame.
     pub fn take_phys_requests(&mut self) -> Vec<PhysRequest> {
         std::mem::take(&mut self.other.jip13.requests)
@@ -179,17 +171,6 @@ impl Game<'_> {
     /// Whether ToggleObjectCollision switched a reference's collision off.
     pub fn collision_off(&self, r: FormId) -> bool {
         self.other.jip13.collision_off.contains(&r)
-    }
-
-    fn view(&mut self, r: FormId) -> Option<&PhysView> {
-        // The first question about `r`: the engine's answerer, when one is lent, tells its
-        // physics now, so the answer does not wait for the next frame (#7900).
-        if self.other.jip13.watched.insert(r) && !self.other.jip13.views.contains_key(&r) {
-            if let Some(Some(v)) = crate::phys_ask::view(r) {
-                self.other.jip13.views.insert(r, v);
-            }
-        }
-        self.other.jip13.views.get(&r)
     }
 
     /// The places of a reference's bodies on `node` ("*" every one).

@@ -6,9 +6,10 @@
 //! call is a function of [`EXTENDER`]. The test below keeps it so. When the modules move,
 //! the crate above fills the table in place of the paths here.
 //!
-//! `Game` methods that extender modules define (`Game::note`, `Game::perk_def`, ...) are
-//! still called by the rules as methods; no path shows them, and this seam does not cover
-//! them yet.
+//! The rules still call some `Game` methods that extender modules define and that run
+//! scripts or raise events (`Game::perk_event`, `Game::jg8_fire`, ...). No path shows them,
+//! and this seam does not cover them yet; those that only read or set state are in
+//! `ext_state`.
 
 use crate::combat_style_session::RawCombatStyle;
 use crate::data::GameData;

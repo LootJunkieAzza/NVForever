@@ -133,18 +133,6 @@ impl Game<'_> {
         !types.is_empty() && crate::functions::base_of(self, target).and_then(|b| self.data.sig(b)).and_then(|s| type_code(&s)).is_some_and(|c| types.contains(&c))
     }
 
-    /// The player's immortal mode (ToggleImmortalMode): 0 off, 1 Health not below 1,
-    /// 2 no Health or limb damage.
-    pub fn immortal_mode(&self) -> u8 {
-        // Another byte value is kept and read back and holds nothing [observed: jip9
-        // immortal.5; w4d_18_immortal_mode_oob: mode 3 lets DamageAV Health 10 drop
-        // HP 200.0->190.0].
-        match self.other.jip9.immortal {
-            m @ (1 | 2) => m,
-            _ => 0,
-        }
-    }
-
     /// A menu opened: the HUD cursor goes off [documented: ToggleHUDCursor, "switched off
     /// upon opening any game menu"].
     pub(crate) fn hud_cursor_menu_opened(&mut self) {

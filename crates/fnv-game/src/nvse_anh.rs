@@ -26,25 +26,6 @@ fn num(args: &[XVal], k: usize) -> f64 {
     }
 }
 
-impl Game<'_> {
-    /// An encounter zone's record (ECZN DATA) with saved `SetZoneRespawns`
-    /// (`World::zone_respawns_override`) and session `SetZoneMinLevel`,
-    /// `SetZoneOwner`, and `SetZoneFlag` (`nvse_lutana`) changes.
-    pub(crate) fn zone(&self, z: FormId) -> Option<fnv_sim::forms::ZoneDef> {
-        let mut d = self.world.effective_zone_def(z)?;
-        if let Some(respawns) = self.world.zone_respawns_override(z) {
-            d.never_resets = !respawns;
-        }
-        if let Some(c) = self.other.zone_changes.get(&z) {
-            if let Some(o) = c.owner {
-                d.owner = (o.0 != 0).then_some(o);
-            }
-            d.never_resets = c.never_resets.unwrap_or(d.never_resets);
-        }
-        Some(d)
-    }
-}
-
 /// The functions of this file; `None` for any other name.
 pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {
     let zero = XVal::Num(0.0);

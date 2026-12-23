@@ -11,7 +11,6 @@
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
-use std::collections::BTreeMap;
 // Its state is defined in `crate::ext_state` (#9648).
 pub use crate::ext_state::nvse_jip11::Jip11State;
 
@@ -136,14 +135,6 @@ impl Game<'_> {
         self.other.jip11.set_breath.take()
     }
 
-    /// The light level at the player (0-100) at this detection round, for
-    /// player.GetActorLightAmount. The engine measures it every round, NPCs about or not:
-    /// [`Game::detect`] records it only where an NPC measures the player, which left it 0
-    /// alone, or what the last cell's watchers saw (#7045).
-    pub fn set_player_light(&mut self, light: f64) {
-        self.other.jip11.light.insert(FormId::PLAYER_REF, light);
-    }
-
     /// ResetFallTime's actors since the last call.
     pub fn take_fall_resets(&mut self) -> Vec<FormId> {
         std::mem::take(&mut self.other.jip11.fall_resets).into_iter().collect()
@@ -212,56 +203,9 @@ impl Game<'_> {
         ((vz + disc.sqrt()) / g_eff).max(0.0)
     }
 
-    /// The detection value of `target` as ForceActorDetectionValue leaves it: the forced
-    /// value, or the value plus the modifier [documented].
-    pub fn forced_detection(&self, target: FormId, value: f64) -> f64 {
-        match self.other.jip11.forced_detection.get(&target) {
-            Some(&(v, true)) => value + v,
-            Some(&(v, false)) => v,
-            None => value,
-        }
-    }
-
     /// The unarmed effect SetActorUnarmedEffect gave the actor base `source`, if any.
     pub(crate) fn unarmed_override(&self, source: FormId) -> Option<FormId> {
         self.other.jip11.unarmed.get(&source).copied()
-    }
-
-    /// The record indices of a magic item's effects RemoveNthEffect left, in order.
-    pub fn effect_indices(&self, item: FormId) -> Vec<usize> {
-        let n = self.data.effect_items.get(&self.unclone(item)).map_or(0, Vec::len);
-        let gone = self.other.jip11.removed_effects.get(&item);
-        (0..n).filter(|i| !gone.is_some_and(|g| g.contains(i))).collect()
-    }
-
-    /// Whether RemoveNthEffect took a magic item's record entry `index` away.
-    pub fn effect_removed(&self, item: FormId, index: usize) -> bool {
-        self.other.jip11.removed_effects.get(&item).is_some_and(|g| g.contains(&index))
-    }
-
-    /// Base faction rank override for the actor base `source` (the one supplying the
-    /// factions) in `faction`: JIP's session-only `SetBaseFactionRank` first, then
-    /// saved `SetFactionRank` (`FormChanges::base_faction_ranks`).
-    pub(crate) fn base_rank_override(&self, source: FormId, faction: FormId) -> Option<i8> {
-        self.other.jip11.base_ranks
-            .get(&(source, faction))
-            .or_else(|| self.forms.base_faction_ranks.get(&source).and_then(|m| m.get(&faction)))
-            .copied()
-    }
-
-    /// Base faction rank overrides for the actor base `source`: saved `SetFactionRank`
-    /// entries merged with session-only `SetBaseFactionRank` (session wins on duplicates).
-    pub(crate) fn base_rank_overrides(&self, source: FormId) -> Vec<(FormId, i8)> {
-        let mut merged: BTreeMap<FormId, i8> = self.forms.base_faction_ranks.get(&source).cloned().unwrap_or_default();
-        for (&(_, f), &r) in self.other.jip11.base_ranks.range((source, FormId(0))..=(source, FormId(u32::MAX))) {
-            merged.insert(f, r);
-        }
-        merged.into_iter().collect()
-    }
-
-    /// A hardcore stage's effect: SetHardcoreStageEffect's, else the record's.
-    pub(crate) fn stage_spell(&self, stage: FormId, record: FormId) -> Option<FormId> {
-        self.other.jip11.stage_effects.get(&stage).copied().unwrap_or(Some(record))
     }
 
     /// The radiation level at `r`'s place, rads a second before resistance: the
