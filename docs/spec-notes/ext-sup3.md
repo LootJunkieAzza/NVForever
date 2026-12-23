@@ -2,7 +2,7 @@
 
 21 SUP functions: the fly (TFC) camera's position, angles and raw rotation (12), the
 angles from the camera to a point (2), positions at an angle and distance (2) and the
-INI readers (5). Code: `crates/fnv-game/src/nvse_sup3.rs` (camera and positions),
+INI readers (5). Code: `crates/fnv-extender/src/nvse_sup3.rs` (camera and positions),
 `crates/fnv-game/src/mod_files.rs` (INI), the camera's place in
 `crates/fnv-game/src/functions/camera.rs` (`CameraRequests::tfc`) and the engine's side
 in `engine/nvf-play/src/free_cam.rs`. Tests: `crates/fnv-game/tests/sup3.rs`.

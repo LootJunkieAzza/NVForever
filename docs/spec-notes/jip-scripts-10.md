@@ -3,7 +3,7 @@
 Quest objectives and their targets, the quest lists, SetStageAlt, perks and factions,
 script variables added at run time, scripts and event blocks switched off,
 FakeScriptEvent, linked and enable children, the references' extra data, script map
-markers and the text-file functions, in `crates/fnv-game/src/nvse_jip10.rs`. Sources:
+markers and the text-file functions, in `crates/fnv-extender/src/nvse_jip10.rs`. Sources:
 the GECK wiki export, each function's page [documented: the page named]. Probed once (§7):
 the probe set `jip10` (`tools/capture/jip_probes.py`, lab `L5.ext.jip10`) asks the
 original what the [hypothesis] values below leave open.

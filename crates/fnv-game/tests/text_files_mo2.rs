@@ -103,7 +103,7 @@ fn with_game(f: impl FnOnce(&mut Game<'_>)) {
     let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
     let data = GameData::build(&lo, &schema, FunctionTable::load(&p).unwrap(), &j, &refs);
-    f(&mut Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default()));
+    f(&mut fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default()));
 }
 
 fn ask(g: &mut Game, expr: &str) -> XVal {

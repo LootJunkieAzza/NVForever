@@ -129,10 +129,10 @@ pub fn combat_turn(off: f32) -> f32 {
     combat_turn_rate(off) / fnv_nav::follow::SPOT_TURN_RATE
 }
 
-/// Whether `actor` is a creature by its record (`fnv_game::nvse_nx::is_creature`); an
+/// Whether `actor` is a creature by its record (`fnv_game::live_reads::is_creature`); an
 /// actor of no known record counts as a person.
 pub fn creature(game: &Game, actor: FormId) -> bool {
-    fnv_game::nvse_nx::is_creature(game, actor) == Some(true)
+    fnv_game::live_reads::is_creature(game, actor) == Some(true)
 }
 
 /// When a person went into Combat (`Awareness::combat_began`), for the moment it stands

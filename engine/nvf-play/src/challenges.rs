@@ -85,7 +85,7 @@ pub fn rows(g: &fnv_game::Game) -> Vec<Row> {
 mod tests {
     use super::*;
     use fnv_esm::{LoadOrder, Plugin, Schema};
-    use fnv_game::{Game, GameConfig, GameData};
+    use fnv_game::{GameConfig, GameData};
     use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
     const CHAL_ID: u32 = 0x0013_5678;
@@ -158,7 +158,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
         let data = GameData::build(&lo, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &json, &refs);
-        let mut game = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
         game.new_game();
 
         let id = FormId(CHAL_ID);

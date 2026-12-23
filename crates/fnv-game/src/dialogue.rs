@@ -440,7 +440,7 @@ impl<'a> Game<'a> {
                 return Err(Blocked::QuestNotRunning(q));
             }
             // A list a script changed (One111's SetConditionFormThree… with −1, `crate::nvse_one111`).
-            let quest_conds = data.quests.get(&q).map(|d| self.condition_list(crate::nvse_one111::ListKey::Three(q, -1, 0), &d.conditions));
+            let quest_conds = data.quests.get(&q).map(|d| self.condition_list(crate::ext_state::nvse_one111::ListKey::Three(q, -1, 0), &d.conditions));
             if let Some(c) = quest_conds.filter(|c| !c.is_empty()) {
                 let r = self.eval_conditions(&c, Some(speaker), listener, &format!("QUST {q} dialogue"));
                 if !crate::cond::combine_results(&r) {
@@ -463,7 +463,7 @@ impl<'a> Game<'a> {
             }
         }
         // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
-        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(info), &def.conditions);
         let r = self.eval_conditions(&conds, Some(speaker), listener, &format!("INFO {info}"));
         if crate::cond::combine_results(&r) {
             Ok(r)
@@ -965,7 +965,7 @@ impl<'a> Game<'a> {
         let seconds = self.response_seconds(actor, info, r);
         self.emit(EventKind::ResponseSaid { speaker: actor, info, number: resp.number, chars: def.response_chars[r], emotion: resp.emotion, seconds });
         // JohnnyGuitar's NPC response handlers (`crate::nvse_jg8`).
-        self.jg8_npc_response(actor, info, r, resp);
+        (crate::ext_calls::EXTENDER.jg8_npc_response)(self, actor, info, r, resp);
         self.start_spoken_response(actor, Some(FormId::PLAYER_REF), Some(topic), info, r);
     }
 
@@ -1502,7 +1502,7 @@ impl<'a> Game<'a> {
             if self.coop_guest {
                 out = self.guest_choices(actor, out);
             }
-            return self.itr_menu(actor, out);
+            return (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out);
         }
         let mut listed: Vec<Link> = dv.top_level().iter().map(|&t| Link { topic: t, from: None }).collect();
         let known = self.player.topics.iter().filter(|t| !dv.top_level().contains(t)).map(|&t| Link { topic: t, from: None });
@@ -1531,7 +1531,7 @@ impl<'a> Game<'a> {
             out = self.guest_choices(actor, out);
         }
         // ITR's hide and order rules and custom entries (`crate::nvse_itr2`).
-        self.itr_menu(actor, out)
+        (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out)
     }
 
     /// The entry for `topic`, if the actor has a line for it ([`Game::offer`]).
@@ -2491,7 +2491,7 @@ impl<'a> Game<'a> {
     }
 
     /// Text of the current response in the player's conversation with this speaker.
-    pub(crate) fn current_dialogue_text(&self, actor: FormId) -> String {
+    pub fn current_dialogue_text(&self, actor: FormId) -> String {
         let Some(line) = self.dialogue.as_ref().filter(|c| c.actor == actor).and_then(|c| c.line.as_ref()) else {
             return String::new();
         };
