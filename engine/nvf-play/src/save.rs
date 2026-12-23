@@ -821,12 +821,14 @@ pub(crate) fn save_now_for_exit(world: &mut World, r: &SaveRequest) -> Result<()
     save_now(world, r)
 }
 
-/// The extender's events for a save file the player deleted (or renamed, #9155), after the
-/// file is gone: `full` with the file's full path, `relative` with its name in the saves
-/// folder, each with the name's length [documented: NVSE Event Handling, DeleteGame /
-/// DeleteGameName carry a file name and its length; design: which path is "full" and
-/// which is "relative", and the length in characters, docs/spec-notes/ext-events.md §2.2].
-/// Their handlers reach the world as SaveGame's do. Returns how many handlers ran.
+/// The extender's events for a save file the player deleted or renamed (#9155), after the
+/// file is gone or has its new name: `full` with the file's full path, `relative` with its
+/// name in the saves folder, each with the name's length [documented: NVSE Event Handling,
+/// DeleteGame / DeleteGameName, RenameGame / RenameGameName (the old name) and
+/// RenameNewGame / RenameNewGameName (the new one) carry a file name and its length;
+/// design: which path is "full" and which is "relative", and the length in characters,
+/// docs/spec-notes/ext-events.md §2.2]. Their handlers reach the world as SaveGame's do.
+/// Returns how many handlers ran.
 pub(crate) fn save_file_events(world: &mut World, full: &str, relative: &str, path: &std::path::Path) -> usize {
     let (full_name, relative_name) = save_file_names(path, world.get_resource::<SaveConfig>().and_then(|c| c.dir.as_deref()));
     let place = match (world.get_resource::<crate::PlayWorld>(), world.get_resource::<crate::Location>()) {
