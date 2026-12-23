@@ -7,6 +7,7 @@
 //! [`Locomotion::turn`] from AI. A standing actor is turned on the spot by [`TurnTo`]
 //! (actors.md §8.9), which plays its turn clip; `--actor-turn-test` ([`TurnTest`]) tries it.
 
+use fnv_extender::traits::*;
 use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
 use fnv_actor::locomotion::{choose_with_speed, hurt_move_in, wrap01, Blend, Body, Choice, ClipInfo, Dir, LocomotionSet, Move, Slot, HURT_FOLDER, RATE_MAX, RATE_MIN};

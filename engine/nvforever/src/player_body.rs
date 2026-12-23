@@ -82,6 +82,7 @@
 //! (the unarmed walk and run), the body plays the right one mirrored, the arms their own
 //! (`mirror_legs`).
 
+use fnv_extender::traits::*;
 use crate::actors::{part_uses, ActorWorld};
 use crate::idles::{IdleSlot, PlayerIdles};
 use crate::sky::{Sun, ARMS_LAYER, BODY_LAYER, SHADOW_LAYER};

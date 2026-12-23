@@ -38,6 +38,7 @@
 //! its own attack, as before. Its unarmed alert look (`creature_stance.rs`) gives way
 //! to the weapon's draw cycle.
 
+use fnv_extender::traits::*;
 use bevy::prelude::*;
 use fnv_actor::{Appearance, Part};
 use fnv_sim::FormId;

@@ -48,6 +48,7 @@ pub mod step_lift;
 mod tests;
 mod trace;
 
+use fnv_extender::traits::*;
 use crate::dropped;
 use crate::player::Player;
 use crate::seamless::{StageEvent, Staged};

@@ -80,6 +80,7 @@
 //!   the engine shows closes as soon as it is on screen; a box with two or more buttons
 //!   stays for the player [decision: the flag never chooses an answer].
 
+use fnv_extender::traits::*;
 use crate::activate::outcome::{self, Destination, Effect};
 use crate::control::ControlLocks;
 use crate::menu::model::Mode;

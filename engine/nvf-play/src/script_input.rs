@@ -5,6 +5,7 @@
 //! `bindings::ControlInput` leaves out, so the player's controls ignore them), and the
 //! keys scripts tapped are pressed for one frame.
 
+use fnv_extender::traits::*;
 use crate::bindings::{dik_key, Binding, Bindings, Control, ControlInput, GAME_CONTROLS, GAME_INI_CONTROLS};
 use bevy::prelude::*;
 use bevy::input::mouse::MouseWheel;

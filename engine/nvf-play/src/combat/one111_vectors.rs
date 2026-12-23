@@ -8,6 +8,7 @@
 //! Only the inputs of the damage are changed (`fnv_combat::damage::hit` is the same
 //! function with or without a vector).
 
+use fnv_extender::traits::*;
 use fnv_combat::data::WeaponStats;
 use fnv_extender::nvse_one111::vector;
 use fnv_sim::FormId;

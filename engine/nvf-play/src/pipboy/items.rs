@@ -65,6 +65,7 @@
 //! - While a hotkey's key is held, the hotkey panel stands in the picture's place and a
 //!   left click (or Enter) puts the row's item in that slot (`super::hotkey_panel`).
 
+use fnv_extender::traits::*;
 use super::frame::{self, Align, Card, Ctx, Hint, Kit, LINE, MAIN, THICK};
 use super::hotkey_panel::HotkeyHold;
 use crate::hotkeys::Hotkeys;

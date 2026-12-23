@@ -36,6 +36,7 @@
 //! (far not beyond near) takes the other one, and a weather with neither has no fog
 //! [hypothesis, world.md §6].
 
+use fnv_extender::traits::*;
 use crate::fly::FlyCam;
 use crate::world::{game_to_bevy, WorldData};
 use bevy::asset::RenderAssetUsages;

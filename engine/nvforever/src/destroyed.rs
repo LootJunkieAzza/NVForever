@@ -15,6 +15,7 @@
 //! Log: `destroyed: <ref> drawn with <model> (destruction stage <n>)`, `… drawn intact
 //! again`; `damage stage: <ref> shape <name> shown/hidden at model stage <n>`.
 
+use fnv_extender::traits::*;
 use crate::world::{base_object_with_model, ref_affine, spawn_model, CellEntity, Streamer, WorldData};
 use bevy::math::Affine3A;
 use bevy::prelude::*;

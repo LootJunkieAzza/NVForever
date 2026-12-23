@@ -85,7 +85,7 @@ pub fn rows(g: &fnv_game::Game) -> Vec<Row> {
 mod tests {
     use super::*;
     use fnv_esm::{LoadOrder, Plugin, Schema};
-    use fnv_game::{Game, GameConfig, GameData};
+    use fnv_game::{GameConfig, GameData};
     use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
     const CHAL_ID: u32 = 0x0013_5678;

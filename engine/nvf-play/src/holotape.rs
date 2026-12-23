@@ -26,6 +26,7 @@
 //! counted as a holotape stop in `sfx declicks: …`); the tape no longer holds it, so its
 //! pause leaves it alone while the fade plays out.
 
+use fnv_extender::traits::*;
 use crate::audio_out::{stop_sound, Retiring, SoundCategory, StopReason};
 use crate::script::ScriptState;
 use crate::sfx::PlaySound;

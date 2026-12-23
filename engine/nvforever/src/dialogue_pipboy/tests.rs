@@ -1,4 +1,5 @@
 //! Authored CPU/App consumers. No original-game asset, rendered-pixel or hardware proof.
+use fnv_extender::traits::*;
 use super::*;
 use bevy::asset::{AssetEventSystems, AssetPlugin};
 use bevy::camera::{CameraPlugin, CameraUpdateSystems};

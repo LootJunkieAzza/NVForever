@@ -7,6 +7,7 @@
 //! registered in `Game::extra_cameras`, the system exits immediately with zero queries or
 //! allocations [design].
 
+use fnv_extender::traits::*;
 use crate::nif_mirror::{rig_names, root_of_cached, MirrorSystems, RenamedNifNode, RigNames, Rigs, VisualRootCache, Visuals};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};

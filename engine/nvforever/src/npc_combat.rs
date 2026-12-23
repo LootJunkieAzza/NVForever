@@ -192,6 +192,7 @@
 //! Whom it fights is the detection states' (its combat target). Not built: throwing
 //! grenades, ammunition use (module notes: reloading), weapon choice among several.
 
+use fnv_extender::traits::*;
 use crate::attack_anims::{AttackTimes, Move, PlayAttack, Power, PowerClip, SwingPick, DEFAULT_HIT};
 use crate::combat_stance::{self as stance, Temperament};
 use crate::combat_tactics::{self as tactics, Battle, Phase, Tactic};

@@ -6,6 +6,7 @@
 //! scripts asked is done (velocities, layers, properties, collision on and off, the
 //! gravity, shoves along the ground).
 
+use fnv_extender::traits::*;
 use crate::combat::Knockback;
 use crate::phys::PhysState;
 use crate::script::ScriptState;

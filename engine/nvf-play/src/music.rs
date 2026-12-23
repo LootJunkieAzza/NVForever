@@ -65,6 +65,7 @@
 //! (`--music-volume`). One log line per set started, per change of layers, per battle,
 //! per script request and per incidental phrase; a `music summary` line at the end.
 
+use fnv_extender::traits::*;
 use crate::hitvol::HitVolumes;
 use crate::player::Player;
 use crate::script::{with_world, ScriptState};

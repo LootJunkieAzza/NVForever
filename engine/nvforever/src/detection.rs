@@ -123,6 +123,7 @@
 //! an earlier shot's (#7364) [design]; an explosion raises an Explosion event at its
 //! EXPL's level, owned by whoever set it off (none without a cause).
 
+use fnv_extender::traits::*;
 use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
 use crate::ragdoll::Corpse;

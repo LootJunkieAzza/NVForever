@@ -51,6 +51,7 @@
 //! prompt), `shot` (a screenshot `recipe_menu.png` in the working folder). Open the menu through a script, e.g. the console aid's `player.craft
 //! WorkbenchRecipes`.
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, bc_supported, plain_font, u};
 use crate::menu::readability::Typeface as Face;
 use crate::menu::look::ROWS_BAR_W;

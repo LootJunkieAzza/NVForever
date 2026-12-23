@@ -32,6 +32,7 @@ pub mod touch;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use fnv_extender::traits::*;
 use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;

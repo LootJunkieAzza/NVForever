@@ -36,6 +36,7 @@ pub mod lists;
 pub mod name;
 pub mod vigor;
 
+use fnv_extender::traits::*;
 use crate::pause::AidTime;
 use crate::script::ScriptState;
 use crate::sim::SimState;

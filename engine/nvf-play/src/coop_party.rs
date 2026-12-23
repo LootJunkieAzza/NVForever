@@ -795,7 +795,7 @@ mod tests {
     fn incomplete_or_missing_item_snapshot_refuses_as_busy_not_not_available() {
         use fnv_esm::{LoadOrder, Plugin, Schema};
         use fnv_game::game::GameConfig;
-        use fnv_game::{Game, GameData};
+        use fnv_game::GameData;
         use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
         let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
@@ -848,7 +848,7 @@ mod tests {
     fn party_menu_wire_tags_do_not_collide_and_host_guest_flow_handles_busy_off_and_late_replies() {
         use fnv_esm::{LoadOrder, Plugin, Schema};
         use fnv_game::game::GameConfig;
-        use fnv_game::{Game, GameData};
+        use fnv_game::GameData;
         use fnv_sim::{FormStore, RefTable, SimConfig, World};
 
         // Tags T_GREET (5), T_ACTIVATE (6), T_BUTTON (7) remain distinct on the wire.

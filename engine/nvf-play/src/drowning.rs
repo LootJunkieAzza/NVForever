@@ -26,6 +26,7 @@
 //!   `drowning: head above water …`, `drowning: <n> damage …` and
 //!   `drowning: sound NPCHumanDrowning`.
 
+use fnv_extender::traits::*;
 use crate::activate::HudMessage;
 use crate::combat::{CombatStats, HitFeedback};
 use crate::phys::PhysState;

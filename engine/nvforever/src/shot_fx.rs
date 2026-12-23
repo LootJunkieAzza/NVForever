@@ -71,6 +71,7 @@
 //!   `BSRefractionStrengthController` keys play with the effect clip.
 //! - **Impact decals.** The decal an impact leaves is drawn by `crate::decals`.
 
+use fnv_extender::traits::*;
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine3A;
 use bevy::prelude::*;

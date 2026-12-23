@@ -892,7 +892,7 @@ mod tests {
     fn a_tutorial_page_names_the_keys_bound() {
         use fnv_esm::raw::{write_subrecords, Subrecord};
         use fnv_esm::{LoadOrder, Plugin, Schema};
-        use fnv_game::{Game, GameConfig, GameData};
+        use fnv_game::{GameConfig, GameData};
         use fnv_sim::{FormStore, RefTable, SimConfig, World};
         use fnv_sim::FormId;
 

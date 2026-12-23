@@ -6,6 +6,7 @@
 //! files kNVSE's AnimGroupOverride folders give the actor (`Game::anim_overrides`,
 //! `fnv_extender::nvse_anim_folders`).
 
+use fnv_extender::traits::*;
 use crate::limbs::ActorRig;
 use crate::locomotion::{Locomotion, ALERT_STANCE, SNEAK_STANCE, STANCE, SWIM_STANCES};
 use bevy::prelude::*;

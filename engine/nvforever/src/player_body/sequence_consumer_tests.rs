@@ -1,6 +1,7 @@
 //! Authored prepared-sample CPU consumer fixture; validation is recorded separately.
 //! The explicit seam is an already-decoded authored Clip/Sample, not ActorCtx
 //! asynchronous KF loading or script_sequences::prepare / drive_body scheduling.
+use fnv_extender::traits::*;
 use super::*;
 use bevy::ecs::system::SystemState;
 use fnv_game::game::{Game, RunCtx};

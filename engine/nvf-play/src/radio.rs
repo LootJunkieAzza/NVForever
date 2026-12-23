@@ -91,6 +91,7 @@
 //!   response or a loop, `radio: <station> says <topic> <info>: …`, `pipboy radio: …`,
 //!   and at the end `radio summary: …` and `pipboy radio summary: …`.
 
+use fnv_extender::traits::*;
 use crate::control::ControlLocks;
 use crate::music::Space;
 use crate::pause::Paused;

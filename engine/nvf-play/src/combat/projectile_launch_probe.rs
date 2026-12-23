@@ -1,6 +1,7 @@
 //! Opt-in physical-consumer smoke aid; never used by an ordinary run.
 //! See projectile-launch-session-traits.md. Setup uses real compiled script calls;
 //! acceptance observes only actual Flying insertions, never setter readback.
+use fnv_extender::traits::*;
 use super::*;
 use crate::save::SaveConfig;
 use fnv_extender::nvse_jip7::ProjectileLaunchFieldLease;

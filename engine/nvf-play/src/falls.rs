@@ -38,6 +38,7 @@
 //!   (`FST…Land`) and the hit's combat lines go on as before.
 //! - Not used: `fJumpFallVelocityMin` (2785 in FalloutNV.esm); what it limits is open.
 
+use fnv_extender::traits::*;
 use crate::combat::{apply_hit, ActorHit, CombatStats, HitFeedback};
 use crate::activate::HudMessage;
 use crate::script::{with_world, ScriptState};

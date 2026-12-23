@@ -14,6 +14,7 @@
 //!   and the player's teammates
 //!   come along (`fnv_game::Game::bring_teammates`).
 
+use fnv_extender::traits::*;
 use super::{read, DataState};
 use crate::hitvol::HitVolumes;
 use crate::loading::TravelRequest;

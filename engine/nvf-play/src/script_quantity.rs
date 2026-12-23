@@ -6,6 +6,7 @@
 //! Escape or E Cancel; the buttons and the meter take the pointer. Ok gives the script's
 //! callback the amount, Cancel -1.
 
+use fnv_extender::traits::*;
 use crate::interface::bc_supported;
 use crate::menu::model::{amount_at, Command, Quantity, Side, QUANTITY_JUMP};
 use crate::script::ScriptState;

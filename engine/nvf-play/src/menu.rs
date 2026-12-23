@@ -69,6 +69,7 @@ pub(crate) mod look;
 pub mod model;
 mod test_aid;
 
+use fnv_extender::traits::*;
 use crate::sim::SimState;
 use crate::{space, ItemUsed, Location, OpenContainer, PlaySet, PlayState, PlayerCamera, RefChanged};
 use bevy::image::CompressedImageFormatSupport;

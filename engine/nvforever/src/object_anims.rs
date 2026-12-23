@@ -53,6 +53,7 @@
 //! [design]. Log: `playgroup: <ref> plays <group> (once|loop, <s> s, flag n)`, and at
 //! exit `playgroup summary: …`.
 
+use fnv_extender::traits::*;
 use crate::actor_groups::ActorGroups;
 use crate::limbs::ActorRig;
 use bevy::prelude::*;

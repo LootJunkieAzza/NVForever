@@ -9,6 +9,7 @@
 //! is drawn again when its model changes (`player_body::ensure_body`); an NPC's when it
 //! next takes up a weapon.
 
+use fnv_extender::traits::*;
 use crate::actors::ActorWorld;
 use bevy::prelude::*;
 use fnv_actor::records::{ActorForms, Weapon};

@@ -11,6 +11,7 @@
 //! The arrow is cut to the part of the picture that shows (alpha above
 //! [`CUT_ALPHA`]); its tip, the first solid texel from the top, is the point that clicks.
 
+use fnv_extender::traits::*;
 use crate::interface::AMBER;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;

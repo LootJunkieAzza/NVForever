@@ -27,6 +27,7 @@
 //!   of the grid into cells never drawn would drop at once to the 120 s rate, which left
 //!   Sunny Smiles's dog behind her]. Such a cell leaves the buffer like any other.
 
+use fnv_extender::traits::*;
 use bevy::prelude::*;
 use fnv_nav::Space;
 use std::collections::HashMap;

@@ -130,6 +130,7 @@ mod cpu_placement;
 mod crash;
 /// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
 /// that faults on NVIDIA (#3065, #1825).
+use fnv_extender::traits::*;
 pub use crash::exit_now;
 mod events_log;
 mod creature_pace;

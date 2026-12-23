@@ -48,6 +48,7 @@
 //!
 //! A `world sounds summary` line at the end.
 
+use fnv_extender::traits::*;
 use crate::menu::model::Mode;
 use crate::menu::ActiveMenu;
 use crate::phys::PhysState;

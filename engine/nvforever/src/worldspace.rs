@@ -25,6 +25,7 @@
 //! in the ten New Vegas masters sets only "Use Map Data"; Tale of Two Wastelands' Megaton,
 //! Oasis, Paradise Falls and the DC roof worlds set more.
 
+use fnv_extender::traits::*;
 use crate::lod::{GenState, LodState};
 use crate::sky::{self, CloudLayer, MoonDisc, SkyDome, SkyState, Stars, Sun};
 use crate::water::DistantWater;

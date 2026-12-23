@@ -1,3 +1,4 @@
+use fnv_extender::traits::*;
 use super::*;
 
 const TRACK_HANDLER: &str = r#"SetEventHandler "ITR:OnRadioTrackChange" (Begin Function {string_var file, int injected}

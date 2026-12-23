@@ -1,5 +1,6 @@
 //! Authored portable records and real Game queries through actor_attacks -> fly.
 //! CPU source/consumer controls; no installed script, native code or graphics assets.
+use fnv_extender::traits::*;
 use super::*;
 use fnv_esm::raw::{Subrecord, write_subrecords};
 use fnv_game::game::RunCtx;

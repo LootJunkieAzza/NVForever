@@ -1,3 +1,4 @@
+use fnv_extender::traits::*;
 use super::*;
 use crate::menu::model::{Category, Command, Quantity, Side};
 use crate::pipboy::{self, Frame, Phase};

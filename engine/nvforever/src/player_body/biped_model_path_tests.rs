@@ -1,3 +1,4 @@
+use fnv_extender::traits::*;
 use super::*;
 use crate::outfits::tests::{appearance_world, game, OTHER};
 use fnv_actor::resolve::{slot, Appearance, BipedModels};

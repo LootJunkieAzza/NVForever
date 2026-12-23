@@ -34,6 +34,7 @@
 //! as their other states) [gap left]. NPCs throw nothing yet, so 5 and 6 come from the
 //! player's throws only.
 
+use fnv_extender::traits::*;
 use crate::attack_anims::CombatPose;
 use crate::idles::{ActorIdle, PlayerIdles};
 use crate::limbs::ActorRig;

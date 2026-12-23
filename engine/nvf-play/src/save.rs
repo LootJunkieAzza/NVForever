@@ -61,6 +61,7 @@
 //! 512x288 (<bytes> bytes PNG) in <ms> ms (snapshot <ms> ms)` (`no thumbnail` without one),
 //! `save: not now: <why>`, `load: restored <path>: …`.
 
+use fnv_extender::traits::*;
 use fnv_util::words::{tr, trf};
 use crate::script::ScriptState;
 use crate::sim::SimState;
