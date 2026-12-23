@@ -193,9 +193,9 @@ pub const SIZE_RATIO: f32 = 0.01;
 /// across at 1440 lines and the default field of view].
 pub const LOD_SIZE_RATIO: f32 = 0.003;
 
-/// A full model already drawn stays while its radius is at least this part of the
-/// threshold ([`size_passes`]): the hysteresis that keeps a model on the edge of the rule
-/// from coming and going as the centre moves [design].
+/// A model already drawn stays while its radius is at least this part of its threshold
+/// ([`size_passes`]; [`SIZE_RATIO`] or [`LOD_SIZE_RATIO`]): the hysteresis that keeps a
+/// model on the edge of the rule from coming and going as the centre moves [design].
 pub const HYSTERESIS: f32 = 0.8;
 
 /// The size rule is judged again when the loaded grid's centre has moved this many grid
@@ -268,8 +268,8 @@ pub struct Entry {
 #[derive(Debug, Default)]
 pub struct CellList {
     pub entries: Vec<Entry>,
-    /// References left out on the worker: no LOD model and too small for the nearest
-    /// distance a distant reference can be at (`inner`).
+    /// References left out on the worker: too small for the nearest distance a distant
+    /// reference can be at (`inner`, [`never_drawn`]).
     pub small: usize,
     /// The inner radius (grid steps) the list was read for.
     pub inner: i32,
@@ -279,6 +279,14 @@ pub struct CellList {
 /// centre with `inner` the radius it starts beyond (half a cell short of `inner + 1`).
 pub fn nearest(inner: i32) -> f32 {
     (inner as f32 + 0.5) * CELL_SIZE
+}
+
+/// Whether a reference is too small to be drawn from anywhere a cell listed for `inner` can
+/// be seen from, the hysteresis counted, so [`list_cell`] leaves it out. Never a flagged one
+/// (its block decides first) nor one with a LOD model and no bounds (always drawn).
+fn never_drawn(j: Judge, inner: i32) -> bool {
+    let ratio = if j.has_lod { LOD_SIZE_RATIO } else { SIZE_RATIO };
+    !j.flagged && !(j.has_lod && j.radius <= 0.0) && j.radius < ratio * HYSTERESIS * nearest(inner)
 }
 
 /// A base as [`list_cell`] reads it once: the base, its full model and its LOD model;
@@ -296,7 +304,6 @@ fn listed_ref(p: &Placement) -> bool {
 pub fn list_cell(lo: &LoadOrder, schema: &EsmSchema, index: &fnv_world::WorldIndex, refs: &[u32], hide: &[String], inner: i32, exists: impl Fn(&str) -> bool) -> CellList {
     let mut out = CellList { inner, ..default() };
     let mut bases: HashMap<u32, ListedBase> = HashMap::new();
-    let small = SIZE_RATIO * HYSTERESIS * nearest(inner);
     for &r in refs {
         let Some(p) = index.placement(lo, schema, r) else { continue };
         if !listed_ref(&p) {
@@ -318,7 +325,7 @@ pub fn list_cell(lo: &LoadOrder, schema: &EsmSchema, index: &fnv_world::WorldInd
         let Some((base, full, lod)) = found.clone() else { continue };
         let flagged = placement_visible_when_distant(lo, &p);
         let radius = base.bound_radius().unwrap_or(0.0) * p.scale;
-        if !flagged && lod.is_none() && radius < small {
+        if never_drawn(Judge { flagged, has_lod: lod.is_some(), radius }, inner) {
             out.small += 1;
             continue;
         }
@@ -339,7 +346,7 @@ pub enum Choice {
     Held,
     /// Left out: flagged, and its cell's block is not known yet.
     Unknown,
-    /// Left out: no LOD model and too small for its distance (or past the budget).
+    /// Left out: too small for its distance, with a LOD model or without.
     Small,
     /// Left out for its state: a model override (destroyed, swapped), or not enabled with
     /// no simulation to show it.
@@ -364,16 +371,17 @@ pub struct Judge {
 }
 
 /// The size rule: `radius` at least `ratio` of `distance`, or [`HYSTERESIS`] of that for
-/// a model already drawn full; never without a radius.
-pub fn size_passes(radius: f32, distance: f32, ratio: f32, was_full: bool) -> bool {
-    let need = ratio * distance * if was_full { HYSTERESIS } else { 1.0 };
+/// a model already drawn; never without a radius.
+pub fn size_passes(radius: f32, distance: f32, ratio: f32, was_drawn: bool) -> bool {
+    let need = ratio * distance * if was_drawn { HYSTERESIS } else { 1.0 };
     radius > 0.0 && radius >= need
 }
 
 /// The rule (module notes): `segment` is whether the block of the reference's cell has a
 /// non-empty segment for it (`None`: not known yet); `distance` from the loaded grid's
-/// middle cell's centre; `was_full`: drawn full before ([`HYSTERESIS`]).
-pub fn choose(j: Judge, segment: Option<bool>, distance: f32, ratio: f32, was_full: bool) -> Choice {
+/// middle cell's centre; `before`: what the last plan made of it ([`HYSTERESIS`] for a
+/// model drawn the same way then).
+pub fn choose(j: Judge, segment: Option<bool>, distance: f32, ratio: f32, before: Option<Choice>) -> Choice {
     if j.flagged {
         match segment {
             None => return Choice::Unknown,
@@ -382,8 +390,8 @@ pub fn choose(j: Judge, segment: Option<bool>, distance: f32, ratio: f32, was_fu
         }
     }
     if j.has_lod {
-        if j.radius <= 0.0 || size_passes(j.radius, distance, LOD_SIZE_RATIO, false) { Choice::Lod } else { Choice::Small }
-    } else if size_passes(j.radius, distance, ratio, was_full) {
+        if j.radius <= 0.0 || size_passes(j.radius, distance, LOD_SIZE_RATIO, before == Some(Choice::Lod)) { Choice::Lod } else { Choice::Small }
+    } else if size_passes(j.radius, distance, ratio, before == Some(Choice::Full)) {
         Choice::Full
     } else {
         Choice::Small
@@ -1000,8 +1008,8 @@ fn plan_cell(list: &CellList, c: Grid, centre: Grid, ratios: &[f32], segment: Op
             if skip(e) {
                 return (i, Choice::Skipped);
             }
-            let was_full = before.and_then(|b| b.get(&e.p.form_id)) == Some(&Choice::Full);
-            (i, choose(Judge { flagged: e.flagged, has_lod: e.lod.is_some(), radius: e.radius }, segment, d, ratio, was_full))
+            let before = before.and_then(|b| b.get(&e.p.form_id)).copied();
+            (i, choose(Judge { flagged: e.flagged, has_lod: e.lod.is_some(), radius: e.radius }, segment, d, ratio, before))
         })
         .collect()
 }
@@ -2099,24 +2107,48 @@ pub(crate) mod tests {
     fn choose_takes_every_branch() {
         let flagged = Judge { flagged: true, ..J };
         let d = 8.0 * CELL_SIZE;
-        assert_eq!(choose(flagged, None, d, SIZE_RATIO, false), Choice::Unknown);
-        assert_eq!(choose(flagged, Some(true), d, SIZE_RATIO, false), Choice::Held);
-        assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(true), d, SIZE_RATIO, false), Choice::Held, "held whatever its models");
-        assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(false), d, SIZE_RATIO, false), Choice::Lod, "an empty segment: drawn");
-        assert_eq!(choose(Judge { has_lod: true, ..J }, None, d, SIZE_RATIO, false), Choice::Lod, "unflagged: the block never holds it");
+        assert_eq!(choose(flagged, None, d, SIZE_RATIO, None), Choice::Unknown);
+        assert_eq!(choose(flagged, Some(true), d, SIZE_RATIO, None), Choice::Held);
+        assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(true), d, SIZE_RATIO, None), Choice::Held, "held whatever its models");
+        assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(false), d, SIZE_RATIO, None), Choice::Lod, "an empty segment: drawn");
+        assert_eq!(choose(Judge { has_lod: true, ..J }, None, d, SIZE_RATIO, None), Choice::Lod, "unflagged: the block never holds it");
         let small = Judge { has_lod: true, radius: 60.0, ..J };
-        assert_eq!(choose(small, Some(true), 4.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Lod, "0.0037 at 4 cells: far below a full model's size");
-        assert_eq!(choose(small, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Small, "0.0018 at 8 cells");
-        assert_eq!(choose(Judge { radius: 0.0, ..small }, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Lod, "no bounds: drawn");
+        assert_eq!(choose(small, Some(true), 4.0 * CELL_SIZE, SIZE_RATIO, None), Choice::Lod, "0.0037 at 4 cells: far below a full model's size");
+        assert_eq!(choose(small, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, None), Choice::Small, "0.0018 at 8 cells");
+        assert_eq!(choose(Judge { radius: 0.0, ..small }, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, None), Choice::Lod, "no bounds: drawn");
+        // The band of a LOD model: 98 units enter at 8 cells, 79 stay, and only a LOD model stays.
+        let lod = |radius: f32, before| choose(Judge { has_lod: true, radius, ..J }, None, d, SIZE_RATIO, before);
+        assert_eq!(lod(99.0, None), Choice::Lod);
+        assert_eq!(lod(90.0, None), Choice::Small, "under the threshold: does not enter");
+        assert_eq!(lod(90.0, Some(Choice::Lod)), Choice::Lod, "drawn before: stays");
+        assert_eq!(lod(78.0, Some(Choice::Lod)), Choice::Small, "under 0.8 of the threshold: leaves");
+        assert_eq!(lod(90.0, Some(Choice::Small)), Choice::Small);
+        assert_eq!(lod(90.0, Some(Choice::Full)), Choice::Small, "drawn from another model before");
         // 400 units at 8 cells (32,768): 0.0122 of the distance.
-        assert_eq!(choose(J, Some(true), d, SIZE_RATIO, false), Choice::Full);
-        assert_eq!(choose(J, Some(true), 12.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Small, "0.0081 at 12 cells");
-        assert_eq!(choose(J, Some(true), 12.0 * CELL_SIZE, SIZE_RATIO, true), Choice::Full, "drawn full before: within the hysteresis");
-        assert_eq!(choose(J, Some(true), 14.0 * CELL_SIZE, SIZE_RATIO, true), Choice::Small, "0.0070, under 0.8 of the threshold");
-        assert_eq!(choose(Judge { radius: 0.0, ..J }, None, 1.0, SIZE_RATIO, true), Choice::Small, "no bounds");
-        assert_eq!(choose(J, None, d, 0.02, false), Choice::Small, "a raised ratio");
+        assert_eq!(choose(J, Some(true), d, SIZE_RATIO, None), Choice::Full);
+        assert_eq!(choose(J, Some(true), 12.0 * CELL_SIZE, SIZE_RATIO, None), Choice::Small, "0.0081 at 12 cells");
+        assert_eq!(choose(J, Some(true), 12.0 * CELL_SIZE, SIZE_RATIO, Some(Choice::Full)), Choice::Full, "drawn full before: within the hysteresis");
+        assert_eq!(choose(J, Some(true), 14.0 * CELL_SIZE, SIZE_RATIO, Some(Choice::Full)), Choice::Small, "0.0070, under 0.8 of the threshold");
+        assert_eq!(choose(Judge { radius: 0.0, ..J }, None, 1.0, SIZE_RATIO, Some(Choice::Full)), Choice::Small, "no bounds");
+        assert_eq!(choose(J, None, d, 0.02, None), Choice::Small, "a raised ratio");
         assert!(Choice::Lod.drawn() && Choice::Full.drawn());
         assert!(![Choice::Held, Choice::Unknown, Choice::Small].iter().any(|c| c.drawn()));
+    }
+
+    /// What the worker leaves out is never drawn at the nearest distance or beyond, whatever
+    /// was drawn before; the flagged and the LOD models without bounds are kept.
+    #[test]
+    fn the_worker_leaves_out_only_what_is_never_drawn() {
+        for inner in [1, 2, 3, 4] {
+            for has_lod in [false, true] {
+                for radius in 0..400 {
+                    let j = Judge { flagged: false, has_lod, radius: radius as f32 };
+                    let drawn = [None, Some(Choice::Lod), Some(Choice::Full)].iter().any(|b| choose(j, None, nearest(inner), SIZE_RATIO, *b).drawn());
+                    assert_eq!(never_drawn(j, inner), !drawn, "{j:?}, inner {inner}");
+                    assert!(!never_drawn(Judge { flagged: true, ..j }, inner), "flagged: the block decides");
+                }
+            }
+        }
     }
 
     /// The hysteresis band: a model enters at the threshold and leaves only under 0.8 of
@@ -2867,7 +2899,7 @@ pub(crate) mod tests {
         };
         // Cell (8, 0) from centre (0, 0): references about 8 cells out.
         let x = 8.5 * CELL_SIZE;
-        let list = CellList { entries: vec![entry(1, x, 400.0, false, false), entry(2, x, 100.0, false, false), entry(3, x, 10.0, false, true), entry(4, x, 900.0, true, false)], small: 0, inner: 2 };
+        let list = CellList { entries: vec![entry(1, x, 400.0, false, false), entry(2, x, 100.0, false, false), entry(3, x, 120.0, false, true), entry(4, x, 900.0, true, false)], small: 0, inner: 2 };
         let plan = plan_cell(&list, (8, 0), (0, 0), &[], Some(true), None, &no_skip);
         assert_eq!(plan.iter().map(|p| p.1).collect::<Vec<_>>(), [Choice::Full, Choice::Small, Choice::Lod, Choice::Held]);
         let set = drawn_set(&list, &plan);
@@ -2882,6 +2914,11 @@ pub(crate) mod tests {
         assert_eq!(plan_cell(&list, (8, 0), (0, 0), &ratios, Some(true), None, &no_skip)[0].1, Choice::Small);
         let before = HashMap::from([(1u32, Choice::Full)]);
         assert_eq!(plan_cell(&list, (8, 0), (0, 0), &ratios, Some(true), Some(&before), &no_skip)[0].1, Choice::Full, "hysteresis");
+        // A LOD model under its limit is left out, and stays when the last plan drew it.
+        let small = CellList { entries: vec![entry(5, x, 90.0, false, true)], small: 0, inner: 2 };
+        let planned = |before: Option<&HashMap<u32, Choice>>| plan_cell(&small, (8, 0), (0, 0), &[], None, before, &no_skip)[0].1;
+        assert_eq!(planned(None), Choice::Small);
+        assert_eq!(planned(Some(&HashMap::from([(5u32, Choice::Lod)]))), Choice::Lod, "hysteresis");
     }
 
     /// A drawn cell for the lifecycle tests, with its full models' triangles and those of
@@ -3043,7 +3080,7 @@ pub(crate) mod tests {
             full: "meshes\\rocks\\rock.nif".into(),
             lod: Some("meshes\\rocks\\rock_lod.nif".into()),
             flagged: true,
-            radius: 50.0,
+            radius: 120.0,
             enabled: true,
         };
         let list = CellList { entries: vec![e], small: 0, inner: 2 };
@@ -3066,7 +3103,7 @@ pub(crate) mod tests {
             full: "meshes\\rocks\\rock.nif".into(),
             lod: Some("meshes\\rocks\\rock_lod.nif".into()),
             flagged: false,
-            radius: 50.0,
+            radius: 120.0,
             enabled: true,
         };
         let list = CellList { entries: vec![e(1), e(2)], small: 0, inner: 2 };

@@ -3816,9 +3816,9 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
 - **Streaming**: each cell's list is read on the worker threads (placements, base records,
   bounds, which LOD model exists in the archives and loose files), never on the main
   thread, `MAX_LISTING` (8) at a time, only while the loaded cells' and the ring's
-  read-ahead are idle; lists are kept within two steps beyond the reach. References with
-  neither a flag nor a LOD model and too small to pass the rule at the nearest distance a
-  distant cell can be at are dropped there. Cells are spawned nearest first within 1 ms of
+  read-ahead are idle; lists are kept within two steps beyond the reach. References
+  without a flag and too small to pass their rule (with a LOD model or without) at the
+  nearest distance a distant cell can be at are dropped there. Cells are spawned nearest first within 1 ms of
   the main thread a frame, after the ring, only while the loaded grid and the ring are
   complete, and only with models already prepared on the workers: a cell waits for its
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
@@ -3874,8 +3874,8 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   centre, at once nearer the edge (a complement cannot also carry the reach's fade); a
   predecessor that no longer passes (the reach shrank, the centre moved) goes at once.
   The scan for cells to judge again goes round a stable order from where it stopped. A
-  model drawn full stays while its radius is at least 0.8 of the threshold
-  (`HYSTERESIS`), so nothing flickers at it.
+  model drawn before, full or LOD, stays while its radius is at least 0.8 of its
+  threshold (`HYSTERESIS`), so nothing flickers at it.
 - **Logs** (only while on): `distant objects: reach 8 cells (ratio 0.01)` when it comes
   on; `distant objects: off, 0 cells left` after Off once the last cell is gone; at the
   exit `distant objects summary: <cells> cells, <drawn> drawn (<lod> lod, <full> full),
