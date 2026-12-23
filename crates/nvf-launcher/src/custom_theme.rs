@@ -74,19 +74,11 @@ impl Fit {
     pub const ALL: [Fit; 3] = [Fit::Cover, Fit::Contain, Fit::Stretch];
 
     pub fn key(self) -> &'static str {
-        match self {
-            Fit::Cover => "cover",
-            Fit::Contain => "contain",
-            Fit::Stretch => "stretch",
-        }
+        ["cover", "contain", "stretch"][self as usize]
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Fit::Cover => "Cover",
-            Fit::Contain => "Contain",
-            Fit::Stretch => "Stretch",
-        }
+        ["Cover", "Contain", "Stretch"][self as usize]
     }
 }
 
@@ -106,37 +98,42 @@ pub const ICON_SIDE: u32 = 256;
 /// The theme.json keys of picture `part`: the file name and the `copied` flag. `None` past
 /// the last picture.
 pub fn part_keys(part: usize) -> Option<(&'static str, &'static str)> {
-    match part {
-        ICON_PART => Some(("file", "copied")),
-        0..=8 => Some([("file", "copied"), ("hover_file", "hover_copied"), ("pressed_file", "pressed_copied")][part % 3]),
-        _ => None,
-    }
+    (part < PARTS).then(|| [("file", "copied"), ("hover_file", "hover_copied"), ("pressed_file", "pressed_copied")][part % 3])
 }
 
 /// What the editor calls picture `part`.
 pub fn part_label(part: usize) -> &'static str {
-    const NAMES: [[&str; 3]; 3] = [
-        ["Play button", "Play button (hover)", "Play button (pressed)"],
-        ["Regular buttons", "Regular buttons (hover)", "Regular buttons (pressed)"],
-        ["Tabs", "Tabs (hover)", "Tabs (pressed)"],
-    ];
-    if part == ICON_PART {
-        return "Window icon";
-    }
-    NAMES[(part / 3).min(2)][part % 3]
+    [
+        "Play button",
+        "Play button (hover)",
+        "Play button (pressed)",
+        "Regular buttons",
+        "Regular buttons (hover)",
+        "Regular buttons (pressed)",
+        "Tabs",
+        "Tabs (hover)",
+        "Tabs (pressed)",
+        "Window icon",
+    ][part]
 }
 
 /// The longest side picture `part` is drawn from.
 pub fn part_side(part: usize) -> u32 {
-    if part == ICON_PART {
-        ICON_SIDE
-    } else {
-        BUTTON_SIDE
-    }
+    if part == ICON_PART { ICON_SIDE } else { BUTTON_SIDE }
 }
 
 /// The panels' opacity over a new picture, in whole percent, before the readability floor.
 pub const DEFAULT_OPACITY: i64 = 85;
+
+/// Sets `items` in `m`; a key it has keeps its place in the file.
+fn put(m: &mut Map<String, Value>, items: impl IntoIterator<Item = (&'static str, Value)>) {
+    m.extend(items.into_iter().map(|(k, v)| (k.to_string(), v)));
+}
+
+/// The object `m` holds under `key`, if it is one.
+fn object(m: &Map<String, Value>, key: &str) -> Option<Map<String, Value>> {
+    m.get(key)?.as_object().cloned()
+}
 
 /// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`,
 /// `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
@@ -148,10 +145,7 @@ impl Picture {
     /// A picture `file` in the theme's folder, with the default fit and opacity.
     pub fn new(file: &str, copied: bool) -> Picture {
         let mut m = Map::new();
-        m.insert("file".into(), file.into());
-        m.insert("fit".into(), Fit::Cover.key().into());
-        m.insert("panel_opacity".into(), DEFAULT_OPACITY.into());
-        m.insert("copied".into(), copied.into());
+        put(&mut m, [("file", file.into()), ("fit", Fit::Cover.key().into()), ("panel_opacity", DEFAULT_OPACITY.into()), ("copied", copied.into())]);
         Picture(m)
     }
 
@@ -234,7 +228,7 @@ impl Custom {
         (p, used)
     }
 
-        /// Takes the background picture away, a `picture` value this launcher could not read
+    /// Takes the background picture away, a `picture` value this launcher could not read
     /// included.
     pub fn remove_picture(&mut self) {
         self.picture = None;
@@ -270,23 +264,17 @@ impl Custom {
     /// Names `file` for picture `part`, the rest of its entry (and unknown keys) kept.
     pub fn set_part(&mut self, part: usize, file: &str, copied: bool) {
         let Some((file_key, copied_key)) = part_keys(part) else { return };
-        let entry = if part == ICON_PART {
+        let named = [(file_key, file.into()), (copied_key, copied.into())];
+        if part == ICON_PART {
             self.extra.remove("icon");
-            self.icon.get_or_insert_with(Map::new)
+            put(self.icon.get_or_insert_default(), named);
         } else {
             self.extra.remove("buttons");
-            let buttons = self.buttons.get_or_insert_with(Map::new);
-            let e = buttons.entry(BUTTON_KINDS[part / 3].to_string()).or_insert_with(|| Value::Object(Map::new()));
-            if !e.is_object() {
-                *e = Value::Object(Map::new());
-            }
-            match e {
-                Value::Object(m) => m,
-                _ => return,
-            }
-        };
-        entry.insert(file_key.into(), file.into());
-        entry.insert(copied_key.into(), copied.into());
+            let (buttons, kind) = (self.buttons.get_or_insert_default(), BUTTON_KINDS[part / 3]);
+            let mut entry = object(buttons, kind).unwrap_or_default();
+            put(&mut entry, named);
+            put(buttons, [(kind, entry.into())]);
+        }
     }
 
     /// Takes picture `part` away. The normal picture of a button kind (or the icon) takes the
@@ -312,47 +300,33 @@ impl Custom {
 
     /// `theme.json`'s text.
     pub fn to_json(&self) -> String {
-        let mut o = self.extra.clone();
-        o.insert("version".into(), FORMAT.into());
-        o.insert("name".into(), self.name.clone().into());
-        o.insert("author".into(), self.author.clone().into());
-        o.insert("based_on".into(), self.based_on.into());
-        o.insert("mode".into(), if self.simple { "simple" } else { "advanced" }.into());
-        let mut simple = Map::new();
-        simple.insert("background".into(), hex(self.background).into());
-        simple.insert("accent".into(), hex(self.accent).into());
-        o.insert("simple".into(), simple.into());
-        o.insert("hand_picked".into(), self.hand_picked.iter().map(|f| Value::from(f.key())).collect::<Vec<_>>().into());
-        let mut pal = match o.get("palette") {
-            Some(Value::Object(m)) => m.clone(),
-            _ => Map::new(),
-        };
-        for f in Field::ALL {
-            pal.insert(f.key().into(), hex(self.palette.get(f)).into());
-        }
-        o.insert("palette".into(), pal.into());
-        let mut look = match o.get("look") {
-            Some(Value::Object(m)) => m.clone(),
-            _ => Map::new(),
-        };
         let p = &self.palette;
-        look.insert("corner".into(), p.corner.into());
-        look.insert("upper_headings".into(), p.upper_headings.into());
-        look.insert("glow".into(), p.glow.into());
-        look.insert("scanlines".into(), p.scanlines.into());
-        o.insert("look".into(), look.into());
-        o.insert("passed".into(), self.passed.into());
+        let mut o = self.extra.clone();
+        let mut simple = Map::new();
+        put(&mut simple, [("background", hex(self.background).into()), ("accent", hex(self.accent).into())]);
+        let mut pal = object(&o, "palette").unwrap_or_default();
+        put(&mut pal, Field::ALL.map(|f| (f.key(), hex(p.get(f)).into())));
+        let mut look = object(&o, "look").unwrap_or_default();
+        put(&mut look, [("corner", p.corner.into()), ("upper_headings", p.upper_headings.into()), ("glow", p.glow.into()), ("scanlines", p.scanlines.into())]);
+        put(
+            &mut o,
+            [
+                ("version", FORMAT.into()),
+                ("name", self.name.clone().into()),
+                ("author", self.author.clone().into()),
+                ("based_on", self.based_on.into()),
+                ("mode", if self.simple { "simple" } else { "advanced" }.into()),
+                ("simple", simple.into()),
+                ("hand_picked", self.hand_picked.iter().map(|f| f.key()).collect::<Vec<_>>().into()),
+                ("palette", pal.into()),
+                ("look", look.into()),
+                ("passed", self.passed.into()),
+            ],
+        );
         // Without a picture, a `picture` value this launcher could not read stays as it was
         // (in `extra`); `remove_picture` takes that away too.
-        if let Some(p) = &self.picture {
-            o.insert("picture".into(), Value::Object(p.0.clone()));
-        }
-        if let Some(b) = &self.buttons {
-            o.insert("buttons".into(), Value::Object(b.clone()));
-        }
-        if let Some(i) = &self.icon {
-            o.insert("icon".into(), Value::Object(i.clone()));
-        }
+        let pictures = [("picture", self.picture.as_ref().map(|p| &p.0)), ("buttons", self.buttons.as_ref()), ("icon", self.icon.as_ref())];
+        put(&mut o, pictures.into_iter().filter_map(|(k, m)| Some((k, m?.clone().into()))));
         let mut s = serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default();
         s.push('\n');
         s
@@ -363,81 +337,66 @@ impl Custom {
     pub fn from_json(folder: &str, text: &str) -> Result<Custom, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("theme.json is not readable: {e}"))?;
         let Value::Object(mut o) = v else { return Err("theme.json is not a JSON object".into()) };
-        let based_on = builtin(o.get("based_on").and_then(Value::as_str).unwrap_or_default()).id;
+        // A `picture` (`buttons`, `icon`) that is not an object stays in `extra` as it is, and
+        // shows nothing.
+        let mut take = |k: &str| {
+            let m = object(&o, k)?;
+            o.remove(k);
+            Some(m)
+        };
+        let (picture, buttons, icon) = (take("picture").map(Picture), take("buttons"), take("icon"));
+        let text = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+        let colour = |k: &str, key: &str| o.get(k)?.get(key)?.as_str().and_then(parse_hex);
+        let look = |key: &str| o.get("look").and_then(|l| l.get(key));
+        let based_on = builtin(text("based_on")).id;
         let mut palette = builtin(based_on).palette;
         let version = o.get("version").and_then(Value::as_u64).unwrap_or(0);
-        let mut filled = false;
-        let pal = o.get("palette").and_then(Value::as_object);
+        let mut filled = version < FORMAT;
         for f in Field::ALL {
-            match pal.and_then(|m| m.get(f.key())).and_then(Value::as_str).and_then(parse_hex) {
+            match colour("palette", f.key()) {
                 Some(c) => palette.set(f, c),
                 None => filled = true,
             }
         }
-        if let Some(look) = o.get("look").and_then(Value::as_object) {
-            if let Some(c) = look.get("corner").and_then(Value::as_u64) {
-                palette.corner = c.min(MAX_CORNER as u64) as u8;
-            }
-            for (key, slot) in [("upper_headings", &mut palette.upper_headings), ("glow", &mut palette.glow), ("scanlines", &mut palette.scanlines)] {
-                if let Some(b) = look.get(key).and_then(Value::as_bool) {
-                    *slot = b;
-                }
-            }
+        if let Some(c) = look("corner").and_then(Value::as_u64) {
+            palette.corner = c.min(MAX_CORNER as u64) as u8;
         }
-        let simple_obj = o.get("simple").and_then(Value::as_object);
-        let pick = |k: &str| simple_obj.and_then(|m| m.get(k)).and_then(Value::as_str).and_then(parse_hex);
+        for (key, slot) in [("upper_headings", &mut palette.upper_headings), ("glow", &mut palette.glow), ("scanlines", &mut palette.scanlines)] {
+            *slot = look(key).and_then(Value::as_bool).unwrap_or(*slot);
+        }
         let hand_picked = o
             .get("hand_picked")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).filter_map(Field::from_key).collect())
             .unwrap_or_default();
-        let name = o.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+        let name = text("name").trim();
         // The shown name is the file's when it maps to this folder (a folder renamed by hand
         // keeps the folder's name, written back on the next save).
         let name = if !name.is_empty() && folder_name(name) == folder { name.to_string() } else { folder.to_string() };
         let c = Custom {
             folder: folder.to_string(),
             name,
-            author: one_line(o.get("author").and_then(Value::as_str).unwrap_or_default(), MAX_AUTHOR),
+            author: one_line(text("author"), MAX_AUTHOR),
             based_on,
-            simple: o.get("mode").and_then(Value::as_str) != Some("advanced"),
-            background: pick("background").unwrap_or(palette.bg),
-            accent: pick("accent").unwrap_or(palette.gold),
+            simple: text("mode") != "advanced",
+            background: colour("simple", "background").unwrap_or(palette.bg),
+            accent: colour("simple", "accent").unwrap_or(palette.gold),
             hand_picked,
             palette,
-            filled: filled || version < FORMAT,
+            filled,
             version,
             passed: o.get("passed").and_then(Value::as_bool).unwrap_or(true),
-            // A `picture` that is not an object stays in `extra` as it is, and shows nothing.
-            picture: match o.get("picture") {
-                Some(Value::Object(m)) => Some(Picture(m.clone())),
-                _ => None,
-            },
-            buttons: match o.get("buttons") {
-                Some(Value::Object(m)) => Some(m.clone()),
-                _ => None,
-            },
-            icon: match o.get("icon") {
-                Some(Value::Object(m)) => Some(m.clone()),
-                _ => None,
-            },
+            picture,
+            buttons,
+            icon,
             extra: Map::new(),
         };
-        if c.picture.is_some() {
-            o.remove("picture");
-        }
-        for (k, has) in [("buttons", c.buttons.is_some()), ("icon", c.icon.is_some())] {
-            if has {
-                o.remove(k);
-            }
-        }
         for k in ["version", "name", "author", "based_on", "mode", "simple", "hand_picked", "passed"] {
             o.remove(k);
         }
         // The palette and look objects stay in `extra` only for their unknown keys.
-        for k in ["palette", "look"] {
+        for (k, known) in [("palette", &[][..]), ("look", &["corner", "upper_headings", "glow", "scanlines"][..])] {
             if let Some(Value::Object(m)) = o.get_mut(k) {
-                let known: &[&str] = if k == "look" { &["corner", "upper_headings", "glow", "scanlines"] } else { &[] };
                 m.retain(|key, _| !known.contains(&key.as_str()) && Field::from_key(key).is_none());
             }
         }
@@ -581,66 +540,48 @@ pub fn drop_route(paths: &[&Path], is_file: impl Fn(&Path) -> bool) -> (Option<u
     (first, line)
 }
 
-/// The name the launcher writes a copied picture under: `background.<ext>`, else the first
-/// free `background-N.<ext>` (never an existing file) in `folder`.
-pub fn picture_name(folder: &Path, ext: &str) -> String {
-    let free = |n: &str| std::fs::symlink_metadata(folder.join(n)).is_err();
-    let first = format!("background.{ext}");
-    if free(&first) {
-        return first;
+/// The stem a copied background picture is written under.
+const BACKGROUND: &str = "background";
+
+/// The stem a copied picture `part` is written under: `button-play`, `button-play-hover`,
+/// `button-play-pressed` (and `regular`, `tab`), or `icon`.
+fn part_stem(part: usize) -> String {
+    if part == ICON_PART {
+        return "icon".into();
     }
-    (2..).map(|i| format!("background-{i}.{ext}")).find(|n| free(n)).expect("a free name")
+    format!("button-{}{}", BUTTON_KINDS[part / 3], ["", "-hover", "-pressed"][part % 3])
+}
+
+/// The name the launcher writes a copied picture under: `<stem>.<ext>`, else the first free
+/// `<stem>-N.<ext>` (never an existing file) in `folder`.
+fn free_name(folder: &Path, stem: &str, ext: &str) -> String {
+    std::iter::once(format!("{stem}.{ext}"))
+        .chain((2..).map(|i| format!("{stem}-{i}.{ext}")))
+        .find(|n| std::fs::symlink_metadata(folder.join(n)).is_err())
+        .expect("a free name")
 }
 
 /// Whether the launcher made a picture file of this name, so it may delete it (with `copied`
-/// true): `background(-N).(png|jpg|webp)`, lowercase.
-pub fn own_picture_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    let numbered = |s: &str| s.strip_prefix("background-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    matches!(ext, "png" | "jpg" | "webp") && (stem == "background" || numbered(stem))
+/// true): `<stem>(-N).(png|jpg|webp)`, lowercase.
+fn own_name(stem: &str, name: &str) -> bool {
+    let Some((n, "png" | "jpg" | "webp")) = name.rsplit_once('.') else { return false };
+    let numbered = |rest: &str| rest.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    n.strip_prefix(stem).is_some_and(|rest| rest.is_empty() || numbered(rest))
+}
+
+fn deletable(file: Option<&str>, copied: bool, stem: &str) -> Option<String> {
+    file.filter(|f| copied && own_name(stem, f) && crate::theme_picture::check_file(f).is_ok()).map(str::to_string)
 }
 
 /// The file of `theme`'s picture the launcher may delete: copied by it, under its own name.
 pub fn deletable_picture(theme: &Custom) -> Option<String> {
     let p = theme.picture.as_ref()?;
-    let f = p.file()?;
-    (p.copied() && own_picture_name(f) && crate::theme_picture::check_file(f).is_ok()).then(|| f.to_string())
+    deletable(p.file(), p.copied(), BACKGROUND)
 }
 
-/// The stem a copied picture `part` is written under: `button-play`, `button-play-hover`,
-/// `button-play-pressed` (and `regular`, `tab`), or `icon`.
-fn part_stem(part: usize) -> Option<String> {
-    if part == ICON_PART {
-        return Some("icon".into());
-    }
-    let kind = BUTTON_KINDS.get(part / 3)?;
-    Some(format!("button-{kind}{}", ["", "-hover", "-pressed"][part % 3]))
-}
-
-/// The name the launcher writes a copied picture `part` under: `<stem>.<ext>`, else the first
-/// free `<stem>-N.<ext>` (never an existing file) in `folder`.
-pub fn part_name(folder: &Path, part: usize, ext: &str) -> String {
-    let stem = part_stem(part).unwrap_or_else(|| "picture".into());
-    let free = |n: &str| std::fs::symlink_metadata(folder.join(n)).is_err();
-    let first = format!("{stem}.{ext}");
-    if free(&first) {
-        return first;
-    }
-    (2..).map(|i| format!("{stem}-{i}.{ext}")).find(|n| free(n)).expect("a free name")
-}
-
-/// Whether the launcher made a file of this name for picture `part`, so it may delete it (with
-/// `copied` true): `<stem>(-N).(png|jpg|webp)`, lowercase.
-pub fn own_part_name(part: usize, name: &str) -> bool {
-    let (Some((stem, ext)), Some(want)) = (name.rsplit_once('.'), part_stem(part)) else { return false };
-    let numbered = stem.strip_prefix(want.as_str()).and_then(|r| r.strip_prefix('-')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    matches!(ext, "png" | "jpg" | "webp") && (stem == want || numbered)
-}
-
-/// The file of `theme`'s picture `part` the launcher may delete: copied by it, under its own name.
+/// The same for its picture `part`.
 pub fn deletable_part(theme: &Custom, part: usize) -> Option<String> {
-    let f = theme.part_file(part)?;
-    (theme.part_copied(part) && own_part_name(part, f) && crate::theme_picture::check_file(f).is_ok()).then(|| f.to_string())
+    deletable(theme.part_file(part), theme.part_copied(part), &part_stem(part))
 }
 
 /// A picture to write with the theme: its bytes and extension (from its first bytes).
@@ -706,7 +647,7 @@ pub fn save(themes: &Path, theme: &Custom) -> Result<(), String> {
     save_with(themes, &mut theme.clone(), None, Vec::new()).map(|_| ())
 }
 
-/// [`save`] with a new picture: written first under [`picture_name`] (into the staging folder
+/// [`save`] with a new picture: written first under [`free_name`] (into the staging folder
 /// for a new theme), then theme.json naming it (`copied` true) last, so theme.json never names
 /// a file that is not there. Returns the picture's name. A failure removes the new picture.
 ///
@@ -714,50 +655,43 @@ pub fn save(themes: &Path, theme: &Custom) -> Result<(), String> {
 /// same way: each names its file in the theme (`copied` true) and a failure removes them all.
 pub fn save_with(themes: &Path, theme: &mut Custom, picture: Option<NewPicture>, parts: Vec<(usize, NewPicture)>) -> Result<Option<String>, String> {
     let dest = themes.join(&theme.folder);
-    let write_picture = |folder: &Path, theme: &mut Custom| -> Result<(Option<String>, Vec<String>), String> {
+    let write = |folder: &Path, theme: &mut Custom| -> Result<Option<String>, String> {
         let mut made: Vec<String> = Vec::new();
-        let undo = |made: &[String]| {
-            for n in made {
-                let _ = std::fs::remove_file(folder.join(n));
-            }
-        };
-        let mut name = None;
-        if let Some(p) = &picture {
-            let n = picture_name(folder, p.ext);
+        let mut copy = |stem: &str, p: &NewPicture| -> Result<String, String> {
+            let n = free_name(folder, stem, p.ext);
             fnv_install::write_whole(&folder.join(&n), p.bytes).map_err(|e| e.to_string())?;
             made.push(n.clone());
-            let mut settings = theme.picture.take().unwrap_or_default();
-            settings.0.insert("file".into(), n.clone().into());
-            settings.0.insert("copied".into(), true.into());
-            theme.picture = Some(settings);
-            name = Some(n);
-        }
-        for (part, p) in &parts {
-            let n = part_name(folder, *part, p.ext);
-            if let Err(e) = fnv_install::write_whole(&folder.join(&n), p.bytes) {
-                undo(&made);
-                return Err(e.to_string());
+            Ok(n)
+        };
+        let mut all = || {
+            let mut name = None;
+            if let Some(p) = &picture {
+                let n = copy(BACKGROUND, p)?;
+                put(&mut theme.picture.get_or_insert_default().0, [("file", n.clone().into()), ("copied", true.into())]);
+                name = Some(n);
             }
-            made.push(n.clone());
-            theme.set_part(*part, &n, true);
-        }
-        Ok((name, made))
-    };
-    if dest.is_dir() {
-        let (name, made) = write_picture(&dest, theme)?;
-        let written = fnv_install::write_whole(&dest.join(FILE), theme.to_json().as_bytes()).map_err(|e| e.to_string());
+            for (part, p) in &parts {
+                let n = copy(&part_stem(*part), p)?;
+                theme.set_part(*part, &n, true);
+            }
+            fnv_install::write_whole(&folder.join(FILE), theme.to_json().as_bytes()).map_err(|e| e.to_string())?;
+            Ok(name)
+        };
+        let written = all();
         if written.is_err() {
             for n in &made {
-                let _ = std::fs::remove_file(dest.join(n));
+                let _ = std::fs::remove_file(folder.join(n));
             }
         }
-        return written.map(|_| name);
+        written
+    };
+    if dest.is_dir() {
+        return write(&dest, theme);
     }
     std::fs::create_dir_all(themes).map_err(|e| format!("{}: {e}", themes.display()))?;
     let staging = themes.join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple()));
     let made = std::fs::create_dir(&staging).map_err(|e| e.to_string()).and_then(|_| {
-        let (name, _) = write_picture(&staging, theme)?;
-        fnv_install::write_whole(&staging.join(FILE), theme.to_json().as_bytes()).map_err(|e| e.to_string())?;
+        let name = write(&staging, theme)?;
         std::fs::rename(&staging, &dest).map_err(|e| e.to_string())?;
         Ok(name)
     });
@@ -829,22 +763,22 @@ mod tests {
     #[test]
     fn picture_file_names() {
         for ok in ["background.png", "background.jpg", "background.webp", "background-2.png", "background-10.jpg"] {
-            assert!(own_picture_name(ok), "{ok}");
+            assert!(own_name(BACKGROUND, ok), "{ok}");
         }
         for not in ["Background.png", "background.jpeg", "background-.png", "background-x.png", "holiday.png", "background.png.txt", "background-2.PNG"] {
-            assert!(!own_picture_name(not), "{not}");
+            assert!(!own_name(BACKGROUND, not), "{not}");
         }
         let dir = std::env::temp_dir().join(format!("nvf-picture-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(picture_name(&dir, "png"), "background.png");
+        assert_eq!(free_name(&dir, BACKGROUND, "png"), "background.png");
         std::fs::write(dir.join("background.png"), b"x").unwrap();
         std::fs::write(dir.join("background-2.png"), b"x").unwrap();
-        assert_eq!(picture_name(&dir, "png"), "background-3.png");
-        assert_eq!(picture_name(&dir, "jpg"), "background.jpg");
+        assert_eq!(free_name(&dir, BACKGROUND, "png"), "background-3.png");
+        assert_eq!(free_name(&dir, BACKGROUND, "jpg"), "background.jpg");
         // Once the first is gone its name is used again (no endless numbers).
         std::fs::remove_file(dir.join("background.png")).unwrap();
-        assert_eq!(picture_name(&dir, "png"), "background.png");
+        assert_eq!(free_name(&dir, BACKGROUND, "png"), "background.png");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -933,10 +867,10 @@ mod tests {
 
     #[test]
     fn part_names_are_the_launchers_own() {
-        assert!(own_part_name(0, "button-play.png") && own_part_name(0, "button-play-2.webp"));
-        assert!(own_part_name(1, "button-play-hover.jpg") && !own_part_name(0, "button-play-hover.jpg"));
-        assert!(own_part_name(ICON_PART, "icon.png") && !own_part_name(ICON_PART, "icon.gif") && !own_part_name(ICON_PART, "icon-x.png"));
-        assert!(!own_part_name(3, "button-play.png"));
+        assert!(own_name(&part_stem(0), "button-play.png") && own_name(&part_stem(0), "button-play-2.webp"));
+        assert!(own_name(&part_stem(1), "button-play-hover.jpg") && !own_name(&part_stem(0), "button-play-hover.jpg"));
+        assert!(own_name(&part_stem(ICON_PART), "icon.png") && !own_name(&part_stem(ICON_PART), "icon.gif") && !own_name(&part_stem(ICON_PART), "icon-x.png"));
+        assert!(!own_name(&part_stem(3), "button-play.png"));
     }
 
     #[test]
