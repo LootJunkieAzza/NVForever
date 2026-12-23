@@ -36,7 +36,7 @@ mod quest;
 pub mod refs;
 pub use refs::FADE_OUT_HOLD;
 pub(crate) use fighting::fire_waiting;
-mod reputation;
+pub(crate) mod reputation;
 pub mod senses;
 pub mod stubs;
 pub mod ui;

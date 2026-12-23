@@ -246,7 +246,9 @@ pub(super) fn far_fights(
                 continue;
             }
         }
-        *coop.npc_attacks.entry(r).or_default() = coop.npc_attacks.get(&r).copied().unwrap_or(0).wrapping_add(1);
+        // Not drawn here, so no clip was picked: the copy's own.
+        let n = coop.npc_attacks.entry(r).or_default();
+        n.attacks = n.attacks.wrapping_add(1);
         let lands = !f.gun || crate::npc_combat::next_unit(&mut far.rng) < hit_chance(d, gun_range);
         if !lands {
             far.misses += 1;
