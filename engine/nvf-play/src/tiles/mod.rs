@@ -1356,7 +1356,7 @@ mod tests {
             assert_eq!(game.ui_extra.measure.as_ref().unwrap()(9.0, "ab", 0.0), (12.0, 34.0, 1.0));
             let snapshot = game.snapshot();
             let world = fnv_sim::World::restore(game.world.forms, game.world.placed, &snapshot.sim).unwrap();
-            *game = fnv_game::Game::restore(game.data, world, game.cfg, &snapshot).unwrap();
+            *game = fnv_extender::restore(game.data, world, game.cfg, &snapshot).unwrap();
             assert!(game.ui_extra.measure.is_none());
         }
         // This is the same installation used before the restart/load script runners.

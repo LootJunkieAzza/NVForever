@@ -102,7 +102,7 @@ pub fn roots_generation() -> u64 {
 
 /// What a memo of files looked up on disk stands on: it moves when the roots change, when
 /// NVForever writes, deletes or makes a file ([`DISK_WRITES`]) and on [`files_changed`].
-pub(crate) fn files_revision() -> (u64, u64) {
+pub fn files_revision() -> (u64, u64) {
     (roots_generation(), DISK_WRITES.load(Ordering::Acquire))
 }
 
@@ -637,7 +637,7 @@ impl ModFiles {
 
     /// [`ModFiles::read`] for the other files of the crate: a Data file's text, this
     /// session's write first.
-    pub(crate) fn read_text(&self, rel: &str) -> Option<String> {
+    pub fn read_text(&self, rel: &str) -> Option<String> {
         self.read(rel)
     }
 
@@ -859,12 +859,12 @@ impl ModFiles {
     }
 
     /// [`ModFiles::read_root`] for the other files of the crate.
-    pub(crate) fn read_root_text(&self, rel: &str) -> Option<String> {
+    pub fn read_root_text(&self, rel: &str) -> Option<String> {
         self.read_root(rel)
     }
 
     /// [`ModFiles::write_root`] for the other files of the crate.
-    pub(crate) fn write_root_text(&mut self, rel: &str, text: String) -> bool {
+    pub fn write_root_text(&mut self, rel: &str, text: String) -> bool {
         self.write_root(rel, text)
     }
 
@@ -872,7 +872,7 @@ impl ModFiles {
     /// NVForever's `GameRoot` layer (case-insensitive), else for `Data\...` paths
     /// session/layer/VFS Data files (`read_data_file`), else the game folder
     /// (case-insensitive) [design].
-    pub(crate) fn read_root_bytes(&self, rel: &str) -> Option<Vec<u8>> {
+    pub fn read_root_bytes(&self, rel: &str) -> Option<Vec<u8>> {
         on_disk(Path::new(""), rel)?;
         let key = format!("<root>\\{}", norm(rel));
         if let Some(b) = self.written_bytes.get(&key) {
@@ -907,7 +907,7 @@ impl ModFiles {
 
     /// A file under the game's own folder decoded as UTF-8 with any leading UTF-8 BOM
     /// removed, for JSON readers (`ReadFromJSON`, `WriteToJSON`, `nvse_json`) [design].
-    pub(crate) fn read_root_utf8(&self, rel: &str) -> Option<String> {
+    pub fn read_root_utf8(&self, rel: &str) -> Option<String> {
         let bytes = self.read_root_bytes(rel)?;
         let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
         Some(match std::str::from_utf8(slice) {
@@ -929,7 +929,7 @@ impl ModFiles {
 
     /// Remove a Data file NVForever's layer holds (this session's write and its disk
     /// copy); never a file of the game's own Data. Whether there was one.
-    pub(crate) fn delete(&mut self, rel: &str) -> bool {
+    pub fn delete(&mut self, rel: &str) -> bool {
         if on_disk(Path::new(""), rel).is_none() {
             return false;
         }
@@ -952,7 +952,7 @@ impl ModFiles {
     /// Size in bytes and the disk file (for its times) of a file under the game's own
     /// folder: this session's write, else NVForever's copy, else the game folder's
     /// ([`ModFiles::read_root`]'s order). A session-only write has no disk file.
-    pub(crate) fn root_file(&self, rel: &str) -> Option<(u64, Option<PathBuf>)> {
+    pub fn root_file(&self, rel: &str) -> Option<(u64, Option<PathBuf>)> {
         on_disk(Path::new(""), rel)?;
         let key = format!("<root>\\{}", norm(rel));
         if let Some(b) = self.written_bytes.get(&key) {
@@ -1751,7 +1751,7 @@ fn json_file(g: &Game, path: &str, mode: i32, use_cache: bool) -> Option<serde_j
 }
 
 /// The functions of this file; `None` for any other name.
-pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, String>> {
+pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, String>> {
     let zero = XVal::Num(0.0);
     let v = match name {
         // ---- SUP's INI readers, any file under the game's folder ----

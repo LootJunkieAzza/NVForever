@@ -6,6 +6,7 @@
 mod apply_weapon_poison;
 mod weapon_poison_hits;
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -123,7 +124,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 fn q(g: &mut Game, body: &str) -> XVal {
@@ -181,7 +182,7 @@ fn navmeshes_and_paths() {
     assert_eq!(n(&mut g, "PlayerREF.PathToRef TestFace"), 0.0, "a base form is no place");
     let paths = g.take_path_requests();
     assert_eq!(paths.len(), 1);
-    assert_eq!(paths[0].to, fnv_game::nvse_jg10::PathTarget::Point([1.0, 2.0, 3.0]));
+    assert_eq!(paths[0].to, fnv_extender::nvse_jg10::PathTarget::Point([1.0, 2.0, 3.0]));
     assert_eq!(paths[0].radius, 50.0);
 }
 

@@ -278,7 +278,7 @@ fn lookup(play: &PlayWorld, rt: &Runtime, r: FormId, pose: Pose) -> Lookup {
     let Some(placed) = rt.game.world.placed.get(r) else { return Lookup::Shapes(Vec::new()) };
     let (pos, rot, scale) = pose;
     let rot = ref_rotation(rot);
-    // AddPrimitive's and SetPrimitiveBound's (`fnv_game::nvse_jip14`) before the record's.
+    // AddPrimitive's and SetPrimitiveBound's (`fnv_extender::nvse_jip14`) before the record's.
     if let Some((sphere, b)) = rt.game.script_primitive(r) {
         let kind = if sphere { TriggerKind::Sphere { radius: b[0].abs() } } else { TriggerKind::Box { half_extents: b.map(f32::abs) } };
         return Lookup::Shapes(vec![TriggerShape { pos, rot, scale, kind }]);

@@ -981,7 +981,7 @@ pub(crate) fn feed(
         aid_at = aid.now;
     }
     // The menus that take input, back to front (see the module doc): the HUD only under
-    // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_game::nvse_jip9`).
+    // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_extender::nvse_jip9`).
     let mut taking = Vec::new();
     // T11: the pause menu's Mods page (or an active StartMenu Pause overlay on Page::Main) takes
     // the pointer and keys for the start menu's tiles (`super::mods`); the test aid's pointer is

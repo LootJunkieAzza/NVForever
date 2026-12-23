@@ -57,6 +57,7 @@
 //!   and in whole units, they stepped while the player turned or the actors walked,
 //!   where the original's glide, the owner's play of 2026-10-29].
 
+use fnv_extender::traits::*;
 use crate::hud::{CompassMarks, CompassTicks, COMPASS_HEADING, STRIP};
 use fnv_game::quest_targets::{DoorGraph, Place as QuestPlace};
 use crate::interface::{amber, at, bc_supported, texture, u};
@@ -164,7 +165,7 @@ pub fn offset(heading: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
 
 /// One of eight directions (0 front, 1 front right … 4 back … 7 front left) for a mark
 /// `x` compass units right of the heading point (GetNearestCompassHostileDirection,
-/// `fnv_game::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
+/// `fnv_extender::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
 pub fn direction_of(x: f32) -> u8 {
     let degrees = x * 360.0 / STRIP.x;
     ((degrees / 45.0).round() as i32).rem_euclid(8) as u8

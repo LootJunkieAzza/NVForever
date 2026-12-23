@@ -446,7 +446,11 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
   defines each, and its text there is the word of that place, 2026-11-08]. The English
   masters define none of them [observed: FalloutNV.esm and the add-ons], so an English
   install shows NVForever's own words; a plugin that defines one is drawn with its
-  text (`pipboy::labels`) [design].
+  text (`pipboy::labels`) [design]. An armour's class on the item card reads
+  `sArmorWeightLight`, `sArmorWeightMedium` or `sArmorWeightHeavy` the same way
+  [documented: the names, GECK wiki "Settings"; hypothesis: that the original's card reads
+  them, and that a localized install's plugin defines them], else NVForever's own word
+  from the language files (#3399) [design].
 - **The hints' words** (#1896, #1897). The ITEMS and DATA hints and the mod menu's read
   their settings the same way: `sInventoryRepair`, `sMaintainItem`, `sInventoryMod`,
   `sExit`, `sChallengeToggle` with the pages' own words beside them ("Repair",
