@@ -28,6 +28,9 @@
 //!   (or on the bright Mod button) attaches or removes it, a click on "Exit E)" goes
 //!   back. Log:
 //!   `pipboy mod: clicked row <n>`.
+//! - X (or the Mod button) that opens nothing logs why ([`NoOffer`]):
+//!   `pipboy mod: nothing to mod on "<row>": <reason>`, such as a weapon whose record names
+//!   no mod in any slot.
 //! - Rows are silent [documented: the template's `&nosound;`]; attaching plays
 //!   `UIRepairWeapon` [hypothesis].
 //! - Test aid: the Pip-Boy aid's `mod=open|down|up|use|cancel` (`test_aid.rs`).
@@ -218,15 +221,50 @@ pub struct Offer {
     pub choices: Vec<Choice>,
 }
 
+/// Why X (or the Mod button) opens no mod menu on the ITEMS page's
+/// selected row, for the log line that says so (`pipboy mod: nothing to mod on`) [design: a
+/// player reported that X and Mod did nothing, and no line of the log told why; #9362].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoOffer {
+    /// No inventory row is selected (an empty tab, or not the inventory).
+    NoRow,
+    /// The row is a folder (a ySI category, the keyring), not an item.
+    Folder,
+    /// The item is not a weapon the combat data knows.
+    NotAWeapon,
+    /// The weapon's record names no mod item in any slot.
+    NoSlots,
+    /// No carried unit of the weapon is at the row's condition with the row's mods.
+    UnitGone,
+}
+
+impl NoOffer {
+    /// The reason in the log's words.
+    pub fn text(self) -> &'static str {
+        match self {
+            NoOffer::NoRow => "no row is selected",
+            NoOffer::Folder => "the row is a folder",
+            NoOffer::NotAWeapon => "not a weapon",
+            NoOffer::NoSlots => "its record names no mod in any slot, so it takes none (the Mod button is dim on it)",
+            NoOffer::UnitGone => "no carried unit is at the row's condition with its mods",
+        }
+    }
+}
+
 /// The offer of the row of `item` whose units are at `at` with the mods `mods` (the
 /// equipped unit first when `equipped`): the mods on it and the carried mods that fit a
 /// slot not taken yet, by name. `None` for an item that is not a weapon with mod slots.
 pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats, item: FormId, at: Option<f32>, mods: u8, equipped: bool) -> Option<Offer> {
+    offer_or_why(groups, world, w, item, at, mods, equipped).ok()
+}
+
+/// [`offer`], or why there is none.
+pub fn offer_or_why(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats, item: FormId, at: Option<f32>, mods: u8, equipped: bool) -> Result<Offer, NoOffer> {
     let forms = world.forms;
     if !w.mods.iter().any(|m| m.item.is_some() && mod_flag(m.slot) != 0) {
-        return None;
+        return Err(NoOffer::NoSlots);
     }
-    let mine = groups.iter().filter(|g| g.0 == item && g.1.is_at(at) && g.1.mods == mods).max_by_key(|g| g.1.equipped == equipped)?;
+    let mine = groups.iter().filter(|g| g.0 == item && g.1.is_at(at) && g.1.mods == mods).max_by_key(|g| g.1.equipped == equipped).ok_or(NoOffer::UnitGone)?;
     let carried = |id: FormId| groups.iter().filter(|g| g.0 == id).map(|g| g.2).sum::<i32>();
     let mut choices: Vec<Choice> = w
         .mods
@@ -248,7 +286,7 @@ pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats
         })
         .collect();
     choices.sort_by(|a, b| a.name.cmp(&b.name).then(a.slot.cmp(&b.slot)));
-    Some(Offer {
+    Ok(Offer {
         item,
         extra: mine.1,
         name: crate::menu::model::modded_name(crate::menu::model::display_name(world, item), mine.1.mods),
@@ -259,15 +297,32 @@ pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats
 
 /// The ITEMS page's selected row's offer, now.
 pub fn current(active: &ActiveMenu, sim: &SimState, combat: Option<&crate::combat::Combat>) -> Option<Offer> {
-    let m = active.0.as_ref().filter(|m| m.mode == Mode::Inventory)?;
-    let r = m.list(Side::Player).rows.get(m.selected[Side::Player as usize])?;
-    offer_now(sim, combat, r.item, r.at, r.mods, r.equipped)
+    current_or_why(active, sim, combat).ok()
+}
+
+/// [`current`], or why there is none.
+pub fn current_or_why(active: &ActiveMenu, sim: &SimState, combat: Option<&crate::combat::Combat>) -> Result<Offer, NoOffer> {
+    let m = active.0.as_ref().filter(|m| m.mode == Mode::Inventory).ok_or(NoOffer::NoRow)?;
+    let r = m.list(Side::Player).rows.get(m.selected[Side::Player as usize]).ok_or(NoOffer::NoRow)?;
+    if r.folder.is_some() {
+        return Err(NoOffer::Folder);
+    }
+    offer_now_or_why(sim, combat, r.item, r.at, r.mods, r.equipped)
+}
+
+/// The selected row's name as the log quotes it.
+fn selected_name(active: &ActiveMenu) -> String {
+    active.0.as_ref().and_then(|m| m.list(Side::Player).rows.get(m.selected[Side::Player as usize])).map_or_else(|| "the page".to_string(), |r| format!("{:?}", r.name))
 }
 
 fn offer_now(sim: &SimState, combat: Option<&crate::combat::Combat>, item: FormId, at: Option<f32>, mods: u8, equipped: bool) -> Option<Offer> {
-    let w = combat?.forms.weapons.get(&item)?;
+    offer_now_or_why(sim, combat, item, at, mods, equipped).ok()
+}
+
+fn offer_now_or_why(sim: &SimState, combat: Option<&crate::combat::Combat>, item: FormId, at: Option<f32>, mods: u8, equipped: bool) -> Result<Offer, NoOffer> {
+    let w = combat.and_then(|c| c.forms.weapons.get(&item)).ok_or(NoOffer::NotAWeapon)?;
     let groups: Vec<(FormId, Extra, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.groups().collect()).unwrap_or_default();
-    offer(&groups, &sim.world, w, item, at, mods, equipped)
+    offer_or_why(&groups, &sim.world, w, item, at, mods, equipped)
 }
 
 /// A mod's effect in words, from its effect and value A as `WeaponStats::modded` uses
@@ -395,8 +450,14 @@ pub fn keys(
         let step = resolve(menu.0.as_ref().map(|s| s.selected), step);
         match (menu.0.as_mut(), step) {
             (None, ModInput::Open) => {
-                // Not a weapon with mod slots: X does nothing.
-                let Some(o) = current(&active, &sim, combat.as_deref()) else { continue };
+                // Not a weapon with mod slots: X does nothing; the log says why.
+                let o = match current_or_why(&active, &sim, combat.as_deref()) {
+                    Ok(o) => o,
+                    Err(why) => {
+                        info!("pipboy mod: nothing to mod on {}: {}", selected_name(&active), why.text());
+                        continue;
+                    }
+                };
                 // The player's tweak: modding a weapon asks its skill requirement [design: docs/design/tweaks.md].
                 let need = combat.as_deref().and_then(|c| c.forms.weapons.get(&o.item)).and_then(|w| Some((fnv_game::functions::av_by_name(w.skill.as_deref()?)?, w.skill_req)));
                 if let (Some((skill, req)), Some(rt)) = (need, script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.tweaks.modding_needs_skill)) {
@@ -694,6 +755,24 @@ mod tests {
         let bare = vec![(GUN, on, 1)];
         assert!(offer(&bare, &forms, &pistol(), GUN, Some(1.0), 0, true).unwrap().choices.is_empty());
         assert_eq!(offer(&bare, &forms, &WeaponStats::default(), GUN, Some(1.0), 0, true), None);
+    }
+
+    /// No offer says why: a weapon whose record names no mod in any
+    /// slot, against a weapon with slots but no carried unit at the row's condition and mods.
+    #[test]
+    fn no_offer_says_why() {
+        let forms = store();
+        let on = Extra { equipped: true, ..Extra::default() };
+        let groups = vec![(GUN, on, 1)];
+        assert_eq!(offer_or_why(&groups, &forms, &WeaponStats::default(), GUN, Some(1.0), 0, true).err(), Some(NoOffer::NoSlots));
+        // A slot with no mod item named is no slot either.
+        let empty_slot = WeaponStats { mods: vec![WeaponMod { slot: 1, item: None, effect: None, value_a: 0.0, value_b: 0.0 }], ..Default::default() };
+        assert_eq!(offer_or_why(&groups, &forms, &empty_slot, GUN, Some(1.0), 0, true).err(), Some(NoOffer::NoSlots));
+        assert_eq!(offer_or_why(&groups, &forms, &pistol(), GUN, Some(0.5), 0, true).err(), Some(NoOffer::UnitGone));
+        assert_eq!(offer_or_why(&groups, &forms, &pistol(), GUN, Some(1.0), 1, true).err(), Some(NoOffer::UnitGone));
+        assert!(offer_or_why(&groups, &forms, &pistol(), GUN, Some(1.0), 0, true).is_ok());
+        assert!(NoOffer::NoSlots.text().contains("no mod"), "{}", NoOffer::NoSlots.text());
+        assert_ne!(NoOffer::NoSlots.text(), NoOffer::UnitGone.text());
     }
 
     /// The menu's two hints (#1896): "Mod Enter)" over "Exit E)", the Mod hint dim on the

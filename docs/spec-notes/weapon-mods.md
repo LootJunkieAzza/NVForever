@@ -229,7 +229,12 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
 - NVForever shows it for a weapon with mod slots [hypothesis], always bright, since the
   menu takes mods off as well as putting them on [design: the owner's rule, 2026-10-27].
   X on a weapon with mod slots opens the mod menu; on anything else, and with Shift, X
-  does nothing; a right click drops [design: owner 2026-11-02, #1393; pipboy.md §6].
+  does nothing; a right click drops [design: owner 2026-11-02, #1393; pipboy.md §6]. An X
+  (or Mod button) press that opens nothing logs why, `pipboy mod: nothing to mod on
+  "<row>": <reason>` [design: `item_mod::NoOffer`] (#9362). A weapon "with mod slots" is one whose
+  record names a mod item in a slot: the Laser Pistol (`WeapLaserPistol`) names none, and
+  Gun Runners' Arsenal's laser pistol mods fit its own `NVDLC05WeapLaserPistolCustom`
+  [observed: `fnvtool esm inventory`, `fnvtool combat weapon`, 2026-12-21].
   The original's controller button for Mod is LB (`&xbuttonlb;`) and for Drop X
   (`IM_DropButton`, `&xbuttonx;`) [documented: inventory_menu.xml]; NVForever's
   controller follows both (`pad::menu_buttons`, controller.md §3).

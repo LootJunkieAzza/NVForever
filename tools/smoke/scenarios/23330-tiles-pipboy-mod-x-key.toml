@@ -1,0 +1,17 @@
+[[scenario]]
+name = "tiles-pipboy-mod-x-key"
+source = "[design] the real X key on the ITEMS page drawn from its file (tiles-pipboy-mod opens the menu with the Pip-Boy aid's mod=open, which skips the key): X on the 10mm Pistol clicks IM_ModButton through _PCButton_X and opens the mod menu, E leaves it; Down chooses the next row, a weapon whose record names no mod in any slot, and X there opens nothing and says why"
+note = "[observed: a scratch run of this file's steps, 2026-12-21] The 10mm Pistol is the first Weapons row; the rows under it are the start's slotless weapons (Binoculars first with the masters), so the reason's row name is left open."
+areas = ["ui", "pipboy", "menus", "combat"]
+paths = ["engine/nvf-play/src/pipboy/item_mod.rs", "engine/nvf-play/src/tiles/inventory_menu.rs", "engine/nvf-play/src/tiles/item_mod_menu.rs"]
+env = { NVFOREVER_HOME = "tiles-pipboy-mod-x-key-home", NVF_PLAY_TEST_TILE_MENUS = "InventoryMenu,ItemModMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "9:call:player:AddItem:Weap10mmPistol:1,9.3:call:player:EquipItem:Weap10mmPistol,9.6:call:player:AddItem:ModNV10mmPistolExtMags:1", NVF_PLAY_TEST_PIPBOY = "12:open,13:page=items,13.5:tab=0,23:close", NVF_PLAY_TEST_KEYS = "15:x,16.5:e,18:down,19.5:x", NVF_PLAY_TEST_SHOTS = "16:tiles_pipboy_mod_x_key_open.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 26
+expect = [
+  { re = 'tiles: clicked InventoryMenu/.*IM_ModButton .*by key X', label = "X clicks the file's Mod button" },
+  { re = 'pipboy mod: open 10mm Pistol \(flags 0\): 10mm Pistol Extended Mags \(slot 1\)', count = 1, label = "X opens the mod menu on the weapon, once" },
+  { text = "tiles: ItemModMenu ready: drawn from tiles", label = "the menu is drawn from its file" },
+  { text = "pipboy mod: cancel", count = 1, label = "E leaves it" },
+  { re = 'pipboy mod: nothing to mod on ".+": its record names no mod in any slot', count = 1, label = "X on a slotless weapon says why, once" },
+]
+order = [["pipboy mod: open 10mm Pistol", "pipboy mod: cancel", "pipboy mod: nothing to mod on"]]
