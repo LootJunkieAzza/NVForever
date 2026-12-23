@@ -92,7 +92,7 @@ pub fn add_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             g.coop_story.record_perk(perk, before);
             tracing::info!("co-op story: {} gave the player perk {}", ctx.unit, g.data.name(perk));
         }
-        g.perk_event(perk, true, before, after);
+        (crate::ext_calls::EXTENDER.perk_event)(g, perk, true, before, after);
     }
     rank_value(after)
 }
@@ -125,7 +125,7 @@ pub fn remove_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             g.coop_story.record_perk(perk, before);
             tracing::info!("co-op story: {} took perk {} from the player", ctx.unit, g.data.name(perk));
         }
-        g.perk_event(perk, false, 0, 0);
+        (crate::ext_calls::EXTENDER.perk_event)(g, perk, false, 0, 0);
     }
     none()
 }

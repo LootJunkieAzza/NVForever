@@ -83,7 +83,7 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
             Some(fnv_script::vm::XVal::Str(p)) => p,
             _ => String::new(),
         };
-        g.queue_corner_message(&shown, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
+        (crate::ext_calls::EXTENDER.queue_corner_message)(g, &shown, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
     }
     none()
 }

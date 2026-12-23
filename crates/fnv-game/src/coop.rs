@@ -1264,7 +1264,7 @@ impl Game<'_> {
             Some(fnv_script::vm::XVal::Str(p)) => p,
             _ => String::new(),
         };
-        self.queue_corner_message(&text, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
+        (crate::ext_calls::EXTENDER.queue_corner_message)(self, &text, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
         true
     }
 

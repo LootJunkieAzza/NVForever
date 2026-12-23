@@ -255,7 +255,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let item = a.form(0)?;
     if g.handled(crate::ext_state::nvse_showoff::ON_PRE_ACTIVATE_INVENTORY_ITEM_ALT)
         && g.world.item_count(actor, item).unwrap_or(0) > 0
-        && !g.pre_activate_inventory_item_alt(actor, item, 0, true)
+        && !(crate::ext_calls::EXTENDER.pre_activate_inventory_item_alt)(g, actor, item, 0, true)
     {
         return none();
     }
@@ -332,7 +332,7 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // no DLL, PDB, or third-party source consulted].
     if g.handled(crate::ext_state::nvse_showoff::ON_PRE_ACTIVATE_INVENTORY_ITEM_ALT)
         && g.world.get(actor).ok().and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item))
-        && !g.pre_activate_inventory_item_alt(actor, item, 0, true)
+        && !(crate::ext_calls::EXTENDER.pre_activate_inventory_item_alt)(g, actor, item, 0, true)
     {
         return none();
     }

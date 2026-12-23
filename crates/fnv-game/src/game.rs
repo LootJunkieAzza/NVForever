@@ -4831,7 +4831,7 @@ impl<'a> Game<'a> {
             self.challenge_acquired(item, count);
         }
         if let Some((ev, keys, args)) = jg8 {
-            self.jg8_fire(ev, &keys, args);
+            (crate::ext_calls::EXTENDER.jg8_fire)(self, ev, &keys, args);
         }
         if let Some(error) = runtime_error {
             self.runtime_script_error(error);
@@ -7658,7 +7658,7 @@ impl<'a> Game<'a> {
         // InsertNode's nodes in models drawn since (`crate::nvse_jippp`), before the
         // per-frame handlers that move them.
         self.insert_runtime_nodes();
-        self.jg_event(crate::ext_state::nvse_jip3::JgEvent::RenderUpdate, None);
+        (crate::ext_calls::EXTENDER.jg_event)(self, crate::ext_state::nvse_jip3::JgEvent::RenderUpdate, None);
         self.hud_tick();
         self.lu3_tick();
         self.sup7_tick();
@@ -8435,7 +8435,7 @@ impl<'a> Game<'a> {
     }
 
     pub fn code_mod_show_message(&mut self, text: String) {
-        self.queue_corner_message(&text, "", crate::ext_state::nvse_hud::CORNER_SECONDS);
+        (crate::ext_calls::EXTENDER.queue_corner_message)(self, &text, "", crate::ext_state::nvse_hud::CORNER_SECONDS);
         self.emit(EventKind::MessageShown {
             message: FormId(0), text: Some(text), buttons: Vec::new(), hidden: Vec::new(),
         });
@@ -9158,7 +9158,7 @@ impl<'a> Game<'a> {
         if self.jg8_listening(crate::ext_state::nvse_jg8::Ev::GeneralSubtitle) {
             let text = def.response_order().first().map(|&r| def.responses[r].text.clone()).unwrap_or_default();
             let sp = fnv_script::vm::XVal::Ref(speaker.0);
-            self.jg8_fire(crate::ext_state::nvse_jg8::Ev::GeneralSubtitle, std::slice::from_ref(&sp), vec![sp.clone(), fnv_script::vm::XVal::Str(text), fnv_script::vm::XVal::Ref(topic.0)]);
+            (crate::ext_calls::EXTENDER.jg8_fire)(self, crate::ext_state::nvse_jg8::Ev::GeneralSubtitle, std::slice::from_ref(&sp), vec![sp.clone(), fnv_script::vm::XVal::Str(text), fnv_script::vm::XVal::Ref(topic.0)]);
         }
         self.cover_info(info);
         let (say_to, greeting, hello) = (kind == LineKind::SayTo, kind == LineKind::Greeting, kind == LineKind::Hello);
@@ -10990,7 +10990,7 @@ impl<'a> Game<'a> {
     pub fn consume(&mut self, actor: FormId, item: FormId) -> Result<Vec<u32>, String> {
         if self.handled(crate::ext_state::nvse_showoff::ON_PRE_ACTIVATE_INVENTORY_ITEM_ALT)
             && self.world.item_count(actor, item).unwrap_or(0) > 0
-            && !self.pre_activate_inventory_item_alt(actor, item, 0, true)
+            && !(crate::ext_calls::EXTENDER.pre_activate_inventory_item_alt)(self, actor, item, 0, true)
         {
             return Ok(Vec::new());
         }
@@ -12883,7 +12883,7 @@ impl Host for Exec<'_, '_> {
         let count = buttons.len();
         self.game.emit(EventKind::MessageShown { message: none, text: Some(text.to_string()), buttons: buttons.clone(), hidden: Vec::new() });
         if count == 0 {
-            self.game.queue_corner_message(text, "", crate::ext_state::nvse_hud::CORNER_SECONDS);
+            (crate::ext_calls::EXTENDER.queue_corner_message)(self.game, text, "", crate::ext_state::nvse_hud::CORNER_SECONDS);
             return;
         }
         let owner = Some(MessageBox::owner_of(self.inst_key(), &self.unit.key()));

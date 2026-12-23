@@ -434,7 +434,7 @@ impl TraitSheet {
                 if held == 0 {
                     let after = crate::perks::gain_rank(g, t);
                     tracing::info!("chargen: takes the trait {}", g.data.name(t));
-                    g.perk_event(t, true, 0, after);
+                    (crate::ext_calls::EXTENDER.perk_event)(g, t, true, 0, after);
                     changed = true;
                 } else if held > 1 {
                     g.player.perks.insert(t, 1);
@@ -446,7 +446,7 @@ impl TraitSheet {
                 g.player.perk_order.retain(|&p| p != t);
                 if held > 0 {
                     tracing::info!("chargen: gives back the trait {}", g.data.name(t));
-                    g.perk_event(t, false, 0, 0);
+                    (crate::ext_calls::EXTENDER.perk_event)(g, t, false, 0, 0);
                 }
                 changed = true;
             }

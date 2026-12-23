@@ -6,14 +6,14 @@
 //! call is a function of [`EXTENDER`]. The test below keeps it so. When the modules move,
 //! the crate above fills the table in place of the paths here.
 //!
-//! The rules still call some `Game` methods that extender modules define and that run
-//! scripts or raise events (`Game::perk_event`, `Game::jg8_fire`, ...). No path shows them,
-//! and this seam does not cover them yet; those that only read or set state are in
-//! `ext_state`.
+//! That holds for the `Game` methods too: one that an extender module defines and the rules
+//! need is in `ext_state` when it only reads or sets state, and in the table when it runs
+//! scripts or raises events.
 
 use crate::combat_style_session::RawCombatStyle;
-use crate::data::GameData;
-use crate::ext_state::{ext_probes::QueryStep, nvse_pp::PpState};
+use crate::data::{GameData, Response};
+use crate::dialogue::Choice;
+use crate::ext_state::{ext_probes::QueryStep, nvse_jg8::Ev, nvse_jip3::JgEvent, nvse_pp::PpState};
 use crate::functions::{camera::CameraView, Args, Ctx};
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::XVal;
@@ -52,6 +52,36 @@ pub(crate) struct ExtenderCalls {
     pub load_devkit: fn(&GameData, &mut PpState) -> usize,
     /// Runs one query step of an observe job.
     pub run_query_step: fn(&mut Game<'_>, &QueryStep) -> Map<String, Value>,
+    /// A perk is gained or lost, with the ranks before and after.
+    pub perk_event: fn(&mut Game<'_>, FormId, bool, u8, u8),
+    /// An actor's value changes.
+    pub av_event: fn(&mut Game<'_>, FormId, u16, f64, f64),
+    /// A corner message comes up, with its icon and seconds.
+    pub queue_corner_message: fn(&mut Game<'_>, &str, &str, f64),
+    /// ITR's key taps and holds, each frame.
+    pub itr_key_gestures: fn(&mut Game<'_>),
+    /// The player is banned from a casino.
+    pub itr_queue_casino_ban: fn(&mut Game<'_>, FormId),
+    /// ITR's handlers of the dialogue menu; the choices they leave.
+    pub itr_menu: fn(&mut Game<'_>, FormId, Vec<Choice>) -> Vec<Choice>,
+    /// A JohnnyGuitar event: its handlers' filter keys and arguments.
+    pub jg8_fire: fn(&mut Game<'_>, Ev, &[XVal], Vec<XVal>),
+    /// An NPC's value changes, for JohnnyGuitar.
+    pub jg8_actor_value: fn(&mut Game<'_>, FormId, u16, f64, f64),
+    /// An NPC says a response.
+    pub jg8_npc_response: fn(&mut Game<'_>, FormId, FormId, usize, &Response),
+    /// The activation prompt comes up on a reference.
+    pub jg8_crosshair: fn(&mut Game<'_>, FormId),
+    /// The keyboard moves the selection in a menu.
+    pub jg8_keyboard_selection: fn(&mut Game<'_>, f64),
+    /// A JohnnyGuitar event on a form.
+    pub jg_event: fn(&mut Game<'_>, JgEvent, Option<FormId>),
+    /// Before an inventory item is used; whether it may be.
+    pub pre_activate_inventory_item_alt: fn(&mut Game<'_>, FormId, FormId, i32, bool) -> bool,
+    /// The view goes to first or third person.
+    pub showoff_on_pov_change: fn(&mut Game<'_>, bool),
+    /// An actor starts to draw their weapon.
+    pub showoff_begin_unholster: fn(&mut Game<'_>, FormId),
 }
 
 /// The extender functions of this build.
@@ -68,6 +98,21 @@ pub(crate) static EXTENDER: ExtenderCalls = ExtenderCalls {
     mark_launch: crate::nvse_jg5::mark_launch,
     load_devkit: crate::nvse_pp_devkit::load_devkit_from_data,
     run_query_step: crate::ext_probes::run_step,
+    perk_event: |g, perk, gained, before, after| g.perk_event(perk, gained, before, after),
+    av_event: |g, actor, code, old, new| g.av_event(actor, code, old, new),
+    queue_corner_message: |g, text, icon, seconds| g.queue_corner_message(text, icon, seconds),
+    itr_key_gestures: |g| g.itr_key_gestures(),
+    itr_queue_casino_ban: |g, casino| g.itr_queue_casino_ban(casino),
+    itr_menu: |g, actor, choices| g.itr_menu(actor, choices),
+    jg8_fire: |g, ev, keys, args| g.jg8_fire(ev, keys, args),
+    jg8_actor_value: |g, actor, code, old, new| g.jg8_actor_value(actor, code, old, new),
+    jg8_npc_response: |g, speaker, info, index, response| g.jg8_npc_response(speaker, info, index, response),
+    jg8_crosshair: |g, r| g.jg8_crosshair(r),
+    jg8_keyboard_selection: |g, menu| g.jg8_keyboard_selection(menu),
+    jg_event: |g, ev, subject| g.jg_event(ev, subject),
+    pre_activate_inventory_item_alt: |g, actor, item, key, flag| g.pre_activate_inventory_item_alt(actor, item, key, flag),
+    showoff_on_pov_change: |g, first_person| g.showoff_on_pov_change(first_person),
+    showoff_begin_unholster: |g, actor| g.showoff_begin_unholster(actor),
 };
 
 #[cfg(test)]

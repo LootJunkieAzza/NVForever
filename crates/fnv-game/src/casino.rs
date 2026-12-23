@@ -137,7 +137,7 @@ pub(crate) fn set_winnings_level(g: &mut Game, args: &[fnv_script::vm::XVal]) ->
     g.player.casino_earnings.insert(casino, target_earnings);
     let before = g.player.casino_levels.insert(casino, level).unwrap_or(0);
     if before < 4 && level == 4 && max > 0 {
-        g.itr_queue_casino_ban(casino);
+        (crate::ext_calls::EXTENDER.itr_queue_casino_ban)(g, casino);
     }
     start_winnings_quest(g, casino);
     Ok(XVal::Num(0.0))
@@ -183,7 +183,7 @@ pub fn add_earnings(g: &mut Game, casino: FormId, net: i64, max: u32) -> i64 {
     let crossed = *l < 4 && level == 4;
     *l = (*l).max(level);
     if crossed {
-        g.itr_queue_casino_ban(casino);
+        (crate::ext_calls::EXTENDER.itr_queue_casino_ban)(g, casino);
     }
     start_winnings_quest(g, casino);
     earnings

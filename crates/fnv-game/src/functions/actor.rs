@@ -190,7 +190,7 @@ fn told<R>(g: &mut Game, actor: FormId, code: u16, change: impl FnOnce(&mut Game
     if let (Some(old), Ok(new)) = (before, actor_value(g, actor, code)) {
         // Report this change before a frenzy callback can write another value.
         if tell_jg && new != old {
-            g.av_event(actor, code, old, new);
+            (crate::ext_calls::EXTENDER.av_event)(g, actor, code, old, new);
         }
         if tell_frenzy && old > 0.0 && new <= 0.0 {
             g.frenzy_handlers_running.insert(actor);
@@ -573,7 +573,7 @@ fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> R
     if let (Some((r, c)), Some(old)) = (target, before) {
         if let Ok(new) = underlying_current(g, r, c) {
             if new != old {
-                g.jg8_actor_value(r, c, old, new);
+                (crate::ext_calls::EXTENDER.jg8_actor_value)(g, r, c, old, new);
             }
         }
     }

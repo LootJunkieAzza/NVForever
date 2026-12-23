@@ -771,7 +771,7 @@ impl Game<'_> {
     /// 2; a world built without the setting, as in tests, keeps the old timing]. The
     /// player's own OnDeath does not wait [hypothesis: only NPC deaths were captured].
     pub(crate) fn on_death(&mut self, r: FormId, killer: Option<FormId>) {
-        self.jg_event(crate::ext_state::nvse_jip3::JgEvent::Dying, Some(r));
+        (crate::ext_calls::EXTENDER.jg_event)(self, crate::ext_state::nvse_jip3::JgEvent::Dying, Some(r));
         let wait = self.dying_seconds(r);
         if wait > 0.0 {
             self.dying.retain(|d| d.0 != r);
@@ -1609,7 +1609,7 @@ impl Game<'_> {
         // JohnnyGuitar's limb handlers: (actor, limb) (`crate::nvse_jg8`).
         for &(l, _) in new {
             let (a, limb) = (fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(f64::from(l)));
-            self.jg8_fire(crate::ext_state::nvse_jg8::Ev::LimbGone, &[a.clone(), limb.clone()], vec![a, limb]);
+            (crate::ext_calls::EXTENDER.jg8_fire)(self, crate::ext_state::nvse_jg8::Ev::LimbGone, &[a.clone(), limb.clone()], vec![a, limb]);
         }
     }
 

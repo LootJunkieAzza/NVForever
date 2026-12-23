@@ -965,7 +965,7 @@ impl<'a> Game<'a> {
         let seconds = self.response_seconds(actor, info, r);
         self.emit(EventKind::ResponseSaid { speaker: actor, info, number: resp.number, chars: def.response_chars[r], emotion: resp.emotion, seconds });
         // JohnnyGuitar's NPC response handlers (`crate::nvse_jg8`).
-        self.jg8_npc_response(actor, info, r, resp);
+        (crate::ext_calls::EXTENDER.jg8_npc_response)(self, actor, info, r, resp);
         self.start_spoken_response(actor, Some(FormId::PLAYER_REF), Some(topic), info, r);
     }
 
@@ -1502,7 +1502,7 @@ impl<'a> Game<'a> {
             if self.coop_guest {
                 out = self.guest_choices(actor, out);
             }
-            return self.itr_menu(actor, out);
+            return (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out);
         }
         let mut listed: Vec<Link> = dv.top_level().iter().map(|&t| Link { topic: t, from: None }).collect();
         let known = self.player.topics.iter().filter(|t| !dv.top_level().contains(t)).map(|&t| Link { topic: t, from: None });
@@ -1531,7 +1531,7 @@ impl<'a> Game<'a> {
             out = self.guest_choices(actor, out);
         }
         // ITR's hide and order rules and custom entries (`crate::nvse_itr2`).
-        self.itr_menu(actor, out)
+        (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out)
     }
 
     /// The entry for `topic`, if the actor has a line for it ([`Game::offer`]).

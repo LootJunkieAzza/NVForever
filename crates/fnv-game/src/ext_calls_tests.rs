@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 fn is_extender(module: &str) -> bool {
@@ -60,6 +61,68 @@ fn the_rules_name_no_extender_module() {
     }
     assert!(read > 100, "read only {read} files");
     assert!(found.is_empty(), "the rules name extender modules; see ext_calls.rs:\n{}", found.join("\n"));
+}
+
+/// The names after `fn` on `line`, and after a `.` with a `(` behind (a method call).
+fn functions(line: &str) -> (Vec<String>, Vec<String>) {
+    let code = line.split("//").next().unwrap_or_default();
+    let word = |s: &str| s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>();
+    let defined = code.match_indices("fn ").map(|(at, m)| word(&code[at + m.len()..])).filter(|w| !w.is_empty()).collect();
+    let called = code
+        .match_indices('.')
+        .map(|(at, _)| (at + 1, word(&code[at + 1..])))
+        .filter(|(at, w)| !w.is_empty() && code[at + w.len()..].starts_with('('))
+        .map(|(_, w)| w)
+        .collect();
+    (defined, called)
+}
+
+/// The rules call no `Game` method that an extender module defines: one that only reads or
+/// sets state goes to `ext_state`, one that runs scripts or raises events to `EXTENDER`.
+/// By name, so a name that something outside those modules defines too is not judged.
+#[test]
+fn the_rules_call_no_extender_method() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let (mut extender, mut other, mut calls) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    for path in files {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let top = rel.split('/').next().unwrap().trim_end_matches(".rs");
+        if rel.contains("test") || top == "ext_save" || top == "ext_calls" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut in_game = false;
+        for (n, line) in text.lines().enumerate() {
+            if line.starts_with("mod ") && line.ends_with('{') && line.contains("test") {
+                break;
+            }
+            if line.starts_with("impl") {
+                in_game = line.contains(" Game<");
+            } else if line == "}" {
+                in_game = false;
+            }
+            let (defined, called) = functions(line);
+            if !is_extender(top) {
+                other.extend(defined);
+                calls.extend(called.into_iter().map(|m| (m, format!("{rel}:{}", n + 1))));
+            } else if in_game {
+                extender.extend(defined);
+            }
+        }
+    }
+    assert!(extender.len() > 100, "found only {} methods", extender.len());
+    let found: Vec<String> =
+        calls.iter().filter(|(m, _)| extender.contains(m) && !other.contains(m)).map(|(m, at)| format!("{at}: {m}")).collect();
+    assert!(found.is_empty(), "the rules call extender methods; see ext_calls.rs:\n{}", found.join("\n"));
+}
+
+#[test]
+fn a_method_call_is_seen() {
+    let (defined, called) = functions("    pub fn perk_event(&mut self) { self.game.run_it(x.len()) } // .no()");
+    assert_eq!(defined, ["perk_event"]);
+    assert_eq!(called, ["run_it", "len"]);
 }
 
 #[test]
