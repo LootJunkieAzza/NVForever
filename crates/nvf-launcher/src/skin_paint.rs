@@ -15,6 +15,8 @@ pub const BAR_DEFAULT: f32 = 56.0;
 const BAR_RANGE: (f32, f32) = (48.0, 160.0);
 /// The least width of the frame round the bottom bar's message.
 const MESSAGE_MIN: f32 = 80.0;
+/// How far the bottom bar's strip ends before the buttons.
+const STRIP_GAP: f32 = 12.0;
 /// How far that frame stays from the bar's top and bottom.
 const MESSAGE_EDGE: f32 = 6.0;
 /// The least height of the bottom bar's buttons.
@@ -252,13 +254,49 @@ pub fn message_room(bar: Rect, left: f32, right: f32) -> Option<Rect> {
     (room.is_finite() && room.is_positive() && room.width() >= MESSAGE_MIN).then_some(room)
 }
 
+/// The part the bottom bar's words stand on.
+pub fn bottom_words(ui: &Ui) -> &'static str {
+    match worn(ui).as_ref().and_then(|w| w.art("bottom_bar_strip")) {
+        Some(_) => "bottom_bar_strip",
+        None => "bottom_bar",
+    }
+}
+
+/// Keeps the place of the bottom bar's strip under the words, which are drawn before the buttons say
+/// where it ends. None: the style in use has none.
+pub fn strip_slot(ui: &Ui) -> Option<egui::layers::ShapeIdx> {
+    worn(ui)?.art("bottom_bar_strip")?;
+    Some(ui.painter().add(egui::Shape::Noop))
+}
+
+/// Fills `slot` with the strip of the bar `whole`, up to the buttons, before which `ui` has the rest of
+/// the row; answers where its ground for words ends. Where the words beside it, or a `message`, need
+/// more than that, it covers the whole bar and its curve lies past the bar's end.
+pub fn strip(ui: &Ui, slot: Option<egui::layers::ShapeIdx>, whole: Rect, message: bool) -> Option<f32> {
+    let slot = slot?;
+    let w = worn(ui)?;
+    let art = w.art("bottom_bar_strip")?;
+    let rest = ui.available_rect_before_wrap();
+    let need = rest.left() + if message { MESSAGE_MIN } else { 0.0 };
+    let (mut end, mut ground) = (rest.right() - STRIP_GAP, rest.right() - STRIP_GAP - points(art, art.text.right));
+    if ground < need {
+        (end, ground) = (whole.right() + points(art, art.insets.right), rest.right());
+    }
+    ui.painter().set(slot, picture(ui, art, whole.with_max_x(end)));
+    Some(ground)
+}
+
 /// Draws the frame round the bottom bar's message in what the row has left of the bar `whole`, and
-/// says where its words go. None: the style has no such frame, or there is no room for it.
-pub fn message_frame(ui: &Ui, whole: Rect) -> Option<Rect> {
+/// says where its words go. None: the style has no such frame, or there is no room for it. A bar with
+/// a [`strip`] has its ground up to `strip`, and the frame there only round a `message`.
+pub fn message_frame(ui: &Ui, whole: Rect, strip: Option<f32>, message: bool) -> Option<Rect> {
     let w = worn(ui)?;
     let art = w.art("message_frame")?;
+    if strip.is_some() && !message {
+        return None;
+    }
     let left = ui.available_rect_before_wrap();
-    let room = message_room(whole, left.left(), left.right())?;
+    let room = message_room(whole, left.left(), strip.map_or(left.right(), |end| end.min(left.right())))?;
     part(ui, art, room);
     let px = |v: u32| points(art, v);
     Some(Rect::from_min_max(room.min + egui::vec2(px(art.text.left), px(art.text.top)), room.max - egui::vec2(px(art.text.right), px(art.text.bottom))))
@@ -655,7 +693,7 @@ mod tests {
                     ui.allocate_exact_size(vec2(100.0, 20.0), egui::Sense::hover());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.allocate_exact_size(vec2(button, 30.0), egui::Sense::hover());
-                        words.set(message_frame(ui, whole));
+                        words.set(message_frame(ui, whole, None, false));
                     });
                 });
             });
@@ -673,6 +711,67 @@ mod tests {
             let (words, shapes) = run(worn, button);
             assert!(words.is_none() && shapes.is_empty(), "{shapes:?}");
         }
+    }
+
+    /// The strip and the message frame of a bar with 100 points of words at its left and `button` at its
+    /// right, and where the message's words go.
+    fn strip_bar(button: f32, message: bool) -> (Vec<Rect>, Option<Rect>) {
+        // The strip's last 80 pixels are its curve.
+        let json = r#"{"format":1,"author":"A","bottom_bar":{"file":"s.png"},"bottom_bar_strip":{"file":"s.png","insets":[30,4,80,4],"text":[6,4,80,4]},
+            "message_frame":{"file":"b.png","insets":[4,4,4,4]}}"#;
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &[("s.png", skins::framed(200, 60, 0, 9)), ("b.png", skins::framed(40, 20, 4, 9))])]), "s");
+        let words = Cell::new(None);
+        let shapes = frame(&ctx, s.worn(), |ui| {
+            assert_eq!(bottom_words(ui), "bottom_bar_strip");
+            let (whole, slot) = (ui.clip_rect(), strip_slot(ui));
+            row(ui, true, |ui| {
+                label(ui, Color32::WHITE);
+                ui.add_space(100.0 + ui.max_rect().left() - ui.cursor().left() + ui.spacing().item_spacing.x);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.allocate_exact_size(vec2(button, 30.0), egui::Sense::hover());
+                    let end = strip(ui, slot, whole, message);
+                    words.set(message_frame(ui, whole, end, message));
+                });
+            });
+        });
+        assert!(matches!(shapes[0], Shape::Mesh(_)), "under the words, which are drawn first: {shapes:?}");
+        (meshes(&shapes), words.get())
+    }
+
+    #[test]
+    fn the_strip_ends_before_the_buttons() {
+        // The buttons begin at 692, and the row keeps 8 before them.
+        let (drawn, _) = strip_bar(300.0, false);
+        assert_eq!(drawn, [Rect::from_min_max(pos2(0.0, 0.0), pos2(684.0 - STRIP_GAP, 60.0))]);
+        // A style without one, and none at all.
+        for worn in [Some(bar_of(20).0), None] {
+            frame(&egui::Context::default(), worn, |ui| {
+                assert!(strip_slot(ui).is_none() && strip(ui, None, ui.clip_rect(), true).is_none());
+                assert_eq!(bottom_words(ui), "bottom_bar");
+            });
+        }
+    }
+
+    #[test]
+    fn without_room_for_its_curve_the_strip_fills_the_bar() {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1080.0, 60.0));
+        // The words end at 108 and the curve would begin at 92.
+        let (drawn, words) = strip_bar(800.0, false);
+        assert_eq!((drawn, words), (vec![whole], None), "its curve lies past the end of the bar");
+        // Here only a message needs that room, and gets it.
+        assert_eq!(strip_bar(700.0, false).0, [Rect::from_min_max(pos2(0.0, 0.0), pos2(284.0 - STRIP_GAP, 60.0))]);
+        let (drawn, words) = strip_bar(700.0, true);
+        assert_eq!(drawn[0], whole);
+        assert_eq!(words.map(|r| r.right()), Some(280.0));
+    }
+
+    #[test]
+    fn a_strip_frames_only_a_message() {
+        let (drawn, words) = strip_bar(300.0, false);
+        assert_eq!((drawn.len(), words), (1, None));
+        let (drawn, words) = strip_bar(300.0, true);
+        assert_eq!(drawn.len(), 2);
+        assert_eq!((drawn[1].right(), words.map(|r| r.right())), (604.0 - STRIP_GAP, Some(600.0 - STRIP_GAP)), "it ends where the curve begins");
     }
 
     /// A style with every part of a page: `edge` pixels of frame on each side, a clear middle.

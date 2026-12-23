@@ -2550,7 +2550,7 @@ impl App {
         let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line));
         skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             skin_paint::dress(ui, "bottom_bar");
-            let bar = ui.clip_rect();
+            let (bar, strip, ground) = (ui.clip_rect(), skin_paint::strip_slot(ui), skin_paint::bottom_words(ui));
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let gap = ui.spacing().item_spacing.y;
             if style_h.is_some() {
@@ -2575,7 +2575,7 @@ impl App {
             let status = self.message.clone();
             skin_paint::row(ui, style_h.is_some(), |ui| {
                 let p = theme::p();
-                skin_paint::words(ui, "bottom_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(ink)));
+                skin_paint::words(ui, ground, p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(ink)));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, (bar_h * 0.26).clamp(10.0, 18.0));
                 }
@@ -2639,7 +2639,8 @@ impl App {
                             }
                         }
                     });
-                    let framed = skin_paint::message_frame(ui, bar);
+                    let strip = skin_paint::strip(ui, strip, bar, status.is_some());
+                    let framed = skin_paint::message_frame(ui, bar, strip, status.is_some());
                     if let Some((m, bad)) = status {
                         let color = if bad { theme::p().bad } else { theme::p().good };
                         let say = |ui: &mut egui::Ui, color| ui.add(egui::Label::new(RichText::new(&m).small().color(color)).wrap()).on_hover_text(&m);
@@ -2651,7 +2652,7 @@ impl App {
                         } else {
                             let width = ui.available_width().max(32.0);
                             ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height().max(18.0)), Layout::left_to_right(Align::Center), |ui| {
-                                skin_paint::words(ui, "bottom_bar", p.panel, color, color, say);
+                                skin_paint::words(ui, ground, p.panel, color, color, say);
                             });
                         }
                     }
