@@ -139,6 +139,29 @@ impl ViewmodelOffset {
     }
 }
 
+/// [design] Projected extents and positive forward distances, in game units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrthographicLens {
+    pub width: f32,
+    pub height: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl OrthographicLens {
+    pub fn validate(self) -> Result<Self, String> {
+        if !(1.0..=1_000_000.0).contains(&self.width)
+            || !(1.0..=1_000_000.0).contains(&self.height)
+            || !(0.0..=1_000_000.0).contains(&self.near)
+            || !(1.0..=1_000_000.0).contains(&self.far)
+            || self.far - self.near < 1.0
+        {
+            return Err("orthographic width, height and far must be 1..=1000000; near must be 0..=far-1".into());
+        }
+        Ok(self)
+    }
+}
+
 /// Committed Phase 3C command emitted by a guest call transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase3cCommand {
@@ -157,6 +180,10 @@ pub enum Phase3cCommand {
     CreateRenderCamera {
         token: HandleToken,
         spec: RenderCameraSpec,
+    },
+    SetOrthographic {
+        token: HandleToken,
+        lens: Option<OrthographicLens>,
     },
     UpdateRenderCamera {
         token: HandleToken,

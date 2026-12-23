@@ -5,7 +5,7 @@
 //! emitted when no `net.sync` mods are active.
 
 use super::*;
-use nvf_play::codemods::host_api::phase3a::{EventV03, PeerInfo};
+use nvf_play::codemods::host_api::phase3a::{EventV03, PeerInfo, PeerPose};
 use nvf_coop::codemod_net::{encode_reliable_chunks, ChunkReassembler, CodemodWireMsg};
 use nvf_play::codemod_p3a::Phase3aBridge;
 use std::collections::BTreeSet;
@@ -24,6 +24,7 @@ pub(super) struct CodemodSync {
 
 pub(super) fn pump(
     time: Res<Time>,
+    location: Option<Res<Location>>,
     mut coop: ResMut<Coop>,
     bridge: Option<Res<Phase3aBridge>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
@@ -96,6 +97,29 @@ pub(super) fn pump(
     }
 
     bridge.update_lobby_meta(true, is_host, local_peer_id, peers.clone());
+
+    // Same game-space pose and delay as the visible puppet. The local lobby
+    // carries the ID/name mapping. Never share bodies from a different place.
+    if bridge.has_net_sync_mods() && !coop.host_lost {
+        if let Some(loc) = location.as_deref() {
+            let here = place_of(loc);
+            let at = time.elapsed_secs() - DELAY;
+            let poses = coop.peers.iter().filter_map(|(&id, p)| {
+                if p.lost || p.newest()?.loading() || u32::from(id) == local_peer_id {
+                    return None;
+                }
+                let (place, feet, yaw_rad) = p.drawn_at(at)?;
+                (place == here).then_some(PeerPose {
+                    peer_id: u32::from(id),
+                    is_host: id == 0,
+                    feet,
+                    yaw_rad,
+                    actor_ref: p.actor.map(|r| r.0),
+                })
+            }).collect();
+            bridge.update_peer_poses(poses);
+        }
+    }
 
     let mut events_to_dispatch: Vec<EventV03> = Vec::new();
 
