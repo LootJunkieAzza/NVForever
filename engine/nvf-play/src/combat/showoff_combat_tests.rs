@@ -2,7 +2,6 @@
 //! `ForceWeaponJamAnim` / `ForceJamAnim` playback in `nvf-play`'s live combat systems
 //! (`weapon_state`, `fire`, `actor_attacks`, `sync_player_anim_events`, `fly`).
 
-use fnv_extender::traits::*;
 use super::*;
 use fnv_combat::data::{AmmoStats, ProjectileStats};
 use fnv_game::anim_state::AnimAction;
