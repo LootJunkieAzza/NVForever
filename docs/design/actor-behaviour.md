@@ -327,7 +327,8 @@ plays the run clip faster to match (up to its 2.5 rate limit), so the feet do no
   `Ai::moved_by_scripts`, since 2026-10-11): the walker starts again where the game has
   the actor now, facing the marker's way, and takes up its package afresh (its walk,
   furniture, sandbox, search or random conversation are given up) [design]. In the
-  engine the resident gets off its furniture at once and loses its character; with
+  engine the resident gets off its furniture at once, whatever its package wants (#9249,
+  furniture.md §7), and loses its character; with
   `--play` an actor moved into a cell from one that was never loaded becomes a resident
   there (`residents.rs` `take_moved`). Log: `ai [h] <actor>: put at (x, y, z) in <cell>
   by a script (MoveTo): goes on from there` (or `: a resident from there`). Before, the
@@ -820,10 +821,9 @@ conversation (…), line …` instead, and both end with `… has talked (…)`.
   finished"): `NVF_PLAY_TEST_SCRIPT_MENUS=1 NVF_PLAY_TEST_SCRIPT=14:activate:ProspectorSaloonDoor
   … --cell Goodsprings --play --npc-packages SunnyRef --run-seconds 45`: the player
   goes in by the door; Sunny sets off 343 units away and 1.06 s later, from 255 units,
-  says "Cheyenne, stay. Don't worry, she won't bite unless I tell her to."; the choices
-  are offered; the unattended run takes the first ("Doc Mitchell said you could teach
-  me…"), which completes the objective "Talk to Sunny Smiles in the Prospector Saloon"
-  and gives her VCG02SunnyTravelOutside: she walks out of the saloon. A screenshot
+  says her greeting (she tells her dog to stay); the choices are offered; the unattended
+  run takes the first (asking her to teach the player), which completes the objective to
+  talk to her in the saloon and gives her VCG02SunnyTravelOutside: she walks out of the saloon. A screenshot
   during the greeting shows her standing in front of the player, facing them, Cheyenne
   beside her. With `--npc-packages all` the same (34 residents); with the player moved
   across the room while she came (`NVF_PLAY_TEST_GOTO`), she turned after them and
@@ -850,7 +850,7 @@ conversation (…), line …` instead, and both end with `… has talked (…)`.
   Amata's wake-up, the player's wake-up idle playing over and over]. Officer Kendall's
   `CG04Security02Ambush` (Fallout3.esm; Dialogue, Say To, topic `CG04SecurityBarks`,
   activate distance 1500, wait location radius 0, no trigger location: case 3 above,
-  condition `GetStage CG04 < 12`) said "There he is! Hold it right there!" from 855 units,
+  condition `GetStage CG04 < 12`) said its line from 855 units,
   through the walls, while the player was still in bed at stage 2 [observed in ours,
   TTW 3.4]. The line's end script (INFO 0x0602D4B2 / 0x0602D4B3) sets CG04 stage 12, and
   the quest script moves on to stage 3 only `if GetStage CG04 == 2` (SCPT 0x06029341, 6.3 s
