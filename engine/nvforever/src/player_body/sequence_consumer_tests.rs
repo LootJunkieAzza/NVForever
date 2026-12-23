@@ -747,7 +747,7 @@ fn script_sequence_weight_and_additive_pose_reach_real_rig_transform() {
     // 1. Non-additive script sequence at x=30 with SetAnimWeight 0.25 -> 10 + 0.25 * (30 - 10) = 15.
     let overlay = authored_clip(2, true); // at t=0.5, x=30
     let make_sample = |serial: u32, weight: f32, time: f32, additive: Option<nvf_assets::anim_blend::AdditivePose>| crate::script_sequences::Sample {
-        request: fnv_game::nvse_anim::ScriptSequence {
+        request: fnv_extender::nvse_anim::ScriptSequence {
             path: OWNED_PATH.into(),
             first: true,
             serial,

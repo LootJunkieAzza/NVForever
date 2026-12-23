@@ -197,7 +197,7 @@ fn fixture_of(bytes: Vec<u8>) -> Fixture {
 
 fn game(f: &Fixture, guest: bool) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g.coop_guest = guest;
     g
@@ -254,7 +254,7 @@ fn a_host_keeps_its_story_gear_across_a_save_and_load() {
     // Through the save file's own form, as a load reads it.
     let s: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &s.sim).unwrap();
-    let loaded = Game::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, &s).unwrap();
+    let loaded = fnv_extender::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, &s).unwrap();
     assert_eq!(loaded.story_gear(), vec![(suit, true)], "sent to the guests as before the load");
 }
 

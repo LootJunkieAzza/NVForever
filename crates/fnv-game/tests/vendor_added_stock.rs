@@ -1,6 +1,6 @@
 //! What a quest stage adds to a vendor's container with `AddItemHealthPercent` stays until
-//! it is bought when the container's base lacks the Respawns flag (#9609: Knight Torres'
-//! trunk, whose advanced stock is in no leveled list): over saves and loads, absences long
+//! it is bought when the container's base lacks the Respawns flag (#9609):
+//! over saves and loads, absences long
 //! enough for a cell reset, merchant restock days, `ResetInterior`, and the replay of a
 //! co-op guest's claimed stage in its own world. A second box with the flag gets the same
 //! items and loses them, so the resets here are real ones. On a synthetic plugin built in
@@ -23,9 +23,9 @@ const ARMOR: u32 = 0xA00;
 const RIFLE: u32 = 0xA01;
 /// What both boxes' bases hold.
 const STOCK: u32 = 0xA02;
-/// Without the Respawns flag, as `VendorContainerTorres` [observed: FalloutNV.esm, #9609].
+/// Without the Respawns flag (the case of #9609).
 const TRUNK_BASE: u32 = 0xD00;
-/// With it, as most vendors' containers.
+/// With it: the control.
 const RESPAWNING_BASE: u32 = 0xD01;
 const SHOP: u32 = 0x200;
 const ELSEWHERE: u32 = 0x201;
@@ -139,7 +139,7 @@ fn fixture() -> Fixture {
 /// A new game, the player in `cell`.
 fn game(f: &Fixture, cell: u32) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g.player_entered(Some(FormId(cell)));
     g
@@ -150,7 +150,7 @@ fn reload<'a>(f: &'a Fixture, g: &Game) -> Game<'a> {
     let text = serde_json::to_string(&g.checked_snapshot().unwrap()).unwrap();
     let snap: GameSnapshot = serde_json::from_str(&text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    Game::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap()
+    fnv_extender::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap()
 }
 
 /// Out of the shop for `hours`, and back in: the containers the visit reset.

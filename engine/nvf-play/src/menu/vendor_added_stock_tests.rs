@@ -120,7 +120,7 @@ fn barter_lists_script_added_stock_after_a_load_and_a_cell_reset() {
         let text = serde_json::to_string(&g.checked_snapshot().unwrap()).unwrap();
         let snapshot: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
         let world = fnv_sim::World::restore(forms, refs, &snapshot.sim).unwrap();
-        *g = fnv_game::Game::restore(g.data, world, g.cfg, &snapshot).unwrap();
+        *g = fnv_extender::restore(g.data, world, g.cfg, &snapshot).unwrap();
     });
     assert_eq!(offered(&mut app), all, "after a save and load");
 
