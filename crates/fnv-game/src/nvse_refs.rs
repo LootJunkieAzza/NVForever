@@ -12,17 +12,6 @@ use fnv_sim::FormId;
 const ITEM_SIGS: [&[u8; 4]; 12] = [b"WEAP", b"ARMO", b"AMMO", b"MISC", b"ALCH", b"BOOK", b"KEYM", b"NOTE", b"IMOD", b"CMNY", b"CCRD", b"CHIP"];
 
 impl Game<'_> {
-    /// The references now in `cell`, in FormID order: placed there or moved there. One
-    /// picked up (deleted) only with `taken` [documented: GetFirstRef, IncludeTakenRefs].
-    pub(crate) fn refs_in_cell(&self, cell: FormId, taken: bool) -> Vec<FormId> {
-        let mut out: Vec<FormId> = self.world.placed.by_cell.get(&cell).into_iter().flatten().copied().collect();
-        self.world.changed_in_cell(cell, &mut out);
-        out.sort();
-        out.dedup();
-        out.retain(|&r| self.cell_of(r) == Some(cell) && (taken || !self.world.peek(r).is_some_and(|s| s.deleted())));
-        out
-    }
-
     /// The cells GetFirstRef scans: the cell, and in an exterior the cells within
     /// `depth` grid squares of it (depth 1: 9 cells, 2: 25) [documented].
     pub(crate) fn scan_cells(&self, cell: FormId, depth: i64) -> Vec<FormId> {
@@ -99,16 +88,6 @@ impl Game<'_> {
             }
         }
         out
-    }
-
-    pub(crate) fn persistent(&self, r: FormId) -> bool {
-        if let Some(&on) = self.other.persistent_overrides.get(&r) {
-            return on;
-        }
-        if r == FormId::PLAYER_REF {
-            return true;
-        }
-        self.world.placed.get(r).is_some_and(|p| p.flags & fnv_sim::refs::FLAG_PERSISTENT != 0 || p.in_persistent_group)
     }
 
     /// The placed references of `base` that the plugins mark persistent (the flag, or a

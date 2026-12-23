@@ -11,6 +11,8 @@ use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 
 use crate::game::Game;
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_jip_ccc::CccState;
 
 /// Default avatar texture path when a companion has no entry in `config/ccc_avatars.ini`
 /// [observed: 2026-12-07, `w6d14_jip_ccc_dynamic`: `bav=[jazzisparis\ccc\avatar_boone.dds]`,
@@ -21,16 +23,6 @@ const DEFAULT_AVATAR: &str = "jazzisparis\\ccc\\avatar_male.dds";
 /// [observed: 2026-12-07, `w6d14_jip_ccc_indices`].
 const CCC_HUD_ROOT: &str = "HUDMainMenu\\JIPCCCHUDDisplay";
 const CCC_HUD_XML: &str = "data\\menus\\prefabs\\jazzisparis\\cccHUD.xml";
-
-/// Session state for JIP Companions Command & Control (`CCC*`) functions. Not saved.
-#[derive(Debug, Default)]
-pub struct CccState {
-    /// Lowercase companion display name -> avatar texture stem (loaded from
-    /// `config/ccc_avatars.ini` by `CCCOnLoad` or lazily on cold save load).
-    pub avatars: HashMap<String, String>,
-    /// Whether `config/ccc_avatars.ini` has been loaded in this session.
-    pub avatars_loaded: bool,
-}
 
 fn num(args: &[XVal], i: usize) -> Option<f64> {
     match args.get(i)? {

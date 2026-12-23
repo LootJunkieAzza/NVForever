@@ -2661,7 +2661,7 @@ fn walk_inner(
                 return Walked::Going;
             } else if timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
-                // opens from the weather station's console ("Insert the Platinum Chip"),
+                // opens from the weather station's console (its entry for the chip),
                 // whose script names the hatch.
                 restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;

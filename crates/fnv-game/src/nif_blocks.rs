@@ -1202,7 +1202,7 @@ pub(crate) fn root_name(g: &mut Game, r: FormId) -> Option<String> {
 /// The model file of a base form (MODL), under meshes.
 pub fn model_of(g: &Game, f: FormId) -> Option<String> {
     let b = crate::functions::base_of(g, f).unwrap_or(f);
-    match crate::nvse::record_value(g, b, "MODL", "").or_else(|| crate::nvse::record_value(g, b, "MODL", "model")) {
+    match crate::live_reads::record_value(g, b, "MODL", "").or_else(|| crate::live_reads::record_value(g, b, "MODL", "model")) {
         Some(XVal::Str(s)) if !s.is_empty() => Some(s),
         _ => None,
     }
@@ -1565,7 +1565,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 None => return Some(Ok(zero)),
             };
             // JIPPPLN's runtime node lists (`crate::nvse_jippp`) keep every well-formed call.
-            crate::nvse_jippp::record(g, target_ref, name == "attachmodel", &spec, mode);
+            (crate::ext_calls::EXTENDER.record_runtime_node)(g, target_ref, name == "attachmodel", &spec, mode);
             let player_both = target_ref == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
             if name == "attachmodel" && mode.is_finite() && (0.0..=3.0).contains(&mode) && mode.fract() == 0.0 {
                 if add {
@@ -1707,7 +1707,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             // base-form InsertNode entries) for base forms and references awaiting their
             // first publication.
             let reference = f == FormId::PLAYER_REF
-                || crate::nvse_jg_nif::is_camera_overlay_ref(f)
+                || crate::ext_state::nvse_jg_nif::is_camera_overlay_ref(f)
                 || g.world.placed.get(f).is_some()
                 || g.world.peek(f).is_some();
             // On the player with separate 1st/3rd-person models, follow the active

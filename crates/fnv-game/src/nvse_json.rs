@@ -8,13 +8,8 @@
 use crate::game::Game;
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
-
-/// The cached files, by lower-case path.
-#[derive(Debug, Default)]
-pub struct JsonState {
-    pub cache: BTreeMap<String, Value>,
-}
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_json::JsonState;
 
 /// No such file, or (with the cache chosen) a file not cached [observed: json1.cache.missing,
 /// json2.uncached.set.cache].
