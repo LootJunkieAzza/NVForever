@@ -3751,6 +3751,61 @@ mod tests {
         assert_eq!(r.refreshed, [local.0]);
     }
 
+    /// The host's `scene` of its clone `host` comes in on the guest's stream and is applied.
+    fn hear_scene(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, script: &mut nvf_play::script::ScriptState, host: FormId, scene: repl::Scene, now: f32) -> Vec<u32> {
+        let change = Change { reference: host.0, value: Value::Scene(Box::new(scene)) };
+        coop.repl.inbox.extend(repl::pack_changes(&[change], ITEM).into_iter().map(|item| Event::Reliable { id: 0, item }));
+        assert_eq!(coop.repl.inbox.len(), 1);
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let bevy_world = bevy::ecs::world::World::new();
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        guest_side(&mut commands, coop, sim, Some(script), None, (None, None, None), now)
+    }
+
+    /// The same through the guest's whole receive step ([`guest_side`]), joined to a real
+    /// lobby on this PC: the host's scene of a clone the guest carries leaves it in its hands.
+    #[test]
+    fn the_stream_does_not_move_a_scene_clone_the_guest_carries() {
+        let (mut host, id, mut shadow, mut guest, local) = shared_scene();
+        guest_carries(&mut host, &mut guest, local, [5.0; 3], [0.5; 3], false);
+        host.world.get(id).unwrap().count = 3;
+        let echo = scene_echo(&host, id, &mut shadow).unwrap();
+        guest_carries(&mut host, &mut guest, local, [9.0; 3], [1.0; 3], false);
+
+        let mut lobby = Coop::new("Host".into());
+        let (port, secret) = lobby.host_local(None).expect("a loopback lobby");
+        let mut coop = Coop::new("Guest".into());
+        coop.start_joining(&crate::split::join_text(port, secret));
+        let agreed = |coop: &Coop| coop.link.as_ref().is_some_and(|l| l.supports_peer(0, nvf_coop::net::SCENE_CLONES_FEATURE));
+        for _ in 0..500 {
+            if agreed(&coop) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(agreed(&coop), "the guest joined, and both know scene clones");
+
+        // The played world is the simulation's, as in the game (`in_world`).
+        let mut sim = two_worlds().1;
+        std::mem::swap(&mut sim.world, &mut guest.world);
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[]);
+        script.rt.as_mut().unwrap().game = guest;
+
+        coop.repl.carrying = Some((local.0, None));
+        let moved = hear_scene(&mut coop, &mut sim, &mut script, id, echo, 1.0);
+        let st = sim.world.peek(local).unwrap();
+        assert_eq!((st.pos, st.rot, st.count), ([9.0; 3], [1.0; 3], 3), "held where it was, the rest follows the host");
+        assert!(moved.is_empty());
+
+        // Let go, it follows the host again.
+        coop.repl.carrying = None;
+        host.world.get(id).unwrap().pos = [7.0; 3];
+        let echo = scene_echo(&host, id, &mut shadow).unwrap();
+        let moved = hear_scene(&mut coop, &mut sim, &mut script, id, echo, 2.0);
+        assert_eq!(sim.world.peek(local).unwrap().pos, [7.0; 3]);
+        assert_eq!(moved, [local.0]);
+    }
+
     #[test]
     fn only_a_shared_scene_clone_is_carried_for_the_other_players() {
         let (mut host, id, shadow, mut guest, local) = shared_scene();
