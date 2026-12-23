@@ -2347,8 +2347,11 @@ impl App {
                         self.theme_picker(ui);
                     });
                 });
-                self.countdown(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // A style's ground for it stands between the title and the buttons, so it waits for both.
+                let waits = skin_paint::has_readout(ui);
+                let shown = !waits && self.countdown(ui, None);
+                let left = ui.min_rect().right().max(skin_paint::title_end(ui));
+                let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(h) = &self.home {
                         if ui.add(theme::button(theme::Kind::Regular, "Open folder").small()).on_hover_text("Open NVForever's folder (settings, saves, logs)").clicked() {
                             launch::open_folder(&h.root);
@@ -2361,6 +2364,10 @@ impl App {
                         }
                     }
                 });
+                let right = buttons.response.rect.left();
+                if !shown && !(waits && self.countdown(ui, Some((left, right)))) {
+                    skin_paint::centre(ui, left, right);
+                }
             });
         }));
     }
@@ -2474,29 +2481,18 @@ impl App {
     }
 
     /// The site's next-release countdown in the middle of the top bar, as the site's own bar
-    /// shows it; nothing when the site announces none or the moment has passed.
-    fn countdown(&self, ui: &mut egui::Ui) {
-        let Some(n) = &self.next else { return };
+    /// shows it; nothing when the site announces none or the moment has passed. Answers whether it
+    /// shows; `room` as for [`draw_countdown`].
+    fn countdown(&self, ui: &mut egui::Ui, room: Option<(f32, f32)>) -> bool {
+        let Some(n) = &self.next else { return false };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let (lead, time) = match n.at {
-            Some(at) if at > now => (format!("NVForever {} releases in", n.version), Some(news::countdown_text(at - now))),
-            Some(_) => return,
-            None => (format!("NVForever {} is coming soon", n.version), None),
+        let time = match n.at {
+            Some(at) if at > now => Some(news::countdown_text(at - now)),
+            Some(_) => return false,
+            None => None,
         };
-        // The middle of the whole bar, not of what the row has left after the logo.
-        let rect = ui.clip_rect();
-        let p = ui.painter();
-        let lead_g = p.layout_no_wrap(lead, egui::FontId::proportional(15.0), theme::p().weak);
-        let time_g = time.map(|t| p.layout_no_wrap(t, egui::FontId::proportional(18.0), theme::p().accent_text));
-        let w = lead_g.size().x + time_g.as_ref().map_or(0.0, |g| g.size().x + 12.0) + 40.0;
-        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(w, 34.0));
-        p.rect(pill, CornerRadius::same(theme::p().radius(17)), theme::p().selected, Stroke::new(1.0, theme::p().gold_dim), egui::StrokeKind::Inside);
-        let lead_w = lead_g.size().x;
-        p.galley(egui::pos2(pill.left() + 16.0, pill.center().y - lead_g.size().y / 2.0), lead_g, theme::p().weak);
-        if let Some(g) = time_g {
-            p.galley(egui::pos2(pill.left() + 28.0 + lead_w, pill.center().y - g.size().y / 2.0), g, theme::p().accent_text);
-        }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        draw_countdown(ui, &n.version, time, room)
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
@@ -3145,6 +3141,56 @@ pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
     let loses: Vec<&Clash> = notes.iter().filter(|n| !n.wins).collect();
     let files = |list: &[&Clash]| list.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
     (wins.len(), loses.len(), files(&wins), files(&loses))
+}
+
+/// Draws the countdown to `version` (`time` left; None: no date yet) in the middle of the bar whose
+/// content `ui` is. `room`: what is free there, for a style with a ground of its own for it, where it
+/// says less, or stands beside the middle, rather than lie over its neighbours. False: no room for it.
+fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: Option<(f32, f32)>) -> bool {
+    let p = theme::p();
+    let lead_font = egui::FontId::proportional(15.0);
+    let full = if time.is_some() { format!("NVForever {version} releases in") } else { format!("NVForever {version} is coming soon") };
+    let time_g = time.map(|t| ui.painter().layout_no_wrap(t, egui::FontId::proportional(18.0), p.accent_text));
+    let lead_of = |ui: &egui::Ui, text: String| ui.painter().layout_no_wrap(text, lead_font.clone(), p.weak);
+    let Some((left, right)) = room.filter(|_| skin_paint::has_readout(ui)) else {
+        // The middle of the whole bar, not of what the row has left after the logo.
+        let rect = ui.clip_rect();
+        let lead_g = lead_of(ui, full);
+        let w = lead_g.size().x + time_g.as_ref().map_or(0.0, |g| g.size().x + 12.0) + 40.0;
+        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(w, 34.0));
+        ui.painter().rect(pill, CornerRadius::same(p.radius(17)), p.selected, Stroke::new(1.0, p.gold_dim), egui::StrokeKind::Inside);
+        let lead_w = lead_g.size().x;
+        ui.painter().galley(egui::pos2(pill.left() + 16.0, pill.center().y - lead_g.size().y / 2.0), lead_g, p.weak);
+        if let Some(g) = time_g {
+            ui.painter().galley(egui::pos2(pill.left() + 28.0 + lead_w, pill.center().y - g.size().y / 2.0), g, p.accent_text);
+        }
+        return true;
+    };
+    let short = if time_g.is_some() { format!("{version} in") } else { format!("{version} soon") };
+    let leads = [Some(full.clone()), Some(short), None];
+    let whole = time_g.as_ref().map_or_else(|| full.clone(), |g| format!("{full} {}", g.text()));
+    for (i, lead) in leads.into_iter().enumerate() {
+        let lead_g = lead.map(|t| lead_of(ui, t));
+        let gap = if lead_g.is_some() && time_g.is_some() { 12.0 } else { 0.0 };
+        let lead_w = lead_g.as_ref().map_or(0.0, |g| g.size().x) + gap;
+        let width = lead_w + time_g.as_ref().map_or(0.0, |g| g.size().x);
+        if width <= 0.0 {
+            break;
+        }
+        let Some(at) = skin_paint::readout(ui, left, right, width) else { continue };
+        let [weak, accent] = skin_paint::ground(ui, "top_bar_readout", at.expand2(Vec2::new(6.0, 0.0)), p.selected, [p.weak, p.accent_text], p.text);
+        if let Some(g) = lead_g {
+            ui.painter().galley_with_override_text_color(egui::pos2(at.left(), at.center().y - g.size().y / 2.0), g, weak);
+        }
+        if let Some(g) = &time_g {
+            ui.painter().galley_with_override_text_color(egui::pos2(at.left() + lead_w, at.center().y - g.size().y / 2.0), g.clone(), accent);
+        }
+        if i > 0 {
+            ui.interact(at, ui.scope_id().with("countdown"), egui::Sense::hover()).on_hover_text(whole);
+        }
+        return true;
+    }
+    false
 }
 
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
@@ -12071,6 +12117,71 @@ mod nav_tests {
         assert!(boxes(None) >= 4, "the glow and the bar");
         assert!(boxes(Some(plain)) >= 4, "a picture that does not show it is open keeps them");
         assert_eq!(boxes(Some(Look { selected: Some(pic(8)), ..plain })), 0);
+    }
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::*;
+    use crate::skin_paint::tests::{frame, grille, grille_of};
+
+    fn words(shapes: &[egui::Shape]) -> Vec<(String, egui::Rect)> {
+        shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some((t.galley.text().to_string(), s.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn time() -> Option<String> {
+        Some("2d 03h 12m 05s".to_string())
+    }
+
+    #[test]
+    fn the_countdown_stands_on_the_grille() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let (worn, ctx) = grille();
+        let run = |left: f32, right: f32| {
+            let shown = std::cell::Cell::new(false);
+            let shapes = frame(&ctx, Some(worn.clone()), |ui| shown.set(draw_countdown(ui, "0.11.0", time(), Some((left, right)))));
+            (shown.get(), words(&shapes), shapes)
+        };
+        let (shown, said, shapes) = run(100.0, 900.0);
+        assert!(shown);
+        assert_eq!(said.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["NVForever 0.11.0 releases in", "2d 03h 12m 05s"]);
+        assert!(matches!(shapes[0], egui::Shape::Mesh(_)), "on the style's ground: {shapes:?}");
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == theme::p().selected)), "not on the launcher's own");
+        // With less room it says less, and never leaves that room.
+        for (left, right, first) in [(300.0, 560.0, "0.11.0 in"), (300.0, 490.0, "2d 03h 12m 05s")] {
+            let (shown, said, _) = run(left, right);
+            assert!(shown && said[0].0 == first, "{said:?}");
+            assert!(said.iter().all(|(_, r)| r.left() > left && r.right() < right), "{said:?}");
+        }
+        let (shown, said, _) = run(300.0, 330.0);
+        assert!(!shown && said.is_empty());
+    }
+
+    #[test]
+    fn the_countdown_reads_on_a_light_ground() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let (worn, ctx) = grille_of(120);
+        let shapes = frame(&ctx, Some(worn), |ui| assert!(draw_countdown(ui, "0.11.0", time(), Some((100.0, 900.0)))));
+        let said = words(&shapes);
+        let backs: Vec<_> = shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = s { Some(r) } else { None }).collect();
+        let [back] = backs[..] else { panic!("one backing behind both: {shapes:?}") };
+        assert!(said.len() == 2 && said.iter().all(|(_, r)| back.rect.contains_rect(*r)), "{back:?} behind {said:?}");
+        let under = egui::Color32::from_gray(120).blend(back.fill);
+        for s in &shapes {
+            if let egui::Shape::Text(t) = s {
+                let ink = t.override_text_color.expect("the ground says which colour");
+                assert!(theme::contrast(ink, under) >= 4.5, "{ink:?} on {under:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_grille_the_countdown_is_drawn_as_before() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let shapes = frame(&egui::Context::default(), None, |ui| assert!(draw_countdown(ui, "0.11.0", time(), None)));
+        let [egui::Shape::Rect(pill), egui::Shape::Text(_), egui::Shape::Text(_)] = &shapes[..] else { panic!("the pill and its words: {shapes:?}") };
+        assert_eq!((pill.fill, pill.rect.height(), pill.rect.center()), (theme::p().selected, 34.0, egui::pos2(500.0, 30.0)));
     }
 }
 

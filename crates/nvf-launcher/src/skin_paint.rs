@@ -17,6 +17,8 @@ const BAR_RANGE: (f32, f32) = (48.0, 160.0);
 const MESSAGE_MIN: f32 = 80.0;
 /// How far the bottom bar's strip ends before the buttons.
 const STRIP_GAP: f32 = 12.0;
+/// How far the top bar's centre stays from what is beside it.
+const CENTRE_GAP: f32 = 12.0;
 /// How far that frame stays from the bar's top and bottom.
 const MESSAGE_EDGE: f32 = 6.0;
 /// The least height of the bottom bar's buttons.
@@ -254,6 +256,100 @@ pub fn message_room(bar: Rect, left: f32, right: f32) -> Option<Rect> {
     (room.is_finite() && room.is_positive() && room.width() >= MESSAGE_MIN).then_some(room)
 }
 
+/// Whether the top bar's centre, `whole` wide around `middle` and `bare` without its wings, fits between
+/// `left` and `right` with its wings (true) or only without them (false). None: not at all.
+pub fn centre_room(middle: f32, left: f32, right: f32, whole: f32, bare: f32) -> Option<bool> {
+    let fits = |w: f32| middle - w / 2.0 >= left + CENTRE_GAP && middle + w / 2.0 <= right - CENTRE_GAP;
+    if fits(whole) { Some(true) } else { fits(bare).then_some(false) }
+}
+
+/// Draws the ornament in the middle of the whole top bar whose content `ui` is, in what is free there
+/// from `left` to `right`. The picture's left and right insets are its wings.
+pub fn centre(ui: &Ui, left: f32, right: f32) {
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art("top_bar_centre")) else { return };
+    let (size, wings) = (natural(art), wings(art));
+    let at = in_the_middle(ui, size.x, size.y);
+    let Some(whole) = centre_room(ui.clip_rect().center().x, left, right, size.x, size.x - wings.0 - wings.1) else { return };
+    let mut mesh = egui::Mesh::with_texture(art.texture.id());
+    if whole { columns(&mut mesh, art, at.min, 0, art.size[0]) } else { columns(&mut mesh, art, at.min + egui::vec2(wings.0, 0.0), art.insets.left, art.size[0].saturating_sub(art.insets.right)) }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Whether the style in use has a ground for the release countdown.
+pub fn has_readout(ui: &Ui) -> bool {
+    worn(ui).as_ref().is_some_and(|w| w.art("top_bar_readout").is_some())
+}
+
+/// Draws the ground for words `width` wide in the middle of the top bar, between `left` and `right`,
+/// with the wings of [`centre`] beside it if they fit; answers where the words go. Where the middle is
+/// taken it stands beside it. None: there is no room for it, or the style has none.
+pub fn readout(ui: &Ui, left: f32, right: f32, width: f32) -> Option<Rect> {
+    let w = worn(ui)?;
+    let art = w.art("top_bar_readout")?;
+    let centre = w.art("top_bar_centre");
+    let (before, after) = centre.map_or((0.0, 0.0), wings);
+    let text = art.text;
+    let bare = width + points(art, text.left) + points(art, text.right);
+    let mut at = in_the_middle(ui, bare, natural(centre.unwrap_or(art)).y);
+    // As wide as the wider wing at both sides, so that the words stay in the middle.
+    let winged = centre_room(at.center().x, left, right, bare + 2.0 * before.max(after), bare);
+    if winged.is_none() {
+        let (first, last) = (left + CENTRE_GAP, right - CENTRE_GAP - bare);
+        if first > last {
+            return None;
+        }
+        at = at.translate(egui::vec2(at.left().clamp(first, last) - at.left(), 0.0));
+    }
+    part(ui, art, at);
+    if let (Some(true), Some(c)) = (winged, centre) {
+        let mut mesh = egui::Mesh::with_texture(c.texture.id());
+        columns(&mut mesh, c, at.left_top() - egui::vec2(before, 0.0), 0, c.insets.left);
+        columns(&mut mesh, c, at.right_top(), c.size[0].saturating_sub(c.insets.right), c.size[0]);
+        ui.painter().add(egui::Shape::mesh(mesh));
+    }
+    Some(Rect::from_min_max(at.min + egui::vec2(points(art, text.left), points(art, text.top)), at.max - egui::vec2(points(art, text.right), points(art, text.bottom))))
+}
+
+/// How wide the wings of the top bar's centre are, left and right.
+fn wings(art: &Art) -> (f32, f32) {
+    (points(art, art.insets.left), points(art, art.insets.right))
+}
+
+/// `width` x `height` in the middle of the whole bar whose content `ui` is, on whole pixels.
+fn in_the_middle(ui: &Ui, width: f32, height: f32) -> Rect {
+    let size = egui::vec2(width, height);
+    let ppp = ui.ctx().pixels_per_point();
+    let min = ui.clip_rect().center() - size / 2.0;
+    Rect::from_min_size(egui::pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), size)
+}
+
+/// Adds the columns `from` to `to` of `art` to `mesh`, at their own size, with their corner at `at`.
+fn columns(mesh: &mut egui::Mesh, art: &Art, at: egui::Pos2, from: u32, to: u32) {
+    let u = |x: u32| x as f32 / art.size[0].max(1) as f32;
+    let size = egui::vec2(points(art, to.saturating_sub(from)), natural(art).y);
+    mesh.add_rect_with_uv(Rect::from_min_size(at, size), Rect::from_min_max(egui::pos2(u(from), 0.0), egui::pos2(u(to), 1.0)), Color32::WHITE);
+}
+
+/// Where the ground for the top bar's words ends, in the bar whose content `ui` is.
+pub fn title_end(ui: &Ui) -> f32 {
+    let bar = ui.clip_rect();
+    worn(ui).as_ref().and_then(|w| w.art("top_bar")).map_or(bar.left(), |art| words_end(art, bar))
+}
+
+/// The colours of words in the first and in the second wish on the part `key`, over one backing of
+/// `fill` behind both, which this draws over `at` where they need it.
+pub fn ground(ui: &Ui, key: &str, at: Rect, fill: Color32, wishes: [Color32; 2], other: Color32) -> [Color32; 2] {
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art(key)) else { return wishes };
+    let [a, b] = wishes.map(|wish| inks(art, fill, wish, other));
+    let alpha = a.1.max(b.1);
+    if alpha > 0 {
+        ui.painter().rect_filled(at, theme::p().radius(4), panel_fill(fill, alpha));
+    }
+    [a.0, b.0]
+}
+
 /// The part the bottom bar's words stand on.
 pub fn bottom_words(ui: &Ui) -> &'static str {
     match worn(ui).as_ref().and_then(|w| w.art("bottom_bar_strip")) {
@@ -446,7 +542,7 @@ pub fn button_height(room: f32, width: f32, ratio: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::skin::{self, tests as skins};
     use crate::skin_geometry::EdgeMode;
@@ -473,7 +569,7 @@ mod tests {
     }
 
     /// The shapes of a frame with a 1000 x 60 bar.
-    fn frame(ctx: &egui::Context, worn: Option<Rc<skin::Worn>>, add: impl Fn(&mut Ui)) -> Vec<Shape> {
+    pub(crate) fn frame(ctx: &egui::Context, worn: Option<Rc<skin::Worn>>, add: impl Fn(&mut Ui)) -> Vec<Shape> {
         skin::set(worn);
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), ..Default::default() };
         let out = ctx.run_ui(raw, |ui| {
@@ -772,6 +868,56 @@ mod tests {
         let (drawn, words) = strip_bar(300.0, true);
         assert_eq!(drawn.len(), 2);
         assert_eq!((drawn[1].right(), words.map(|r| r.right())), (604.0 - STRIP_GAP, Some(600.0 - STRIP_GAP)), "it ends where the curve begins");
+    }
+
+    #[test]
+    fn the_wings_go_first_and_then_the_grille() {
+        // 540 wide with its wings, 374 without, in a gap of 12 on both sides.
+        let room = |left, right| centre_room(500.0, left, right, 540.0, 374.0);
+        assert_eq!(room(218.0, 782.0), Some(true));
+        assert_eq!(room(219.0, 782.0), Some(false));
+        assert_eq!(room(218.0, 781.0), Some(false));
+        assert_eq!(room(301.0, 699.0), Some(false));
+        assert_eq!(room(302.0, 699.0), None);
+        assert_eq!(room(f32::NAN, 699.0), None);
+        let (worn, ctx) = grille();
+        let draw = |right: f32| meshes(&frame(&ctx, Some(worn.clone()), |ui| centre(ui, 100.0, right)));
+        // 200 x 40 in the middle of the bar of 1000 x 60, 30 of it a wing at each side.
+        assert_eq!(draw(900.0), [Rect::from_min_size(pos2(400.0, 10.0), vec2(200.0, 40.0))]);
+        assert_eq!(draw(600.0), [Rect::from_min_size(pos2(430.0, 10.0), vec2(140.0, 40.0))]);
+        assert!(draw(580.0).is_empty());
+        assert!(frame(&ctx, None, |ui| centre(ui, 100.0, 900.0)).is_empty());
+    }
+
+    /// A style with the top bar's centre: 200 x 40, of it 30 for a wing at each side, and the ground for
+    /// the countdown.
+    pub(crate) fn grille() -> (Rc<skin::Worn>, egui::Context) {
+        grille_of(9)
+    }
+
+    /// [`grille`] with a ground of the grey `v` under the countdown.
+    pub(crate) fn grille_of(v: u8) -> (Rc<skin::Worn>, egui::Context) {
+        let json = r#"{"format":1,"author":"A","top_bar":{"file":"r.png"},"top_bar_centre":{"file":"c.png","insets":[30,0,30,0]},
+            "top_bar_readout":{"file":"r.png","insets":[10,10,10,10],"text":[16,8,16,8]}}"#;
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &[("c.png", skins::framed(200, 40, 0, 9)), ("r.png", skins::framed(60, 40, 0, v))])]), "s");
+        (s.worn().expect("it loads"), ctx)
+    }
+
+    #[test]
+    fn a_readout_is_as_wide_as_its_words_and_moves_aside() {
+        let (worn, ctx) = grille();
+        let run = |left: f32, right: f32| {
+            let words = Cell::new(None);
+            let shapes = frame(&ctx, Some(worn.clone()), |ui| words.set(readout(ui, left, right, 168.0)));
+            (meshes(&shapes), words.get())
+        };
+        // The words' 168 and 16 at each side: 200 in the middle, a wing of 30 at each side.
+        let at = |x: f32| Rect::from_min_size(pos2(x, 10.0), vec2(200.0, 40.0));
+        let inside = |x: f32| Some(Rect::from_min_size(pos2(x + 16.0, 18.0), vec2(168.0, 24.0)));
+        assert_eq!(run(100.0, 900.0), (vec![at(400.0), at(400.0).expand2(vec2(30.0, 0.0))], inside(400.0)));
+        assert_eq!(run(100.0, 620.0), (vec![at(400.0)], inside(400.0)), "its wings go first");
+        assert_eq!(run(100.0, 552.0), (vec![at(340.0)], inside(340.0)), "then it moves aside");
+        assert_eq!(run(100.0, 323.0), (vec![], None));
     }
 
     /// A style with every part of a page: `edge` pixels of frame on each side, a clear middle.
