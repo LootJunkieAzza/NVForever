@@ -53,9 +53,13 @@
 //! image-space grade), so they must not be applied twice. The light in the air
 //! is the portal view's own while it is on (`medium_air_grid.rs` `follow_portal_air`:
 //! its grid on the portal's cascades, composed in this view; the main view passes
-//! the opening's pixels through). What the portal view still lacks [design: known
-//! gaps]: the volumetric clouds (a main view pass: the portal draws the flat cloud
-//! layers); far water's mirror reflection (the mirror camera follows the near slot);
+//! the opening's pixels through). The volumetric clouds are the main view's volume,
+//! composed by the quad over the far view's sky ([`portal_clouds`]: while the volume draws
+//! the portal stops drawing the flat cloud layers, the far-depth pass (`far.rs`, run only
+//! then) puts the far world's depth into the main prepass at the opening so the medium's
+//! trace marches those pixels as sky, and `portal.wesl` adds the far buffer where that
+//! depth is sky). What the portal view still lacks [design: known gaps]: far water's
+//! mirror reflection (the mirror camera follows the near slot);
 //! the far world's terrain shadow heights (the map is made from the current world's
 //! heights, `sun_heightfield.rs`); and a captured reflection cube while the
 //! reflection-sky row has one (its producer is a one-camera state machine; the portal
@@ -106,6 +110,7 @@ use bevy::transform::TransformSystems;
 use bevy::window::{PrimaryWindow, WindowResized};
 use bevy::image::ImageSampler;
 use fnv_world::doorway::DoorFrame;
+use crate::volumetric_clouds::{CloudVolumeMaterial, CloudVolumeProxy, CloudVolumeShown};
 
 /// Render layer of the portal quad: seen by the main camera only
 /// (`main.rs` `setup`), drawn by no other camera.
@@ -193,15 +198,38 @@ struct Portal {
 #[derive(Resource)]
 struct Portals([Portal; 2]);
 
+/// portal.wesl `PortalClouds`: the volumetric clouds' composition over the far sky.
+/// `flags`: x the view's tonemapper curve code, y 1 to add nothing, z 1 for bicubic
+/// upsampling (volumetric_clouds.rs `compose_uniform`); `sky`: x the distance from which
+/// depth is the dome's.
+#[derive(Clone, Copy, Debug, PartialEq, bevy::render::render_resource::ShaderType)]
+pub struct PortalCloudsUniform {
+    pub flags: Vec4,
+    pub sky: Vec4,
+}
+
+impl Default for PortalCloudsUniform {
+    /// Holding: adds nothing.
+    fn default() -> Self {
+        PortalCloudsUniform { flags: Vec4::new(1.0, 1.0, 0.0, 0.0), sky: Vec4::new(crate::sky::SKY_DEPTH_FROM, 0.0, 0.0, 0.0) }
+    }
+}
+
 /// The quad's material: the portal camera's texture, sampled by screen
-/// position (portal.wesl). Opaque, double-sided, unlit; its transparency and
-/// shadow behaviour are the components' (`NotShadowCaster`,
-/// `NotShadowReceiver` on the quad).
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+/// position (portal.wesl), and the volumetric clouds' far buffer composed over
+/// the far sky pixels while the volume draws ([`portal_clouds`]). Opaque,
+/// double-sided, unlit; its transparency and shadow behaviour are the
+/// components' (`NotShadowCaster`, `NotShadowReceiver` on the quad).
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default)]
 pub struct PortalMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub texture: Option<Handle<Image>>,
+    #[uniform(2)]
+    pub clouds: PortalCloudsUniform,
+    #[texture(3)]
+    #[sampler(4)]
+    pub far: Option<Handle<Image>>,
 }
 
 impl Material for PortalMaterial {
@@ -267,6 +295,15 @@ impl Plugin for PortalPlugin {
                     .in_set(VisibilitySystems::UpdateFrusta)
                     .after(bevy::camera::visibility::update_frusta)
                     .after(CameraUpdateSystems),
+            )
+            .add_systems(
+                PostUpdate,
+                // With the flat layers' move (volumetric_clouds.rs `hide_flat_layers`) in the
+                // same frame, before the layers are read and the materials sent over.
+                portal_clouds
+                    .after(crate::volumetric_clouds::hide_flat_layers)
+                    .before(bevy::asset::AssetEventSystems)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
     }
 }
@@ -280,8 +317,9 @@ fn texture_size(window: &Window) -> Extent3d {
 }
 
 /// The layers the portal camera draws in: the far slot's place, water and
-/// decal layers, the player's arms and seen body, and the flat clouds (the
-/// volumetric volume is the main view's alone).
+/// decal layers, the player's arms and seen body, and the flat clouds (while the
+/// volumetric clouds draw, [`portal_clouds`] takes the flat clouds' layer off and the quad
+/// composes the volume over the far sky instead).
 fn portal_layers(far: Slot) -> RenderLayers {
     crate::place_layers::twin(far, &RenderLayers::from_layers(&[0, 1, 12])).union(&RenderLayers::from_layers(&[
         crate::sky::ARMS_LAYER,
@@ -327,7 +365,7 @@ fn setup_portal(
         image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
         image.sampler = ImageSampler::linear();
         let image = images.add(image);
-        let material = materials.add(PortalMaterial { texture: Some(image.clone()) });
+        let material = materials.add(PortalMaterial { texture: Some(image.clone()), ..default() });
         commands.spawn((
             Name::new(if idx == 0 { "Portal camera" } else { "View portal camera" }),
             PortalCamera(idx),
@@ -588,7 +626,7 @@ fn view(
     mut far_frame: ResMut<PortalFarFrame>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     staged_view: Option<Res<crate::world::StagedView>>,
-    (view_streamer, staged_streamer): (Option<Res<crate::world::ViewStreamer>>, Option<Res<crate::world::StagedStreamer>>),
+    (view_streamer, staged_streamer, volume_shown): (Option<Res<crate::world::ViewStreamer>>, Option<Res<crate::world::StagedStreamer>>, Option<Res<CloudVolumeShown>>),
     main: Query<(Entity, &Camera, &GlobalTransform, &Projection, &DistanceFog, &Msaa, Option<&RenderLayers>, Option<&crate::ssao::AmbientOcclusion>, Option<&TemporalJitter>, Option<&MipBias>, Has<NormalPrepass>, Has<MotionVectorPrepass>), (crate::fly::WorldCamera, Without<PortalCamera>, Without<PortalQuad>)>,
     mut portal: Query<
         (Entity, &PortalCamera, &mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection, &mut DistanceFog, &mut RenderLayers, &mut Msaa, Option<&mut crate::ssao::AmbientOcclusion>, Option<&mut TemporalJitter>, Option<&mut MipBias>, Has<NormalPrepass>, Has<MotionVectorPrepass>),
@@ -610,7 +648,11 @@ fn view(
         let clip_from_world = persp.as_ref().map(|p| p.get_clip_from_view() * gt.to_matrix().inverse());
         (c.is_active, *gt, persp, fog.clone(), *msaa, clip_from_world, layers.cloned(), ao.copied(), jitter.is_some(), bias.is_some(), normal, motion)
     });
-    far_frame.main = if far_depth_on() { main_entity } else { None };
+    // Only while the volumetric clouds draw (the volume's trace then marches the opening's sky and
+    // the quad composes it, [`portal_clouds`]): the pass runs for nothing else yet [design]. Last
+    // frame's `CloudVolumeShown`: this system runs before the volume's own decision.
+    let far_wanted = far_depth_on() && volume_shown.as_deref().is_some_and(|s| s.0);
+    far_frame.main = if far_wanted { main_entity } else { None };
     far_frame.quads = [None, None];
     far_frame.normals = main.as_ref().is_some_and(|m| m.10);
     far_frame.motion = main.as_ref().is_some_and(|m| m.11);
@@ -720,6 +762,10 @@ fn view(
             } else {
                 portal_layers(s.far)
             };
+            // The flat clouds' layer is [`portal_clouds`]'s to give and take, in step with the
+            // volume; kept as it stands here.
+            let flat = RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER);
+            let want = if players.intersects(&flat) { want } else { want.without(crate::volumetric_clouds::FLAT_CLOUD_LAYER) };
             if *players != want {
                 *players = want;
             }
@@ -799,10 +845,13 @@ fn view(
             None
         };
         portal_states.slots[usize::from(pidx.0)].rect = rect.map(|(pos, size)| [pos.x, pos.y, size.x, size.y]);
-        if active && rect.is_some() && far_depth_on() {
+        // With no rect (a corner behind the camera: it stands at the opening) the portal draws its whole
+        // target and the far pass clips the quad to the near plane, so the walk-through's last frames
+        // before the portal goes off keep the far world's depth.
+        if active && far_wanted {
             if !*far_logged {
                 *far_logged = true;
-                info!("portal: far depth on (NVF_PORTAL_FAR_DEPTH=1): the near road's prepass carries the far world's depth at the opening");
+                info!("portal: far depth on (NVF_PORTAL_FAR_DEPTH=1, volumetric clouds drawing): the near road's prepass carries the far world's depth at the opening");
             }
             if let (Some((_, _, s, _, _)), Some(m)) = (job, &main) {
                 let rot_inv = m.1.compute_transform().rotation.inverse();
@@ -844,6 +893,58 @@ fn view(
             ..p.clone()
         });
         *pfog = m.3.clone();
+    }
+}
+
+/// The volumetric clouds through the opening (module notes). While the volume draws in the
+/// main view ([`CloudVolumeShown`]) and a portal's far depth is in the main prepass at its
+/// opening (this frame's quad, and the far pass drew it in the last frame it ran), the portal
+/// camera stops drawing the flat cloud layers and the quad composes the far buffer over the far
+/// sky; otherwise the camera keeps them and the quad adds nothing. One decision per portal,
+/// made after `hide_flat_layers` has moved the flat layers for the main view, so the opening
+/// never shows both clouds or neither in a frame [design].
+#[allow(clippy::type_complexity)]
+fn portal_clouds(
+    shown: Option<Res<CloudVolumeShown>>,
+    frame: Res<PortalFarFrame>,
+    proxy: Query<&MeshMaterial3d<CloudVolumeMaterial>, With<CloudVolumeProxy>>,
+    volume: Option<Res<Assets<CloudVolumeMaterial>>>,
+    portals: Option<Res<Portals>>,
+    mut materials: ResMut<Assets<PortalMaterial>>,
+    mut cameras: Query<(&PortalCamera, &mut RenderLayers)>,
+) {
+    let source = proxy.single().ok().and_then(|m| volume.as_deref()?.get(&m.0));
+    let drawing = shown.is_some_and(|s| s.0);
+    let flat = RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER);
+    for (camera, mut layers) in &mut cameras {
+        let i = usize::from(camera.0);
+        let compose = drawing
+            && source.is_some()
+            && frame.quads[i].is_some()
+            && frame.ran[i].load(std::sync::atomic::Ordering::Relaxed);
+        if compose == layers.intersects(&flat) {
+            *layers = if compose {
+                layers.clone().without(crate::volumetric_clouds::FLAT_CLOUD_LAYER)
+            } else {
+                layers.clone().with(crate::volumetric_clouds::FLAT_CLOUD_LAYER)
+            };
+        }
+        let Some(portals) = portals.as_deref() else { continue };
+        let (want, far) = match source {
+            Some(s) if compose => (
+                PortalCloudsUniform { flags: Vec4::new(s.params.flags.x, 0.0, s.params.flags.z, 0.0), ..default() },
+                s.far.clone(),
+            ),
+            Some(s) => (PortalCloudsUniform::default(), s.far.clone()),
+            None => (PortalCloudsUniform::default(), None),
+        };
+        let id = &portals.0[i].material;
+        if materials.get(id).is_some_and(|m| m.clouds != want || m.far != far) {
+            if let Some(mut m) = materials.get_mut(id) {
+                m.clouds = want;
+                m.far = far;
+            }
+        }
     }
 }
 
@@ -970,6 +1071,39 @@ mod tests {
         let corners = quad_corners(&o, false);
         assert!(corners.iter().all(|c| (c.z - QUAD_BEHIND).abs() < 1e-6));
         assert!(corners.iter().all(|c| c.x.abs() == hw));
+    }
+
+    /// The flat clouds leave the portal camera in the frame the far pass has drawn the opening and
+    /// the volume shows, and come back in the frame either stops, never one without the other
+    /// (the opening never shows both clouds or neither).
+    #[test]
+    fn the_portal_trades_its_flat_clouds_for_the_volume_in_step() {
+        let mut app = App::new();
+        app.init_resource::<Assets<CloudVolumeMaterial>>()
+            .init_resource::<Assets<PortalMaterial>>()
+            .init_resource::<CloudVolumeShown>()
+            .init_resource::<PortalFarFrame>()
+            .add_systems(Update, portal_clouds);
+        let handle = app.world_mut().resource_mut::<Assets<CloudVolumeMaterial>>().add(CloudVolumeMaterial::default());
+        app.world_mut().spawn((CloudVolumeProxy, MeshMaterial3d(handle)));
+        let flat = crate::volumetric_clouds::FLAT_CLOUD_LAYER;
+        let camera = app.world_mut().spawn((PortalCamera(0), RenderLayers::from_layers(&[0, flat]))).id();
+        let has_flat = |app: &App| app.world().get::<RenderLayers>(camera).unwrap().intersects(&RenderLayers::layer(flat));
+        let set = |app: &mut App, shown: bool, quad: bool, ran: bool| {
+            app.world_mut().resource_mut::<CloudVolumeShown>().0 = shown;
+            let mut f = app.world_mut().resource_mut::<PortalFarFrame>();
+            f.quads[0] = quad.then_some((Entity::PLACEHOLDER, [Vec3::ZERO; 4]));
+            f.ran[0].store(ran, std::sync::atomic::Ordering::Relaxed);
+            app.update();
+        };
+        set(&mut app, true, true, false);
+        assert!(has_flat(&app), "the volume shows but the opening's depth is not there yet: flat clouds stay");
+        set(&mut app, true, true, true);
+        assert!(!has_flat(&app), "both there: the quad composes the volume, the flat clouds go");
+        set(&mut app, true, false, true);
+        assert!(has_flat(&app), "the portal is off or lost its quad: flat clouds back");
+        set(&mut app, false, true, true);
+        assert!(has_flat(&app), "the volume stopped: flat clouds back");
     }
 
     #[test]

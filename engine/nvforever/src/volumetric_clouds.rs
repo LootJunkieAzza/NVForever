@@ -2372,7 +2372,7 @@ pub const FLAT_CLOUD_LAYER: usize = 20;
 /// Whether the flat cloud layers are on [`FLAT_CLOUD_LAYER`] ([`hide_flat_layers`] puts them
 /// back on the world's layer when the volume goes).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct FlatLayersMoved(bool);
+pub(crate) struct FlatLayersMoved(bool);
 
 fn flat_layers_follow(shown: Res<CloudVolumeShown>, moved: Res<FlatLayersMoved>) -> bool {
     shown.0 || moved.0
@@ -2391,7 +2391,7 @@ type FlatLayers<'w, 's> = Query<'w, 's, (Entity, &'static crate::sky::CloudLayer
 /// key is after every flat layer's, [`SORT_BIAS`]). Their visibility stays the weather's (sky.rs
 /// `update_clouds`, both sets of a fade), and their entities stay (cloud_shadows.rs composes from
 /// them).
-fn hide_flat_layers(
+pub(crate) fn hide_flat_layers(
     mut commands: Commands,
     shown: Res<CloudVolumeShown>,
     mut moved: ResMut<FlatLayersMoved>,

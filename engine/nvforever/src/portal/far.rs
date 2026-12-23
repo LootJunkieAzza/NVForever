@@ -40,6 +40,11 @@ pub(crate) struct PortalFarFrame {
     pub quads: [Option<(Entity, [Vec3; 4])>; 2],
     pub normals: bool,
     pub motion: bool,
+    /// Per portal, whether the far-depth pass drew its quad in the last frame the render
+    /// world ran it. Shared with the render world's copy (a clone shares it), so the
+    /// main world's cloud composition (`portal_clouds`) turns on only once the opening's
+    /// prepass really holds the far world's depth, a frame late at most [design].
+    pub ran: std::sync::Arc<[std::sync::atomic::AtomicBool; 2]>,
 }
 
 /// Whether the far-depth pass is writing this frame, for the blur passes' depth choice
@@ -47,15 +52,38 @@ pub(crate) struct PortalFarFrame {
 #[derive(Resource, Default)]
 pub(crate) struct PortalFarOn(pub bool);
 
-/// The far quad's corners in the portal camera's view space, last frame's main view
-/// clip-from-world (valid when `scale.w` is 1), the far rect's origin and size in the
-/// portal target, and the far target's size over the main pass's size.
+/// The far quad clipped to the main camera's near plane ([`clip_to_near`]: up to six corners
+/// in the main view's space, the count being the draw's), last frame's main view
+/// clip-from-world (valid when `scale.w` is 1), the far rect's origin and size in the portal
+/// target (`span`), and the far target's size over the main pass's size (`scale.xy`).
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct PortalFarUniform {
-    corners: [Vec4; 4],
+    corners: [Vec4; 6],
     previous_clip_from_world: Mat4,
     span: Vec4,
     scale: Vec4,
+}
+
+/// `corners` (view space, the camera looking down -z) cut to the part at or beyond `near`
+/// in front of the eye, in order, as a convex polygon: a camera standing in the opening's
+/// plane has corners behind it, which a projection would fold over the view. At most
+/// five corners come of four.
+pub(crate) fn clip_to_near(corners: &[Vec3; 4], near: f32) -> ([Vec3; 6], usize) {
+    let mut out = [Vec3::ZERO; 6];
+    let mut n = 0;
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let (da, db) = (-a.z - near, -b.z - near);
+        if da >= 0.0 {
+            out[n] = a;
+            n += 1;
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            out[n] = a.lerp(b, da / (da - db));
+            n += 1;
+        }
+    }
+    (out, n)
 }
 
 /// The pass's pipelines by (sample count, normals, motion), queued on demand.
@@ -134,13 +162,15 @@ fn prepare_pipelines(
     frame: Option<Res<PortalFarFrame>>,
     mut pipelines: ResMut<FarPipelines>,
     cache: Res<PipelineCache>,
-    mains: Query<&ViewPrepassTextures, (With<crate::fly::FlyCam>, Without<super::PortalCamera>)>,
+    mains: Query<&ViewPrepassTextures>,
 ) {
     let (Some(frame), Some(shader)) = (frame, pipelines.shader.clone()) else { return };
     if frame.main.is_none() || frame.quads.iter().all(Option::is_none) {
         return;
     }
-    let Some(samples) = mains.iter().next().and_then(|p| p.depth.as_ref()).map(|d| d.texture.texture.sample_count()) else { return };
+    // The main view by its render entity (`frame.main`): the main world's `FlyCam` marker is not in
+    // the render world, so a marker filter here matched nothing and no pipeline was ever queued.
+    let Some(samples) = frame.main.and_then(|m| mains.get(m).ok()).and_then(|p| p.depth.as_ref()).map(|d| d.texture.texture.sample_count()) else { return };
     let key = (samples, frame.normals, frame.motion);
     if pipelines.pipelines.contains_key(&key) {
         return;
@@ -175,7 +205,7 @@ fn prepare_pipelines(
         label: Some("portal_far".into()),
         layout: vec![layout],
         vertex: VertexState { shader: shader.clone(), entry_point: Some("vertex".into()), shader_defs: defs.clone(), buffers: Vec::new(), constants: default() },
-        primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..default() },
+        primitive: PrimitiveState { topology: PrimitiveTopology::TriangleList, ..default() },
         depth_stencil: Some(DepthStencilState {
             format: CORE_3D_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -210,11 +240,18 @@ fn far_pass(
 ) {
     on.0 = false;
     let Some(frame) = frame else { return };
+    // Every camera's Core3d runs this system: the flags are written by the main view's run alone.
     let Some(main_entity) = frame.main else { return };
     if frame.quads.iter().all(Option::is_none) {
+        for r in frame.ran.iter() {
+            r.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+
         return;
     }
     let Some((_, main_view, target, prepass, main_depth_tex, previous, override_size)) = mains.iter().find(|(e, ..)| *e == main_entity) else { return };
+    // Each flag is written once, at the end of this quad's turn below, so the main world,
+    // which reads it while the next frame's render runs, never sees a reset window.
     let Some(depth_attachment) = prepass.depth.as_ref() else { return };
     let samples = depth_attachment.texture.texture.sample_count();
     let multi = samples > 1;
@@ -228,6 +265,8 @@ fn far_pass(
     let previous_clip = previous.map(|p| p.unjittered_clip_from_world).unwrap_or(Mat4::ZERO);
     let motion_on = previous.is_some() && frame.motion;
     let main_pass = main_view.main_pass_viewport(override_size);
+    // The main projection's near distance (reverse-Z, infinite far: `w_axis.z`).
+    let near = main_view.clip_from_view.w_axis.z.max(1e-3);
     let main_depth_view = main_depth_tex.attachment.depth_stencil_views().depth_only_view().cloned();
     let ops = Operations { load: LoadOp::Load, store: StoreOp::Store };
     let normal_attachment = if frame.normals {
@@ -259,18 +298,28 @@ fn far_pass(
     });
     pass.set_viewport(main_pass.x as f32, main_pass.y as f32, main_pass.z as f32, main_pass.w as f32, 0.0, 1.0);
     pass.set_pipeline(pipeline);
-    for (far_entity, corners) in frame.quads.iter().flatten() {
+    for (idx, quad) in frame.quads.iter().enumerate() {
+        let Some((far_entity, corners)) = quad else {
+            frame.ran[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+            continue;
+        };
         let Some((_, far_view, far_camera, far_prepass)) = fars.iter().find(|(e, ..)| e == far_entity) else { continue };
         let Some(far_depth_view) = far_prepass.depth_only_view() else { continue };
         if far_prepass.depth.as_ref().map(|d| d.texture.texture.sample_count()) != Some(samples) {
+           
             continue;
         }
         let Some(&far_offset) = offset_of.get(far_entity) else { continue };
         let full = far_camera.physical_target_size.unwrap_or(far_view.viewport.zw());
+        let (corners6, count) = clip_to_near(corners, near);
+        if count < 3 {
+            frame.ran[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+            continue;
+        }
         let span = Vec4::new(far_view.viewport.x as f32, far_view.viewport.y as f32, far_view.viewport.z as f32, far_view.viewport.w as f32);
         let scale = full.as_vec2() / main_pass.zw().as_vec2().max(Vec2::ONE);
         let value = PortalFarUniform {
-            corners: [corners[0].extend(1.0), corners[1].extend(1.0), corners[2].extend(1.0), corners[3].extend(1.0)],
+            corners: corners6.map(|c| c.extend(1.0)),
             previous_clip_from_world: previous_clip,
             span,
             scale: Vec4::new(scale.x, scale.y, 0.0, if motion_on { 1.0 } else { 0.0 }),
@@ -299,8 +348,10 @@ fn far_pass(
             )),
         );
         pass.set_bind_group(0, &bind_group, &[main_offset, far_offset]);
-        pass.draw(0..4, 0..1);
+        pass.draw(0..(3 * (count as u32 - 2)), 0..1);
         on.0 = true;
+
+        frame.ran[idx].store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -332,5 +383,41 @@ impl Plugin for PortalFarPlugin {
                         .before(crate::medium::medium_trace_pass),
                 );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad(z: [f32; 4]) -> [Vec3; 4] {
+        [Vec3::new(-1.0, -1.0, z[0]), Vec3::new(1.0, -1.0, z[1]), Vec3::new(1.0, 1.0, z[2]), Vec3::new(-1.0, 1.0, z[3])]
+    }
+
+    #[test]
+    fn a_quad_wholly_in_front_is_kept_as_it_is() {
+        let q = quad([-10.0; 4]);
+        let (out, n) = clip_to_near(&q, 5.0);
+        assert_eq!(n, 4);
+        assert_eq!(&out[..4], &q);
+    }
+
+    #[test]
+    fn a_quad_behind_the_eye_is_nothing() {
+        assert_eq!(clip_to_near(&quad([3.0; 4]), 5.0).1, 0);
+    }
+
+    #[test]
+    fn a_quad_across_the_near_plane_is_cut_along_it() {
+        // The two right corners behind the eye (z > 0): the left edge stays, the cuts fall on z = -near,
+        // halfway across the bottom and top edges (the near distance is 5, the corners 20 and -10 away).
+        let (out, n) = clip_to_near(&quad([-20.0, 10.0, 10.0, -20.0]), 5.0);
+        assert_eq!(n, 4);
+        assert!(out[..n].iter().all(|c| -c.z >= 5.0 - 1e-4), "{out:?}");
+        let cuts: Vec<_> = out[..n].iter().filter(|c| (c.z + 5.0).abs() < 1e-4).collect();
+        assert_eq!(cuts.len(), 2);
+        assert!(cuts.iter().all(|c| (c.x - 0.0).abs() < 1e-4), "{cuts:?}");
+        // One corner behind: five corners.
+        assert_eq!(clip_to_near(&quad([-20.0, -20.0, 10.0, -20.0]), 5.0).1, 5);
     }
 }
