@@ -1164,7 +1164,8 @@ links and follow-ups. Line selection keeps the speaker as the conditions' target
 uses the existing Conversation-line and HELLO rules. A disabled, dead, absent or busy
 speaker, or one with no eligible line, still refuses. The script wrapper logs non-player
 refusals at debug level. The speech holds and turns nobody, and sets no movement
-permission for a later conversation.
+permission for a later conversation. A Dialogue package whose target is its own actor
+lasts until that speech ends [design].
 
 The package `JasonBrightRocketExodusPACKAGE` (PACK `0x0008D407`) starts
 `JasonBrightSpeech1` with Jason Bright as both speaker and target. FalloutNV.esm has

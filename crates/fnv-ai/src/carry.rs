@@ -2755,7 +2755,7 @@ impl Ai {
                 // too. The conversation a Say To line to an actor leads on to
                 // (`Game::say_package_line`) goes on after the package [hypothesis].
                 // A speech to itself (the target is the actor) holds nobody
-                // (`Game::in_actor_conversation`), but the package lasts as long (#8646).
+                // (`Game::in_actor_conversation`), but the package lasts as long [design] (#8646).
                 let speaking = if talk.say_to {
                     says_package_line(game, actor, talk.topic)
                 } else {
