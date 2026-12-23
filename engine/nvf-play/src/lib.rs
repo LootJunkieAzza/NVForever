@@ -657,6 +657,7 @@ impl Plugin for PlayPlugin {
             .add_message::<world_sounds::ImpactPicked>()
             .add_message::<ui_sounds::UiSound>()
             .add_systems(First, cjk_font::update)
+            .add_systems(PostUpdate, cjk_font::fallback_text.before(bevy::text::load_font_assets_into_font_collection))
             .add_systems(PostUpdate, interface::fallback_halo_follows_ink.before(bevy::ui::UiSystems::Layout))
             .init_resource::<furniture::PlayerSeat>()
             .add_plugins(furniture::register)

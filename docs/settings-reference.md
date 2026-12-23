@@ -192,11 +192,16 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 
 ### `vats-style`: V.A.T.S. style
 
-- On the page: What the V.A.T.S. key starts. Classic: the world stops and you pick body
-  parts to hit. Mark and Fire: time runs very slowly while you mark targets.
-- In full: What the V.A.T.S. key starts. Classic: the world stops, you pick a target and its
-  body parts from their chances to hit, then the queued attacks play. Mark and Fire: time
-  runs very slowly while you mark targets under the crosshair.
+- On the page: What the V.A.T.S. key starts. Classic: the world stops while you pick body
+  parts. Mark and Fire: time runs very slowly while you mark. Real Time: you move and your
+  attacks auto-aim at the lit part.
+- In full: What the V.A.T.S. key starts. Classic (the default): the world stops, you pick a
+  target and its body parts from their chances to hit, then the queued attacks play. Mark and Fire:
+  time runs very slowly while you mark targets under the crosshair. Real Time: the
+  world runs on and you move; the limb nearest your crosshair is lit with its chance, and
+  each shot or blow you make at it auto-aims on that chance and costs AP, which slowly drain
+  while it is on and do not come back. B or the V.A.T.S. key leaves it, and it ends when the
+  AP run out (docs/design/vats-mode.md §22).
 - Registered in `engine/nvf-play/src/vats_classic.rs`
 
 ### `vats-slowdown`: V.A.T.S. time slowdown
@@ -1963,6 +1968,21 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   little frame rate.
 - Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `no-interior-sun-shadows`: No sun shadows indoors
+
+- On the page: On: in a room with its own light the sun casts no shadows, which saves frame
+  time. Off keeps them. Whether the original casts them indoors is not known yet.
+- In full: In an interior with lighting of its own (XCLL or a lighting template) the sun's
+  light is the cell's directional light. Off (the default) it casts the day's shadow cascades
+  there, as before; On it casts no shadow maps indoors, which saves the cascades' culling and
+  drawing in every interior (#5246's trace: 2.1% + 5.1% of the CPU on the Lucky 38's casino
+  floor, 0.17 ms of GPU in Doc Mitchell's house). The cell's directional light then lights
+  every surface facing it unshadowed; lamps keep their own shadows and contact shadows stay.
+  Off by default until observer check #101 says whether the original shadows from that light
+  [design: maintainer 2026-12-13]. Greyed while Sun shadows is off. No quality preset sets
+  this row.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `cloud-shadows`: Cloud shadows (experimental)

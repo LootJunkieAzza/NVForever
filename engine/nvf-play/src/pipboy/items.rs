@@ -487,7 +487,7 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
                     }
                 }
             }
-            i.beside = sim.forms.item(r.item).map(|it| format!("{:?}", it.armor_class));
+            i.beside = sim.forms.item(r.item).map(|it| super::labels::armour_class(it.armor_class).to_string());
         }
         _ => {}
     }
