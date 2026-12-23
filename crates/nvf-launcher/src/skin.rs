@@ -206,6 +206,8 @@ pub struct Worn {
     /// Play keeps the launcher's triangle on the style's picture.
     pub play_mark: bool,
     parts: BTreeMap<&'static str, Art>,
+    /// Those that look otherwise in a light theme.
+    light: BTreeMap<&'static str, Art>,
     /// By key, and whether it is the one of the open page.
     icons: BTreeMap<(&'static str, bool), Art>,
     /// Keeps the buttons' textures alive (a `Look` holds only their ids).
@@ -213,8 +215,9 @@ pub struct Worn {
 }
 
 impl Worn {
+    /// The picture of a part, as it suits the theme in use.
     pub fn art(&self, part: &str) -> Option<&Art> {
-        self.parts.get(part)
+        self.light.get(part).filter(|_| theme::dark_text(&theme::p())).or_else(|| self.parts.get(part))
     }
 
     /// The picture of a page button; `open`: its page is the open one, which can have its own.
@@ -291,6 +294,8 @@ fn marked<R>(home: Option<&Path>, id: &str, read: impl FnOnce() -> R) -> Option<
 #[derive(Debug, Clone, Copy)]
 enum Place {
     Part(&'static str),
+    /// The same in a light theme.
+    Light(&'static str),
     /// Of a page button; `true`: while its page is open.
     Icon(&'static str, bool),
     /// Of Play, regular buttons or page tabs, in one state.
@@ -336,11 +341,18 @@ fn range_inside(d: &Decoded, text: Insets) -> Range {
     Range::of(&inside)
 }
 
+/// The picture that `part` has of its own for `case`.
+fn nested(part: &SkinPart, case: &str) -> Option<SkinPart> {
+    part.0.get(case)?.as_object().cloned().map(SkinPart)
+}
+
 /// Every part `skin` names, in one fixed order.
 fn parts_of(skin: &Skin) -> Vec<(Place, PartKind, SkinPart)> {
     let mut out = Vec::new();
     for (key, kind) in PARTS {
-        out.extend(skin.part(key).map(|p| (Place::Part(key), kind, p)));
+        let part = skin.part(key);
+        out.extend(part.as_ref().and_then(|p| nested(p, "light")).map(|p| (Place::Light(key), kind, p)));
+        out.extend(part.map(|p| (Place::Part(key), kind, p)));
     }
     for state in ButtonState::ALL {
         out.extend(skin.main_button(state).map(|p| (Place::Button(0, state), PartKind::MainButton, p)));
@@ -349,7 +361,7 @@ fn parts_of(skin: &Skin) -> Vec<(Place, PartKind, SkinPart)> {
     }
     for key in ICON_KEYS {
         let icon = skin.icon(key);
-        let open = icon.as_ref().and_then(|p| p.0.get("selected")?.as_object().cloned()).map(SkinPart);
+        let open = icon.as_ref().and_then(|p| nested(p, "selected"));
         out.extend(icon.map(|p| (Place::Icon(key, false), PartKind::Icon, p)));
         out.extend(open.map(|p| (Place::Icon(key, true), PartKind::Icon, p)));
     }
@@ -427,7 +439,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
             (ctx.load_texture(format!("style-{id}-{name}"), image, texture_options(whole)), [d.width, d.height])
         })
         .collect();
-    let (mut parts, mut icons) = (BTreeMap::new(), BTreeMap::new());
+    let (mut parts, mut light, mut icons) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut buttons = [[None; ButtonState::ALL.len()]; 3];
     for r in files.parts {
         let (texture, size) = textures[r.file].clone();
@@ -437,6 +449,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
                 buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice), ink: r.label });
             }
             Place::Part(key) => drop(parts.insert(key, art(texture, size, &r, files.ink))),
+            Place::Light(key) => drop(light.insert(key, art(texture, size, &r, files.ink))),
             Place::Icon(key, open) => drop(icons.insert((key, open), art(texture, size, &r, files.ink))),
         }
     }
@@ -444,7 +457,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         let of = |s: ButtonState| b[s as usize];
         of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled) })
     });
-    Worn { metrics: files.metrics, looks, play_mark: files.play_mark, parts, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
+    Worn { metrics: files.metrics, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
 }
 
 /// Which style the player wants, how far it has got, and its textures.
@@ -657,6 +670,23 @@ pub(crate) mod tests {
         assert!(worn(&ink.replace("#FF9C86", "red"), "").is_none());
         assert!(worn(&ink.replace("\"weak\"", "\"week\""), "").is_none());
         assert!(worn("", r##","ink":{"text":"#201000"}"##).is_none());
+    }
+
+    #[test]
+    fn a_part_can_have_a_picture_for_light_themes() {
+        let json = r#"{"format":1,"author":"A","card_frame":{"file":"a.png"},
+            "content_frame":{"file":"a.png","insets":[2,2,2,2],"light":{"file":"b.png","insets":[3,3,3,3]}}}"#;
+        let pictures = [("a.png", framed(16, 16, 0, 9)), ("b.png", framed(20, 16, 0, 200))];
+        let (s, _ctx) = load(styles(&[("s", json, &pictures)]), "s");
+        let w = s.worn().expect("it loads");
+        let seen = |part: &str| w.art(part).map(|a| (a.size[0], a.insets.left));
+        theme::set_palette(theme::builtin("mojave").palette);
+        assert_eq!((seen("content_frame"), seen("card_frame")), (Some((16, 2)), Some((16, 0))));
+        theme::set_palette(crate::skin_paint::tests::parchment());
+        assert_eq!(seen("content_frame"), Some((20, 3)));
+        assert_eq!(seen("card_frame"), Some((16, 0)), "one without a light picture keeps the one it has");
+        let (s, _ctx) = load(styles(&[("s", json, &pictures[..1])]), "s");
+        assert!(s.worn().is_none(), "its file is missing");
     }
 
     #[test]
