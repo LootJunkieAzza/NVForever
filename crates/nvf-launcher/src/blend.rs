@@ -4,13 +4,12 @@
 //! Colours in, colours out; pictures in, pictures out.
 //! The numbers are judged by eye on pictures of the window [design].
 
-use crate::custom_theme::parse_hex;
 use crate::readable::{self, lab, rgb, Lab};
-use crate::skin::inks_of;
+use crate::skin::{colour, Ink};
 use crate::theme::{self, contrast, Field, Palette};
 use crate::theme_picture::{Decoded, Range};
 use eframe::egui::Color32;
-use serde_json::{Map, Value};
+use serde::Deserialize;
 
 /// The contrast bent words keep: a little over the table's [`readable::TEXT`].
 const WORDS: f32 = 5.0;
@@ -19,20 +18,21 @@ const WORDS: f32 = 5.0;
 const WAY: f32 = 0.5;
 
 /// The `"blend"` of a style.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Blend {
+    #[serde(deserialize_with = "colour")]
     pub paper: Color32,
+    #[serde(deserialize_with = "colour")]
     accent: Color32,
-    /// Words for a light theme, in the order of [`crate::skin::Ink`]'s fields, for a style that has none
-    /// of its own in every theme.
-    pub ink: Option<[Color32; 6]>,
+    /// Words for a light theme, for a style that has none of its own in every theme.
+    pub ink: Option<Ink>,
     play: Play,
     /// How far in from the left and from the top the page's edges begin to darken, in the picture's pixels.
     shade: [f32; 2],
 }
 
 /// How Play's picture tells its face from the metal round it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 struct Play {
     /// The face's OKLab lightness.
     light: f32,
@@ -41,21 +41,6 @@ struct Play {
 }
 
 impl Blend {
-    /// The `"blend"` in `skin`. `Err`: it is there, but not whole.
-    pub fn of(skin: &Map<String, Value>) -> Result<Option<Blend>, ()> {
-        let Some(blend) = skin.get("blend") else { return Ok(None) };
-        let blend = blend.as_object().ok_or(())?;
-        let word = |key: &str| blend.get(key).and_then(Value::as_str).ok_or(());
-        let colour = |key: &str| word(key).and_then(|s| parse_hex(s).ok_or(()));
-        let number = |v: &Value| v.as_f64().map(|n| n as f32).ok_or(());
-        let play = blend.get("play").ok_or(())?;
-        let play = Play { light: play.get("light").ok_or(()).and_then(number)?, frame: play.get("frame").map(number).transpose()? };
-        let shade: &[Value; 2] = blend.get("shade").and_then(Value::as_array).and_then(|a| a.as_slice().try_into().ok()).ok_or(())?;
-        let shade = [number(&shade[0])?, number(&shade[1])?];
-        let ink = inks_of(blend, ["text", "weak", "accent", "good", "bad", "plate"])?;
-        Ok(Some(Blend { paper: colour("paper")?, accent: colour("accent")?, ink, play, shade }))
-    }
-
     /// The colours the theme `p` is drawn in while the style is worn.
     pub fn colours(&self, p: &Palette) -> Palette {
         if !theme::dark_text(p) {
@@ -309,17 +294,18 @@ fn mix(x: Lab, y: Lab, t: f32) -> Lab {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::custom_theme::Custom;
+    use crate::custom_theme::{parse_hex, Custom};
+    use serde_json::Value;
 
     pub(crate) const BLOCK: &str = r##"{"paper":"#D8CBA6","accent":"#8A4A16","play":{"light":0.87,"frame":3},"shade":[20,24],
         "ink":{"text":"#F6E2BC","weak":"#E2CDA4","accent":"#FFD59F","good":"#B7D98A","bad":"#FF9E6E","plate":"#1E1B12"}}"##;
 
-    fn of(block: &str) -> Result<Option<Blend>, ()> {
-        Blend::of(serde_json::from_str::<Value>(&format!(r#"{{"blend":{block}}}"#)).unwrap().as_object().unwrap())
+    fn of(block: &str) -> Option<Blend> {
+        serde_json::from_str(block).ok()
     }
 
     fn blend() -> Blend {
-        of(BLOCK).unwrap().unwrap()
+        of(BLOCK).unwrap()
     }
 
     /// A theme as a player makes it from two colours.
@@ -366,18 +352,17 @@ pub(crate) mod tests {
 
     #[test]
     fn a_blend_is_read_whole_or_not_at_all() {
-        let b = of(BLOCK).unwrap().unwrap();
+        let b = of(BLOCK).unwrap();
         assert_eq!((b.paper, b.play, b.shade), (parse_hex("#D8CBA6").unwrap(), Play { light: 0.87, frame: Some(3.0) }, [20.0, 24.0]));
-        assert_eq!(b.ink.unwrap()[5], parse_hex("#1E1B12").unwrap());
-        assert_eq!(Blend::of(&Map::new()), Ok(None));
+        assert_eq!(b.ink.unwrap().plate, parse_hex("#1E1B12").unwrap());
         let without = |key: &str| {
             let mut v: Value = serde_json::from_str(BLOCK).unwrap();
             assert!(v.as_object_mut().unwrap().remove(key).is_some());
             of(&v.to_string())
         };
-        assert_eq!(without("ink").unwrap().unwrap().ink, None);
+        assert_eq!(without("ink").unwrap().ink, None);
         for key in ["paper", "accent", "play", "shade"] {
-            assert_eq!(without(key), Err(()), "{key} is missing");
+            assert_eq!(without(key), None, "{key} is missing");
         }
         for (right, wrong) in [
             ("#D8CBA6", "paper"),
@@ -388,9 +373,9 @@ pub(crate) mod tests {
             ("#FF9E6E", "red"),
         ] {
             assert!(BLOCK.contains(right), "{right}");
-            assert_eq!(of(&BLOCK.replace(right, wrong)), Err(()), "{wrong}");
+            assert_eq!(of(&BLOCK.replace(right, wrong)), None, "{wrong}");
         }
-        assert_eq!(of("7"), Err(()));
+        assert_eq!(of("7"), None);
     }
 
     #[test]

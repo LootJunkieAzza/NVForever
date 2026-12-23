@@ -5,7 +5,7 @@
 use crate::button_look::{cut_alpha, veil, CUT_RATIO, TEXT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
-use crate::skin_geometry::{crossed, joints, nine_slice, Anchor, Insets, ResolvedMetrics};
+use crate::skin_geometry::{crossed, joints, nine_slice, Anchor, Insets, Metrics};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Ui};
 
@@ -25,9 +25,8 @@ const MESSAGE_EDGE: f32 = 6.0;
 const BUTTON_MIN: f32 = 36.0;
 
 /// The sizes the style in use gives the window this frame.
-pub fn metrics(ui: &Ui) -> Option<ResolvedMetrics> {
-    let w = worn(ui)?;
-    Some(w.metrics.resolve_for_window(ui.ctx().content_rect().size(), w.art("warning_plate").is_some()))
+pub fn metrics(ui: &Ui) -> Option<Metrics> {
+    Some(worn(ui)?.metrics.fit(ui.ctx().content_rect().size()))
 }
 
 /// How far a page stays from the window's panels: the style's margin, and as much more at the right
@@ -38,7 +37,7 @@ pub fn content_margin(ui: &Ui) -> egui::Margin {
     let more = |a: u32, b: u32| a.saturating_sub(b) as i8;
     let w = worn(ui);
     let (x, y) = w.as_ref().and_then(|w| w.art("content_frame")).map_or((0, 0), |art| {
-        let i = art.text;
+        let i = art.cut.text;
         let side = |v: u32| points(art, v) as u32;
         (more(side(i.right), side(i.left)), more(side(i.bottom), side(i.top)))
     });
@@ -97,7 +96,7 @@ fn decoration_tint() -> Color32 {
 pub fn decoration(ui: &Ui) {
     let w = worn(ui);
     let Some(art) = w.as_ref().and_then(|w| w.art("content_decoration")) else { return };
-    let (page, size, off) = (ui.clip_rect(), natural(art), art.text);
+    let (page, size, off) = (ui.clip_rect(), natural(art), art.cut.text);
     let left = matches!(art.anchor, Anchor::TopLeft | Anchor::BottomLeft);
     let top = matches!(art.anchor, Anchor::TopLeft | Anchor::TopRight);
     let x = if left { page.left() + points(art, off.left) } else { page.right() - points(art, off.right) - size.x };
@@ -195,7 +194,7 @@ pub fn page_edges(ui: &Ui) {
 
 /// The size of `art` in points when it is drawn as it is.
 fn natural(art: &Art) -> egui::Vec2 {
-    egui::vec2(points(art, art.size[0]), points(art, art.size[1]))
+    egui::vec2(points(art, art.cut.size[0]), points(art, art.cut.size[1]))
 }
 
 /// Draws `art` over `rect`.
@@ -213,7 +212,7 @@ fn tinted(ui: &Ui, art: &Art, rect: Rect, tint: Color32) -> egui::Shape {
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
     // On a light page a shadow that lies twice shows, with a hard end.
     if worn(ui).is_some_and(|w| w.shade.is_some()) {
-        for c in crossed(rect, art.size, art.insets, art.density, ui.ctx().pixels_per_point(), art.edge) {
+        for c in crossed(rect, &art.cut, ui.ctx().pixels_per_point()) {
             let first = mesh.vertices.len();
             mesh.add_rect_with_uv(c.quad.rect, c.quad.uv, tint);
             for (v, colour) in mesh.vertices[first..].iter_mut().zip(c.colour) {
@@ -223,10 +222,10 @@ fn tinted(ui: &Ui, art: &Art, rect: Rect, tint: Color32) -> egui::Shape {
         }
         return egui::Shape::mesh(mesh);
     }
-    for q in nine_slice(rect, art.size, art.insets, (1.0, 1.0), art.density, ui.ctx().pixels_per_point(), art.edge) {
+    for q in nine_slice(rect, &art.cut, ui.ctx().pixels_per_point()) {
         mesh.add_rect_with_uv(q.rect, q.uv, tint);
     }
-    for j in joints(rect, art.size, art.insets, art.density, ui.ctx().pixels_per_point(), art.edge) {
+    for j in joints(rect, &art.cut, ui.ctx().pixels_per_point()) {
         let first = mesh.vertices.len();
         mesh.add_rect_with_uv(j.quad.rect, j.quad.uv, tint);
         for v in &mut mesh.vertices[first..] {
@@ -239,7 +238,7 @@ fn tinted(ui: &Ui, art: &Art, rect: Rect, tint: Color32) -> egui::Shape {
 
 /// `v` pixels of `art` in points.
 fn points(art: &Art, v: u32) -> f32 {
-    v as f32 / f32::from(art.density.max(1))
+    v as f32 / f32::from(art.cut.density.max(1))
 }
 
 /// Draws the part `key` over the whole bar whose content `ui` is.
@@ -427,7 +426,7 @@ pub fn centre(ui: &Ui, left: f32, right: f32) {
         }
     }
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
-    if whole { columns(&mut mesh, art, at.min, 0, art.size[0]) } else { columns(&mut mesh, art, at.min + egui::vec2(wings.0, 0.0), art.insets.left, art.size[0].saturating_sub(art.insets.right)) }
+    if whole { columns(&mut mesh, art, at.min, 0, art.cut.size[0]) } else { columns(&mut mesh, art, at.min + egui::vec2(wings.0, 0.0), art.cut.insets.left, art.cut.size[0].saturating_sub(art.cut.insets.right)) }
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
@@ -444,7 +443,7 @@ pub fn readout(ui: &Ui, left: f32, right: f32, width: f32) -> Option<Rect> {
     let art = w.art("top_bar_readout")?;
     let centre = w.art("top_bar_centre");
     let (before, after) = centre.map_or((0.0, 0.0), wings);
-    let text = art.text;
+    let text = art.cut.text;
     let bare = width + points(art, text.left) + points(art, text.right);
     let mut at = in_the_middle(ui, bare, natural(centre.unwrap_or(art)).y);
     // As wide as the wider wing at both sides, so that the words stay in the middle.
@@ -459,8 +458,8 @@ pub fn readout(ui: &Ui, left: f32, right: f32, width: f32) -> Option<Rect> {
     part(ui, art, at);
     if let (Some(true), Some(c)) = (winged, centre) {
         let mut mesh = egui::Mesh::with_texture(c.texture.id());
-        columns(&mut mesh, c, at.left_top() - egui::vec2(before, 0.0), 0, c.insets.left);
-        columns(&mut mesh, c, at.right_top(), c.size[0].saturating_sub(c.insets.right), c.size[0]);
+        columns(&mut mesh, c, at.left_top() - egui::vec2(before, 0.0), 0, c.cut.insets.left);
+        columns(&mut mesh, c, at.right_top(), c.cut.size[0].saturating_sub(c.cut.insets.right), c.cut.size[0]);
         ui.painter().add(egui::Shape::mesh(mesh));
     }
     Some(Rect::from_min_max(at.min + egui::vec2(points(art, text.left), points(art, text.top)), at.max - egui::vec2(points(art, text.right), points(art, text.bottom))))
@@ -468,7 +467,7 @@ pub fn readout(ui: &Ui, left: f32, right: f32, width: f32) -> Option<Rect> {
 
 /// How wide the wings of the top bar's centre are, left and right.
 fn wings(art: &Art) -> (f32, f32) {
-    (points(art, art.insets.left), points(art, art.insets.right))
+    (points(art, art.cut.insets.left), points(art, art.cut.insets.right))
 }
 
 /// `width` x `height` in the middle of the whole bar whose content `ui` is, on whole pixels.
@@ -481,7 +480,7 @@ fn in_the_middle(ui: &Ui, width: f32, height: f32) -> Rect {
 
 /// Adds the columns `from` to `to` of `art` to `mesh`, at their own size, with their corner at `at`.
 fn columns(mesh: &mut egui::Mesh, art: &Art, at: egui::Pos2, from: u32, to: u32) {
-    let u = |x: u32| x as f32 / art.size[0].max(1) as f32;
+    let u = |x: u32| x as f32 / art.cut.size[0].max(1) as f32;
     let size = egui::vec2(points(art, to.saturating_sub(from)), natural(art).y);
     mesh.add_rect_with_uv(Rect::from_min_size(at, size), Rect::from_min_max(egui::pos2(u(from), 0.0), egui::pos2(u(to), 1.0)), Color32::WHITE);
 }
@@ -528,9 +527,9 @@ pub fn strip(ui: &Ui, slot: Option<egui::layers::ShapeIdx>, whole: Rect, message
     let art = w.art("bottom_bar_strip")?;
     let rest = ui.available_rect_before_wrap();
     let need = rest.left() + if message { MESSAGE_MIN } else { 0.0 };
-    let (mut end, mut ground) = (rest.right() - STRIP_GAP, rest.right() - STRIP_GAP - points(art, art.text.right));
+    let (mut end, mut ground) = (rest.right() - STRIP_GAP, rest.right() - STRIP_GAP - points(art, art.cut.text.right));
     if ground < need {
-        (end, ground) = (whole.right() + points(art, art.insets.right), rest.right());
+        (end, ground) = (whole.right() + points(art, art.cut.insets.right), rest.right());
     }
     ui.painter().set(slot, picture(ui, art, whole.with_max_x(end)));
     Some(ground)
@@ -549,12 +548,12 @@ pub fn message_frame(ui: &Ui, whole: Rect, strip: Option<f32>, message: bool) ->
     let room = message_room(whole, left.left(), strip.map_or(left.right(), |end| end.min(left.right())))?;
     part(ui, art, room);
     let px = |v: u32| points(art, v);
-    Some(Rect::from_min_max(room.min + egui::vec2(px(art.text.left), px(art.text.top)), room.max - egui::vec2(px(art.text.right), px(art.text.bottom))))
+    Some(Rect::from_min_max(room.min + egui::vec2(px(art.cut.text.left), px(art.cut.text.top)), room.max - egui::vec2(px(art.cut.text.right), px(art.cut.text.bottom))))
 }
 
 /// How far a card's fill stays inside its frame, and its corner radius: the frame's corners cover both.
 pub fn card_fill(art: &Art) -> (f32, u8) {
-    let Insets { left, top, right, bottom } = art.insets;
+    let Insets { left, top, right, bottom } = art.cut.insets;
     (FRAME_LAP, (points(art, left.min(top).min(right).min(bottom)) / 2.0) as u8)
 }
 
@@ -599,8 +598,8 @@ pub fn title_ornament(ui: &Ui, from: Rect) {
 
 /// Where the ground for words ends at the right when `art` lies over `bar`.
 fn words_end(art: &Art, bar: Rect) -> f32 {
-    let end = art.size[0].saturating_sub(art.text.right);
-    if end <= art.insets.left { bar.left() + points(art, end) } else { bar.right() - points(art, art.text.right) }
+    let end = art.cut.size[0].saturating_sub(art.cut.text.right);
+    if end <= art.cut.insets.left { bar.left() + points(art, end) } else { bar.right() - points(art, art.cut.text.right) }
 }
 
 fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
@@ -611,7 +610,7 @@ fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
     }
     let own = natural(art);
     let left = from.right() + ORNAMENT_GAP;
-    let (width, least) = if art.insets == Insets::ZERO { (own.x, own.x) } else { (to - left, ORNAMENT_MIN) };
+    let (width, least) = if art.cut.insets == Insets::ZERO { (own.x, own.x) } else { (to - left, ORNAMENT_MIN) };
     if to - left >= least {
         part(ui, art, Rect::from_min_size(egui::pos2(left, from.center().y - own.y / 2.0), egui::vec2(width, own.y)));
     }
@@ -621,7 +620,7 @@ fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
 /// at `to`.
 fn round(ui: &Ui, art: &Art, from: Rect, to: f32) {
     let px = |v: u32| points(art, v);
-    let at = Rect::from_min_max(from.min - egui::vec2(px(art.text.left), px(art.text.top)), from.max + egui::vec2(px(art.text.right), px(art.text.bottom)));
+    let at = Rect::from_min_max(from.min - egui::vec2(px(art.cut.text.left), px(art.cut.text.top)), from.max + egui::vec2(px(art.cut.text.right), px(art.cut.text.bottom)));
     let clip = ui.clip_rect();
     ui.painter().with_clip_rect(clip.with_max_x(clip.right().min(to))).add(picture(ui, art, at));
 }
@@ -649,7 +648,7 @@ pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
     let has = |key: &str| w.as_ref().and_then(|w| w.art(key));
     if has("section_ornament").is_some() {
         to_the_end(ui, "section_ornament", &r);
-    } else if has("heading_ornament").is_some_and(|art| art.insets != Insets::ZERO && !art.around) {
+    } else if has("heading_ornament").is_some_and(|art| art.cut.insets != Insets::ZERO && !art.around) {
         to_the_end(ui, "heading_ornament", &r);
     }
     r
@@ -661,7 +660,7 @@ pub fn marker(ui: &Ui, tab: Rect) {
     let w = worn(ui);
     let Some(art) = w.as_ref().and_then(|w| w.art("selected_marker")) else { return };
     let half = natural(art).y / 2.0;
-    let (left, right) = (tab.left() - points(art, art.text.left), tab.right() + points(art, art.text.right));
+    let (left, right) = (tab.left() - points(art, art.cut.text.left), tab.right() + points(art, art.cut.text.right));
     let at = Rect::from_min_max(egui::pos2(left, tab.center().y - half), egui::pos2(right, tab.center().y + half));
     // What scrolls in the side bar is clipped at the buttons' sides.
     let mut clip = ui.clip_rect();
@@ -676,13 +675,13 @@ pub fn marker(ui: &Ui, tab: Rect) {
 pub fn icon_room(ui: &Ui, key: &'static str, open: bool) -> Option<f32> {
     let w = worn(ui)?;
     let art = w.icon(key, open)?;
-    Some(points(art, art.size[0]) + ICON_EDGE)
+    Some(points(art, art.cut.size[0]) + ICON_EDGE)
 }
 
 /// Draws the picture of the page button `key` at the right of the button `tab`.
 pub fn icon(ui: &Ui, key: &'static str, tab: Rect, open: bool) {
     if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key, open)) {
-        let size = egui::vec2(points(art, art.size[0]), points(art, art.size[1]));
+        let size = egui::vec2(points(art, art.cut.size[0]), points(art, art.cut.size[1]));
         let middle = egui::pos2(tab.right() - ICON_EDGE - size.x / 2.0, tab.center().y);
         part(ui, art, Rect::from_center_size(middle, size));
     }
@@ -697,7 +696,7 @@ pub fn warning(ui: &mut Ui, text: &str) -> egui::Response {
     };
     let pad = metrics(ui).map_or(0.0, |m| m.warning_padding);
     let side = |v: u32| points(art, v).max(pad) as i8;
-    let margin = egui::Margin { left: side(art.text.left), top: side(art.text.top), right: side(art.text.right), bottom: side(art.text.bottom) };
+    let margin = egui::Margin { left: side(art.cut.text.left), top: side(art.cut.text.top), right: side(art.cut.text.right), bottom: side(art.cut.text.bottom) };
     let slot = ui.painter().add(egui::Shape::Noop);
     let r = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -718,7 +717,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::button_look::VEIL;
     use crate::skin::{self, tests as skins};
-    use crate::skin_geometry::EdgeMode;
+    use crate::skin_geometry::{EdgeMode, Slice};
     use crate::theme::THEMES;
     use crate::theme_picture::Range;
     use eframe::egui::{pos2, vec2, Shape};
@@ -731,7 +730,7 @@ pub(crate) mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), around: false, clear: false, density: 1, range, ink: None }
+        Art { texture, cut: Slice { size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, density: 1, edge: EdgeMode::Stretch }, anchor: Default::default(), around: false, clear: false, range, ink: None }
     }
 
     /// A style with one bar whose middle is `v`.
@@ -1779,7 +1778,7 @@ pub(crate) mod tests {
         }
         assert!(w.looks.iter().all(|l| l.is_some()));
         assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
-        assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (Some(88.0), Some(72.0)));
+        assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (88.0, 72.0));
     }
 
     #[test]
@@ -1801,12 +1800,12 @@ pub(crate) mod tests {
         assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
         assert!(w.play_mark, "Play keeps its triangle");
         for key in ["heading_ornament", "title_ornament"] {
-            assert_eq!(w.art(key).unwrap().insets, Insets::ZERO, "{key}: speed lines keep their length");
+            assert_eq!(w.art(key).unwrap().cut.insets, Insets::ZERO, "{key}: speed lines keep their length");
         }
         // Words end before the cream part of either bar, which is no ground for them.
         for key in ["top_bar", "bottom_bar_strip"] {
             let art = w.art(key).unwrap();
-            assert!(art.text.right >= art.insets.right, "{key}");
+            assert!(art.cut.text.right >= art.cut.insets.right, "{key}");
         }
     }
 
@@ -1833,7 +1832,7 @@ pub(crate) mod tests {
         }
         // Words end before the plate of "Open folder" and before the strip's end.
         for key in ["top_bar", "bottom_bar_strip"] {
-            assert!(w.art(key).unwrap().text.right > 0, "{key}");
+            assert!(w.art(key).unwrap().cut.text.right > 0, "{key}");
         }
     }
 
@@ -1887,7 +1886,7 @@ pub(crate) mod tests {
         for style in skin::STYLES {
             let w = built_in(style.id);
             for (key, sideways, down) in [("top_bar", true, false), ("top_bar_readout", true, false), ("side_bar", false, true), ("bottom_bar", true, false), ("bottom_bar_strip", true, false), ("content_frame", true, true)] {
-                let Some(art) = w.art(key).filter(|a| a.edge != EdgeMode::Stretch) else { continue };
+                let Some(art) = w.art(key).filter(|a| a.cut.edge != EdgeMode::Stretch) else { continue };
                 let bytes = style.pictures.iter().find(|(n, _)| *n == format!("{key}.webp")).unwrap().1;
                 let pic = crate::theme_picture::decode(bytes, 3840).unwrap();
                 // The colour as it shows on black: the glass inside the frame is clear.
@@ -1895,7 +1894,7 @@ pub(crate) mod tests {
                     let i = ((y * pic.width + x) * 4) as usize;
                     [0, 1, 2].map(|c| f32::from(pic.rgba[i + c]) * f32::from(pic.rgba[i + 3]) / 255.0)
                 };
-                let (wide, high, i, t) = (pic.width, pic.height, art.insets, art.text);
+                let (wide, high, i, t) = (pic.width, pic.height, art.cut.insets, art.cut.text);
                 // Over the frame's own thickness, where the picture says it.
                 let (l, r) = (i.left.min(t.left), i.right.min(t.right));
                 let (o, u) = (i.top.min(t.top), i.bottom.min(t.bottom));
@@ -1938,7 +1937,7 @@ pub(crate) mod tests {
                 for (key, fill, wish, other) in bare_words(&w, &p) {
                     let art = w.art(key).unwrap();
                     let ([ink], plate, alpha) = stand(art, fill, [wish], other);
-                    let c = least(&colours(style, key, None, art.text), 255, fill, plate, alpha, ink);
+                    let c = least(&colours(style, key, None, art.cut.text), 255, fill, plate, alpha, ink);
                     assert!(c >= TEXT_RATIO, "{}, {name}: {ink:?} on {key} with a backing of {alpha}: {c}", style.id);
                 }
                 for (key, i, on, pairs) in labels(&p) {
@@ -2036,7 +2035,7 @@ pub(crate) mod tests {
         for (key, fill, wish, other) in bare_words(w, p) {
             let art = w.art(key).unwrap();
             let ([ink], plate, alpha) = stand(art, fill, [wish], other);
-            let c = worst(&seen(&json[key], art.text), 255, fill, plate, alpha, ink);
+            let c = worst(&seen(&json[key], art.cut.text), 255, fill, plate, alpha, ink);
             assert!(c >= TEXT_RATIO, "{}, {name}: {ink:?} on {key} with a backing of {alpha}: {c}", style.id);
             assert!(!(light && alpha > 0 && theme::luminance(plate) > 0.2), "{}, {name}: a pale box of {alpha} on {key}", style.id);
         }

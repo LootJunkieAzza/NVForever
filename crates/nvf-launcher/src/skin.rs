@@ -7,11 +7,12 @@
 //! repaired: a style with anything wrong is refused whole and the launcher draws plain.
 
 use crate::blend::{Blend, Role, Shade};
-use crate::button_look::{Look, Pic, Slice};
-use crate::skin_geometry::{Anchor, admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
+use crate::button_look::{Look, Pic};
+use crate::skin_geometry::{Anchor, EdgeMode, Insets, Metrics, Slice};
 use crate::theme::{self, Palette};
 use crate::theme_picture::{self as pic, Decoded, Range};
 use eframe::egui::{self, Color32, Context, TextureHandle, TextureOptions, Ui};
+use serde::de::{Deserialize, Deserializer, Error, IgnoredAny};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,12 +35,12 @@ pub struct BuiltIn {
 impl BuiltIn {
     /// Who made it.
     pub fn author(&self) -> Option<String> {
-        serde_json::from_str(self.json).ok().map(Skin).and_then(|s| s.author())
+        serde_json::from_str::<File>(self.json).ok()?.author
     }
 
     /// Whether it goes with the theme it is worn in, so another theme needs its pictures read again.
     fn blends(&self) -> bool {
-        serde_json::from_str(self.json).is_ok_and(|map| Blend::of(&map).is_ok_and(|b| b.is_some()))
+        serde_json::from_str::<File>(self.json).is_ok_and(|f| f.blend.is_some())
     }
 }
 
@@ -50,7 +51,7 @@ macro_rules! pictures {
     };
 }
 
-/// The styles built in, in the dropdown's order. Their art is not under the GPL: `CREDITS` beside it.
+/// The styles built in, in the dropdown's order. Who made their art: `CREDITS` beside it.
 pub const STYLES: &[BuiltIn] = &[BuiltIn {
     id: "riveted",
     name: "Riveted Metal",
@@ -174,39 +175,128 @@ pub const STYLES: &[BuiltIn] = &[BuiltIn {
     ),
 }];
 
-/// The parts that are neither buttons nor icons, by their keys in `skin.json`.
-const PARTS: [(&str, PartKind); 17] = [
-    ("top_bar", PartKind::TopBar),
-    ("side_bar", PartKind::SideBar),
-    ("bottom_bar", PartKind::BottomBar),
-    ("top_bar_centre", PartKind::TopBarCentre),
-    // The same piece as the countdown's ground.
-    ("top_bar_readout", PartKind::TopBarCentre),
-    ("bottom_bar_strip", PartKind::BottomBarStrip),
-    ("message_frame", PartKind::MessageFrame),
-    ("page_scene", PartKind::PageScene),
-    ("content_frame", PartKind::ContentFrame),
-    ("content_decoration", PartKind::ContentDecoration),
-    ("card_frame", PartKind::CardFrame),
-    ("text_box_frame", PartKind::TextBoxFrame),
-    ("selected_marker", PartKind::SelectedMarker),
-    ("heading_ornament", PartKind::HeadingOrnament),
-    ("section_ornament", PartKind::HeadingOrnament),
-    // Beside the launcher's name in the top bar.
-    ("title_ornament", PartKind::HeadingOrnament),
-    ("warning_plate", PartKind::WarningPlate),
-];
+/// A style's `skin.json`. What it draws beside `main_button`, `button`, `page_button` and `icons` stands
+/// in it by the name that `skin_paint` asks for (`top_bar`, `card_frame`).
+#[derive(serde::Deserialize)]
+struct File {
+    #[serde(rename = "format")]
+    _format: IgnoredAny,
+    author: Option<String>,
+    #[serde(default)]
+    metrics: Metrics,
+    blend: Option<Blend>,
+    ink: Option<Ink>,
+    /// The three kinds of button by state: `normal`, `hovered`, `pressed`, `disabled`, `selected`.
+    #[serde(default)]
+    main_button: BTreeMap<String, Part>,
+    #[serde(default)]
+    button: BTreeMap<String, Part>,
+    #[serde(default)]
+    page_button: BTreeMap<String, Part>,
+    #[serde(default)]
+    icons: BTreeMap<String, Part>,
+    #[serde(flatten)]
+    parts: BTreeMap<String, Part>,
+}
+
+/// One picture in it: its file, and how that is drawn ([`Slice`], [`Art`]).
+#[derive(serde::Deserialize)]
+struct Part {
+    file: String,
+    #[serde(default)]
+    insets: Insets,
+    text: Option<Insets>,
+    #[serde(default)]
+    edge: EdgeMode,
+    #[serde(default = "one")]
+    density: u8,
+    #[serde(default)]
+    anchor: Anchor,
+    #[serde(default)]
+    around: bool,
+    #[serde(default)]
+    clear: bool,
+    /// Lamps and neon shine in their own colours, whatever the theme.
+    #[serde(default)]
+    keep: bool,
+    /// Play keeps the launcher's triangle on it.
+    #[serde(default)]
+    mark: bool,
+    /// The picture in its place in a light theme.
+    light: Option<Box<Part>>,
+    /// The picture in its place while its page is open.
+    selected: Option<Box<Part>>,
+    ink: Option<Label>,
+}
+
+fn one() -> u8 {
+    1
+}
+
+/// The words of a button's own, and the plate behind them.
+#[derive(serde::Deserialize)]
+struct Label {
+    #[serde(deserialize_with = "colour")]
+    plate: Color32,
+    #[serde(deserialize_with = "colour")]
+    text: Color32,
+}
+
+/// Reads a colour as `skin.json` writes it (`#RRGGBB`).
+pub fn colour<'de, D: Deserializer<'de>>(from: D) -> Result<Color32, D::Error> {
+    crate::custom_theme::parse_hex(&String::deserialize(from)?).ok_or_else(|| D::Error::custom("not a colour"))
+}
+
+impl File {
+    /// Its pictures by name: `top_bar` and `top_bar.light`, `button.normal`, `icon.home` and
+    /// `icon.home.selected`.
+    fn pictures(self) -> Vec<(String, Part)> {
+        let mut out: Vec<(String, Part)> = self.parts.into_iter().collect();
+        for (kind, of) in [("main_button", self.main_button), ("button", self.button), ("page_button", self.page_button), ("icon", self.icons)] {
+            out.extend(of.into_iter().map(|(name, part)| (format!("{kind}.{name}"), part)));
+        }
+        for i in 0..out.len() {
+            let (name, part) = &mut out[i];
+            let others = [("light", part.light.take()), ("selected", part.selected.take())].map(|(case, other)| other.map(|o| (format!("{name}.{case}"), *o)));
+            out.extend(others.into_iter().flatten());
+        }
+        out
+    }
+}
+
+/// What the picture `name` is, for its colours in a theme.
+fn role(name: &str) -> Role {
+    let (name, case) = name.split_once('.').unwrap_or((name, ""));
+    match name {
+        "icon" => Role::Icon,
+        "main_button" => Role::Play,
+        "page_button" if case == "selected" => Role::OpenPage,
+        "page_scene" => Role::Scene,
+        "content_decoration" => Role::Keep,
+        "content_frame" => Role::Page,
+        "card_frame" => Role::Frame,
+        "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" if case == "light" => Role::LightOrnament,
+        "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" => Role::Ornament,
+        _ => Role::Bar,
+    }
+}
 
 /// The words of a style's own, which suit its pictures: they are used in a theme whose words would need
 /// so much of a backing that little of a picture is left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 pub struct Ink {
+    #[serde(deserialize_with = "colour")]
     pub text: Color32,
+    #[serde(deserialize_with = "colour")]
     pub weak: Color32,
+    #[serde(deserialize_with = "colour")]
     pub accent: Color32,
+    #[serde(deserialize_with = "colour")]
     pub good: Color32,
+    #[serde(deserialize_with = "colour")]
     pub bad: Color32,
     /// The colour of the backing behind them, where they need one.
+    #[serde(deserialize_with = "colour")]
     pub plate: Color32,
 }
 
@@ -224,33 +314,16 @@ impl Ink {
     }
 }
 
-/// The colours `names` of the `"ink"` in `of`. `Err`: it is there, but not whole.
-pub fn inks_of<const N: usize>(of: &serde_json::Map<String, serde_json::Value>, names: [&str; N]) -> Result<Option<[Color32; N]>, ()> {
-    let Some(ink) = of.get("ink") else { return Ok(None) };
-    let mut out = [Color32::BLACK; N];
-    for (c, name) in out.iter_mut().zip(names) {
-        *c = ink.get(name).and_then(|v| v.as_str()).and_then(crate::custom_theme::parse_hex).ok_or(())?;
-    }
-    Ok(Some(out))
-}
-
-/// One part, uploaded.
+/// One picture, uploaded.
 pub struct Art {
     pub texture: TextureHandle,
-    /// The picture's size in its own pixels, as are `insets` and `text`.
-    pub size: [u32; 2],
-    pub insets: Insets,
-    /// How far in from each side the text on it stands.
-    pub text: Insets,
-    pub edge: EdgeMode,
+    pub cut: Slice,
     /// The corner of the page it stands in (`content_decoration`).
     pub anchor: Anchor,
-    /// An ornament lies round its words, as far past them as `text` says, not beside them.
+    /// An ornament lies round its words, as far past them as `cut.text` says, not beside them.
     pub around: bool,
     /// The top bar's centre keeps off the pieces at the bar's ends, and is left out where they meet.
     pub clear: bool,
-    /// The picture's pixels per point: 1 or 2.
-    pub density: u8,
     /// The colours it holds where its text stands.
     pub range: Range,
     /// The style's own words, if it has any.
@@ -259,7 +332,7 @@ pub struct Art {
 
 /// What the window wears.
 pub struct Worn {
-    pub metrics: SkinMetrics,
+    pub metrics: Metrics,
     /// The colours the theme is drawn in while this is worn; none: its own (`theme::set_worn_colours`).
     pub colours: Option<Palette>,
     /// The dark edges of the page, in a light theme.
@@ -268,24 +341,25 @@ pub struct Worn {
     pub looks: [Option<Look>; 3],
     /// Play keeps the launcher's triangle on the style's picture.
     pub play_mark: bool,
-    parts: BTreeMap<&'static str, Art>,
-    /// Those that look otherwise in a light theme.
-    light: BTreeMap<&'static str, Art>,
-    /// By key, and whether it is the one of the open page.
-    icons: BTreeMap<(&'static str, bool), Art>,
-    /// Keeps the buttons' textures alive (a `Look` holds only their ids).
-    _textures: Vec<TextureHandle>,
+    /// All its pictures, by the names of [`File::pictures`].
+    art: BTreeMap<String, Art>,
 }
 
 impl Worn {
+    /// The picture `name`, or the one it has for `case` while that is so.
+    fn get(&self, name: &str, case: &str, so: bool) -> Option<&Art> {
+        let other = if so { self.art.get(&format!("{name}.{case}")) } else { None };
+        other.or_else(|| self.art.get(name))
+    }
+
     /// The picture of a part, as it suits the theme in use.
     pub fn art(&self, part: &str) -> Option<&Art> {
-        self.light.get(part).filter(|_| theme::dark_text(&theme::p())).or_else(|| self.parts.get(part))
+        self.get(part, "light", theme::dark_text(&theme::p()))
     }
 
     /// The picture of a page button; `open`: its page is the open one, which can have its own.
-    pub fn icon(&self, key: &'static str, open: bool) -> Option<&Art> {
-        self.icons.get(&(key, open)).or_else(|| self.icons.get(&(key, false)))
+    pub fn icon(&self, key: &str, open: bool) -> Option<&Art> {
+        self.get(&format!("icon.{key}"), "selected", open)
     }
 }
 
@@ -353,49 +427,25 @@ fn marked<R>(home: Option<&Path>, id: &str, read: impl FnOnce() -> R) -> Option<
     result
 }
 
-/// Which picture of the style a part is.
-#[derive(Debug, Clone, Copy)]
-enum Place {
-    Part(&'static str),
-    /// The same in a light theme.
-    Light(&'static str),
-    /// Of a page button; `true`: while its page is open.
-    Icon(&'static str, bool),
-    /// Of Play, regular buttons or page tabs, in one state.
-    Button(usize, ButtonState),
-}
-
-/// One part, read: its place, its file's index and how it is drawn.
+/// One picture, read: its file's index, and how it is drawn.
 struct Read {
-    place: Place,
     file: usize,
-    insets: Insets,
-    text: Insets,
-    edge: EdgeMode,
-    anchor: Anchor,
-    around: bool,
-    clear: bool,
-    density: u8,
+    part: Part,
+    cut: Slice,
     range: Range,
-    /// The plate and the words of a button's picture.
-    label: Option<(Color32, Color32)>,
 }
 
 /// A style's files, decoded and measured, ready to become textures.
 struct Files {
-    metrics: SkinMetrics,
+    metrics: Metrics,
     colours: Option<Palette>,
     shade: Option<Shade>,
     play_mark: bool,
     ink: Option<Ink>,
-    /// Each picture, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
+    /// Each file, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
     pictures: Vec<(String, Decoded, bool)>,
-    parts: Vec<Read>,
+    parts: Vec<(String, Read)>,
 }
-
-/// How far in from the top and the bottom a button's label stands when its picture does not say, in
-/// points.
-const BUTTON_TEXT_EDGE: u32 = 3;
 
 /// The colours `d` holds inside `text`; those of all of it when nothing is left inside.
 fn range_inside(d: &Decoded, text: Insets) -> Range {
@@ -408,118 +458,41 @@ fn range_inside(d: &Decoded, text: Insets) -> Range {
     Range::of(&inside)
 }
 
-/// The picture that `part` has of its own for `case`.
-fn nested(part: &SkinPart, case: &str) -> Option<SkinPart> {
-    part.0.get(case)?.as_object().cloned().map(SkinPart)
-}
-
-/// Every part `skin` names, in one fixed order.
-fn parts_of(skin: &Skin) -> Vec<(Place, PartKind, SkinPart)> {
-    let mut out = Vec::new();
-    for (key, kind) in PARTS {
-        let part = skin.part(key);
-        out.extend(part.as_ref().and_then(|p| nested(p, "light")).map(|p| (Place::Light(key), kind, p)));
-        out.extend(part.map(|p| (Place::Part(key), kind, p)));
-    }
-    for state in ButtonState::ALL {
-        out.extend(skin.main_button(state).map(|p| (Place::Button(0, state), PartKind::MainButton, p)));
-        out.extend(skin.button(state).map(|p| (Place::Button(1, state), PartKind::Button, p)));
-        out.extend(skin.page_button(state).map(|p| (Place::Button(2, state), PartKind::PageButton, p)));
-    }
-    for key in ICON_KEYS {
-        let icon = skin.icon(key);
-        let open = icon.as_ref().and_then(|p| nested(p, "selected"));
-        out.extend(icon.map(|p| (Place::Icon(key, false), PartKind::Icon, p)));
-        out.extend(open.map(|p| (Place::Icon(key, true), PartKind::Icon, p)));
-    }
-    out
-}
-
-/// What the picture in `place` is, for its colours in a theme.
-fn role(place: Place) -> Role {
-    match place {
-        Place::Icon(..) => Role::Icon,
-        Place::Button(0, _) => Role::Play,
-        Place::Button(2, ButtonState::Selected) => Role::OpenPage,
-        Place::Button(..) => Role::Bar,
-        Place::Part(key) | Place::Light(key) => match key {
-            "page_scene" => Role::Scene,
-            "content_decoration" => Role::Keep,
-            "content_frame" => Role::Page,
-            "card_frame" => Role::Frame,
-            "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" => match place {
-                Place::Light(_) => Role::LightOrnament,
-                _ => Role::Ornament,
-            },
-            _ => Role::Bar,
-        },
-    }
-}
-
-/// Reads a style whole for the theme `p`, or says that something about it is wrong. `None` for anything: the pictures
-/// are our own, so nothing is shrunk, skipped or repaired.
+/// Reads a style whole for the theme `p`. `None` for anything wrong about it: the pictures are our own,
+/// so nothing is shrunk, skipped or repaired.
 fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
-    let skin = Skin(serde_json::from_str(style.json).ok()?);
-    if skin.is_newer_format() {
-        return None;
-    }
-    let blend = Blend::of(&skin.0).ok()?;
-    let ink = inks_of(&skin.0, ["text", "weak", "accent", "good", "bad", "plate"]).ok()?;
-    let ink = ink.or(blend.and_then(|b| b.ink).filter(|_| theme::dark_text(p)));
-    let ink = ink.map(|[text, weak, accent, good, bad, plate]| Ink { text, weak, accent, good, bad, plate });
-    let mut files: Vec<(String, &'static [u8], bool, Role)> = Vec::new();
-    let mut items = Vec::new();
-    let mut parts = Vec::new();
-    for (place, kind, part) in parts_of(&skin) {
-        let name = part.file()?;
-        let &(_, bytes) = style.pictures.iter().find(|(n, _)| *n == name)?;
-        let whole = part.insets() == Insets::ZERO;
-        let file = files.iter().position(|(n, ..)| n == name).unwrap_or_else(|| {
-            // Lamps and neon shine in their own colours, whatever the theme.
-            let role = if part.flag("keep") { Role::Keep } else { role(place) };
-            files.push((name.to_string(), bytes, true, role));
-            files.len() - 1
-        });
-        files[file].2 &= whole;
-        let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
-        if width.max(height) > part_max_side(kind, max_side) {
-            return None;
-        }
-        items.push(BudgetItem { key: format!("{place:?}"), kind, file: name.to_string(), width, height, mipmaps: whole, disk_bytes: bytes.len() as u64 });
-        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text)));
-        parts.push((place, file, part, label));
-    }
-    if admit_parts(&items, SKIN_TEXTURE_BUDGET, SKIN_DISK_CAP).iter().any(|d| d.outcome != BudgetOutcome::Admitted) {
-        return None;
-    }
+    let file: File = serde_json::from_str(style.json).ok()?;
+    let (metrics, blend) = (file.metrics, file.blend);
+    let ink = file.ink.or(blend.and_then(|b| b.ink).filter(|_| theme::dark_text(p)));
+    let play_mark = file.main_button.get("normal").is_some_and(|part| part.mark);
     let painter = blend.and_then(|b| b.painter(p));
-    let pictures = files
-        .into_iter()
-        .map(|(name, bytes, whole, role)| {
+    let mut pictures: Vec<(String, Decoded, bool)> = Vec::new();
+    let mut parts = Vec::new();
+    for (name, part) in file.pictures() {
+        let known = pictures.iter().position(|(n, ..)| *n == part.file);
+        let file = known.unwrap_or(pictures.len());
+        if known.is_none() {
+            let &(_, bytes) = style.pictures.iter().find(|(n, _)| *n == part.file)?;
+            let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+            if width.max(height) > max_side {
+                return None;
+            }
             let mut d = pic::decode(bytes, max_side).ok()?;
             if let Some(painter) = &painter {
-                painter.paint(role, &mut d);
+                painter.paint(if part.keep { Role::Keep } else { role(&name) }, &mut d);
             }
-            Some((name, d, whole))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let parts = parts
-        .into_iter()
-        .map(|(place, file, part, label)| {
-            let (insets, density) = (part.insets(), part.density());
-            let text = match place {
-                // A small button's label reaches over the frame at the top and the bottom.
-                Place::Button(..) => part.own_text().unwrap_or_else(|| {
-                    let edge = BUTTON_TEXT_EDGE * u32::from(density);
-                    Insets::new(insets.left, edge, insets.right, edge)
-                }),
-                _ => part.text(),
-            };
-            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), around: part.flag("around"), clear: part.flag("clear"), density, range: range_inside(&pictures[file].1, text), label }
-        })
-        .collect();
-    let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
-    Some(Files { metrics: skin.metrics().unwrap_or_default(), colours: blend.map(|b| b.colours(p)), shade: blend.and_then(|b| b.page_shade(p)), play_mark, ink, pictures, parts })
+            pictures.push((part.file.clone(), d, true));
+        }
+        let (_, d, whole) = &mut pictures[file];
+        *whole &= part.insets == Insets::ZERO;
+        // A small button's label reaches over the frame at the top and the bottom, to 3 points from them.
+        let edge = 3 * u32::from(part.density);
+        let usual = if name.contains("button.") { Insets { top: edge, bottom: edge, ..part.insets } } else { part.insets };
+        let text = part.text.unwrap_or(usual);
+        let cut = Slice { size: [d.width, d.height], insets: part.insets, text, density: part.density, edge: part.edge };
+        parts.push((name, Read { file, cut, range: range_inside(d, text), part }));
+    }
+    Some(Files { metrics, colours: blend.map(|b| b.colours(p)), shade: blend.and_then(|b| b.page_shade(p)), play_mark, ink, pictures, parts })
 }
 
 /// A picture that is cut keeps its size, so it needs no mipmaps; one drawn whole (an icon) may be
@@ -528,38 +501,24 @@ fn texture_options(whole: bool) -> TextureOptions {
     TextureOptions { mipmap_mode: whole.then_some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
 }
 
-fn art(texture: TextureHandle, size: [u32; 2], r: &Read, ink: Option<Ink>) -> Art {
-    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, around: r.around, clear: r.clear, density: r.density, range: r.range, ink }
-}
-
 fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
-    let textures: Vec<(TextureHandle, [u32; 2])> = files
-        .pictures
-        .into_iter()
-        .map(|(name, d, whole)| {
-            let image = egui::ColorImage::from_rgba_premultiplied([d.width as usize, d.height as usize], &d.rgba);
-            (ctx.load_texture(format!("style-{id}-{name}"), image, texture_options(whole)), [d.width, d.height])
-        })
-        .collect();
-    let (mut parts, mut light, mut icons) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    let mut buttons = [[None; ButtonState::ALL.len()]; 3];
-    for r in files.parts {
-        let (texture, size) = textures[r.file].clone();
-        match r.place {
-            Place::Button(kind, state) => {
-                let slice = Slice { size, insets: r.insets, text: r.text, density: r.density, edge: r.edge };
-                buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice), ink: r.label });
-            }
-            Place::Part(key) => drop(parts.insert(key, art(texture, size, &r, files.ink))),
-            Place::Light(key) => drop(light.insert(key, art(texture, size, &r, files.ink))),
-            Place::Icon(key, open) => drop(icons.insert((key, open), art(texture, size, &r, files.ink))),
-        }
-    }
-    let looks = buttons.map(|b| {
-        let of = |s: ButtonState| b[s as usize];
-        of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled), on_page: true })
+    let textures = files.pictures.into_iter().map(|(name, d, whole)| {
+        let image = egui::ColorImage::from_rgba_premultiplied([d.width as usize, d.height as usize], &d.rgba);
+        ctx.load_texture(format!("style-{id}-{name}"), image, texture_options(whole))
     });
-    Worn { metrics: files.metrics, colours: files.colours, shade: files.shade, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
+    let (textures, ink) = (textures.collect::<Vec<_>>(), files.ink);
+    let (mut art, mut pics) = (BTreeMap::new(), BTreeMap::new());
+    for (name, Read { file, part, cut, range }) in files.parts {
+        let texture = textures[file].clone();
+        let label = part.ink.map(|own| (own.plate, own.text)).or(ink.map(|i| (i.plate, i.text)));
+        pics.insert(name.clone(), Pic { id: texture.id(), range, slice: Some(cut), ink: label });
+        art.insert(name, Art { texture, cut, anchor: part.anchor, around: part.around, clear: part.clear, range, ink });
+    }
+    let looks = ["main_button", "button", "page_button"].map(|kind| {
+        let of = |state: &str| pics.get(&format!("{kind}.{state}")).copied();
+        of("normal").map(|normal| Look { normal, hover: of("hovered"), pressed: of("pressed"), selected: of("selected"), disabled: of("disabled"), on_page: true })
+    });
+    Worn { metrics: files.metrics, colours: files.colours, shade: files.shade, looks, play_mark: files.play_mark, art }
 }
 
 /// Which style the player wants, how far it has got, and its textures.
@@ -651,8 +610,9 @@ impl Skins {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::skin_geometry::MIN_CONTENT_WIDTH;
+    use crate::skin_geometry::{MIN_CONTENT_WIDTH, SIDE_BAR_WIDTH};
     use image::ImageEncoder;
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -681,6 +641,17 @@ pub(crate) mod tests {
             .collect();
         all.leak()
     }
+
+    fn file(style: &BuiltIn) -> File {
+        serde_json::from_str(style.json).unwrap()
+    }
+
+    /// What a `skin.json` can hold.
+    const KEYS: [&str; 26] = [
+        "format", "author", "metrics", "ink", "blend", "icons", "main_button", "button", "page_button",
+        "top_bar", "side_bar", "bottom_bar", "top_bar_centre", "top_bar_readout", "bottom_bar_strip", "message_frame", "page_scene", "content_frame",
+        "content_decoration", "card_frame", "text_box_frame", "selected_marker", "heading_ornament", "section_ornament", "title_ornament", "warning_plate",
+    ];
 
     const PLAIN: &str = r#"{"format":1,"author":"A","metrics":{"top_bar_height":88},
         "top_bar":{"file":"bar.png","insets":[8,2,6,2],"text":[4,4,4,4],"edge":"repeat"},
@@ -735,10 +706,10 @@ pub(crate) mod tests {
         let (s, _ctx) = load(one(), "plain");
         let w = s.worn().expect("it loads");
         let bar = w.art("top_bar").expect("the bar is there");
-        assert_eq!((bar.size, bar.insets, bar.edge, bar.density), ([40, 20], Insets::new(8, 2, 6, 2), EdgeMode::Repeat, 1));
-        assert_eq!(bar.text, Insets::new(4, 4, 4, 4));
-        assert_eq!(w.metrics.top_bar_height, Some(88.0));
-        assert_eq!(w.icon("home", false).map(|a| a.size), Some([16, 16]));
+        assert_eq!((bar.cut.size, bar.cut.insets, bar.cut.edge, bar.cut.density), ([40, 20], Insets::new(8, 2, 6, 2), EdgeMode::Repeat, 1));
+        assert_eq!(bar.cut.text, Insets::new(4, 4, 4, 4));
+        assert_eq!(w.metrics.top_bar_height, 88.0);
+        assert_eq!(w.icon("home", false).map(|a| a.cut.size), Some([16, 16]));
         assert!(w.icon("mods", false).is_none() && w.art("card_frame").is_none());
         let button = w.looks[1].expect("regular buttons are dressed");
         let slice = button.normal.slice.expect("a style's pictures are cut");
@@ -762,7 +733,7 @@ pub(crate) mod tests {
         let w = worn("");
         assert_eq!(w.art("content_decoration").unwrap().anchor, Anchor::TopRight);
         assert!(w.art("title_ornament").is_some() && w.art("top_bar_readout").is_some());
-        let width = |key: &'static str, open: bool| w.icon(key, open).map(|a| a.size[0]);
+        let width = |key: &'static str, open: bool| w.icon(key, open).map(|a| a.cut.size[0]);
         assert_eq!((width("game", false), width("game", true)), (Some(16), Some(20)));
         assert_eq!(width("home", true), Some(16), "without one of its own the usual icon stays");
         assert_eq!(width("mods", true), None);
@@ -803,7 +774,7 @@ pub(crate) mod tests {
         let pictures = [("a.png", framed(16, 16, 0, 9)), ("b.png", framed(20, 16, 0, 200))];
         let (s, _ctx) = load(styles(&[("s", json, &pictures)]), "s");
         let w = s.worn().expect("it loads");
-        let seen = |part: &str| w.art(part).map(|a| (a.size[0], a.insets.left));
+        let seen = |part: &str| w.art(part).map(|a| (a.cut.size[0], a.cut.insets.left));
         theme::set_palette(theme::builtin("mojave").palette);
         assert_eq!((seen("content_frame"), seen("card_frame")), (Some((16, 2)), Some((16, 0))));
         theme::set_palette(crate::skin_paint::tests::parchment());
@@ -860,12 +831,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_newer_format_or_a_missing_file_is_refused_whole() {
-        let newer = PLAIN.replace("\"format\":1", "\"format\":2");
+    fn a_torn_or_a_missing_file_is_refused_whole() {
         let no_icon: Vec<_> = plain().into_iter().take(2).collect();
         let mut torn = plain();
         torn[1].1.truncate(40);
-        for (json, pictures) in [(newer.as_str(), plain()), (PLAIN, no_icon), (PLAIN, torn), ("{", plain()), ("[]", plain())] {
+        for (json, pictures) in [(PLAIN, no_icon), (PLAIN, torn), ("{", plain()), ("[]", plain())] {
             let (s, ctx) = load(styles(&[("bad", json, &pictures)]), "bad");
             assert!(s.worn().is_none(), "{json}");
             assert_eq!(s.trouble(), Some(Trouble::Unreadable));
@@ -900,7 +870,7 @@ pub(crate) mod tests {
         // Long enough for the first one to come in late.
         for _ in 0..50 {
             s.poll(&ctx);
-            assert_eq!(s.worn().unwrap().metrics.top_bar_height, Some(99.0));
+            assert_eq!(s.worn().unwrap().metrics.top_bar_height, 99.0);
             std::thread::sleep(Duration::from_millis(2));
         }
         s.want(Some("a"), &mojave(), None, false, &ctx);
@@ -921,8 +891,7 @@ pub(crate) mod tests {
 
     /// The colours `p` is drawn in while the style of [`blending`] is worn.
     fn bent(p: &Palette) -> Option<Palette> {
-        let block = format!(r#"{{"blend":{}}}"#, crate::blend::tests::BLOCK);
-        Some(Blend::of(&serde_json::from_str(&block).unwrap()).unwrap().unwrap().colours(p))
+        Some(serde_json::from_str::<Blend>(crate::blend::tests::BLOCK).unwrap().colours(p))
     }
 
     #[test]
@@ -1006,7 +975,7 @@ pub(crate) mod tests {
             assert_eq!((with.colours, without.colours), (Some(mojave()), None));
             assert!(with.pictures == without.pictures, "{}: a picture changed", style.id);
             assert_eq!(with.ink, without.ink);
-            assert!(with.parts.iter().map(|p| (p.range, p.label)).eq(without.parts.iter().map(|p| (p.range, p.label))), "{}", style.id);
+            assert!(with.parts.iter().map(|(_, p)| p.range).eq(without.parts.iter().map(|(_, p)| p.range)), "{}", style.id);
         }
     }
 
@@ -1031,9 +1000,8 @@ pub(crate) mod tests {
         // The first part that names a file decides; no style of ours has a file that is used as two things.
         for style in STYLES {
             let mut roles: BTreeMap<String, Role> = BTreeMap::new();
-            for (place, _, part) in parts_of(&Skin(serde_json::from_str(style.json).unwrap())) {
-                let file = part.file().unwrap().to_string();
-                let role = role(place);
+            for (name, Part { file, .. }) in file(style).pictures() {
+                let role = role(&name);
                 assert_eq!(*roles.entry(file.clone()).or_insert(role), role, "{}: {file}", style.id);
             }
         }
@@ -1052,22 +1020,44 @@ pub(crate) mod tests {
         assert!(s.worn().is_some());
     }
 
+    /// No picture is larger than its use needs, and a style's together stay small on disk and on the
+    /// graphics card.
     #[test]
-    fn caps_and_budget_hold() {
-        // An icon may be 256 pixels a side.
-        let json = |file: &str| format!(r#"{{"format":1,"author":"A","icons":{{"home":{{"file":"{file}"}}}}}}"#);
-        let icon = |side: u32| load(styles(&[("s", &json("i.png"), &[("i.png", framed(side, 8, 0, 9))])]), "s").0;
-        assert!(icon(256).worn().is_some());
-        assert_eq!(icon(257).trouble(), Some(Trouble::Unreadable));
-        // And all pictures together 64 MiB: four 1024 x 1024 frames of 4 MiB are fine, but not when
-        // each of five states of three buttons and four frames has one of its own.
-        let big = framed(1024, 1024, 0, 9);
-        let states: Vec<String> = ButtonState::ALL.iter().map(|s| format!(r#""{}":{{"file":"b.png"}}"#, s.key())).collect();
-        let button = format!("{{{}}}", states.join(","));
-        let all = format!(r#"{{"format":1,"author":"A","main_button":{button},"button":{button},"page_button":{button},"card_frame":{{"file":"b.png"}},"content_frame":{{"file":"b.png"}}}}"#);
-        assert_eq!(load(styles(&[("s", &all, &[("b.png", big.clone())])]), "s").0.trouble(), Some(Trouble::Unreadable));
-        let few = r#"{"format":1,"author":"A","card_frame":{"file":"b.png"},"content_frame":{"file":"b.png"}}"#;
-        assert!(load(styles(&[("s", few, &[("b.png", big)])]), "s").0.worn().is_some());
+    fn the_built_in_pictures_keep_their_sizes() {
+        for style in STYLES {
+            let most: BTreeMap<String, u32> = file(style).pictures().into_iter().map(|(name, part)| {
+                let small = ["icon.", "content_decoration", "selected_marker", "heading_ornament", "section_ornament", "title_ornament"].iter().any(|n| name.starts_with(n));
+                let long = ["top_bar", "side_bar", "bottom_bar", "page_scene"].iter().any(|n| name.starts_with(n));
+                (part.file, if small { 256 } else if long { 3840 } else { 1024 })
+            }).collect();
+            let read = read(style, 8192, &mojave()).unwrap();
+            for (name, d, _) in &read.pictures {
+                assert!(d.width.max(d.height) <= most[name], "{}: {name} is {} x {}", style.id, d.width, d.height);
+            }
+            // With mipmaps a picture takes a third more.
+            assert!(read.pictures.iter().map(|(_, d, _)| d.rgba.len() * 4 / 3).sum::<usize>() <= 64 << 20, "{}", style.id);
+            assert!(style.pictures.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() <= 200 << 20, "{}", style.id);
+        }
+    }
+
+    #[test]
+    fn a_picture_too_large_for_the_graphics_card_is_refused() {
+        let json = r#"{"format":1,"author":"A","icons":{"home":{"file":"i.png"}}}"#;
+        let style = &styles(&[("s", json, &[("i.png", framed(256, 8, 0, 9))])])[0];
+        assert!(read(style, 256, &mojave()).is_some() && read(style, 255, &mojave()).is_none());
+    }
+
+    #[test]
+    fn text_area_defaults_to_the_insets() {
+        let text = |json: &str| {
+            let json = format!(r#"{{"format":1,"top_bar":{{"file":"i.png"{json}}}}}"#);
+            let style = &styles(&[("s", &json, &[("i.png", framed(64, 64, 0, 9))])])[0];
+            read(style, 8192, &mojave()).map(|f| f.parts[0].1.cut.text)
+        };
+        assert_eq!(text(r#","insets":[12,4,9,5]"#), Some(Insets::new(12, 4, 9, 5)));
+        assert_eq!(text(r#","insets":[12,4,9,5],"text":[20,6,30,7]"#), Some(Insets::new(20, 6, 30, 7)));
+        assert_eq!(text(""), Some(Insets::ZERO));
+        assert_eq!(text(r#","insets":[12,4,9,5],"text":[1,2,3]"#), None, "one that is not whole refuses the style");
     }
 
     #[test]
@@ -1148,7 +1138,7 @@ pub(crate) mod tests {
         assert_eq!(STYLES.len(), picked.len());
         for (id, [r, g, b]) in picked {
             let style = STYLES.iter().find(|s| s.id == id).unwrap();
-            let blend = Blend::of(&serde_json::from_str(style.json).unwrap()).unwrap().unwrap_or_else(|| panic!("{id} blends"));
+            let blend = file(style).blend.unwrap_or_else(|| panic!("{id} blends"));
             assert_eq!(blend.paper, Color32::from_rgb(r, g, b), "{id}");
             // Words on its dark parts are the style's own in a light theme, from one place or the other.
             assert!(style.blends() && (blend.ink.is_some() != style.json.contains("\n  \"ink\"")), "{id}");
@@ -1159,19 +1149,17 @@ pub(crate) mod tests {
     fn every_built_in_style_is_complete() {
         for s in STYLES {
             let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(s.json).unwrap_or_else(|e| panic!("{}: {e}", s.id));
-            let skin = Skin(map);
-            assert!(skin.author().is_some(), "{}: nobody is credited", s.id);
-            assert!(!skin.is_newer_format());
-            let known = |k: &str| ["format", "author", "metrics", "ink", "blend", "icons", "main_button", "button", "page_button"].contains(&k) || PARTS.iter().any(|(p, _)| *p == k);
-            for key in skin.0.keys() {
-                assert!(known(key), "{}: no part is called {key}", s.id);
+            assert!(s.author().is_some(), "{}: nobody is credited", s.id);
+            for key in map.keys() {
+                assert!(KEYS.contains(&key.as_str()), "{}: no part is called {key}", s.id);
             }
-            let embedded: std::collections::BTreeSet<String> = s.pictures.iter().map(|(n, _)| n.to_string()).collect();
-            assert_eq!(skin.referenced_files(), embedded, "{}: files named and files embedded", s.id);
+            let named: BTreeSet<String> = file(s).pictures().into_iter().map(|(_, part)| part.file).collect();
+            let embedded: BTreeSet<String> = s.pictures.iter().map(|(n, _)| n.to_string()).collect();
+            assert_eq!(named, embedded, "{}: files named and files embedded", s.id);
             let (loaded, _ctx) = load(STYLES, s.id);
             let worn = loaded.worn().unwrap_or_else(|| panic!("{} does not load", s.id));
-            let m = worn.metrics.resolve_for_window(egui::vec2(900.0, 560.0), true);
-            assert!(m.content_size.x >= MIN_CONTENT_WIDTH, "{}: the smallest window", s.id);
+            let m = worn.metrics.fit(egui::vec2(900.0, 560.0));
+            assert!(896.0 - SIDE_BAR_WIDTH - 2.0 * m.content_margin >= MIN_CONTENT_WIDTH, "{}: the smallest window", s.id);
         }
     }
 }

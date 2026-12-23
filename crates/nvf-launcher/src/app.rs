@@ -2332,8 +2332,7 @@ impl App {
         if let Some(m) = &sizes {
             panel = panel.exact_size(m.top_bar_height);
         }
-        let pad_y = sizes.as_ref().map_or(8, |m| m.top_bar_padding as i8);
-        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, pad_y)).stroke(Stroke::new(1.0, theme::p().line));
+        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line));
         skin_paint::bar(root, "top_bar", panel, frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             skin_paint::dress(ui, "top_bar");
             skin_paint::row(ui, styled, |ui| {
@@ -3405,7 +3404,7 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     // In a style's plate: both lines in the middle, on what its frame leaves. Where the style keeps
     // the triangle, they start beside it.
     if let Some(slice) = crate::button_look::look_for(ui, kind).and_then(|l| l.normal.slice) {
-        let room = slice.label(rect);
+        let room = crate::button_look::label_in(&slice, rect);
         let (title_px, sub_px) = ((height * 0.33).clamp(10.0, 30.0), (height * 0.23).clamp(8.0, 18.0));
         // In a low bottom bar the lines come closer together, so that none stands on the frame.
         let squeeze = (room.height() / ((title_px + sub_px) * 1.1)).min(1.0);
@@ -11406,8 +11405,8 @@ mod tests {
     /// The shapes of one frame of `add` in a panel whose buttons wear a cut picture of 200 x 60 in the
     /// colours `range`, framed by 10; `selected` in one of those colours of its own.
     fn dressed(range: crate::theme_picture::Range, add: impl Fn(&mut egui::Ui) -> egui::Response) -> (egui::Rect, Vec<egui::Shape>) {
-        use crate::button_look::{self as look, Look, Pic, Slice};
-        use crate::skin_geometry::{EdgeMode, Insets};
+        use crate::button_look::{self as look, Look, Pic};
+        use crate::skin_geometry::{EdgeMode, Insets, Slice};
         let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), density: 1, edge: EdgeMode::Stretch };
         let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice), ink: None };
         look::set([Some(Look { normal: pic(7), hover: None, pressed: None, selected: Some(pic(8)), disabled: None, on_page: true }); 3]);
@@ -12125,8 +12124,8 @@ fn nav_icon(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod nav_tests {
     use super::*;
-    use crate::button_look::{self, Look, Pic, Slice};
-    use crate::skin_geometry::{EdgeMode, Insets, ICON_KEYS};
+    use crate::button_look::{self, Look, Pic};
+    use crate::skin_geometry::{EdgeMode, Insets, Slice, ICON_KEYS};
     use crate::theme_picture::Range;
 
     #[test]

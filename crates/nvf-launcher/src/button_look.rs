@@ -3,40 +3,11 @@
 //! how it is drawn: the picture, then a hover or pressed picture (or a tint), then a plate in
 //! the button's theme colour behind the label, only as solid as 4.5:1 needs.
 
-use crate::skin_geometry::{nine_slice, EdgeMode, Insets};
+use crate::skin_geometry::{nine_slice, Slice};
 use crate::theme::{self, Kind};
 use crate::theme_picture::Range;
 use eframe::egui::{self, Color32, CornerRadius, Rect, Shape, TextureId};
 use std::cell::Cell;
-
-/// How a picture is cut so that it fits a button of any size: its corners keep their size, its
-/// edges and its middle fill what is left (`skin_geometry::nine_slice`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Slice {
-    /// The picture's size in its own pixels.
-    pub size: [u32; 2],
-    /// How much of each side is frame, in the same pixels.
-    pub insets: Insets,
-    /// How far in from each side its label stands, in the same pixels.
-    pub text: Insets,
-    /// The picture's pixels per point: 1 or 2.
-    pub density: u8,
-    pub edge: EdgeMode,
-}
-
-impl Slice {
-    /// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but
-    /// [`LABEL_EDGE`] at each side.
-    pub fn label(&self, rect: Rect) -> Rect {
-        let points = |pixels: u32| pixels as f32 / if self.density == 2 { 2.0 } else { 1.0 };
-        let (left, right) = (points(self.text.left), points(self.text.right));
-        let (top, bottom) = (points(self.text.top), points(self.text.bottom));
-        if left + right >= rect.width() || top + bottom >= rect.height() {
-            return rect.shrink(LABEL_EDGE);
-        }
-        Rect::from_min_max(rect.min + egui::vec2(left, top), rect.max - egui::vec2(right, bottom))
-    }
-}
 
 /// One picture to draw: the texture and the colours it holds under the label.
 #[derive(Debug, Clone, Copy)]
@@ -131,12 +102,18 @@ pub const VEIL: u8 = 110;
 const CUT_HEIGHT: f32 = 34.0;
 pub const CUT_HEIGHT_SMALL: f32 = 28.0;
 
+/// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but
+/// [`LABEL_EDGE`] at each side.
+pub fn label_in(slice: &Slice, rect: Rect) -> Rect {
+    let inside = rect - slice.margin();
+    if inside.is_positive() { inside } else { rect.shrink(LABEL_EDGE) }
+}
+
 /// The space beside the label and the least height of a button wearing `look`, for one that has
 /// `padding` without it. `None`: they stay as they are (a whole picture is stretched to any size).
 pub fn room(look: &Look, padding: egui::Vec2, small: bool) -> Option<(egui::Vec2, f32)> {
     let slice = look.normal.slice?;
-    let points = |pixels: u32| pixels as f32 / if slice.density == 2 { 2.0 } else { 1.0 };
-    let frame = points(slice.insets.left.max(slice.insets.right)) + LABEL_GAP;
+    let frame = slice.points(slice.insets.left.max(slice.insets.right)) + LABEL_GAP;
     let height = match (small, padding.y < 2.0) {
         (true, _) => CUT_HEIGHT_SMALL,
         // Its page made it fit a low row.
@@ -291,7 +268,7 @@ pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color3
             rect.shrink(LABEL_EDGE)
         }
         Some(slice) => {
-            let quads = nine_slice(rect, slice.size, slice.insets, (1.0, 1.0), slice.density, pixels_per_point, slice.edge);
+            let quads = nine_slice(rect, &slice, pixels_per_point);
             let mut draw = |colour: Color32| {
                 let mut mesh = egui::Mesh::with_texture(pic.id);
                 for q in &quads {
@@ -308,7 +285,7 @@ pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color3
                 State::Pressed => draw(Color32::from_gray(PRESSED_GREY)),
                 _ => draw(white),
             }
-            slice.label(rect)
+            label_in(&slice, rect)
         }
     };
     let alpha = backing(look, state, plate, ink);
@@ -323,6 +300,7 @@ pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skin_geometry::{EdgeMode, Insets};
     use crate::theme::{self, Kind, THEMES};
 
     fn range(lo: u8, hi: u8) -> Range {
