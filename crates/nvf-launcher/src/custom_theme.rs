@@ -149,6 +149,11 @@ impl Picture {
         Picture(m)
     }
 
+    /// Names `file`, the other settings kept.
+    pub fn set_file(&mut self, file: &str, copied: bool) {
+        put(&mut self.0, [("file", file.into()), ("copied", copied.into())]);
+    }
+
     /// The `file` string, as written (its rules are checked where it is read).
     pub fn file(&self) -> Option<&str> {
         self.0.get("file").and_then(Value::as_str)
@@ -667,7 +672,7 @@ pub fn save_with(themes: &Path, theme: &mut Custom, picture: Option<NewPicture>,
             let mut name = None;
             if let Some(p) = &picture {
                 let n = copy(BACKGROUND, p)?;
-                put(&mut theme.picture.get_or_insert_default().0, [("file", n.clone().into()), ("copied", true.into())]);
+                theme.picture.get_or_insert_default().set_file(&n, true);
                 name = Some(n);
             }
             for (part, p) in &parts {

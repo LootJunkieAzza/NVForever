@@ -3,14 +3,15 @@
 
 use super::*;
 use super::parts::PartAct;
-use super::pictures::{PicAct, PicView, Want};
+use super::pictures::{in_folder, part, part_in_folder, Load, PicAct, PicView, Want, LOADING};
 use super::styles::style_rows;
-use crate::custom_theme::{ICON_PART, PARTS};
-use crate::custom_theme::{self as custom, Custom, Fit};
-use crate::readable;
+use crate::custom_theme::{self as custom, Custom, Fit, ICON_PART, PARTS};
+use crate::readable::{self, Floor};
 use crate::skin::{BuiltIn, Trouble, STYLES};
+use crate::picture_loader::Slot;
 use crate::skin_paint;
 use crate::theme::{builtin, Field, Palette, THEMES};
+use crate::theme_picture::Reason;
 
 /// `[Launcher] ThemeUpdateSeen`: the update popups already shown ([`custom::seen_with`]).
 const SEEN_KEY: &str = "ThemeUpdateSeen";
@@ -82,7 +83,7 @@ impl Editor {
     /// made, so the picture state is always set up.
     fn new(draft: Custom, saved: Option<String>) -> Editor {
         let name = draft.name.clone();
-        Editor { draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new(), picks: std::array::from_fn(|_| None), part_text: std::array::from_fn(|_| String::new()), scroll_to_picture: false }
+        Editor { draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new(), picks: Default::default(), part_text: Default::default(), scroll_to_picture: false }
     }
 
     /// The colours the edits give.
@@ -103,6 +104,12 @@ impl App {
     pub(super) fn custom_in_use(&self) -> Option<&Custom> {
         let folder = self.themes.in_use.strip_prefix(custom::PREFIX)?;
         self.themes.customs.iter().find(|c| c.folder == folder)
+    }
+
+    /// The custom theme in use and its folder.
+    pub(super) fn in_use_folder(&self) -> Option<(PathBuf, &Custom)> {
+        let c = self.custom_in_use()?;
+        Some((self.themes_dir()?.join(&c.folder), c))
     }
 
     /// The built-in the theme in use was made from (itself for a built-in).
@@ -219,13 +226,7 @@ impl App {
             Some(_) => self.custom_in_use().map(custom_tooltip).unwrap_or_default(),
             None => theme::tooltip(builtin(&in_use)),
         };
-        if let Some(n) = &self.themes.note {
-            hover = format!("{hover}\n{n}");
-        }
-        if let Some(n) = self.style_note() {
-            hover = format!("{hover}\n{n}");
-        }
-        if let Some(n) = self.picture_note() {
+        for n in [self.themes.note.clone(), self.style_note(), self.picture_note()].into_iter().flatten() {
             hover = format!("{hover}\n{n}");
         }
         let view = Dropdown { styles: STYLES, style: self.style_named(), trouble: self.skins.trouble(), editing, in_use: &in_use, customs: &customs, editable: current.as_ref().map(|(name, _)| name.as_str()) };
@@ -279,47 +280,32 @@ impl App {
     /// Opens the editor on the custom theme in use (`edit`) or on a new theme made from the
     /// theme in use.
     pub(super) fn open_editor(&mut self, edit: bool) {
-        let in_use = self.custom_in_use().cloned();
-        let (draft, saved) = match (edit, in_use) {
-            (true, Some(c)) => {
+        let (draft, saved) = match self.custom_in_use().cloned() {
+            Some(c) if edit => {
                 let folder = c.folder.clone();
                 (c, Some(folder))
             }
-            (_, from) => {
+            from => {
                 let base = self.base_in_use();
                 let taken: Vec<&str> = self.themes.customs.iter().map(|c| c.folder.as_str()).collect();
                 let name = custom::suggest_name(base.name, &taken);
-                let mut d = match from {
-                    Some(c) => Custom { folder: String::new(), name: name.clone(), filled: false, ..c },
-                    None => Custom::new(&name, base.id, base.palette),
-                };
-                d.name = name;
-                (d, None)
+                let from = from.unwrap_or_else(|| Custom::new(&name, base.id, base.palette));
+                (Custom { folder: String::new(), name, filled: false, ..from }, None)
             }
-        };
-        // Customise from a theme with a picture copies the picture too: read again from that
-        // theme's folder and written into the new one on Save.
-        let source = match (&saved, self.themes_dir(), self.custom_in_use()) {
-            (None, Some(dir), Some(c)) => match super::pictures::in_folder(&dir, c) {
-                Some(Ok(w)) => Some(w),
-                _ => None,
-            },
-            _ => None,
         };
         let mut ed = Editor::new(draft, saved);
-        if let Some(Want::InFolder(p)) = source {
-            if let Some(pic) = ed.draft.picture.as_mut() {
-                pic.0.insert("file".into(), "".into());
-                pic.0.insert("copied".into(), false.into());
+        // Customise from a theme with pictures copies them too: read again from that theme's
+        // folder and written into the new one on Save.
+        if let (None, Some((dir, c))) = (&ed.saved, self.in_use_folder()) {
+            let picked = |w: Want| Some(Want::Picked(w.path().to_path_buf()));
+            if let (Some(Ok(w)), Some(p)) = (in_folder(&dir, c), ed.draft.picture.as_mut()) {
+                p.set_file("", false);
+                ed.pick = picked(w);
             }
-            ed.pick = Some(Want::Picked(p));
-        }
-        // The button pictures and the icon too.
-        if let (None, Some(dir), Some(c)) = (&ed.saved, self.themes_dir(), self.custom_in_use()) {
             for i in 0..PARTS {
-                if let Some(Ok(Want::InFolder(p))) = super::pictures::part_in_folder(&dir, &c.folder, c, i) {
+                if let Some(Ok(w)) = part_in_folder(&dir, c, i) {
                     ed.draft.set_part(i, "", false);
-                    ed.picks[i] = Some(Want::Picked(p));
+                    ed.picks[i] = picked(w);
                 }
             }
         }
@@ -343,7 +329,7 @@ impl App {
         let dropped: Vec<Option<PathBuf>> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| Some(f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty())).collect());
         if dropped.iter().any(Option::is_none) && dropped.iter().all(Option::is_none) {
-            self.editor_said(crate::theme_picture::Reason::NoPath.text(), true);
+            self.editor_said(Reason::NoPath.text(), true);
             return true;
         }
         let paths: Vec<PathBuf> = dropped.into_iter().flatten().collect();
@@ -406,15 +392,10 @@ impl App {
             Act::Picture(p) => self.picture_act(p),
             Act::Part(p) => self.part_act(p),
             Act::OpenFolder => {
-                let saved = self.themes.editor.as_ref().and_then(|e| e.saved.clone());
-                match (saved, self.themes_dir()) {
-                    (Some(folder), Some(dir)) => launch::open_folder(&dir.join(folder)),
-                    (None, Some(dir)) if self.save_draft(false) => {
-                        if let Some(folder) = self.themes.editor.as_ref().and_then(|e| e.saved.clone()) {
-                            launch::open_folder(&dir.join(folder));
-                        }
+                if self.themes_dir().is_some() && (self.saved_folder().is_some() || self.save_draft(false)) {
+                    if let Some(folder) = self.saved_folder() {
+                        launch::open_folder(&folder);
                     }
-                    _ => {}
                 }
             }
         }
@@ -423,138 +404,85 @@ impl App {
     /// Save & Apply: the folder renamed if the name changed, the theme written, then the INI.
     /// A failed INI write gives the folder its old name back.
     fn save_draft(&mut self, anyway: bool) -> bool {
-        let Some(dir) = self.themes_dir() else {
-            self.editor_said("There is no NVForever folder to save the theme in.", true);
-            return false;
-        };
+        let saved = self.try_save(anyway);
+        if let Err(Some(line)) = &saved {
+            self.editor_said(line, true);
+        }
+        saved.is_ok()
+    }
+
+    /// [`Self::save_draft`]'s work, or the line why not (none when it asks the player first).
+    fn try_save(&mut self, anyway: bool) -> Result<(), Option<String>> {
+        let dir = self.themes_dir().ok_or("There is no NVForever folder to save the theme in.".to_string())?;
         let game = self.game();
-        let picked_parts = self.picked_parts();
-        let Some(ed) = self.themes.editor.as_mut() else { return false };
-        let taken: Vec<&str> = self.themes.customs.iter().map(|c| c.folder.as_str()).filter(|f| Some(*f) != ed.saved.as_deref()).collect();
-        let folder = match custom::check_name(&ed.name, &taken) {
-            Ok(f) => f,
-            Err(e) => {
-                ed.said = Some((e, true));
-                return false;
-            }
-        };
+        let Some(ed) = self.themes.editor.as_mut() else { return Err(None) };
+        let old = ed.saved.clone();
+        let taken: Vec<&str> = self.themes.customs.iter().map(|c| c.folder.as_str()).filter(|f| Some(*f) != old.as_deref()).collect();
+        let folder = custom::check_name(&ed.name, &taken)?;
         // A picture picked in this edit must have loaded: a damaged file is never saved. An
         // untouched saved picture is written back as it is, whatever its state.
-        let mut new_picture: Option<(Arc<Vec<u8>>, &'static str)> = None;
-        if let Some(pick) = &ed.pick {
-            use super::pictures::Load;
-            let refused = match (self.pictures.draft.load, &self.pictures.draft.bytes) {
-                (Load::Failed(r), _) => Some(format!("Background picture not usable. {} Remove it or pick another.", r.text())),
-                (Load::Ready, Some(b)) if matches!(pick, Want::Picked(_)) => match super::pictures::ext_of(b) {
-                    Some(ext) => {
-                        new_picture = Some((b.clone(), ext));
-                        None
-                    }
-                    None => Some(format!("Background picture not usable. {} Remove it or pick another.", crate::theme_picture::Reason::NotPicture.text())),
-                },
-                (Load::Ready, _) if matches!(pick, Want::InFolder(_)) => None,
-                _ => Some("Loading the picture…".to_string()),
-            };
-            if let Some(line) = refused {
-                // Simple mode has no Remove: switch so it is on screen.
-                let line = if ed.draft.simple && line != "Loading the picture…" {
-                    ed.draft.simple = false;
-                    format!("{line} Switched to Advanced.")
-                } else {
-                    line
-                };
-                ed.said = Some((line, true));
-                return false;
-            }
-        }
-        // Button pictures and the icon picked in this edit: loaded, or Save waits.
-        let new_parts = match picked_parts {
-            Ok(p) => p,
-            Err(line) => {
-                ed.said = Some((line, true));
-                return false;
-            }
+        let picture = match &ed.pick {
+            Some(p) => self.pictures.picked(Slot::Draft, "Background picture", p),
+            None => Ok(None),
         };
+        let picture = picture.map_err(|line| {
+            // Simple mode has no Remove: switch so it is on screen.
+            if line != LOADING && std::mem::take(&mut ed.draft.simple) { format!("{line} Switched to Advanced.") } else { line }
+        })?;
+        // Button pictures and the icon picked in this edit: loaded, or Save waits.
+        let mut parts = Vec::new();
+        for (i, pick) in ed.picks.iter().enumerate() {
+            let Some(pick) = pick else { continue };
+            let new = self.pictures.picked(part(true, i), &format!("{} picture", custom::part_label(i)), pick)?;
+            parts.extend(new.map(|p| (i, p)));
+        }
         let (palette, _) = ed.palette();
         let fails = readable::fails(&palette);
         if fails && !anyway {
             ed.ask = Some(Ask::SaveAnyway);
-            return false;
+            return Err(None);
         }
-        if let Err(e) = guard_both(&dir.join(&folder), game.as_ref()) {
-            ed.said = Some((e, true));
-            return false;
-        }
+        guard_both(&dir.join(&folder), game.as_ref())?;
+        let renamed = old.as_ref().filter(|o| **o != folder);
         #[cfg(windows)]
-        if let Some(o) = ed.saved.as_ref().filter(|o| **o != folder) {
-            if self.pictures.reading_under(&dir.join(o)) {
-                ed.said = Some((crate::theme_picture::Reason::StillReading.text().into(), true));
-                return false;
-            }
+        if renamed.is_some_and(|o| self.pictures.reading_under(&dir.join(o))) {
+            return Err(Some(Reason::StillReading.text().into()));
         }
-        let before = ed.saved.as_ref().and_then(|o| self.themes.customs.iter().find(|c| c.folder == *o)).cloned();
-        let mut t = ed.draft.clone();
-        t.name = ed.name.trim().to_string();
-        t.palette = palette;
-        t.passed = !fails;
-        t.filled = false;
-        t.version = custom::FORMAT;
-        t.folder = folder.clone();
-        let old = ed.saved.clone();
-        let renamed = match &old {
-            Some(o) if *o != folder => match custom::rename(&dir, o, &folder) {
-                Ok(()) => Some(o.clone()),
-                Err(e) => {
-                    ed.said = Some((format!("The theme's folder could not be renamed: {e}"), true));
-                    return false;
-                }
-            },
-            _ => None,
-        };
-        let undo = |dir: &Path| {
-            if let Some(o) = &renamed {
-                let _ = custom::rename(dir, &folder, o);
-            }
-        };
-        let picture = new_picture.as_ref().map(|(b, ext)| custom::NewPicture { bytes: b, ext });
-        let parts: Vec<(usize, custom::NewPicture)> = new_parts.iter().map(|(i, b, ext)| (*i, custom::NewPicture { bytes: b, ext })).collect();
-        if let Err(e) = custom::save_with(&dir, &mut t, picture, parts) {
-            undo(&dir);
-            ed.said = Some((format!("The theme was not saved: {e}"), true));
-            return false;
+        let before = old.as_ref().and_then(|o| self.themes.customs.iter().find(|c| c.folder == *o)).cloned();
+        let mut t = Custom { name: ed.name.trim().to_string(), palette, passed: !fails, filled: false, version: custom::FORMAT, folder: folder.clone(), ..ed.draft.clone() };
+        if let Some(o) = renamed {
+            custom::rename(&dir, o, &folder).map_err(|e| format!("The theme's folder could not be renamed: {e}"))?;
         }
+        let undo = |line: String| {
+            if let Some(o) = renamed {
+                let _ = custom::rename(&dir, &folder, o);
+            }
+            line
+        };
+        custom::save_with(&dir, &mut t, picture, parts).map_err(|e| undo(format!("The theme was not saved: {e}")))?;
         let id = t.id();
-        if let Err(e) = self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)) {
-            undo(&dir);
-            self.editor_said(&format!("The theme was saved, but NVForever.ini could not be written: {e}"), true);
-            return false;
-        }
+        self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)).map_err(|e| undo(format!("The theme was saved, but NVForever.ini could not be written: {e}")))?;
         self.ini_text = ini_set(&self.ini_text, LAUNCHER, "Theme", &id);
-        // The picture the theme had, if the launcher copied it and it is no longer named, goes
+        // A picture the theme had, if the launcher copied it and it is no longer named, goes
         // to the bin (a file the player placed is never touched).
-        let now = t.picture.as_ref().and_then(|p| p.file()).map(str::to_string);
-        if let Some(old) = before.as_ref().and_then(custom::deletable_picture).filter(|o| Some(o) != now.as_ref()) {
-            let file = dir.join(&folder).join(&old);
+        let home = dir.join(&folder);
+        let bin = |old: Option<String>, now: Option<&str>| {
+            let Some(old) = old.filter(|o| Some(o.as_str()) != now) else { return };
+            let file = home.join(old);
             if let Err(e) = trash::delete(&file) {
                 eprintln!("launcher: the old picture {} stays: {e}", file.display());
             }
-        }
-        for i in 0..PARTS {
-            let now = t.part_file(i).map(str::to_string);
-            if let Some(old) = before.as_ref().and_then(|b| custom::deletable_part(b, i)).filter(|o| Some(o) != now.as_ref()) {
-                let file = dir.join(&folder).join(&old);
-                if let Err(e) = trash::delete(&file) {
-                    eprintln!("launcher: the old picture {} stays: {e}", file.display());
-                }
+        };
+        if let Some(b) = &before {
+            bin(custom::deletable_picture(b), t.picture.as_ref().and_then(|p| p.file()));
+            for i in 0..PARTS {
+                bin(custom::deletable_part(b, i), t.part_file(i));
             }
         }
-        let drawn = super::pictures::in_folder(&dir, &t).and_then(Result::ok).map(|w| match w {
-            Want::InFolder(p) | Want::Picked(p) => p,
-        });
-        self.pictures.promote(drawn);
+        self.pictures.promote(in_folder(&home, &t).and_then(Result::ok).map(|w| w.path().to_path_buf()));
         if let Some(ed) = self.themes.editor.as_mut() {
             ed.pick = None;
-            ed.picks = std::array::from_fn(|_| None);
+            ed.picks = Default::default();
             ed.draft = t;
             ed.saved = Some(folder);
             ed.show = false;
@@ -566,7 +494,7 @@ impl App {
         // A save is the player's word on how it looks: no update popup for it.
         self.themes.weighed = id;
         self.resolve_theme();
-        true
+        Ok(())
     }
 
     pub(super) fn editor_said(&mut self, line: &str, bad: bool) {
@@ -592,7 +520,7 @@ impl App {
         // Windows cannot bin a folder with a file open in it.
         #[cfg(windows)]
         if self.pictures.reading_under(&path) {
-            self.editor_said(crate::theme_picture::Reason::StillReading.text(), true);
+            self.editor_said(Reason::StillReading.text(), true);
             return;
         }
         if self.themes.in_use == format!("{}{folder}", custom::PREFIX) {
@@ -793,7 +721,7 @@ enum Act {
 
 /// The editor's contents. `palette` is what the edits give, `used_bg` the Background Simple
 /// mode used.
-fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Color32, pv: &PicView) -> Option<Act> {
+fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Color32, (background, parts, floor): &(PicView, [PicView; PARTS], Floor)) -> Option<Act> {
     let mut act = None;
     let base = builtin(ed.draft.based_on);
     let misses = readable::misses(palette);
@@ -915,13 +843,13 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
             if std::mem::take(&mut ed.scroll_to_picture) {
                 title.scroll_to_me(Some(egui::Align::TOP));
             }
-            if let Some(p) = picture_section(ui, ed, pv) {
+            if let Some(p) = picture_section(ui, ed, background, floor) {
                 act = Some(Act::Picture(p));
             }
             ui.add_space(6.0);
             ui.separator();
             ui.label(RichText::new("Button pictures and window icon").strong());
-            if let Some(p) = parts_section(ui, ed, pv) {
+            if let Some(p) = parts_section(ui, ed, parts) {
                 act = Some(Act::Part(p));
             }
         }
@@ -966,26 +894,25 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
     act
 }
 
+/// One of the draft's pictures at `scale` times its size, or that it is loading.
+fn thumbnail(ui: &mut egui::Ui, view: &PicView, scale: impl Fn(f32, f32) -> f32) {
+    if let Some(t) = &view.thumb {
+        let size = t.size_vec2();
+        ui.image((t.id(), size * scale(size.x.max(1.0), size.y.max(1.0))));
+    } else if view.load == Load::Loading {
+        ui.label(RichText::new("Loading…").small().color(theme::p().weak));
+    }
+}
+
 /// The editor's Background picture section (Advanced mode).
-fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, pv: &PicView) -> Option<PicAct> {
-    use super::pictures::Load;
+fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &Floor) -> Option<PicAct> {
     let mut out = None;
     let weak = theme::p().weak;
     let has = ed.pick.is_some() || ed.draft.picture.is_some() || ed.draft.extra.contains_key("picture");
     if has {
         ui.horizontal(|ui| {
-            match (&pv.thumb, pv.load) {
-                (Some(t), _) => {
-                    let [w, h] = t.size();
-                    let k = 160.0 / w.max(h).max(1) as f32;
-                    ui.image((t.id(), Vec2::new(w as f32 * k, h as f32 * k)));
-                }
-                (None, Load::Loading) => {
-                    ui.label(RichText::new("Loading…").small().color(weak));
-                }
-                _ => {}
-            }
-            if let Some(r) = pv.reason {
+            thumbnail(ui, view, |w, h| 160.0 / w.max(h));
+            if let Some(r) = view.reason {
                 ui.label(RichText::new(format!("Background picture not shown. {}", r.text())).small().color(theme::p().bad));
             }
         });
@@ -1030,19 +957,19 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, pv: &PicView) -> Option<P
                 ui.label(RichText::new("Drawn as Cover.").small().color(weak));
             }
         });
-        let least = readable::least_percent(pv.floor.alpha);
-        let mut shown = readable::effective_percent(p.request(), pv.floor.alpha);
+        let least = readable::least_percent(floor.alpha);
+        let mut shown = readable::effective_percent(p.request(), floor.alpha);
         ui.horizontal(|ui| {
             ui.label("Panel opacity");
-            let open = least < 100 && !pv.floor.unreadable;
+            let open = least < 100 && !floor.unreadable;
             if ui.add_enabled(open, egui::Slider::new(&mut shown, least.min(100)..=100).suffix(" %")).changed() {
                 p.set_request(shown);
             }
         });
-        let line = if pv.floor.unreadable {
-            crate::theme_picture::Reason::Hidden.text().to_string()
+        let line = if floor.unreadable {
+            Reason::Hidden.text().to_string()
         } else if least >= 100 {
-            crate::theme_picture::Reason::Solid.text().to_string()
+            Reason::Solid.text().to_string()
         } else {
             format!("Lower than {least} % makes text hard to read.")
         };
@@ -1054,8 +981,7 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, pv: &PicView) -> Option<P
 
 /// The editor's Button pictures and window icon section (Advanced mode): a row for each
 /// picture, to set, replace and remove it, with what it looks like.
-fn parts_section(ui: &mut egui::Ui, ed: &mut Editor, pv: &PicView) -> Option<PartAct> {
-    use super::pictures::Load;
+fn parts_section(ui: &mut egui::Ui, ed: &mut Editor, views: &[PicView; PARTS]) -> Option<PartAct> {
     let mut out = None;
     let weak = theme::p().weak;
     egui::Grid::new("theme-parts").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -1066,18 +992,8 @@ fn parts_section(ui: &mut egui::Ui, ed: &mut Editor, pv: &PicView) -> Option<Par
             let open = normal || ed.picks[i - i % 3].is_some() || ed.draft.part_named(i - i % 3);
             ui.label(custom::part_label(i));
             ui.horizontal(|ui| {
-                let view = &pv.parts[i];
-                match (&view.thumb, view.load) {
-                    (Some(t), _) => {
-                        let [w, h] = t.size();
-                        let k = (if i == ICON_PART { 48.0 } else { 120.0 } / w.max(1) as f32).min(40.0 / h.max(1) as f32).min(1.0);
-                        ui.image((t.id(), Vec2::new(w as f32 * k, h as f32 * k)));
-                    }
-                    (None, Load::Loading) => {
-                        ui.label(RichText::new("Loading…").small().color(weak));
-                    }
-                    _ => {}
-                }
+                let view = &views[i];
+                thumbnail(ui, view, |w, h| (if i == ICON_PART { 48.0 } else { 120.0 } / w).min(40.0 / h).min(1.0));
                 if let Some(r) = view.reason {
                     ui.label(RichText::new(format!("Not shown. {}", r.text())).small().color(theme::p().bad));
                 } else if has && view.thumb.is_none() && view.load == Load::None {
