@@ -475,7 +475,9 @@ fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
         let &(_, bytes) = style.pictures.iter().find(|(n, _)| *n == name)?;
         let whole = part.insets() == Insets::ZERO;
         let file = files.iter().position(|(n, ..)| n == name).unwrap_or_else(|| {
-            files.push((name.to_string(), bytes, true, role(place)));
+            // Lamps and neon shine in their own colours, whatever the theme.
+            let role = if part.flag("keep") { Role::Keep } else { role(place) };
+            files.push((name.to_string(), bytes, true, role));
             files.len() - 1
         });
         files[file].2 &= whole;
@@ -484,7 +486,7 @@ fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
             return None;
         }
         items.push(BudgetItem { key: format!("{place:?}"), kind, file: name.to_string(), width, height, mipmaps: whole, disk_bytes: bytes.len() as u64 });
-        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text))).filter(|_| !blend.is_some_and(|b| b.themes_labels(p)));
+        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text)));
         parts.push((place, file, part, label));
     }
     if admit_parts(&items, SKIN_TEXTURE_BUDGET, SKIN_DISK_CAP).iter().any(|d| d.outcome != BudgetOutcome::Admitted) {
@@ -917,6 +919,12 @@ pub(crate) mod tests {
         styles(&[("plain", &json, &plain())])
     }
 
+    /// The colours `p` is drawn in while the style of [`blending`] is worn.
+    fn bent(p: &Palette) -> Option<Palette> {
+        let block = format!(r#"{{"blend":{}}}"#, crate::blend::tests::BLOCK);
+        Some(Blend::of(&serde_json::from_str(&block).unwrap()).unwrap().unwrap().colours(p))
+    }
+
     #[test]
     fn a_new_theme_keeps_the_old_look_until_the_new_one_is_read() {
         let (mut s, ctx) = load(blending(), "plain");
@@ -928,7 +936,7 @@ pub(crate) mod tests {
         settle(&mut s, &ctx);
         let new = s.worn().unwrap();
         let colours = new.colours.unwrap();
-        assert!(colours != white && theme::dark_text(&colours), "the page is the style's paper");
+        assert!(colours != white && theme::dark_text(&colours), "the page leans to the style's paper");
         assert!(new.art("top_bar").unwrap().ink.is_some() && old.art("top_bar").unwrap().ink.is_none(), "words for a light theme");
         // Asked again each frame, it stays as it is.
         s.want(Some("plain"), &white, None, false, &ctx);
@@ -944,7 +952,7 @@ pub(crate) mod tests {
         settle(&mut s, &ctx);
         for _ in 0..50 {
             s.poll(&ctx);
-            assert_eq!(s.worn().unwrap().colours, Some(phosphor));
+            assert_eq!(s.worn().unwrap().colours, bent(&phosphor));
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -967,7 +975,7 @@ pub(crate) mod tests {
         assert!(!s.loading() && s.worn().is_none());
         s.want(Some("plain"), &phosphor, None, true, &ctx);
         settle(&mut s, &ctx);
-        assert_eq!(s.worn().unwrap().colours, Some(phosphor));
+        assert_eq!(s.worn().unwrap().colours, bent(&phosphor));
     }
 
     #[test]
@@ -999,6 +1007,22 @@ pub(crate) mod tests {
             assert!(with.pictures == without.pictures, "{}: a picture changed", style.id);
             assert_eq!(with.ink, without.ink);
             assert!(with.parts.iter().map(|p| (p.range, p.label)).eq(without.parts.iter().map(|p| (p.range, p.label))), "{}", style.id);
+        }
+    }
+
+    #[test]
+    fn lamps_and_neon_keep_their_colours_in_every_theme() {
+        // Atomic Radio's nixie tubes; Desert Dusk's bulbs, lamps and neon tubes.
+        for (id, lit) in [("atomic", &["top_bar_centre.webp"][..]), ("dusk", &["top_bar.webp", "top_bar_centre.webp", "bottom_bar_strip.webp"])] {
+            let style = STYLES.iter().find(|s| s.id == id).unwrap();
+            let own = painted(style, &mojave());
+            for (name, p) in crate::blend::tests::dark_themes().into_iter().chain(crate::blend::tests::light_themes()) {
+                let now = painted(style, &p);
+                for file in lit {
+                    assert!(now[*file].rgba == own[*file].rgba, "{id}, {name}: {file} changed");
+                }
+                assert!(name == "mojave" || now["side_bar.webp"].rgba != own["side_bar.webp"].rgba, "{id}, {name}: the rest follows the theme");
+            }
         }
     }
 
@@ -1120,13 +1144,12 @@ pub(crate) mod tests {
     /// As the owner of the launcher picked them from pictures, one for each style.
     #[test]
     fn every_built_in_style_blends_as_picked() {
-        use crate::blend::Light;
-        let picked = [("riveted", Light::Theme, [216, 203, 166]), ("atomic", Light::Theme, [230, 219, 189]), ("dusk", Light::Both, [233, 204, 156])];
+        let picked = [("riveted", [216, 203, 166]), ("atomic", [230, 219, 189]), ("dusk", [233, 204, 156])];
         assert_eq!(STYLES.len(), picked.len());
-        for (id, light, [r, g, b]) in picked {
+        for (id, [r, g, b]) in picked {
             let style = STYLES.iter().find(|s| s.id == id).unwrap();
             let blend = Blend::of(&serde_json::from_str(style.json).unwrap()).unwrap().unwrap_or_else(|| panic!("{id} blends"));
-            assert_eq!((blend.light, blend.paper), (light, Color32::from_rgb(r, g, b)), "{id}");
+            assert_eq!(blend.paper, Color32::from_rgb(r, g, b), "{id}");
             // Words on its dark parts are the style's own in a light theme, from one place or the other.
             assert!(style.blends() && (blend.ink.is_some() != style.json.contains("\n  \"ink\"")), "{id}");
         }

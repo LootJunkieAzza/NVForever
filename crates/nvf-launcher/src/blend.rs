@@ -1,6 +1,7 @@
-//! How a theme and a style go together (docs/design/launcher-custom-themes.md, "Phase 4"): a light
-//! theme takes on the paper and the accent of the style that is worn, a dark one gives the style its
-//! own colours, as the style's `skin.json` says. Colours in, colours out; pictures in, pictures out.
+//! How a theme and a style go together (docs/design/launcher-custom-themes.md, "Phase 4"): both
+//! go half of the way. A light theme leans to the paper and the accent of the style that is worn, a dark
+//! one to Mojave amber, which the styles are made for, and the style's pictures lean to the theme.
+//! Colours in, colours out; pictures in, pictures out.
 //! The numbers are judged by eye on pictures of the window [design].
 
 use crate::custom_theme::parse_hex;
@@ -14,19 +15,12 @@ use serde_json::{Map, Value};
 /// The contrast bent words keep: a little over the table's [`readable::TEXT`].
 const WORDS: f32 = 5.0;
 
-/// What gives way in a light theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Light {
-    /// The theme: it takes on the style's paper and accent.
-    Theme,
-    /// Both, each half of the way.
-    Both,
-}
+/// How far a theme goes towards the style that is worn, and the style's pictures towards the theme (0 to 1).
+const WAY: f32 = 0.5;
 
 /// The `"blend"` of a style.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blend {
-    pub light: Light,
     pub paper: Color32,
     accent: Color32,
     /// Words for a light theme, in the order of [`crate::skin::Ink`]'s fields, for a style that has none
@@ -54,37 +48,20 @@ impl Blend {
         let word = |key: &str| blend.get(key).and_then(Value::as_str).ok_or(());
         let colour = |key: &str| word(key).and_then(|s| parse_hex(s).ok_or(()));
         let number = |v: &Value| v.as_f64().map(|n| n as f32).ok_or(());
-        let light = match word("light")? {
-            "theme" => Light::Theme,
-            "both" => Light::Both,
-            _ => return Err(()),
-        };
-        // In a dark theme only the style gives way.
-        if word("dark")? != "style" {
-            return Err(());
-        }
         let play = blend.get("play").ok_or(())?;
         let play = Play { light: play.get("light").ok_or(()).and_then(number)?, frame: play.get("frame").map(number).transpose()? };
         let shade: &[Value; 2] = blend.get("shade").and_then(Value::as_array).and_then(|a| a.as_slice().try_into().ok()).ok_or(())?;
         let shade = [number(&shade[0])?, number(&shade[1])?];
         let ink = inks_of(blend, ["text", "weak", "accent", "good", "bad", "plate"])?;
-        Ok(Some(Blend { light, paper: colour("paper")?, accent: colour("accent")?, ink, play, shade }))
-    }
-
-    /// How far a light theme goes towards the style (0 to 1).
-    fn way(&self) -> f32 {
-        match self.light {
-            Light::Theme => 1.0,
-            Light::Both => 0.5,
-        }
+        Ok(Some(Blend { paper: colour("paper")?, accent: colour("accent")?, ink, play, shade }))
     }
 
     /// The colours the theme `p` is drawn in while the style is worn.
     pub fn colours(&self, p: &Palette) -> Palette {
         if !theme::dark_text(p) {
-            return *p;
+            return towards_amber(p);
         }
-        let t = self.way();
+        let t = WAY;
         let mut q = *p;
         let (bg, paper, accent) = (lab(p.bg), lab(self.paper), lab(self.accent));
         // Every surface keeps its step from the page.
@@ -102,29 +79,53 @@ impl Blend {
             let c = lab(p.get(f));
             q.set(f, rgb(mix(c, Lab { l: c.l, a: 0.012, b: 0.028 }, t * 0.8)));
         }
-        // Then what the new grounds made hard to read gets darker.
-        let grounds = [q.bg, q.panel, q.card, q.button, q.selected, q.button_hover, q.button_active, q.selection];
-        let mut fit = |f: Field, on: &[Color32], least: f32| q.set(f, readable::reach(q.get(f), Color32::BLACK, on, least, p.scanlines));
-        fit(Field::Text, &grounds, WORDS);
-        fit(Field::Weak, &grounds[..7], WORDS);
-        for f in [Field::GoldText, Field::AccentText, Field::Good, Field::Bad, Field::Winner, Field::Loser, Field::Separator] {
-            fit(f, &grounds[..5], WORDS);
-        }
-        for f in [Field::Gold, Field::GoldDim] {
-            fit(f, &grounds[..3], readable::MARK);
-        }
-        // One ink has to read on the accent and on its hover, whose step shrinks until one does.
-        let hover = lab(q.gold_hover);
-        for k in (0..=10).rev() {
-            q.gold_hover = rgb(mix(lab(q.gold), hover, k as f32 / 10.0));
-            q.on_gold = ink_on(q.on_gold, &[q.gold, q.gold_hover]);
-            if contrast(q.on_gold, q.gold).min(contrast(q.on_gold, q.gold_hover)) >= readable::TEXT {
-                break;
-            }
-        }
-        q.on_bad = ink_on(q.on_bad, &[q.bad]);
+        fit(&mut q, Color32::BLACK);
         q
     }
+}
+
+/// The colours of the dark theme `p`, part of the way to those of Mojave amber.
+fn towards_amber(p: &Palette) -> Palette {
+    let amber = theme::builtin("mojave").palette;
+    if *p == amber {
+        return amber;
+    }
+    let mut q = *p;
+    let mut lean = |fields: &[Field], t: f32| {
+        for &f in fields {
+            q.set(f, rgb(mix(lab(p.get(f)), lab(amber.get(f)), t)));
+        }
+    };
+    lean(&[Field::Bg, Field::Panel, Field::Card, Field::Button, Field::ButtonHover, Field::ButtonActive, Field::Selected, Field::Selection, Field::Line], WAY * 0.8);
+    // Less of what tells one theme from another.
+    lean(&[Field::Gold, Field::GoldHover, Field::GoldDim, Field::GoldText, Field::AccentText, Field::Text, Field::Weak, Field::Good, Field::Winner], WAY * 0.62);
+    fit(&mut q, Color32::WHITE);
+    q
+}
+
+/// Moves what the new grounds made hard to read towards `end`, black or white.
+fn fit(q: &mut Palette, end: Color32) {
+    let grounds = [q.bg, q.panel, q.card, q.button, q.selected, q.button_hover, q.button_active, q.selection];
+    let scanlines = q.scanlines;
+    let mut fit = |f: Field, on: &[Color32], least: f32| q.set(f, readable::reach(q.get(f), end, on, least, scanlines));
+    fit(Field::Text, &grounds, WORDS);
+    fit(Field::Weak, &grounds[..7], WORDS);
+    for f in [Field::GoldText, Field::AccentText, Field::Good, Field::Bad, Field::Winner, Field::Loser, Field::Separator] {
+        fit(f, &grounds[..5], WORDS);
+    }
+    for f in [Field::Gold, Field::GoldDim] {
+        fit(f, &grounds[..3], readable::MARK);
+    }
+    // One ink has to read on the accent and on its hover, whose step shrinks until one does.
+    let hover = lab(q.gold_hover);
+    for k in (0..=10).rev() {
+        q.gold_hover = rgb(mix(lab(q.gold), hover, k as f32 / 10.0));
+        q.on_gold = ink_on(q.on_gold, &[q.gold, q.gold_hover]);
+        if contrast(q.on_gold, q.gold).min(contrast(q.on_gold, q.gold_hover)) >= readable::TEXT {
+            break;
+        }
+    }
+    q.on_bad = ink_on(q.on_bad, &[q.bad]);
 }
 
 /// What a picture of a style is, for its colours.
@@ -146,7 +147,7 @@ pub enum Role {
     LightOrnament,
     /// The button of the open page, with its light.
     OpenPage,
-    /// The Play button, in the accent's colour.
+    /// The Play button, in the accent's colour; it gets lighter with a light page.
     Play,
     /// Drawn as it is in every theme.
     Keep,
@@ -188,37 +189,19 @@ impl Shade {
 }
 
 impl Blend {
-    /// What draws the style's pictures for the theme `p`; none where they stay as they are: in Mojave
-    /// amber, which the styles are made for, and in a light theme that takes on the style's colours.
+    /// What draws the style's pictures for the theme `p`; none in Mojave amber, where they stay as they are.
     pub fn painter(&self, p: &Palette) -> Option<Painter> {
         if *p == theme::builtin("mojave").palette {
             return None;
         }
         let light = theme::dark_text(p);
-        let art = match (light, self.light) {
-            (false, _) => 1.0,
-            (true, Light::Theme) => return None,
-            (true, Light::Both) => 0.5,
-        };
         let ground = lab(if light { p.bg } else { p.panel });
-        Some(Painter { accent: lab(p.gold), ground, play: self.play, art, light })
+        Some(Painter { accent: lab(p.gold), ground, play: self.play, art: WAY, light })
     }
 
     /// The dark edges of the page in the theme `p`; none in a dark one.
     pub fn page_shade(&self, p: &Palette) -> Option<Shade> {
-        let depth = match self.light {
-            Light::Theme => 0.5,
-            Light::Both => 0.25,
-        };
-        theme::dark_text(p).then_some(Shade { start: self.shade, depth })
-    }
-}
-
-impl Blend {
-    /// Whether buttons keep the theme's words where their pictures have some of their own: those suit the
-    /// colours the pictures had before a dark theme gave them its own.
-    pub fn themes_labels(&self, p: &Palette) -> bool {
-        !theme::dark_text(p) && *p != theme::builtin("mojave").palette
+        theme::dark_text(p).then_some(Shade { start: self.shade, depth: WAY / 2.0 })
     }
 }
 
@@ -269,7 +252,7 @@ impl Painter {
         let lean = if role == Role::Scene { 0.6 } else { 0.35 } * t;
         let [ga, gb] = hue(self.ground, 0.01);
         let mut metal = Lab { l: s.l, a: s.a + (ga * c - s.a) * lean, b: s.b + (gb * c - s.b) * lean };
-        if self.light && matches!(role, Role::Frame | Role::Page | Role::Icon | Role::Ornament) {
+        if self.light && matches!(role, Role::Frame | Role::Page | Role::Icon | Role::Ornament | Role::Play) {
             metal.l += (1.0 - (1.0 - s.l) * 0.45 - s.l) * t;
         }
         // What shines, and Play: the accent.
@@ -328,15 +311,15 @@ pub(crate) mod tests {
     use super::*;
     use crate::custom_theme::Custom;
 
-    pub(crate) const BLOCK: &str = r##"{"light":"theme","dark":"style","paper":"#D8CBA6","accent":"#8A4A16","play":{"light":0.87,"frame":3},"shade":[20,24],
+    pub(crate) const BLOCK: &str = r##"{"paper":"#D8CBA6","accent":"#8A4A16","play":{"light":0.87,"frame":3},"shade":[20,24],
         "ink":{"text":"#F6E2BC","weak":"#E2CDA4","accent":"#FFD59F","good":"#B7D98A","bad":"#FF9E6E","plate":"#1E1B12"}}"##;
 
     fn of(block: &str) -> Result<Option<Blend>, ()> {
         Blend::of(serde_json::from_str::<Value>(&format!(r#"{{"blend":{block}}}"#)).unwrap().as_object().unwrap())
     }
 
-    fn blend(light: Light) -> Blend {
-        Blend { light, ..of(BLOCK).unwrap().unwrap() }
+    fn blend() -> Blend {
+        of(BLOCK).unwrap().unwrap()
     }
 
     /// A theme as a player makes it from two colours.
@@ -384,7 +367,7 @@ pub(crate) mod tests {
     #[test]
     fn a_blend_is_read_whole_or_not_at_all() {
         let b = of(BLOCK).unwrap().unwrap();
-        assert_eq!((b.light, b.paper, b.play, b.shade), (Light::Theme, parse_hex("#D8CBA6").unwrap(), Play { light: 0.87, frame: Some(3.0) }, [20.0, 24.0]));
+        assert_eq!((b.paper, b.play, b.shade), (parse_hex("#D8CBA6").unwrap(), Play { light: 0.87, frame: Some(3.0) }, [20.0, 24.0]));
         assert_eq!(b.ink.unwrap()[5], parse_hex("#1E1B12").unwrap());
         assert_eq!(Blend::of(&Map::new()), Ok(None));
         let without = |key: &str| {
@@ -393,12 +376,10 @@ pub(crate) mod tests {
             of(&v.to_string())
         };
         assert_eq!(without("ink").unwrap().unwrap().ink, None);
-        for key in ["light", "dark", "paper", "accent", "play", "shade"] {
+        for key in ["paper", "accent", "play", "shade"] {
             assert_eq!(without(key), Err(()), "{key} is missing");
         }
         for (right, wrong) in [
-            (r#""light":"theme""#, r#""light":"style""#),
-            (r#""dark":"style""#, r#""dark":"theme""#),
             ("#D8CBA6", "paper"),
             ("#8A4A16", "rust"),
             (r#""light":0.87"#, r#""light":"bright""#),
@@ -413,25 +394,41 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dark_themes_keep_their_colours() {
-        for (name, p) in dark_themes() {
-            for light in [Light::Theme, Light::Both] {
-                assert_eq!(blend(light).colours(&p), p, "{name}");
+    fn a_dark_theme_goes_part_of_the_way_to_mojave_amber() {
+        let (b, amber) = (blend(), theme::builtin("mojave").palette);
+        assert_eq!(b.colours(&amber), amber);
+        for (name, p) in dark_themes().into_iter().filter(|(name, _)| *name != "mojave") {
+            let q = b.colours(&p);
+            assert!(!theme::dark_text(&q), "{name} turned light");
+            for (f, part) in [(Field::Bg, 0.4), (Field::Panel, 0.4), (Field::Card, 0.4), (Field::Button, 0.4), (Field::Gold, 0.31), (Field::GoldHover, 0.31)] {
+                let want = rgb(mix(lab(p.get(f)), lab(amber.get(f)), part));
+                assert!(readable::distance(q.get(f), want) < 0.01, "{name} {f:?}: {:?}, not {want:?}", q.get(f));
             }
+            let hard: Vec<_> = readable::misses(&q).into_iter().filter(|m| m.hard).collect();
+            assert!(hard.is_empty(), "{name}: {hard:?}");
+            assert_eq!((q.corner, q.scanlines), (p.corner, p.scanlines), "{name}");
+        }
+    }
+
+    #[test]
+    fn pictures_go_half_way_in_every_theme_but_amber() {
+        let b = blend();
+        assert!(b.painter(&theme::builtin("mojave").palette).is_none());
+        for (name, p) in dark_themes().into_iter().chain(light_themes()).filter(|(name, _)| *name != "mojave") {
+            assert_eq!(b.painter(&p).map(|painter| painter.art), Some(0.5), "{name}");
+            assert_eq!(b.page_shade(&p).map(|s| (s.depth, s.start)), theme::dark_text(&p).then_some((0.25, [20.0, 24.0])), "{name}");
         }
     }
 
     #[test]
     fn a_light_theme_takes_on_the_styles_paper_and_accent() {
         for (name, p) in light_themes() {
-            let (whole, half) = (blend(Light::Theme), blend(Light::Both));
-            let far = |q: &Palette| readable::distance(q.bg, whole.paper);
-            assert!(far(&whole.colours(&p)) < 0.02, "{name}");
-            let part = far(&half.colours(&p)) / far(&p);
+            let far = |q: &Palette| readable::distance(q.bg, blend().paper);
+            let part = far(&blend().colours(&p)) / far(&p);
             assert!((0.33..0.67).contains(&part), "{name}: {part}");
             let hue = |c: Color32| lab(c).b.atan2(lab(c).a).to_degrees();
-            let off = (hue(whole.colours(&p).gold) - hue(whole.accent)).abs();
-            assert!(off < 20.0, "{name}: the accent is {off} degrees off");
+            let (own, bent) = (hue(p.gold), hue(blend().colours(&p).gold));
+            assert!((bent - hue(blend().accent)).abs() <= (own - hue(blend().accent)).abs() + 1.0, "{name}: the accent went from {own} to {bent} degrees");
         }
     }
 
@@ -456,13 +453,11 @@ pub(crate) mod tests {
         let mut seen = 0;
         for (name, p) in all.iter().filter(|(_, p)| theme::dark_text(p)) {
             seen += 1;
-            for light in [Light::Theme, Light::Both] {
-                let q = blend(light).colours(p);
-                assert!(theme::dark_text(&q), "{name} {light:?} turned dark");
-                let hard: Vec<_> = readable::misses(&q).into_iter().filter(|m| m.hard).collect();
-                assert!(hard.is_empty(), "{name} {light:?}: {hard:?}");
-                assert!(contrast(q.gold, q.bg) >= readable::MARK, "{name} {light:?}: the accent is lost on the page");
-            }
+            let q = blend().colours(p);
+            assert!(theme::dark_text(&q), "{name} turned dark");
+            let hard: Vec<_> = readable::misses(&q).into_iter().filter(|m| m.hard).collect();
+            assert!(hard.is_empty(), "{name}: {hard:?}");
+            assert!(contrast(q.gold, q.bg) >= readable::MARK, "{name}: the accent is lost on the page");
         }
         assert!(seen > 300, "only {seen} light themes");
     }
@@ -506,30 +501,32 @@ pub(crate) mod tests {
     const STEEL: [u8; 4] = [70, 68, 62, 255];
 
     #[test]
-    fn mojave_and_a_theme_that_does_all_the_bending_leave_the_pictures() {
-        assert!(blend(Light::Theme).painter(&theme::builtin("mojave").palette).is_none());
-        let (_, white) = light_themes()[0];
-        assert!(blend(Light::Theme).painter(&white).is_none());
-        // The page's edges get dark in a light theme only, half as much where theme and style meet half way.
-        let shade = |light, p: &Palette| blend(light).page_shade(p).map(|s| (s.depth, s.start));
-        assert_eq!((shade(Light::Theme, &white), shade(Light::Both, &white)), (Some((0.5, [20.0, 24.0])), Some((0.25, [20.0, 24.0]))));
-        assert!(dark_themes().iter().all(|(_, p)| shade(Light::Theme, p).is_none()));
-        let dark = blend(Light::Theme).page_shade(&white).unwrap();
-        assert_eq!((dark.at(0.0, 0.0).a(), dark.at(0.0, 9.0).a(), dark.at(1.0, 1.0).a()), (128, 128, 0));
+    fn a_pages_edge_gets_dark_from_its_frame_inwards() {
+        let dark = blend().page_shade(&light_themes()[0].1).unwrap();
+        assert_eq!((dark.at(0.0, 0.0).a(), dark.at(0.0, 9.0).a(), dark.at(1.0, 1.0).a()), (64, 64, 0));
+    }
+
+    /// Whether `c` is about half way from `from` to that colour in the accent's hue.
+    fn half_way(c: Color32, from: Color32, p: &Palette) -> bool {
+        let (x, c, accent) = (lab(from), lab(c), lab(p.gold));
+        let strong = chroma(from) * (chroma(p.gold) / 0.13).clamp(0.3, 1.4) / chroma(p.gold);
+        let (a, b) = (accent.a * strong - x.a, accent.b * strong - x.b);
+        let whole = a * a + b * b;
+        whole < 0.0025 || (0.35..0.65).contains(&(((c.a - x.a) * a + (c.b - x.b) * b) / whole))
     }
 
     #[test]
-    fn a_dark_theme_colours_what_shines_and_leaves_the_metal() {
+    fn what_shines_goes_half_way_to_the_accent_and_the_metal_stays() {
         for (name, p) in dark_themes().into_iter().filter(|(name, _)| *name != "mojave") {
-            let painter = blend(Light::Theme).painter(&p).unwrap();
+            let painter = blend().painter(&p).unwrap();
             for role in [Role::Frame, Role::Bar, Role::Page, Role::Icon, Role::Ornament, Role::OpenPage] {
                 for alpha in [255, 120] {
                     let mut d = picture(40, 6, [STEEL[0], STEEL[1], STEEL[2], alpha], [AMBER[0], AMBER[1], AMBER[2], alpha]);
                     painter.paint(role, &mut d);
                     let (metal, lamp) = (at(&d, 0, 0), at(&d, 20, 20));
-                    assert!(turn(colour(lamp), p.gold) < 25.0, "{name} {role:?}: the lamp is {:?}, {} degrees off", colour(lamp), turn(colour(lamp), p.gold));
+                    assert!(half_way(colour(lamp), colour(AMBER), &p), "{name} {role:?}: the lamp is {:?}, the accent {:?}", colour(lamp), p.gold);
                     if role != Role::Icon {
-                        let moved = readable::distance(colour(metal), Color32::from_rgb(STEEL[0], STEEL[1], STEEL[2]));
+                        let moved = readable::distance(colour(metal), colour(STEEL));
                         assert!(moved < 0.03, "{name} {role:?}: the metal moved {moved}");
                     }
                     assert_eq!((metal[3], lamp[3]), (alpha, alpha));
@@ -544,46 +541,47 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_theme_without_a_hue_greys_the_lamps() {
-        for (accent, most) in [(Color32::from_gray(230), 0.005), (Color32::from_rgb(232, 230, 226), 0.02)] {
+    fn a_theme_without_a_hue_dims_the_lamps() {
+        for accent in [Color32::from_gray(230), Color32::from_rgb(232, 230, 226)] {
             let p = made("mojave", Color32::from_gray(12), accent);
-            let painter = blend(Light::Theme).painter(&p).unwrap();
+            let painter = blend().painter(&p).unwrap();
             for role in [Role::Icon, Role::Ornament, Role::OpenPage, Role::Bar, Role::Play] {
                 let mut d = picture(40, 6, STEEL, AMBER);
                 painter.paint(role, &mut d);
-                let c = chroma(colour(at(&d, 20, 20)));
-                assert!(c < most, "{role:?}: {c}");
+                let part = chroma(colour(at(&d, 20, 20))) / chroma(colour(AMBER));
+                assert!((0.35..0.6).contains(&part), "{role:?}: {part}");
             }
         }
     }
 
     #[test]
-    fn play_wears_the_accent_inside_its_frame() {
+    fn play_leans_to_the_accent_inside_its_frame() {
         let phosphor = theme::builtin("phosphor").palette;
         let mut d = picture(40, 0, STEEL, AMBER);
-        blend(Light::Theme).painter(&phosphor).unwrap().paint(Role::Play, &mut d);
-        assert!(turn(colour(at(&d, 20, 20)), phosphor.gold) < 10.0);
-        assert!(turn(colour(at(&d, 1, 20)), colour(AMBER)) < 40.0, "the frame is metal, whatever its colour");
+        blend().painter(&phosphor).unwrap().paint(Role::Play, &mut d);
+        assert!(half_way(colour(at(&d, 20, 20)), colour(AMBER), &phosphor), "{:?}", colour(at(&d, 20, 20)));
+        assert!(turn(colour(at(&d, 1, 20)), colour(AMBER)) < 25.0, "the frame is metal, whatever its colour");
         // Without a frame's width its colour tells the face.
-        let mut own = blend(Light::Theme);
+        let mut own = blend();
         own.play.frame = None;
         let mut d = picture(40, 4, STEEL, AMBER);
         own.painter(&phosphor).unwrap().paint(Role::Play, &mut d);
-        assert!(turn(colour(at(&d, 5, 20)), phosphor.gold) < 10.0);
+        assert!(half_way(colour(at(&d, 5, 20)), colour(AMBER), &phosphor));
         assert!(readable::distance(colour(at(&d, 1, 20)), colour(STEEL)) < 0.03);
     }
 
     #[test]
     fn half_way_frames_get_lighter_and_bars_stay_dark() {
         let (_, white) = light_themes()[0];
-        let painter = blend(Light::Both).painter(&white).unwrap();
+        let painter = blend().painter(&white).unwrap();
+        // At the edge, where Play is frame and not face.
         let light = |role: Role| {
             let mut d = picture(40, 6, STEEL, STEEL);
             painter.paint(role, &mut d);
-            lab(colour(at(&d, 20, 20))).l
+            lab(colour(at(&d, 1, 20))).l
         };
         let was = lab(colour(STEEL)).l;
-        assert!(light(Role::Frame) > was + 0.1 && light(Role::Page) > was + 0.1);
+        assert!([Role::Frame, Role::Page, Role::Play].iter().all(|r| light(*r) > was + 0.1));
         for role in [Role::Bar, Role::OpenPage, Role::Scene, Role::LightOrnament] {
             assert!((light(role) - was).abs() < 0.01, "{role:?}");
         }
