@@ -2835,6 +2835,9 @@ pub struct Game<'a> {
     /// The dialogue line whose result script is running, for the stage offers
     /// (`crate::coop_joint::Line`).
     pub coop_line: Option<crate::coop_joint::Line>,
+    /// The innermost stage or line whose result script is running, for what it changes in a
+    /// guest's character (`crate::coop_joint::Source`). Not saved.
+    pub coop_source: Option<crate::coop_joint::Source>,
     /// Claimed stages are being replayed (`Game::replay_claims`): rewards to the player
     /// are muted.
     pub coop_replaying: bool,
@@ -3399,6 +3402,9 @@ pub struct Game<'a> {
     pub(crate) choosing_package: Vec<FormId>,
     /// What the soft-lock watchdog reads of the events (`crate::softlock`). Not saved.
     pub softlock_seen: crate::softlock::Seen,
+    /// The unit whose SetPos or MoveTo last moved the player, and the function, until the
+    /// engine takes it for its log ([`functions::refs`], #9615). Not saved.
+    pub player_moved_by: Option<(std::sync::Arc<str>, &'static str)>,
 }
 
 /// A lambda in a save: the unit it is written in (by key), the lambda, the instance whose
@@ -4593,6 +4599,7 @@ impl<'a> Game<'a> {
             coop_joint_away: false,
             coop_joint_out: Vec::new(),
             coop_line: None,
+            coop_source: None,
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
@@ -4758,6 +4765,7 @@ impl<'a> Game<'a> {
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
             softlock_seen: Default::default(),
+            player_moved_by: None,
         };
         game.other.drivables = crate::drivables::DrivablesState::load(data);
         game
@@ -5058,6 +5066,8 @@ impl<'a> Game<'a> {
         }
         // Joint progression: the guests here claim it (`crate::coop_joint`).
         self.coop_joint_stage(q, stage);
+        self.party_line_set_stage();
+        let source = crate::coop_joint::Source::Stage { quest: q, stage };
         let player = Some(FormId::PLAYER_REF);
         let label = format!("QUST {q} stage {stage}");
         let mut ran = Vec::new();
@@ -5079,7 +5089,9 @@ impl<'a> Game<'a> {
                 // Its hand-outs name this stage: a guest that did it keeps its own
                 // (`crate::coop_rewards::Gift`).
                 let outer = self.coop_rewards.stage.replace((q, stage));
+                let from = self.coop_source.replace(source);
                 self.run_result(u, RunCtx { quest: Some(q), ..Default::default() });
+                self.coop_source = from;
                 self.coop_rewards.stage = outer;
             }
             if e.flags & STAGE_COMPLETE != 0 {
@@ -5111,6 +5123,9 @@ impl<'a> Game<'a> {
                     self.emit(EventKind::QuestFailed { quest: q });
                 }
             }
+        }
+        if self.coop_replaying {
+            self.player.claims.replayed(source);
         }
         if let Ok(stage) = u16::try_from(stage) {
             self.queue_code_mod_event(crate::code_mod::Event::QuestStage { quest: q, stage });
@@ -10651,12 +10666,14 @@ impl<'a> Game<'a> {
             // The stages it sets name this line, as a conversation's do (joint
             // progression's replay, `crate::coop_joint::Line`).
             let outer = self.coop_line.replace((info, end));
+            let from = self.coop_source.replace(crate::coop_joint::Source::Line { info, end });
             // Said by its speaker, as a conversation runs it (a co-op guest's doctor,
             // `crate::coop_services`).
             match speaker {
                 Some(sp) => self.run_info_result(sp, u, def.quest),
                 None => self.run_result(u, RunCtx { self_ref: speaker, action_ref: None, quest: def.quest }),
             }
+            self.coop_source = from;
             self.coop_line = outer;
         }
         Ok(pass)
