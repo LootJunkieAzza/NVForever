@@ -61,8 +61,17 @@ pub fn scroll_beside(ui: &mut Ui) {
 /// How far under a page what it draws still shows: the frame of a text box, a ring round the focus.
 const PAGE_LAP: f32 = 8.0;
 
+/// Draws the style's ground and frame for the page whose content `ui` is, before what stands on it.
+pub fn page(ui: &mut Ui) {
+    scene(ui);
+    page_edges(ui);
+    dress(ui, "content_frame");
+    decoration(ui);
+    above_frame(ui);
+}
+
 /// Keeps a page that is longer than the window off the lower edge of the style's frame.
-pub fn above_frame(ui: &mut Ui) {
+fn above_frame(ui: &mut Ui) {
     if metrics(ui).is_none() {
         return;
     }
@@ -97,7 +106,7 @@ fn decoration_tint() -> Color32 {
 
 /// Draws the style's faint picture in its corner of the whole page whose content `ui` is. It is a
 /// white shape, shown in the theme's own colour; its text area says how far it stays from the corner.
-pub fn decoration(ui: &Ui) {
+fn decoration(ui: &Ui) {
     let Some(art) = art(ui, "content_decoration") else { return };
     let (inside, size) = (ui.clip_rect() - art.cut.margin(), art.cut.natural());
     let left = matches!(art.anchor, Anchor::TopLeft | Anchor::BottomLeft);
@@ -155,7 +164,7 @@ fn scene_look(ui: &Ui, art: &Art) -> (u8, u8) {
 
 /// Draws the style's scene behind the whole page whose content `ui` is: its lower corners keep their
 /// size at the page's sides, and what is between them stretches.
-pub fn scene(ui: &Ui) {
+fn scene(ui: &Ui) {
     if let Some(art) = art(ui, "page_scene") {
         let tint = Color32::WHITE.gamma_multiply_u8(scene_look(ui, &art).0);
         ui.painter().add(tinted(ui, &art, ui.clip_rect(), tint));
@@ -163,7 +172,7 @@ pub fn scene(ui: &Ui) {
 }
 
 /// Darkens the edges of the page whose content `ui` is, before its frame is drawn over them.
-pub fn page_edges(ui: &Ui) {
+fn page_edges(ui: &Ui) {
     let Some((shade, frame)) = worn(ui).as_ref().and_then(|w| Some((w.shade?, w.art("content_frame")?.cut.points(1)))) else { return };
     const STEPS: usize = 12;
     let rect = ui.clip_rect();
@@ -349,13 +358,19 @@ pub fn dragged(shown: f32, up: f32, style: Option<f32>) -> f32 {
     }
 }
 
-/// The panel of a bar (`theme`'s frame round it is `plain`) as the part `key` needs it: without the
-/// lines the launcher draws at its edges, which would cross the art.
-pub fn bar(ui: &Ui, key: &str, panel: egui::Panel, plain: egui::Frame) -> egui::Panel {
-    if art(ui, key).is_none() {
-        return panel.frame(plain);
-    }
-    panel.show_separator_line(false).frame(plain.stroke(egui::Stroke::NONE))
+/// Shows the bar `key` of the window as `panel`, with what `add` draws `margin` from its edges. A style's
+/// art covers it, and then has neither the `line` round it nor egui's own, which would cross the art.
+pub fn bar(root: &mut Ui, key: &str, panel: egui::Panel, margin: egui::Margin, line: bool, add: impl FnOnce(&mut Ui)) {
+    let (fill, plain) = (theme::p().panel, art(root, key).is_none());
+    let line = egui::Stroke::new(if plain && line { 1.0 } else { 0.0 }, theme::p().line);
+    let frame = egui::Frame::new().fill(theme::clear(fill)).inner_margin(margin).stroke(line);
+    let panel = if plain { panel } else { panel.show_separator_line(false) };
+    panel.frame(frame).show(root, |ui| {
+        theme::backed(ui, fill, |ui| {
+            dress(ui, key);
+            add(ui);
+        })
+    });
 }
 
 /// Lays `add` out in one row, in the middle of the height there is when `fill` (a style's bar is
@@ -789,14 +804,15 @@ pub(crate) mod tests {
             skin::set(worn);
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), ..Default::default() };
             let out = ctx.run_ui(raw, |ui| {
-                let plain = egui::Frame::new().inner_margin(8).stroke(egui::Stroke::new(1.0, Color32::RED));
-                bar(ui, "top_bar", egui::Panel::top("bar").exact_size(60.0), plain).show(ui, |ui| dress(ui, "top_bar"));
+                bar(ui, "top_bar", egui::Panel::top("bar").exact_size(60.0), egui::Margin::same(8), true, |_| {});
             });
             skin::set(None);
             let n = out.shapes.iter().filter(|c| seen(&c.shape) && !matches!(c.shape, Shape::Mesh(_))).count();
             out.drop_without_applying_deltas();
             n
         };
+        // Without the panel's ground, which is no line.
+        theme::set_palette(theme::Palette { panel: Color32::TRANSPARENT, ..theme::builtin("mojave").palette });
         assert_eq!(bars(None), 2, "the frame's line and egui's own");
         assert_eq!(bars(Some(bar_of(20))), 0);
     }

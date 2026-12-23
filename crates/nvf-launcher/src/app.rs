@@ -9,7 +9,7 @@ use crate::intro;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::path_box::{self, PathBox, PathKind};
-use crate::skin_paint;
+use crate::skin_paint::{self, card};
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
@@ -2161,7 +2161,7 @@ impl eframe::App for App {
             self.theme_popup_window(ctx);
         }
         let margin = skin_paint::content_margin(ui);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::scene(ui); skin_paint::page_edges(ui); skin_paint::dress(ui, "content_frame"); skin_paint::decoration(ui); skin_paint::above_frame(ui); match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::page(ui); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods if self.warning.pending() => {
@@ -2328,13 +2328,9 @@ impl App {
     fn top_bar(&mut self, root: &mut egui::Ui) {
         let sizes = skin_paint::metrics(root);
         let styled = sizes.is_some();
-        let mut panel = egui::Panel::top("top");
-        if let Some(m) = &sizes {
-            panel = panel.exact_size(m.top_bar_height);
-        }
-        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line));
-        skin_paint::bar(root, "top_bar", panel, frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
-            skin_paint::dress(ui, "top_bar");
+        let panel = egui::Panel::top("top");
+        let panel = if let Some(m) = &sizes { panel.exact_size(m.top_bar_height) } else { panel };
+        skin_paint::bar(root, "top_bar", panel, Margin::symmetric(16, 8), true, |ui| {
             skin_paint::row(ui, styled, |ui| {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
                 skin_paint::column(ui, styled, |ui| {
@@ -2358,7 +2354,7 @@ impl App {
                         }
                     }
                     if let Some(l) = &self.latest {
-                        let b = theme::button(theme::Kind::Own, RichText::new(format!("Update to {}", shown_version(&l.version))).strong().color(theme::p().on_gold)).fill(theme::p().gold);
+                        let b = gold_button(&format!("Update to {}", shown_version(&l.version)), true);
                         if ui.add(b).on_hover_text(format!("{} is out (this is {})", shown_version(&l.version), shown_version(version()))).clicked() {
                             self.upd_open = true;
                         }
@@ -2369,7 +2365,7 @@ impl App {
                     skin_paint::centre(ui, left, right);
                 }
             });
-        }));
+        });
     }
 
     fn open_intro(&mut self) {
@@ -2429,8 +2425,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut tour.again, "Show this again at the next start");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let next = theme::button(theme::Kind::Own, RichText::new(if tour.is_last() { "Done" } else { "Next" }).strong().color(theme::p().on_gold)).fill(theme::p().gold);
-                    if ui.add(next).clicked() {
+                    if ui.add(gold_button(if tour.is_last() { "Done" } else { "Next" }, true)).clicked() {
                         step = Some(intro::Step::Next);
                     }
                     if ui.add_enabled(tour.page > 0, theme::button(theme::Kind::Regular, "Back")).clicked() {
@@ -2497,9 +2492,7 @@ impl App {
 
     fn nav(&mut self, root: &mut egui::Ui) {
         let margin = skin_paint::metrics(root).map_or(12, |m| m.side_bar_margin as i8);
-        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(margin));
-        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(210.0).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
-            skin_paint::dress(ui, "side_bar");
+        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(210.0).resizable(false), Margin::same(margin), false, |ui| {
             skin_paint::list_fade(ui, "side_bar");
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
@@ -2536,7 +2529,7 @@ impl App {
                 self.open_intro();
             }
             });
-        }));
+        });
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
@@ -2544,9 +2537,7 @@ impl App {
         let pad_y = sizes.as_ref().map_or(4, |m| m.bottom_bar_padding as i8);
         let style_h = sizes.as_ref().map(|m| m.bottom_bar_height);
         let h = skin_paint::bar_height(self.bar_h, style_h);
-        let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line));
-        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
-            skin_paint::dress(ui, "bottom_bar");
+        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), Margin::symmetric(12, pad_y), true, |ui| {
             let (bar, strip, ground) = (ui.clip_rect(), skin_paint::strip_slot(ui), skin_paint::bottom_words(ui));
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let gap = ui.spacing().item_spacing.y;
@@ -2655,7 +2646,7 @@ impl App {
                     }
                 });
             });
-        }));
+        });
     }
 }
 
@@ -3149,42 +3140,35 @@ pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
 /// says less, or stands beside the middle, rather than lie over its neighbours. False: no room for it.
 fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: Option<(f32, f32)>) -> bool {
     let p = theme::p();
-    let lead_font = egui::FontId::proportional(15.0);
-    let full = if time.is_some() { format!("NVForever {version} releases in") } else { format!("NVForever {version} is coming soon") };
-    let time_g = time.map(|t| ui.painter().layout_no_wrap(t, egui::FontId::proportional(18.0), p.accent_text));
-    let lead_of = |ui: &egui::Ui, text: String| ui.painter().layout_no_wrap(text, lead_font.clone(), p.weak);
-    let Some((left, right)) = room.filter(|_| skin_paint::has_readout(ui)) else {
-        // The middle of the whole bar, not of what the row has left after the logo.
-        let rect = ui.clip_rect();
-        let lead_g = lead_of(ui, full);
-        let w = lead_g.size().x + time_g.as_ref().map_or(0.0, |g| g.size().x + 12.0) + 40.0;
-        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(w, 34.0));
-        ui.painter().rect(pill, CornerRadius::same(p.radius(17)), p.selected, Stroke::new(1.0, p.gold_dim), egui::StrokeKind::Inside);
-        let lead_w = lead_g.size().x;
-        ui.painter().galley(egui::pos2(pill.left() + 16.0, pill.center().y - lead_g.size().y / 2.0), lead_g, p.weak);
-        if let Some(g) = time_g {
-            ui.painter().galley(egui::pos2(pill.left() + 28.0 + lead_w, pill.center().y - g.size().y / 2.0), g, p.accent_text);
-        }
-        return true;
+    let (time_id, lead_id) = (egui::FontId::proportional(18.0), egui::FontId::proportional(15.0));
+    let (full, short) = match &time {
+        Some(_) => (format!("NVForever {version} releases in"), format!("{version} in")),
+        None => (format!("NVForever {version} is coming soon"), format!("{version} soon")),
     };
-    let short = if time_g.is_some() { format!("{version} in") } else { format!("{version} soon") };
-    let leads = [Some(full.clone()), Some(short), None];
-    let whole = time_g.as_ref().map_or_else(|| full.clone(), |g| format!("{full} {}", g.text()));
-    for (i, lead) in leads.into_iter().enumerate() {
-        let lead_g = lead.map(|t| lead_of(ui, t));
-        let gap = if lead_g.is_some() && time_g.is_some() { 12.0 } else { 0.0 };
-        let lead_w = lead_g.as_ref().map_or(0.0, |g| g.size().x) + gap;
-        let width = lead_w + time_g.as_ref().map_or(0.0, |g| g.size().x);
+    let whole = time.as_ref().map_or_else(|| full.clone(), |t| format!("{full} {t}"));
+    let time = time.map(|t| ui.painter().layout_no_wrap(t, time_id, p.accent_text));
+    let room = room.filter(|_| skin_paint::has_readout(ui));
+    for (i, lead) in [Some(full), Some(short), None].into_iter().enumerate() {
+        let lead = lead.map(|t| ui.painter().layout_no_wrap(t, lead_id.clone(), p.weak));
+        let gap = if lead.is_some() && time.is_some() { 12.0 } else { 0.0 };
+        let lead_w = lead.as_ref().map_or(0.0, |g| g.size().x) + gap;
+        let width = lead_w + time.as_ref().map_or(0.0, |g| g.size().x);
         if width <= 0.0 {
             break;
         }
-        let Some(at) = skin_paint::readout(ui, left, right, width) else { continue };
-        let [weak, accent] = skin_paint::ground(ui, "top_bar_readout", at.expand2(Vec2::new(6.0, 0.0)), p.selected, [p.weak, p.accent_text], p.text);
-        if let Some(g) = lead_g {
-            ui.painter().galley_with_override_text_color(egui::pos2(at.left(), at.center().y - g.size().y / 2.0), g, weak);
-        }
-        if let Some(g) = &time_g {
-            ui.painter().galley_with_override_text_color(egui::pos2(at.left() + lead_w, at.center().y - g.size().y / 2.0), g.clone(), accent);
+        let (at, inks) = if let Some((left, right)) = room {
+            let Some(at) = skin_paint::readout(ui, left, right, width) else { continue };
+            (at, skin_paint::ground(ui, "top_bar_readout", at.expand2(Vec2::new(6.0, 0.0)), p.selected, [p.weak, p.accent_text], p.text))
+        } else {
+            // The middle of the whole bar, not of what the row has left after the logo.
+            let pill = egui::Rect::from_center_size(ui.clip_rect().center(), Vec2::new(width + 40.0, 34.0));
+            ui.painter().rect(pill, CornerRadius::same(p.radius(17)), p.selected, Stroke::new(1.0, p.gold_dim), egui::StrokeKind::Inside);
+            (pill.shrink2(Vec2::new(16.0, 0.0)), [p.weak, p.accent_text])
+        };
+        for (words, x, ink) in [(lead, at.left(), inks[0]), (time.clone(), at.left() + lead_w, inks[1])] {
+            if let Some(g) = words {
+                ui.painter().galley_with_override_text_color(egui::pos2(x, at.center().y - g.size().y / 2.0), g, ink);
+            }
         }
         if i > 0 {
             ui.interact(at, ui.scope_id().with("countdown"), egui::Sense::hover()).on_hover_text(whole);
@@ -3195,10 +3179,10 @@ fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: 
 }
 
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
-    let plate = if on { theme::p().selected } else { theme::p().button };
-    let own = if on { theme::p().gold } else { theme::p().text };
+    let p = theme::p();
+    let (plate, own, line) = if on { (p.selected, p.gold, p.gold_dim) } else { (p.button, p.text, p.line) };
     // The backing goes with the words: a style's pale words on the theme's pale one cannot be read.
-    let (plate, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, theme::p().text)]);
+    let (plate, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, p.text)]);
     let words = theme::heading_text(name);
     let mut font = crate::fonts::title(15.0);
     // Beside a style's picture the words stand at the left, and keep clear of it.
@@ -3214,7 +3198,7 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
         .ink(ink)
         .min_size(Vec2::new(ui.available_width(), 42.0))
         .fill(plate)
-        .stroke(Stroke::new(1.0, if on { theme::p().gold_dim } else { theme::p().line }));
+        .stroke(Stroke::new(1.0, line));
     let r = ui.add(b);
     if let Some((key, _)) = icon {
         skin_paint::icon(ui, key, r.rect, on);
@@ -3552,10 +3536,6 @@ fn part_text(v: f32) -> String {
     } else {
         s
     }
-}
-
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    skin_paint::card(ui, add)
 }
 
 // ---- The pages ----
