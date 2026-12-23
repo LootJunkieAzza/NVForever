@@ -360,6 +360,7 @@ mod texture_streaming;
 mod profile;
 mod perf_overlay;
 mod place_layers;
+mod placed_rigs;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -3105,7 +3106,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(distant_objects::DistantObjectsPlugin)
     // Test aid NVF_PLAY_TEST_GAME_DIGEST: the game's state at given times (game_digest.rs).
     .add_plugins(game_digest::GameDigestPlugin)
-    .add_systems(Update, (doors::script_drawn, doors::register, doors::open_all.run_if(move || open_doors), doors::pose).chain().after(nvf_play::doors::DoorSystems).after(advance_animations))
+    .add_systems(Update, (placed_rigs::script_drawn, doors::register, doors::open_all.run_if(move || open_doors), doors::pose).chain().after(nvf_play::doors::DoorSystems).after(advance_animations))
     .add_systems(Update, doors::ajar_leaf_pose.after(nvf_play::PlaySet::Physics))
     .init_resource::<locomotion::ActorAnimCost>()
     .add_systems(PreUpdate, actors::take_background_work)
@@ -3114,11 +3115,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
-    // Clips that drive actors' part materials (the Securitron screens), once posed.
-    .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
-    .add_systems(Update, actor_materials::pose_own.run_if(nvf_play::photo_mode::view_live))
-    .init_resource::<actor_materials::PlayerRigMaterials>()
-    .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
+    .add_plugins(actor_materials::plugin)
     .add_systems(Update, timelapse.after(sky::update_sky))
     // Only the sun's casters that can shade the view's slice of each cascade (#1378).
     // Placed models' and effect models' billboard nodes face the camera (#2549).
