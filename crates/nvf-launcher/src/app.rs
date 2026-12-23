@@ -2065,6 +2065,8 @@ impl eframe::App for App {
         };
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
+        // First, since a style that was read may change the colours.
+        self.background_picture(ctx);
         if self.theme_applied != theme::revision() {
             theme::apply(ctx);
             self.theme_applied = theme::revision();
@@ -2072,7 +2074,6 @@ impl eframe::App for App {
         if theme::p().scanlines {
             theme::scanlines(ctx, self.scanlines);
         }
-        self.background_picture(ctx);
         self.window_icon(ctx, frame);
         if let Some(inbox) = &mut self.inbox {
             ctx.request_repaint_after(Duration::from_secs(1));

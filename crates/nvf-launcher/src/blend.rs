@@ -186,6 +186,14 @@ impl Blend {
     }
 }
 
+impl Blend {
+    /// Whether buttons keep the theme's words where their pictures have some of their own: those suit the
+    /// colours the pictures had before a dark theme gave them its own.
+    pub fn themes_labels(&self, p: &Palette) -> bool {
+        !theme::dark_text(p) && *p != theme::builtin("mojave").palette
+    }
+}
+
 impl Painter {
     /// Recolours `d`, and measures its colours again.
     pub fn paint(&self, role: Role, d: &mut Decoded) {

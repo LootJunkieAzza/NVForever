@@ -90,9 +90,12 @@ impl App {
     /// it wears.
     pub(super) fn styles(&mut self, ctx: &egui::Context) {
         let retry = std::mem::take(&mut self.style_retry);
-        self.skins.want(self.style_named(), self.home.as_ref().map(|h| h.root.as_path()), retry, ctx);
+        self.skins.want(self.style_named(), &theme::active(), self.home.as_ref().map(|h| h.root.as_path()), retry, ctx);
         self.skins.poll(ctx);
-        skin::set(self.skins.worn().filter(|_| self.styled()));
+        let worn = self.skins.worn().filter(|_| self.styled());
+        // The colours belong to the pictures: both change in the same frame.
+        theme::set_worn_colours(worn.as_ref().and_then(|w| w.colours));
+        skin::set(worn);
     }
 
     /// The closed dropdown's words about the style in use.

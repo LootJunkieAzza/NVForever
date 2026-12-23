@@ -420,6 +420,8 @@ thread_local! {
     static ACTIVE: Cell<Palette> = const { Cell::new(CLASSIC) };
     /// The theme editor's Show: drawn above the palette in use until it is cleared.
     static PREVIEW: Cell<Option<Palette>> = const { Cell::new(None) };
+    /// The colours the palette in use takes on while a style that blends with it is worn.
+    static WORN: Cell<Option<Palette>> = const { Cell::new(None) };
     /// [`scoped`]'s palette: drawn above the others while it runs.
     static SCOPED: Cell<Option<Palette>> = const { Cell::new(None) };
     /// Goes up whenever what [`p`] returns changes, so egui's style is set again.
@@ -536,14 +538,15 @@ pub fn p() -> Palette {
     SCOPED.with(Cell::get).unwrap_or_else(shown)
 }
 
-/// The colours the launcher shows outside [`scoped`]: the preview's, else the palette in use.
+/// The colours the launcher shows outside [`scoped`]: the preview's, else those of the worn style, else
+/// the palette in use.
 #[cfg(feature = "desktop")]
 pub fn shown() -> Palette {
-    PREVIEW.with(Cell::get).unwrap_or_else(|| ACTIVE.with(Cell::get))
+    PREVIEW.with(Cell::get).or_else(|| WORN.with(Cell::get)).unwrap_or_else(|| ACTIVE.with(Cell::get))
 }
 
-/// The palette in use, without the preview.
-#[cfg(all(test, feature = "desktop"))]
+/// The palette in use, without the preview and as the theme has it: what a style blends with.
+#[cfg(feature = "desktop")]
 pub fn active() -> Palette {
     ACTIVE.with(Cell::get)
 }
@@ -560,6 +563,15 @@ pub fn set_palette(palette: Palette) {
 #[cfg(feature = "desktop")]
 pub fn set_preview(palette: Option<Palette>) {
     if PREVIEW.with(|a| a.replace(palette)) != palette {
+        bump();
+    }
+}
+
+/// Draws the palette in use in these colours while a style is worn that blends with it (`blend.rs`), or
+/// stops that. The theme itself does not change.
+#[cfg(feature = "desktop")]
+pub fn set_worn_colours(palette: Option<Palette>) {
+    if WORN.with(|a| a.replace(palette)) != palette {
         bump();
     }
 }
@@ -961,6 +973,25 @@ mod tests {
         let r = revision();
         set_palette(CLASSIC);
         assert_eq!(revision(), r, "the same palette again changes nothing");
+    }
+
+    #[test]
+    fn a_worn_styles_colours_lie_between_the_palette_and_the_preview() {
+        let ctx = egui::Context::default();
+        set_palette(CLASSIC);
+        let r = revision();
+        set_worn_colours(Some(MOJAVE));
+        assert_eq!(revision(), r + 1);
+        set_worn_colours(Some(MOJAVE));
+        assert_eq!(revision(), r + 1, "the same again changes nothing");
+        assert_eq!((p(), shown(), active()), (MOJAVE, MOJAVE, CLASSIC));
+        set_preview(Some(PHOSPHOR));
+        assert_eq!(p(), PHOSPHOR, "the editor shows the draft's own colours");
+        scoped(&ctx, CLASSIC, || assert_eq!(p(), CLASSIC));
+        set_preview(None);
+        assert_eq!(p(), MOJAVE);
+        set_worn_colours(None);
+        assert_eq!((p(), revision()), (CLASSIC, r + 4));
     }
 
     #[test]

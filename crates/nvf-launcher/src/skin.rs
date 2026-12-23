@@ -6,9 +6,10 @@
 //! "skin", since egui has a `Style` of its own. Its pictures are built in, so nothing about them is
 //! repaired: a style with anything wrong is refused whole and the launcher draws plain.
 
+use crate::blend::{Blend, Role};
 use crate::button_look::{Look, Pic, Slice};
 use crate::skin_geometry::{Anchor, admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
-use crate::theme;
+use crate::theme::{self, Palette};
 use crate::theme_picture::{self as pic, Decoded, Range};
 use eframe::egui::{self, Color32, Context, TextureHandle, TextureOptions, Ui};
 use std::cell::RefCell;
@@ -34,6 +35,11 @@ impl BuiltIn {
     /// Who made it.
     pub fn author(&self) -> Option<String> {
         serde_json::from_str(self.json).ok().map(Skin).and_then(|s| s.author())
+    }
+
+    /// Whether it goes with the theme it is worn in, so another theme needs its pictures read again.
+    fn blends(&self) -> bool {
+        serde_json::from_str(self.json).is_ok_and(|map| Blend::of(&map).is_ok_and(|b| b.is_some()))
     }
 }
 
@@ -254,6 +260,8 @@ pub struct Art {
 /// What the window wears.
 pub struct Worn {
     pub metrics: SkinMetrics,
+    /// The colours the theme is drawn in while this is worn; none: its own (`theme::set_worn_colours`).
+    pub colours: Option<Palette>,
     /// The looks of Play, regular buttons and page tabs, as `button_look::set` takes them.
     pub looks: [Option<Look>; 3],
     /// Play keeps the launcher's triangle on the style's picture.
@@ -374,6 +382,7 @@ struct Read {
 /// A style's files, decoded and measured, ready to become textures.
 struct Files {
     metrics: SkinMetrics,
+    colours: Option<Palette>,
     play_mark: bool,
     ink: Option<Ink>,
     /// Each picture, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
@@ -423,16 +432,39 @@ fn parts_of(skin: &Skin) -> Vec<(Place, PartKind, SkinPart)> {
     out
 }
 
-/// Reads a style whole, or says that something about it is wrong. `None` for anything: the pictures
+/// What the picture in `place` is, for its colours in a theme.
+fn role(place: Place) -> Role {
+    match place {
+        Place::Icon(..) => Role::Icon,
+        Place::Button(0, _) => Role::Play,
+        Place::Button(2, ButtonState::Selected) => Role::OpenPage,
+        Place::Button(..) => Role::Bar,
+        Place::Part(key) | Place::Light(key) => match key {
+            "page_scene" => Role::Scene,
+            "content_decoration" => Role::Keep,
+            "content_frame" => Role::Page,
+            "card_frame" => Role::Frame,
+            "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" => match place {
+                Place::Light(_) => Role::LightOrnament,
+                _ => Role::Ornament,
+            },
+            _ => Role::Bar,
+        },
+    }
+}
+
+/// Reads a style whole for the theme `p`, or says that something about it is wrong. `None` for anything: the pictures
 /// are our own, so nothing is shrunk, skipped or repaired.
-fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
+fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
     let skin = Skin(serde_json::from_str(style.json).ok()?);
     if skin.is_newer_format() {
         return None;
     }
+    let blend = Blend::of(&skin.0).ok()?;
     let ink = inks_of(&skin.0, ["text", "weak", "accent", "good", "bad", "plate"]).ok()?;
+    let ink = ink.or(blend.and_then(|b| b.ink).filter(|_| theme::dark_text(p)));
     let ink = ink.map(|[text, weak, accent, good, bad, plate]| Ink { text, weak, accent, good, bad, plate });
-    let mut files: Vec<(String, &'static [u8], bool)> = Vec::new();
+    let mut files: Vec<(String, &'static [u8], bool, Role)> = Vec::new();
     let mut items = Vec::new();
     let mut parts = Vec::new();
     for (place, kind, part) in parts_of(&skin) {
@@ -440,7 +472,7 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
         let &(_, bytes) = style.pictures.iter().find(|(n, _)| *n == name)?;
         let whole = part.insets() == Insets::ZERO;
         let file = files.iter().position(|(n, ..)| n == name).unwrap_or_else(|| {
-            files.push((name.to_string(), bytes, true));
+            files.push((name.to_string(), bytes, true, role(place)));
             files.len() - 1
         });
         files[file].2 &= whole;
@@ -449,13 +481,23 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
             return None;
         }
         items.push(BudgetItem { key: format!("{place:?}"), kind, file: name.to_string(), width, height, mipmaps: whole, disk_bytes: bytes.len() as u64 });
-        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text)));
+        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text))).filter(|_| !blend.is_some_and(|b| b.themes_labels(p)));
         parts.push((place, file, part, label));
     }
     if admit_parts(&items, SKIN_TEXTURE_BUDGET, SKIN_DISK_CAP).iter().any(|d| d.outcome != BudgetOutcome::Admitted) {
         return None;
     }
-    let pictures = files.into_iter().map(|(name, bytes, whole)| Some((name, pic::decode(bytes, max_side).ok()?, whole))).collect::<Option<Vec<_>>>()?;
+    let painter = blend.and_then(|b| b.painter(p));
+    let pictures = files
+        .into_iter()
+        .map(|(name, bytes, whole, role)| {
+            let mut d = pic::decode(bytes, max_side).ok()?;
+            if let Some(painter) = &painter {
+                painter.paint(role, &mut d);
+            }
+            Some((name, d, whole))
+        })
+        .collect::<Option<Vec<_>>>()?;
     let parts = parts
         .into_iter()
         .map(|(place, file, part, label)| {
@@ -472,7 +514,7 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
         })
         .collect();
     let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
-    Some(Files { metrics: skin.metrics().unwrap_or_default(), play_mark, ink, pictures, parts })
+    Some(Files { metrics: skin.metrics().unwrap_or_default(), colours: blend.map(|b| b.colours(p)), play_mark, ink, pictures, parts })
 }
 
 /// A picture that is cut keeps its size, so it needs no mipmaps; one drawn whole (an icon) may be
@@ -512,13 +554,15 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         let of = |s: ButtonState| b[s as usize];
         of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled), on_page: true })
     });
-    Worn { metrics: files.metrics, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
+    Worn { metrics: files.metrics, colours: files.colours, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
 }
 
 /// Which style the player wants, how far it has got, and its textures.
 pub struct Skins {
     styles: &'static [BuiltIn],
     wanted: Option<&'static str>,
+    /// The theme it is wanted in.
+    theme: Option<Palette>,
     /// Counts the reads, so the answer to an earlier wish is known when it comes in late.
     read: u64,
     loading: bool,
@@ -531,29 +575,38 @@ pub struct Skins {
 impl Skins {
     pub fn new(styles: &'static [BuiltIn]) -> Skins {
         let (tx, rx) = channel();
-        Skins { styles, wanted: None, read: 0, loading: false, worn: None, trouble: None, tx, rx }
+        Skins { styles, wanted: None, theme: None, read: 0, loading: false, worn: None, trouble: None, tx, rx }
     }
 
-    /// Once a frame: the style wanted now (`None`, or an id nobody has: none). `retry`: the player
-    /// just picked it, so what kept it off before is forgotten.
-    pub fn want(&mut self, id: Option<&str>, home: Option<&Path>, retry: bool, ctx: &Context) {
+    /// Once a frame: the style wanted now (`None`, or an id nobody has: none), in the theme `p`. `retry`:
+    /// the player just picked it, so what kept it off before is forgotten. In another theme a style that
+    /// blends with it is read again, and worn as it was until that is done.
+    pub fn want(&mut self, id: Option<&str>, p: &Palette, home: Option<&Path>, retry: bool, ctx: &Context) {
         let style = id.and_then(|id| self.styles.iter().find(|s| s.id == id));
         let again = retry && !self.loading && self.worn.is_none();
-        if style.map(|s| s.id) == self.wanted && !again {
+        let same = style.map(|s| s.id) == self.wanted && !again;
+        if self.theme.replace(*p) == Some(*p) && same {
+            return;
+        }
+        if same && (self.trouble.is_some() || !style.is_some_and(BuiltIn::blends)) {
             return;
         }
         self.wanted = style.map(|s| s.id);
         self.read += 1;
-        (self.loading, self.worn, self.trouble) = (false, None, None);
+        (self.loading, self.trouble) = (false, None);
+        if !same {
+            self.worn = None;
+        }
         let Some(style) = style else { return };
-        if !retry && home.and_then(left_marker).as_deref() == Some(style.id) {
+        if !retry && !same && home.and_then(left_marker).as_deref() == Some(style.id) {
             self.trouble = Some(Trouble::StoppedLastTime);
             return;
         }
+        let p = *p;
         let (tx, ctx, home, number) = (self.tx.clone(), ctx.clone(), home.map(Path::to_path_buf), self.read);
         let max_side = ctx.input(|i| i.max_texture_side).try_into().unwrap_or(u32::MAX);
         let thread = std::thread::Builder::new().name("style-decode".into()).spawn(move || {
-            let files = marked(home.as_deref(), style.id, || read(style, max_side)).flatten();
+            let files = marked(home.as_deref(), style.id, || read(style, max_side, &p)).flatten();
             let _ = tx.send((number, files));
             ctx.request_repaint();
         });
@@ -570,12 +623,13 @@ impl Skins {
             self.loading = false;
             match files {
                 Some(files) => self.worn = Some(Rc::new(upload(self.wanted.unwrap_or_default(), files, ctx))),
-                None => self.trouble = Some(Trouble::Unreadable),
+                None => (self.worn, self.trouble) = (None, Some(Trouble::Unreadable)),
             }
         }
     }
 
-    /// Whether the style wanted is still being read: the window is drawn plain until then.
+    /// Whether the style wanted is still being read: until then the window is drawn plain, or as it was in
+    /// the theme before.
     pub fn loading(&self) -> bool {
         self.loading
     }
@@ -643,6 +697,11 @@ pub(crate) mod tests {
         d
     }
 
+    /// The theme the styles are made for: no picture changes in it.
+    fn mojave() -> Palette {
+        theme::builtin("mojave").palette
+    }
+
     /// Polls until nothing loads any more.
     fn settle(s: &mut Skins, ctx: &Context) {
         let start = Instant::now();
@@ -654,9 +713,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn load(styles: &'static [BuiltIn], id: &str) -> (Skins, Context) {
+        load_in(styles, id, &mojave())
+    }
+
+    /// The style `id` as it is worn in the theme `p`.
+    pub(crate) fn load_in(styles: &'static [BuiltIn], id: &str, p: &Palette) -> (Skins, Context) {
         let ctx = Context::default();
         let mut s = Skins::new(styles);
-        s.want(Some(id), None, false, &ctx);
+        s.want(Some(id), p, None, false, &ctx);
         settle(&mut s, &ctx);
         (s, ctx)
     }
@@ -783,7 +847,7 @@ pub(crate) mod tests {
         let ctx = Context::default();
         let mut s = Skins::new(one());
         for id in [None, Some("nobody"), Some("")] {
-            s.want(id, None, false, &ctx);
+            s.want(id, &mojave(), None, false, &ctx);
             assert!(!s.loading(), "{id:?}");
             s.poll(&ctx);
             assert!(s.worn().is_none() && s.trouble().is_none(), "{id:?}");
@@ -810,13 +874,13 @@ pub(crate) mod tests {
         let count = || ctx.tex_manager().read().num_allocated();
         let before = count();
         let mut s = Skins::new(one());
-        s.want(Some("plain"), None, false, &ctx);
+        s.want(Some("plain"), &mojave(), None, false, &ctx);
         settle(&mut s, &ctx);
         assert_eq!(count(), before + 3, "one texture a file");
         // Asked again each frame, it stays as it is.
-        s.want(Some("plain"), None, false, &ctx);
+        s.want(Some("plain"), &mojave(), None, false, &ctx);
         assert!(!s.loading() && s.worn().is_some());
-        s.want(None, None, false, &ctx);
+        s.want(None, &mojave(), None, false, &ctx);
         assert_eq!(count(), before);
     }
 
@@ -825,8 +889,8 @@ pub(crate) mod tests {
         let ctx = Context::default();
         let other = PLAIN.replace("88", "99");
         let mut s = Skins::new(styles(&[("a", PLAIN, &plain()), ("b", &other, &plain())]));
-        s.want(Some("a"), None, false, &ctx);
-        s.want(Some("b"), None, false, &ctx);
+        s.want(Some("a"), &mojave(), None, false, &ctx);
+        s.want(Some("b"), &mojave(), None, false, &ctx);
         settle(&mut s, &ctx);
         // Long enough for the first one to come in late.
         for _ in 0..50 {
@@ -834,8 +898,8 @@ pub(crate) mod tests {
             assert_eq!(s.worn().unwrap().metrics.top_bar_height, Some(99.0));
             std::thread::sleep(Duration::from_millis(2));
         }
-        s.want(Some("a"), None, false, &ctx);
-        s.want(None, None, false, &ctx);
+        s.want(Some("a"), &mojave(), None, false, &ctx);
+        s.want(None, &mojave(), None, false, &ctx);
         assert!(!s.loading());
         for _ in 0..50 {
             s.poll(&ctx);
@@ -844,12 +908,116 @@ pub(crate) mod tests {
         }
     }
 
+    /// The plain style with a `blend` in it.
+    fn blending() -> &'static [BuiltIn] {
+        let json = format!(r#"{{"blend":{},{}"#, crate::blend::tests::BLOCK, &PLAIN[1..]);
+        styles(&[("plain", &json, &plain())])
+    }
+
+    #[test]
+    fn a_new_theme_keeps_the_old_look_until_the_new_one_is_read() {
+        let (mut s, ctx) = load(blending(), "plain");
+        let old = s.worn().unwrap();
+        assert_eq!(old.colours, Some(mojave()));
+        let (_, white) = crate::blend::tests::light_themes()[0];
+        s.want(Some("plain"), &white, None, false, &ctx);
+        assert!(s.loading() && Rc::ptr_eq(&s.worn().unwrap(), &old), "the window is not drawn plain meanwhile");
+        settle(&mut s, &ctx);
+        let new = s.worn().unwrap();
+        let colours = new.colours.unwrap();
+        assert!(colours != white && theme::dark_text(&colours), "the page is the style's paper");
+        assert!(new.art("top_bar").unwrap().ink.is_some() && old.art("top_bar").unwrap().ink.is_none(), "words for a light theme");
+        // Asked again each frame, it stays as it is.
+        s.want(Some("plain"), &white, None, false, &ctx);
+        assert!(!s.loading() && Rc::ptr_eq(&s.worn().unwrap(), &new));
+    }
+
+    #[test]
+    fn the_last_theme_wins() {
+        let (mut s, ctx) = load(blending(), "plain");
+        let (classic, phosphor) = (theme::builtin("classic").palette, theme::builtin("phosphor").palette);
+        s.want(Some("plain"), &classic, None, false, &ctx);
+        s.want(Some("plain"), &phosphor, None, false, &ctx);
+        settle(&mut s, &ctx);
+        for _ in 0..50 {
+            s.poll(&ctx);
+            assert_eq!(s.worn().unwrap().colours, Some(phosphor));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_style_that_does_not_blend_is_not_read_again() {
+        let (mut s, ctx) = load(one(), "plain");
+        let old = s.worn().unwrap();
+        s.want(Some("plain"), &theme::builtin("phosphor").palette, None, false, &ctx);
+        assert!(!s.loading() && Rc::ptr_eq(&s.worn().unwrap(), &old));
+        assert_eq!(old.colours, None, "the theme's own colours stay");
+    }
+
+    #[test]
+    fn turned_off_and_on_it_wears_the_theme_of_now() {
+        let (mut s, ctx) = load(blending(), "plain");
+        let phosphor = theme::builtin("phosphor").palette;
+        s.want(None, &mojave(), None, false, &ctx);
+        s.want(None, &phosphor, None, false, &ctx);
+        assert!(!s.loading() && s.worn().is_none());
+        s.want(Some("plain"), &phosphor, None, true, &ctx);
+        settle(&mut s, &ctx);
+        assert_eq!(s.worn().unwrap().colours, Some(phosphor));
+    }
+
+    #[test]
+    fn a_style_that_is_off_stays_off_in_another_theme() {
+        let d = home("off");
+        std::fs::write(d.join(MARKER), "4194305\nplain\n").unwrap();
+        let ctx = Context::default();
+        let mut s = Skins::new(blending());
+        s.want(Some("plain"), &mojave(), Some(&d), false, &ctx);
+        s.want(Some("plain"), &theme::builtin("phosphor").palette, Some(&d), false, &ctx);
+        assert_eq!((s.trouble(), s.loading()), (Some(Trouble::StoppedLastTime), false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The JSON of `style` with this for its `blend`.
+    fn with_blend(style: &BuiltIn, blend: Option<&str>) -> BuiltIn {
+        let mut map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(style.json).unwrap();
+        map.remove("blend");
+        map.extend(blend.map(|b| ("blend".to_string(), serde_json::from_str(b).unwrap())));
+        BuiltIn { json: serde_json::to_string(&map).unwrap().leak(), ..*style }
+    }
+
+    #[test]
+    fn a_blend_changes_nothing_in_mojave_amber() {
+        for style in STYLES {
+            let read = |blend| read(&with_blend(style, blend), 8192, &mojave()).unwrap_or_else(|| panic!("{} loads", style.id));
+            let (with, without) = (read(Some(crate::blend::tests::BLOCK)), read(None));
+            assert_eq!((with.colours, without.colours), (Some(mojave()), None));
+            assert!(with.pictures == without.pictures, "{}: a picture changed", style.id);
+            assert_eq!(with.ink, without.ink);
+            assert!(with.parts.iter().map(|p| (p.range, p.label)).eq(without.parts.iter().map(|p| (p.range, p.label))), "{}", style.id);
+        }
+    }
+
+    #[test]
+    fn a_picture_that_does_two_jobs_is_coloured_for_one() {
+        // The first part that names a file decides; no style of ours has a file that is used as two things.
+        for style in STYLES {
+            let mut roles: BTreeMap<String, Role> = BTreeMap::new();
+            for (place, _, part) in parts_of(&Skin(serde_json::from_str(style.json).unwrap())) {
+                let file = part.file().unwrap().to_string();
+                let role = role(place);
+                assert_eq!(*roles.entry(file.clone()).or_insert(role), role, "{}: {file}", style.id);
+            }
+        }
+    }
+
     #[test]
     fn it_is_loading_until_the_upload() {
         let ctx = Context::default();
         let mut s = Skins::new(one());
         assert!(!s.loading());
-        s.want(Some("plain"), None, false, &ctx);
+        s.want(Some("plain"), &mojave(), None, false, &ctx);
         assert!(s.loading() && s.worn().is_none());
         std::thread::sleep(Duration::from_millis(100));
         assert!(s.loading(), "read is not uploaded: only a poll ends it");
@@ -883,16 +1051,16 @@ pub(crate) mod tests {
         mark();
         let mut s = Skins::new(one());
         for _ in 0..3 {
-            s.want(Some("plain"), Some(&d), false, &ctx);
+            s.want(Some("plain"), &mojave(), Some(&d), false, &ctx);
             assert!(!s.loading());
         }
         assert!(s.worn().is_none());
         assert_eq!(s.trouble(), Some(Trouble::StoppedLastTime));
         // The next start finds it too: it stays off until the player asks for it.
         let mut again = Skins::new(one());
-        again.want(Some("plain"), Some(&d), false, &ctx);
+        again.want(Some("plain"), &mojave(), Some(&d), false, &ctx);
         assert_eq!(again.trouble(), Some(Trouble::StoppedLastTime));
-        again.want(Some("plain"), Some(&d), true, &ctx);
+        again.want(Some("plain"), &mojave(), Some(&d), true, &ctx);
         settle(&mut again, &ctx);
         assert!(again.worn().is_some() && again.trouble().is_none());
         assert!(!d.join(MARKER).exists());
@@ -900,7 +1068,7 @@ pub(crate) mod tests {
         for text in ["4194305\nother\n".to_string(), format!("{}\nplain\n", std::process::id()), "nonsense".into()] {
             std::fs::write(d.join(MARKER), text).unwrap();
             let mut s = Skins::new(one());
-            s.want(Some("plain"), Some(&d), false, &ctx);
+            s.want(Some("plain"), &mojave(), Some(&d), false, &ctx);
             settle(&mut s, &ctx);
             assert!(s.worn().is_some());
         }
