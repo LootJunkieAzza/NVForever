@@ -33,7 +33,7 @@
 //!   not start it and says why ([`split_refused`]). Whether a game is still running is read
 //!   from `/proc` ([`process_alive`]). Owning, stacking, the focus hand-back and the black
 //!   backdrop are Windows' only so far: on Linux the halves are two placed borderless windows.
-//! - **Characters**: player 2 plays one of four premades (`fnv_game::split_premade`) or a
+//! - **Characters**: player 2 plays one of the premades code mods registered (`fnv_game::split_premade`; the engine has none of its own) or a
 //!   copy of player 1's current character. Player 1's game writes those five saves into
 //!   player 2's home ([`premade_saves`], fresh each session, under the reserved names
 //!   `Premade - <Name>` and `Premade - Current character`) and starts player 2's on its
@@ -1484,7 +1484,9 @@ fn p1_session(
                         (Some(data), Some(sim), Some(play)) => {
                             let opening = fnv_game::split_premade::Opening::find(data, sim.refs);
                             let location = opening.outside.map(|o| nvf_play::console::place_name(&play.0, o.cell.0));
-                            Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), opening, location })
+                            // The premade characters are what code mods registered (#9735).
+                            let premades = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.split_premades.clone()).unwrap_or_default();
+                            Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), opening, location, premades })
                         }
                         _ => None,
                     };
@@ -1654,10 +1656,13 @@ struct PremadeData {
     opening: fnv_game::split_premade::Opening,
     /// The name of the place outside Doc Mitchell's house, for the load list.
     location: Option<String>,
+    /// The premade characters code mods registered (`fnv_game::split_premade`,
+    /// Code Mods 0.4 `split-premades-v04`); the engine has none of its own.
+    premades: Vec<fnv_game::split_premade::Premade>,
 }
 
 /// Starts player 2's game: this program again, joining this game's lobby for this PC
-/// ([`p2_join`]), in its own home on player 2's half. Its saves are the four premades
+/// ([`p2_join`]), in its own home on player 2's half. Its saves are the registered premades
 /// ([`premade_saves`]), and it starts on its main menu, black, with the Load Game page up
 /// ([`p2_picker`]), so player 2 picks one there.
 fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) -> Result<std::process::Child, NotStarted> {
@@ -1929,14 +1934,14 @@ fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), NotStarted> {
 /// are not touched: they show on the Load Game page beside the generated ones. Returns what
 /// was made, for the log.
 fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) -> Result<String, NotStarted> {
-    use fnv_game::split_premade::{premade_snapshot, resolve, PREMADES};
+    use fnv_game::split_premade::{premade_snapshot, resolve};
     let saves = p2_home.join("saves");
     let Some(game) = game else { return Err("the game's data is not loaded yet".to_string().into()) };
     // The base of them all: this game's newest save, read once.
     let b = read_base(host_saves, &game.plugins)?;
     let mut made = Vec::new();
     let mut out = Vec::new();
-    for (n, p) in PREMADES.iter().enumerate() {
+    for (n, p) in game.premades.iter().enumerate() {
         let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1));
         if !r.missing.is_empty() {
             warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
@@ -1950,7 +1955,7 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
         }
         let mut h = b.header.clone();
         h.kind = fnv_save::SaveKind::Manual;
-        h.player_name = p.name.to_string();
+        h.player_name = p.name.clone();
         h.level = 1;
         h.plugins = game.plugins.clone();
         // Its place: right outside Doc Mitchell's house (where a load starts it).
@@ -1961,7 +1966,7 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
             }
         }
         let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-        out.push(Generated { stem: premade_stem(p.name), header: h, shot: b.shot.clone(), body: bytes });
+        out.push(Generated { stem: premade_stem(&p.name), header: h, shot: b.shot.clone(), body: bytes });
         made.push(format!("{} (defaults)", p.name));
     }
     // Player 1's current character as it is: nothing held, nothing mid-reload.
@@ -2264,7 +2269,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
 }
 
 /// Player 2's game starts on its main menu, black, joining player 1's lobby for this PC
-/// ([`p2_join`]). This opens the Load Game page once, which lists the four premades' saves
+/// ([`p2_join`]). This opens the Load Game page once, which lists the premades' saves
 /// ([`premade_saves`]) and is player 2's picker: picking one loads it (`nvf_play::save`,
 /// `crate::handoff`), in a new run started with `--load <Name>.nvfsave`, which joins again.
 /// Back from the page ends split screen [design: the simpler of reopening the picker and
@@ -3515,15 +3520,17 @@ four
 
     #[test]
     fn generated_names_cannot_be_the_names_player_2s_game_gives_its_saves() {
-        use fnv_game::split_premade::PREMADES;
-        let mut stems: Vec<String> = PREMADES.iter().map(|p| premade_stem(p.name)).collect();
+        // Names a mod may register (`fnv_game::split_premade::valid_name`).
+        let names = ["Test One", "Test-2", "x"];
+        assert!(names.iter().all(|n| fnv_game::split_premade::valid_name(n)));
+        let mut stems: Vec<String> = names.iter().map(|n| premade_stem(n)).collect();
         stems.push(continue_stem());
         for s in &stems {
             assert!(fnv_save::check_manual_name(s).is_ok(), "{s} is a name a save may have");
             assert!(s.starts_with(GENERATED_PREFIX));
             // Not `Save <n>`, not a rolling slot, not a bare premade name.
             assert!(!s.starts_with("Save ") && !["quicksave", "autosave", "systemsave"].iter().any(|r| r.eq_ignore_ascii_case(s)));
-            assert!(!PREMADES.iter().any(|p| p.name.eq_ignore_ascii_case(s)) && !s.eq_ignore_ascii_case("Continue"));
+            assert!(!names.iter().any(|n| n.eq_ignore_ascii_case(s)) && !s.eq_ignore_ascii_case("Continue"));
         }
         let mut sorted = stems.clone();
         sorted.sort_by_key(|s| s.to_lowercase());

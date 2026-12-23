@@ -62,6 +62,9 @@ fn normalize_commands(actions: &[Phase2cAction]) -> Vec<String> {
         .filter_map(|a| match a {
             Phase2cAction::Command(cmd) => Some(match cmd {
                 Phase2cCommand::SetReviveItem { item, .. } => format!("revive-item:{item:?}"),
+                Phase2cCommand::RegisterPremade { premade, .. } => {
+                    format!("premade:{}:{:?}:{:?}:{:?}", premade.name, premade.special, premade.tags, premade.trait_edid)
+                }
                 Phase2cCommand::SetSecondAction { claim, .. } => match claim {
                     Some(c) => format!("second-action:{:08x}:{}:{:?}", c.target, c.word, c.activate_word),
                     None => "second-action:none".to_string(),
@@ -952,4 +955,46 @@ end
     assert_eq!(run(Some("fr")), ("fr".into(), "Light fire".into(), "No such line".into()), "no file for French");
     assert_eq!(run(Some("it")).1, "Light fire", "a file that is not a words table is not read");
     assert_eq!(run(Some("../de")).0, "en", "an id that could not name a file is English");
+}
+
+/// Code Mods 0.4 `split-premades-v04` from Luau (#9735): a well-formed premade reaches
+/// the engine bridge; one whose points do not add up, with a skill tagged twice, with
+/// too few values, or with a name a save cannot carry is refused.
+#[test]
+fn luau_v04_premades_are_registered_only_when_well_formed() {
+    let script = r#"
+function on_init()
+    local ok, err = nvf.split_premades_v04.register({ name = "Test One", special = { 5, 7, 5, 4, 5, 8, 6 }, tags = { 32, 34, 35 }, trait = "SomeTrait" })
+    assert(ok and err == nil, "refused: " .. tostring(err and err.message))
+    assert(nvf.split_premades_v04.register({ name = "Test-2", special = { 8, 5, 8, 3, 4, 6, 6 }, tags = { 32, 34, 36 } }))
+    local bad = {
+        { name = "Points", special = { 10, 10, 10, 10, 10, 10, 10 }, tags = { 32, 34, 35 } },
+        { name = "Twice", special = { 5, 7, 5, 4, 5, 8, 6 }, tags = { 32, 32, 34 } },
+        { name = "Short", special = { 5, 7, 5 }, tags = { 32, 34, 35 } },
+        { name = "bad/name", special = { 5, 7, 5, 4, 5, 8, 6 }, tags = { 32, 34, 35 } },
+        { name = "Trait", special = { 5, 7, 5, 4, 5, 8, 6 }, tags = { 32, 34, 35 }, trait = "not an id" },
+    }
+    for _, spec in ipairs(bad) do
+        local r, e = nvf.split_premades_v04.register(spec)
+        assert(r == nil and e.code == "invalid-arg", spec.name .. " must be refused")
+    end
+end
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = v04_package(dir.path(), "premades-mod", r#""content.define""#, script);
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let recording = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("premades-mod"));
+    let premades: Vec<String> = normalize_commands(&recording.actions()).into_iter().filter(|c| c.starts_with("premade:")).collect();
+    assert_eq!(
+        premades,
+        [
+            "premade:Test One:[5, 7, 5, 4, 5, 8, 6]:[32, 34, 35]:Some(\"SomeTrait\")",
+            "premade:Test-2:[8, 5, 8, 3, 4, 6, 6]:[32, 34, 36]:None",
+        ]
+    );
 }

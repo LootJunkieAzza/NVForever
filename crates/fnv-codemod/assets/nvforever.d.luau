@@ -1799,6 +1799,13 @@ declare nvf: {
         translate: (text: string) -> string,
     },
 
+    -- A premade character for split screen's player 2 (content.define): seven
+    -- S.P.E.C.I.A.L. values, three tagged skills by actor value code, one trait by
+    -- the perk's Editor ID (or none).
+    split_premades_v04: {
+        register: (spec: { name: string, special: { number }, tags: { number }, trait: string? }) -> (boolean?, HostError?),
+    },
+
     -- Two reads of the world (game.read).
     world_read_v04: {
         -- The enabled references in `of`'s cell within `radius`, nearest first,

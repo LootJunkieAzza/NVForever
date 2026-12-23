@@ -158,7 +158,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "content.define",
         "Add items, actors and world objects",
-        &["content", "content-v04", "quests-world", "rpg-economy", "status-effects"],
+        &["content", "content-v04", "split-premades-v04", "quests-world", "rpg-economy", "status-effects"],
     ),
     v02("ai.control", "Direct actors and companions", &["ai-patrols"]),
     v02("dialogue.write", "Add dialogue", &["dialogue-audio"]),
@@ -432,6 +432,7 @@ const V04_GATED: &[&str] = &[
     "coop-revive-v04",
     "second-action-v04",
     "world-read-v04",
+    "split-premades-v04",
     "events-v04",
 ];
 
@@ -626,7 +627,7 @@ pub(crate) fn import_any_permissions(
             _ => &["anim.rig"],
         },
         "dialogue-v04" => &["dialogue.scene"],
-        "content-v04" => &["content.define"],
+        "content-v04" | "split-premades-v04" => &["content.define"],
         "second-action-v04" => &["input.bind"],
         "world-read-v04" => &["game.read"],
         "coop-revive-v04" => match function {

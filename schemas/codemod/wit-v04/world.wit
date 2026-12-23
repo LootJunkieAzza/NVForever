@@ -1183,6 +1183,29 @@ interface lang-v04 {
     translate: func(text: string) -> string;
 }
 
+// Gated by `content.define` (api = "0.4"). Gameplay tier (Wasm & Luau). Split
+// screen's premade characters as data (#9735): the engine has none of its own.
+interface split-premades-v04 {
+    use nvforever:api/types@0.1.0.{error};
+
+    record premade-def {
+        // Shown in player 2's load list and part of a save's file name: letters,
+        // digits, spaces and hyphens, at most 24 bytes.
+        name: string,
+        // Strength, Perception, Endurance, Charisma, Intelligence, Agility, Luck:
+        // seven values of 1 to 10 that add up as the character creator's do (40).
+        special: list<u8>,
+        // Three different skills, by the game's actor value codes.
+        tags: list<u16>,
+        // The one trait, by the perk's Editor ID; none for no trait.
+        trait-editor-id: option<string>,
+    }
+
+    // Offer `spec` to player 2 of a split-screen game. At most 8 a session; a
+    // second one of the same name replaces the first. They go with their mod.
+    register-premade: func(spec: premade-def) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1209,6 +1232,7 @@ world code-mod-host-v04 {
     import second-action-v04;
     import world-read-v04;
     import lang-v04;
+    import split-premades-v04;
     import events-v04;
 }
 
@@ -1237,6 +1261,7 @@ world code-mod-v04 {
     import second-action-v04;
     import world-read-v04;
     import lang-v04;
+    import split-premades-v04;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

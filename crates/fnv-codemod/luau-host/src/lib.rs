@@ -116,6 +116,7 @@ mod bindings {
             "nvforever:api/second-action-v04@0.4.0": nvforever_codemod::v04::second_action_v04,
             "nvforever:api/world-read-v04@0.4.0": nvforever_codemod::v04::world_read_v04,
             "nvforever:api/lang-v04@0.4.0": nvforever_codemod::v04::lang_v04,
+            "nvforever:api/split-premades-v04@0.4.0": nvforever_codemod::v04::split_premades_v04,
             "nvforever:api/events-v04@0.4.0": nvforever_codemod::v04::events_v04,
         },
     });

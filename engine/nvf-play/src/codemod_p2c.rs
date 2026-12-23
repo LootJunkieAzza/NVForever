@@ -245,6 +245,10 @@ struct Phase2cState {
     pending_ai_clear: Vec<u32>,
     /// Companion registrations owned by mods (`actor -> active owners`).
     companion_owners: BTreeMap<u32, BTreeSet<OwnerScope>>,
+    /// `split-premades-v04` (#9735): the premade characters mods registered, in the
+    /// order they came, and whether the game has them yet.
+    premades: Vec<(OwnerScope, fnv_game::split_premade::Premade)>,
+    premades_dirty: bool,
     /// `second-action-v04` claims (#9732): each owner's one claim with its mod's place
     /// in the load order.
     second_actions: Vec<(OwnerScope, usize, fnv_codemod::phase2c::SecondActionClaim)>,
@@ -391,6 +395,10 @@ impl Phase2cState {
         }
         self.revive_items.retain(|(o, _, _)| o != owner);
         self.second_actions.retain(|(o, _, _)| o != owner);
+        if self.premades.iter().any(|(o, _)| o == owner) {
+            self.premades.retain(|(o, _)| o != owner);
+            self.premades_dirty = true;
+        }
         // Retire companions BEFORE clearing `bridge_to_world`.
         let mut dirty_comp = Vec::new();
         for (&actor, owners) in self.companion_owners.iter_mut() {
@@ -573,6 +581,23 @@ pub struct Phase2cBridge {
 }
 
 impl Phase2cBridge {
+    /// The premade characters mods registered for split screen's player 2
+    /// (`split-premades-v04`, #9735), in the order they came.
+    pub fn premades(&self) -> Vec<fnv_game::split_premade::Premade> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).premades.iter().map(|(_, p)| p.clone()).collect()
+    }
+
+    fn premade_count(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).premades.len()
+    }
+
+    /// The premades when they changed since the last call ([`Self::premades`]), for the
+    /// sync that hands them to the game (`Game::split_premades`).
+    fn take_changed_premades(&self) -> Option<Vec<fnv_game::split_premade::Premade>> {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut st.premades_dirty).then(|| st.premades.iter().map(|(_, p)| p.clone()).collect())
+    }
+
     /// The second action a mod claimed on reference `form_id` (`second-action-v04`,
     /// #9732), of the last mod in load order that claims it; `None` for a reference no
     /// mod claims, which is every reference while no mod uses the interface.
@@ -629,6 +654,8 @@ impl Phase2cBridge {
         st.companion_owners.clear();
         st.revive_items.clear();
         st.second_actions.clear();
+        st.premades_dirty |= !st.premades.is_empty();
+        st.premades.clear();
         st.coop_downed.clear();
         st.dirty_companions.clear();
         st.aggression_layers.clear();
@@ -1310,6 +1337,16 @@ impl Phase2cHost for Phase2cBridge {
                         st.ai_orders.remove(actor);
                         st.pending_ai_clear.push(*actor);
                     }
+                    Phase2cCommand::RegisterPremade { owner, premade } => {
+                        // The same name again replaces the first; no more than the most.
+                        st.premades.retain(|(_, p)| !p.name.eq_ignore_ascii_case(&premade.name));
+                        if st.premades.len() < fnv_game::split_premade::MAX_PREMADES {
+                            st.premades.push((owner.clone(), premade.clone()));
+                        } else {
+                            warn!("codemod[{}]: premade {} not taken: {} are registered already", owner.mod_id, premade.name, st.premades.len());
+                        }
+                        st.premades_dirty = true;
+                    }
                     Phase2cCommand::SetSecondAction { owner, load_ordinal, claim } => {
                         st.second_actions.retain(|(o, _, _)| o != owner);
                         if let Some(claim) = claim {
@@ -1681,6 +1718,16 @@ pub(crate) fn sync_phase2c_world(
     }
     let dt = time.delta_secs().clamp(0.0, 0.25);
     bridge.tick_voices(dt);
+
+    // Split screen's premade characters reach the game when they change, and a game
+    // made anew takes the ones registered (#9735).
+    if let Some(rt) = script.rt.as_mut() {
+        if let Some(premades) = bridge.take_changed_premades() {
+            rt.game.split_premades = premades;
+        } else if rt.game.split_premades.len() != bridge.premade_count() {
+            rt.game.split_premades = bridge.premades();
+        }
+    }
 
     // 1. Apply dirty / removed forms and leveled injections into FormStore, GameData, CombatForms.
     let (dirty_forms, removed_forms, leveled_add, leveled_remove, spawns, despawns, voices) = {
@@ -3287,6 +3334,44 @@ mod tests {
         claim(&first, 0, Some((0x501, "Light fire", None)));
         bridge.reset_for_new_session(1);
         assert_eq!(bridge.second_action_for(0x501), None);
+    }
+
+    /// `split-premades-v04` (#9735): premades come in the order registered, the same name
+    /// again replaces the first, no more than the most are kept, they reach the game on
+    /// the next sync, and they go with their mod.
+    #[test]
+    fn registered_premades_reach_the_game_and_go_with_their_mod() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::split_premade::{Premade, MAX_PREMADES};
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = Phase2cBridge::default();
+        let mut world = build_actor_play_world(dir.path(), &bridge);
+        let (a, b) = (test_owner("mod-a", 1), test_owner("mod-b", 1));
+        let premade = |name: &str, luck: i32| Premade { name: name.into(), special: [5, 5, 5, 5, 5, 5, luck], tags: [32, 33, 34], trait_edid: None };
+        let register = |owner: &OwnerScope, p: Premade| {
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::RegisterPremade { owner: owner.clone(), premade: p })]);
+        };
+        let in_game = |world: &mut World| -> Vec<(String, i32)> {
+            world.run_system_once(sync_phase2c_world).unwrap();
+            let script = world.resource::<crate::script::ScriptState>();
+            script.rt.as_ref().unwrap().game.split_premades.iter().map(|p| (p.name.clone(), p.special[6])).collect()
+        };
+        assert!(in_game(&mut world).is_empty(), "the engine has none of its own");
+        register(&a, premade("One", 10));
+        register(&b, premade("Two", 10));
+        register(&a, premade("one", 9));
+        assert_eq!(in_game(&mut world), [("Two".to_string(), 10), ("one".to_string(), 9)], "the same name again replaces the first");
+        for n in 0..MAX_PREMADES {
+            register(&b, premade(&format!("Extra {n}"), 10));
+        }
+        assert_eq!(in_game(&mut world).len(), MAX_PREMADES);
+        bridge.apply_actions(&[Phase2cAction::Scope(ScopeEvent::OwnerRetired {
+            owner: b,
+            reason: RetireReason::Unload,
+            targets: Vec::new(),
+            released: Vec::new(),
+        })]);
+        assert_eq!(in_game(&mut world), [("one".to_string(), 9)], "a retired mod's premades are gone");
     }
 
     #[test]

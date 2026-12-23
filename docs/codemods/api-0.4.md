@@ -41,6 +41,7 @@ checks.
 | `input.bind` *(0.2+)* | `second-action-v04` | A second action on an object, beside its own |
 | `game.read` *(0.1+)* | `world-read-v04` | References near a reference; what a script names |
 | none | `lang-v04` | The mod's own words in the player's language |
+| `content.define` *(0.2+)* | `split-premades-v04` | Premade characters for split screen's player 2 |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -118,6 +119,7 @@ permissions = ["events", "audio.radio"]
 | `second-action-v04` | `nvf.second_action_v04` | `v04::second_action_v04` |
 | `world-read-v04` | `nvf.world_read_v04` | `v04::world_read_v04` |
 | `lang-v04` | `nvf.lang_v04` | `v04::lang_v04` |
+| `split-premades-v04` | `nvf.split_premades_v04` | `v04::split_premades_v04` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -334,3 +336,18 @@ with no mod at all. A mod can do two things around it.
   `language()` gives the language's id (`"en"` for English).
 - The language is the one chosen when the game session starts.
 - Luau: `nvf.lang_v04.translate("Light fire")`, `nvf.lang_v04.language()`.
+
+### 16. Premade characters for split screen (`split-premades-v04`, `content.define`)
+- `register-premade(spec)`: offer a ready-made character to player 2 of a split-screen
+  game. The engine has none of its own: with no mod registering any, player 2 picks
+  player 1's current character.
+- `spec`: `name` (letters, digits, spaces and hyphens, at most 24 bytes: it is part of a
+  save's file name), `special` (seven values of 1 to 10 that add up to 40, Strength to
+  Luck), `tags` (three different skills by actor value code, not Big Guns),
+  `trait-editor-id` (one trait's perk by Editor ID, or none).
+- At most 8 a session; the same name again replaces the first; they go with the mod.
+- What a premade starts with and where is the engine's and follows the game's own
+  opening: level 1, the kit a new character leaves Doc Mitchell's house with for its
+  tags, outside that house with the opening done.
+- Luau: `nvf.split_premades_v04.register({ name = "Ranger", special = { 5, 7, 5, 4, 5,
+  8, 6 }, tags = { 41, 43, 45 }, trait = "TriggerDiscipline" })`.

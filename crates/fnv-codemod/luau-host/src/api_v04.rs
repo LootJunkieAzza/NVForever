@@ -1166,6 +1166,30 @@ fn install_second_action_and_world_read(lua: &Lua, nvf: &Table) -> Result<()> {
     m.set("language", lua.create_function(|_, ()| Ok(nvforever_codemod::v04::lang_v04::language()))?)?;
     m.set("translate", lua.create_function(|_, text: String| Ok(nvforever_codemod::v04::lang_v04::translate(&text)))?)?;
     nvf.set("lang_v04", m)?;
+
+    // `nvf.split_premades_v04.register({ name, special = {7}, tags = {3}, trait = "EditorID"? })`
+    // (#9735).
+    let m = lua.create_table()?;
+    m.set(
+        "register",
+        lua.create_function(|lua, t: Table| {
+            let numbers = |key: &str| -> Result<Vec<u32>> {
+                let list: Table = t.get(key)?;
+                list.sequence_values::<f64>().map(|v| checked_u32(v?, key)).collect()
+            };
+            let spec = nvforever_codemod::v04::PremadeDef {
+                name: text(&t, "name")?,
+                special: numbers("special")?.into_iter().map(|v| u8::try_from(v).unwrap_or(u8::MAX)).collect(),
+                tags: numbers("tags")?.into_iter().map(|v| u16::try_from(v).unwrap_or(u16::MAX)).collect(),
+                trait_editor_id: opt_str(&t, "trait")?,
+            };
+            match nvforever_codemod::v04::split_premades_v04::register_premade(&spec) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("split_premades_v04", m)?;
     Ok(())
 }
 

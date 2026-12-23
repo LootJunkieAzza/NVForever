@@ -993,6 +993,11 @@ pub enum Phase2cCommand {
         actor: u32,
         enabled: bool,
     },
+    /// `split-premades-v04` (#9735): a premade character for split screen's player 2.
+    RegisterPremade {
+        owner: OwnerScope,
+        premade: fnv_game::split_premade::Premade,
+    },
     /// `second-action-v04` (#9732): the owner's one claim of a second action on a
     /// reference, or `None` to take it back.
     SetSecondAction {

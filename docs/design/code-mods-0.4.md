@@ -570,6 +570,24 @@ row on) it keeps the prompt and the press, so the two never show at once.
 - **Not done:** the language is taken when the session starts; a change in the settings
   reaches a mod at the next game start.
 
+## 11e. `split-premades-v04`: split screen's premade characters as data (#9735) [design]
+
+- **What was content:** the four characters (names, S.P.E.C.I.A.L., tags, trait) in
+  `crates/fnv-game/src/split_premade.rs`. They are a mod's now (owner rulings
+  2026-12-22 and 2026-12-23); the engine has no premade of its own.
+- **What stays the engine's:** building player 2's saves from player 1's newest save
+  (`engine/nvforever/src/split.rs`), the start kit and Doc Mitchell's opening done. These
+  follow the game's own opening and its data, and no code-mod API writes a save.
+- **API:** `register-premade(spec)` under `content.define`. The host checks the shape,
+  and `fnv_game::split_premade::well_formed` what it is worth as a character (a name a
+  save may carry, three different skills, a S.P.E.C.I.A.L. that adds up).
+- **Path:** `Phase2cCommand::RegisterPremade` → the registry bridge (at most 8, the same
+  name again replaces the first, retired with its mod) → `Game::split_premades` on the
+  next sync → `split.rs` `premade_saves`.
+- **With no mod registering any:** player 2's load list holds only "Current character"
+  (a copy of player 1's). Decided in the session without the owner; rule otherwise and
+  the engine would need a default of its own, which is what was moved out.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -586,5 +604,5 @@ implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motio
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
 `vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `content_v04`, `coop_revive_v04`, `second_action_v04`, `world_read_v04`,
-`lang_v04`, `events_v04`). Motion-tier
+`lang_v04`, `split_premades_v04`, `events_v04`). Motion-tier
 interfaces remain Wasm-only.

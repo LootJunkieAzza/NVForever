@@ -98,7 +98,7 @@ pub(super) use wit_v04::nvforever::api0_4_0::{
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
 };
-pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, lang_v04, second_action_v04, world_read_v04};
+pub(super) use wit_v04::nvforever::api0_4_0::{coop_revive_v04, lang_v04, second_action_v04, split_premades_v04, world_read_v04};
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
 /// `on-event-v04`: `(event) -> ()`.
@@ -2496,6 +2496,32 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl split_premades_v04::Host for Data {
+    /// A premade character for split screen's player 2 (#9735). The shape is checked
+    /// here; what it is worth as a character is `fnv_game::split_premade::well_formed`.
+    fn register_premade(&mut self, spec: split_premades_v04::PremadeDef) -> Result<(), types::Error> {
+        self.v04_claim_stage("split-premades-v04", "content.define")?;
+        let (Ok(special), Ok(tags)) = (<[u8; 7]>::try_from(spec.special), <[u16; 3]>::try_from(spec.tags)) else {
+            return Err(invalid_arg("a premade needs seven S.P.E.C.I.A.L. values and three tagged skills"));
+        };
+        let trait_edid = spec.trait_editor_id.filter(|e| !e.is_empty());
+        if trait_edid.as_ref().is_some_and(|e| e.len() > 128 || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+            return Err(invalid_arg("trait-editor-id is not an Editor ID"));
+        }
+        let premade = fnv_game::split_premade::Premade { name: spec.name, special: special.map(i32::from), tags, trait_edid };
+        if !fnv_game::split_premade::well_formed(&premade) {
+            return Err(invalid_arg(
+                "a premade needs a name of letters, digits, spaces and hyphens (at most 24 bytes), three different skills and a S.P.E.C.I.A.L. of 1 to 10 each that adds up to the character creator's total",
+            ));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .record_phase2c_command(&owner, crate::phase2c::Phase2cCommand::RegisterPremade { owner: owner.clone(), premade });
+        Ok(())
     }
 }
 
