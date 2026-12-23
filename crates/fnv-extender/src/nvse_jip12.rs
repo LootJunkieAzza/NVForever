@@ -493,6 +493,7 @@ pub(crate) trait NvseJip12Own {
     fn worldspace_own_ref_override(&self, world: FormId, key: &str, expect_sig: &[u8; 4]) -> Option<FormId>;
     fn worldspace_own_ref_record(&self, world: FormId, sub: &str) -> Option<FormId>;
     fn worldspace_parent_info(&self, world: FormId) -> (Option<FormId>, u16);
+    #[allow(clippy::too_many_arguments)]
     fn resolve_worldspace_ref(
         &self,
         world: FormId,
@@ -539,7 +540,6 @@ impl NvseJip12Own for Game<'_> {
         (parent, pnam)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_worldspace_ref(
         &self,
         world: FormId,
