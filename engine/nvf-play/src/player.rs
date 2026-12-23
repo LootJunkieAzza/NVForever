@@ -4155,7 +4155,8 @@ mod tests {
         let falls_to = |moved_within: bool| {
             let mut phys = PhysState::default();
             phys.space = Space::Interior(7);
-            phys.cells.insert(crate::phys::PhysCell::Interior(7), Default::default());
+            let cell = phys.cell_at([0.0; 3]);
+            phys.cells.insert(cell, Default::default());
             assert!(phys.world.add_static_box(0x10, [0.0, 0.0, -10.0], [200.0, 200.0, 10.0]));
             let stood = phys.arrive_player([0.0, 0.0, 1.0]).feet;
             phys.player.as_mut().unwrap().grounded = true;
