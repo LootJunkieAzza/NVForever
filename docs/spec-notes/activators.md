@@ -193,6 +193,15 @@ groups FalloutNV.esm's scripts play on which objects.
   the vault door control pod `CG04Vault101ControlPodScript` activates its linked
   `VaultGearDoor` (Open 25 s), whose script runs the default activation for anyone but
   the player]. Log: `activator: <ref> opens|closes (its Open|Close sequence)`.
+- **Enabled at run time** (issue #9139) [design]: a reference that starts disabled and
+  is enabled by a script (`nvf_play::script_draw`) gets the same rig as one drawn from
+  the start, by the same rule (`script_draw::rig_role`, nvforever `placed_rigs.rs`): an
+  activator with Open/Close or an idle the activator rig above, a door that opens in
+  place, a container or a terminal the door rig. Before, every script-drawn model with
+  Open/Close got the door rig, so a radio enabled by a script (the Arlington house radio
+  in a Tale of Two Wastelands load order, player report R-JSJZ2JH8) switched its station
+  on and off but never lit its dial [observed in a player's log: no Open or Close line
+  for it]. Log: `activator: 0x<ref> drawn at run time, rigged as render streaming's`.
 - Log: `activator: <ref> (<base>) on|off: plays Open (0.67 s) | plays its idle | holds
   its idle, lights dark, unlit shapes black | keeps its stored look`, and at exit `activator summary: N
   receivers drawn with an on/off look; switched on N times, off N times while drawn`.

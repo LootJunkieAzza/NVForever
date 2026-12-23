@@ -1965,6 +1965,21 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `no-interior-sun-shadows`: No sun shadows indoors
+
+- On the page: On: in a room with its own light the sun casts no shadows, which saves frame
+  time. Off keeps them. Whether the original casts them indoors is not known yet.
+- In full: In an interior with lighting of its own (XCLL or a lighting template) the sun's
+  light is the cell's directional light. Off (the default) it casts the day's shadow cascades
+  there, as before; On it casts no shadow maps indoors, which saves the cascades' culling and
+  drawing in every interior (#5246's trace: 2.1% + 5.1% of the CPU on the Lucky 38's casino
+  floor, 0.17 ms of GPU in Doc Mitchell's house). The cell's directional light then lights
+  every surface facing it unshadowed; lamps keep their own shadows and contact shadows stay.
+  Off by default until observer check #101 says whether the original shadows from that light
+  [design: maintainer 2026-12-13]. Greyed while Sun shadows is off. No quality preset sets
+  this row.
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `cloud-shadows`: Cloud shadows (experimental)
 
 - On the page: On: the weather's clouds cast soft shadows that drift over the land, only
