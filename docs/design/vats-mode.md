@@ -186,7 +186,9 @@ the screen"]:
 - **Body parts**: an actor whose hit volume has body parts (BPTD, combat step C8,
   `hitvol::ActorParts`) is struck by the ray on one part capsule; the mark is on that
   part (its index in the BPTD, its name from the BPTD's part name). An actor with a single
-  capsule is marked whole, aimed at its centre. The weapon an NPC holds
+  capsule is marked whole, aimed at its centre. The original offers one choice for all the
+  parts that share a limb condition (a radscorpion's legs of a side), where we offer each
+  part [observed: combat-data.md §1.5, #9449; not built]. The weapon an NPC holds
   (`hitvol::WEAPON_PART`) can be marked: the shot then wears that weapon (combat §17)
   [design].
 - **The same actor** can be marked more than once, on the same or other parts; each mark
@@ -394,6 +396,23 @@ moment each belongs to is a hypothesis from its name unless said otherwise]:
 | Leaving (after firing or unmarked) | `UIVATSExit` | 0x00015631 |
 | Entering refused (§3) | `UIVATSEnterFail` | 0x000039F7 |
 | Not used | `UIVATSCameraIn`, `UIVATSCameraOut` | 0x000158D3, 0x000158D4 |
+
+**What the original plays** [observed: capture `o50f_vats_sounds_9480`, save nvfgsout, a
+giant radscorpion, 9mm pistol, 2026-12-23, #9480; JIP LN's `IsSoundPlaying` asked of eleven
+`UIVATS*` records and five menu sounds every frame or so after each press]:
+
+| Action | The original | NVForever now |
+|---|---|---|
+| Entering (V) | `UIVATSEnter` | the same |
+| Marking a part (left click), 6 of 6 | **`UIVATSMove`** | `UIVATSSelectTargetPart` |
+| Taking a mark back (right click), 3 of 3 | **`UIMenuCancel`** (0x00014BF8) | `UIVATSMove` |
+| Next target (A) | `UIVATSSelectTarget` | `UIVATSSelectTarget` |
+| A mark refused for AP, 3 of 3 | `UIVATSInsufficientAP` | the same |
+| Accepting (E) with marks | `UIVATSReady` and `UIVATSExit` together | `UIVATSReady`; `UIVATSExit` at the end |
+| Leaving with no mark (right click) | `UIVATSExit` and `UIMenuCancel` | `UIVATSExit` |
+
+`UIVATSLoop` was never reported playing. Not settled yet: the sound of moving between body
+parts (a control sound masked `UIVATSSelectTargetPart` until the last six marks).
 
 They play at the listener (`PlaySound { at: None }`, the UI category), found by Editor ID
 in `Sfx::forms` (no FormID is written in the code). The loop starts on entering and

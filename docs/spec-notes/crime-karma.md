@@ -441,6 +441,17 @@ as no crime and a red prompt would claim a theft that does not happen [hypothesi
 the original marks them or not; to be checked in the original, observer check
 5911-owned-water-valve, "Still open"].
 
+**Beds are marked in the original** [observed: captures `o50g_bed_prompt_9607` and
+`o50m_bed_prompt_9607`, save nvftest, 2026-12-23, #9607]. Over a Goodsprings bed owned by
+GoodspringsFaction (0x00109777, 0x0010B20D, 0x0010B6EE) the prompt "E) Sleep / Bed" and the
+crosshair are drawn red. The same bed shows it both ways: 0x001073E7, which nobody owns, is
+amber; after `SetOwnership GoodspringsFaction` red; after `SetOwnership PlayerFaction` amber
+again (`o50m`, shots `queen_1`, `queen_nowowned_1`, `queen_mine_1`). Activating an owned bed
+refuses at once: the corner message "You cannot sleep in an owned bed." with the sad Vault
+Boy, the player standing, `GetSleeping` and `GetSitting` 0 and no menu over the next 36
+samples (4 frames apart). The player does not lie down first. NVForever does not mark the
+bed yet; the rule is `fnv_game::rest::bed_owned_by_another`, which the refusal uses.
+
 ## 4. Karma
 
 - Every change: the corner message with the game's string and icon, minor or major by
