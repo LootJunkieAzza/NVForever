@@ -1274,6 +1274,39 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert_eq!(p.npc_spot(7, [at[0] + 5.0, at[1], at[2]]), Err(NpcSpotRefused::NoRoom));
 }
 
+/// #9290: a creature drawn larger than its character is not to stand where only the
+/// character fits; an actor of a person's size is not looked at.
+#[test]
+fn a_body_drawn_larger_than_its_character_needs_room_of_its_own() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let ground = p.terrain_z(start[0], start[1]).expect("terrain");
+    assert!(p.add_npc(7, [start[0], start[1], ground + 1.0]));
+    // A person-sized character standing 10 units off: in the way of any body put here, so
+    // an actor that is looked at gets a no.
+    let at = [start[0], start[1], ground];
+    p.place_player([at[0] + 10.0, at[1], at[2] + 1.0], 48.0, 400.0);
+    assert_eq!(p.npc_spot(7, at), Err(NpcSpotRefused::NoRoom));
+    assert!(p.drawn_body_fits(7, at), "not measured: not refused");
+    p.actor_heights.insert(7, 120.0);
+    p.actor_block_radii.insert(7, 15.0);
+    assert!(p.drawn_body_fits(7, at), "no larger than its character: not refused");
+    p.actor_heights.insert(7, 146.0);
+    assert!(!p.drawn_body_fits(7, at), "taller");
+    p.actor_heights.insert(7, 100.0);
+    p.actor_block_radii.insert(7, 39.0);
+    assert!(!p.drawn_body_fits(7, at), "wider");
+    p.actor_heights.insert(7, 146.0);
+    let open = [start[0] + 300.0, start[1], p.terrain_z(start[0] + 300.0, start[1]).expect("terrain")];
+    assert!(p.drawn_body_fits(7, open), "in the open");
+    assert!(p.drawn_body_fits(7, [open[0], open[1], open[2] + 1000.0]), "no ground there: not told");
+    assert!(p.drawn_body_fits(7, [CELL_SIZE - 10.0, start[1], 50.0]), "not loaded: not told");
+    assert!(p.drawn_body_fits(8, at), "no character: not told");
+}
+
 /// #5397: adding an actor read the drawn ground under it with a ray after the character had
 /// joined the world, and that ray rebuilt the whole broad and narrow phase for a ground it
 /// leaves characters out of. The ray now comes first, and the body sits where it did.

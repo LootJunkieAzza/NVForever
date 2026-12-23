@@ -3403,6 +3403,33 @@ sideways where the original walks straight.
   does not step *onto* a living small creature (its block stops the player at 32 units
   from a nymph; the nymph's own script kills it at 50, so in that cell this never shows).
 
+### 6.8.2 Creatures larger than their character (issue #9290, 2026-12-23)
+
+- **Report** [observed: player report R-GLX7VSG9]: a Mirelurk King (0x0A0BB204, drawn
+  about 146 tall and 78 wide), sandboxing in `AnchorageWM01`, stood in a pocket about 121
+  units high under a cave rock, its body in the rock.
+- **Cause** [observed: the code and the report's numbers; not replayed]: not the size of
+  its character. That is the player's, 128.9 tall (§6.8.1), and does not fit under 121
+  either, so the character controller cannot have walked it in. The residents hand the last
+  64 units of a walk (`residents::LAST_STRETCH`) to the navmesh walker, which knows no
+  collision, and a sandbox wanders to any point of the navmesh, which runs into the pocket.
+- **Now** [design]: before that last stretch, a creature drawn taller than its character,
+  or with a wider BBX (taken as at most 40, the widest clearance paths are planned with), on
+  its way to a spot it only wanders to is asked for room there with its drawn size
+  (`PhysState::drawn_body_fits`, `PhysWorld::body_spot`). With none, its walk ends where it
+  stands, up to 64 units short, and its sandbox goes on from there and chooses again. Log
+  line `actor <id> wanders to a place with no room for its body as drawn, ..`.
+- **Kept**: its character stays the player's size. A wider one would stop creatures at
+  doors and in corridors they walk today, and is not what the report needs. Walks to an
+  object (a bed, a marker), packages, patrols, fights and people are as before; so is a
+  place whose collision is not loaded, or with no ground at its height.
+- **Open**: a creature that passes under something lower than itself on its way (129 to its
+  own height) still sticks through it as it passes. What the original does is not known
+  [hypothesis: a larger shape, or its pathing].
+- **Checked**: `crates/fnv-phys/tests/drawn_room.rs` and nvf-play's
+  `a_body_drawn_larger_than_its_character_needs_room_of_its_own`, on synthetic shapes. Not
+  run in the reported cell (no game data).
+
 ### 6.9.4 Pinned between boulders: freed to the nearest free spot (issue #6935, 2026-12-09)
 
 **Report** [observed: player report R-966B2865, 0.9.2]: north-west of Goodsprings (WastelandNV

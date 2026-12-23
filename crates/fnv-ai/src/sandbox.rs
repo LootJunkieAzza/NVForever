@@ -754,7 +754,12 @@ impl Sandbox {
         })
     }
 
-    /// The behaviour of `choice` begins now (the actor is at its place).
+    /// Whether it is on its way to a spot of the area it chose only to wander to: any other
+    /// spot would do as well, unlike the place of an object.
+    pub fn walks_to_wander(&self) -> bool {
+        self.pending.as_ref().is_some_and(|c| c.doing == Doing::Wandering && c.target.is_some())
+    }
+
     /// What the actor does, as GetCurrentAIProcedure reads it (`fnv_game::ai::SandboxPhase`;
     /// the codes, docs/spec-notes/packages.md §4, procedure codes): up from furniture until the next
     /// thing begins; walking to a spot of the area as wandering, to something to use as
@@ -778,6 +783,7 @@ impl Sandbox {
         }
     }
 
+    /// The behaviour of `choice` begins now (the actor is at its place).
     pub(crate) fn begin(&mut self, game: &Game, choice: &Choice) {
         self.pending = None;
         self.got_up = false;

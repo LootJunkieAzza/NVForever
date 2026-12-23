@@ -555,6 +555,10 @@ struct PhysMover<'a> {
     /// to the end of their walks too, and the walker's last stretch given before the fight
     /// no longer holds them ([`Skip`], #3341).
     creatures_fighting: &'a HashSet<u32>,
+    /// Creatures on their way to a spot of their sandbox they only wander to
+    /// (`fnv_ai::sandbox::Sandbox::walks_to_wander`): not taken where the body they are
+    /// drawn with has no room (#9290).
+    wandering: &'a HashSet<u32>,
 }
 
 /// An actor walking on with its AI off (SetActorsAI 0): where it was when the AI went
@@ -775,6 +779,25 @@ impl Mover for PhysMover<'_> {
                     Some(new) => {
                         f = new;
                         (WalkEvent::Moved, [0.0, 0.0])
+                    }
+                    // A creature drawn larger than its character, wandering to a spot its
+                    // body has no room at (a low pocket the navmesh runs into): the
+                    // walker, which knows no collision, would take it in. Its walk ends
+                    // here instead, as one with no room on the way does below, and its
+                    // sandbox chooses again later [design, #9290].
+                    None if self.wandering.contains(&id) && f.destination().is_some_and(|g| !phys.drawn_body_fits(id, g.pos)) => {
+                        info!(
+                            "actor {id:08X} wanders to a place with no room for its body as drawn, {remaining:.0} units on: its walk ends at ({:.0}, {:.0}, {:.0})",
+                            feet[0], feet[1], feet[2]
+                        );
+                        self.unstuck.remove(&id);
+                        phys.remove_npc(id);
+                        walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
+                        walker.feet = feet;
+                        walker.tri = fnv_nav::graph::NONE;
+                        walker.turning = false;
+                        walker.moving = false;
+                        return Some(WalkEvent::Arrived);
                     }
                     None => {
                         self.skip_until.insert(id, Skip { until: self.now + 4.0, last_stretch: true });
@@ -3773,7 +3796,8 @@ impl Core {
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
+        let wandering: HashSet<u32> = self.list.iter().filter(|r| r.creature && self.ai.agents.get(&r.actor).and_then(|a| a.sandbox.as_ref()).is_some_and(|s| s.walks_to_wander())).map(|r| r.actor.0).collect();
+        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, wandering: &wandering };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).

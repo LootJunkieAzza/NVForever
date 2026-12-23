@@ -660,6 +660,10 @@ fn capsule(p: &CharacterParams, k: f32) -> SharedShape {
 /// under 0.3% at them].
 const RING_POINTS: usize = 48;
 
+/// The most of its height the two cones of a [`PhysWorld::body_spot`] body may take
+/// together [design: a low wide body keeps an upright side].
+const BODY_CONES: f32 = 0.9;
+
 impl PhysWorld {
     /// Add a character standing with its feet at `feet`.
     pub fn add_character(&mut self, id: u32, params: CharacterParams, feet: [f32; 3]) -> Character {
@@ -901,6 +905,19 @@ impl PhysWorld {
             }
         }
         Err(SpotRefused::NoRoom)
+    }
+
+    /// [`PhysWorld::character_spot`] for a body `radius` wide and `height` tall in place of
+    /// `c`'s own, of the same tapered form: whether an actor drawn larger than its
+    /// character has room for itself at `at` (issue #9290). The radius is held to what a
+    /// cone of `c`'s slope at each end leaves of the height. `c` is not changed.
+    pub fn body_spot(&mut self, c: &Character, radius: f32, height: f32, at: [f32; 3]) -> Result<[f32; 3], SpotRefused> {
+        let mut body = c.clone();
+        let p = &mut body.params;
+        p.height = height;
+        p.radius = if p.bottom_slope > 0.0 { radius.min(p.bottom_flat + BODY_CONES * height / (2.0 * p.bottom_slope)) } else { radius.min(height / 2.0) };
+        body.shape = capsule(&body.params, self.k);
+        self.character_spot(&body, at)
     }
 
     /// Four-stage parkour ledge probe (Code Mods 0.2 Phase 2B — `physics-movement`):
