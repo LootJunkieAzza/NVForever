@@ -40,7 +40,7 @@ settings (2026-11-08, #1891).
   the experience multiplier in `experience::award`, power armour training in the
   frame's `set_power_armor_training`. Not saved with a game: settings.
 - `nvf_play::tweaks::TweakSettings`: every value, with the game's part inside; the engine's
-  modules read the rest (the karma messages in `crime`, the crippled-leg and Nuka-Cola
+  modules read the rest (the karma messages in `crime`, the crippled-leg and bottle
   travel refusals in `pipboy::data::travel`, the quest lines in `quest_messages::Hidden`, the XP meter).
   `sync` hands the game's part to the running game each frame, as the difficulty is
   handed over, and pushes the quest-line choices into `QuestMessages`.
@@ -514,7 +514,7 @@ unless the player binds them, so nothing changes until then.
 | No Companion Item Damage | `bNoCompanionItemDamage` | `combat::wear_weapon` returns before any wear for a teammate (armour wears only on the player in NVForever) |
 | Weapon Mods Need the Skill | `bWeaponModdingSkillRequirement` | `pipboy::item_mod::keys` refuses to open the mod list when the player's skill (`WeaponStats::skill`) is under `skill_req` |
 | Planting Grenades Needs the Skill | `bPlantingLiveGrenadesRequiresWeaponSkill` | `pickpocket` (engine): under the explosive's skill requirement it is placed but does not go live |
-| Fast Travel Costs a Nuka-Cola | `bFastTravelCostsSpecialNukaBottles` | `pipboy::data::travel`: `Refusal::NoBottle` (our words) without one of `TRAVEL_BOTTLES` (`MS05NukaColaQtm`, `NVNukaColaQuartz`, `NVNukaColaVictory`: Quantum `ALCH 000284F9`, Quartz `000E2F6D`, Victory `000E2F6C` [observed: FalloutNV.esm, the ALCH records' EDID as #9264's scan of the official masters read them]); `go` takes one |
+| Fast Travel Costs a Bottle | `bFastTravelCostsSpecialNukaBottles` | `pipboy::data::travel`: `Refusal::NoBottle` (our words around the records' own names, `bottle_refusal`) without one of `TRAVEL_BOTTLES` (`MS05NukaColaQtm`, `NVNukaColaQuartz`, `NVNukaColaVictory`: `ALCH 000284F9`, `000E2F6D`, `000E2F6C` [observed: FalloutNV.esm, the ALCH records' EDID as #9264's scan of the official masters read them]); `go` takes one |
 | Jump Swims Upwards | `bJumpSwimsUpwards` | `player`: Jump held (`JUMP_HELD`) raises the swim velocity's upward part to the walking stroke's speed; `fSpeedScale` and `bSwimUpWhileAutowalking` not offered |
 | Armour Causes Sinking | `bArmorCausesSinking` | `combat::stat_speed` puts a sinking speed by `worn_armor_class` in `StatSpeed`'s third number (heavy 60, medium 25 units/s, ours); the swim step takes it off the upward part |
 | Remember Bobby Pin Wear | `bRememberBobbyPinHealth` | `fnv_game::game::RefExtra::pin_health` on the player (saved), written each lockpicking step and read by the next `Picking` |
@@ -748,7 +748,7 @@ may override NVForever tweak settings and load-order GMSTs at startup beneath
 | `bExplosionsDontPushTakeableItems` | done |  |  | Explosions Leave Items Be |
 | `bExtendLockpickSpotRange` | done |  |  | already so: the sweet spot can sit anywhere on the half circle |
 | `bFallDeathsCauseDismemberment` | done |  |  | Deadly Falls Take the Legs (both legs, the part's own fate) |
-| `bFastTravelCostsSpecialNukaBottles` | done |  | 3 | Fast Travel Costs a Nuka-Cola (Quantum, Quartz or Victory by editor ID; our refusal words; the item messages not shown) |
+| `bFastTravelCostsSpecialNukaBottles` | done |  | 3 | Fast Travel Costs a Bottle (three ALCH records by editor ID; our refusal words around their names; the item messages not shown) |
 | `bFastTravelOverencumbered` | done |  |  | Fast Travel Encumbered |
 | `bForceLockpickNoBreakLock` | done |  | 3 | Forcing Breaks the Pin, Not the Lock (the sub-options not offered; our status words) |
 | `bFreeWildWasteland` | done |  |  | Free Wild Wasteland (editor ID WildWasteland, a trait on offer) |

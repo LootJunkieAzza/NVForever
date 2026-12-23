@@ -2041,7 +2041,7 @@ heading 75) with NVFExtProbe.esp loaded, as the jip-probes sets run.
 
 127. **Do a quest's conditions open its lines to a voice type without Allow Default
      Dialog?** (P1; #2378, actor-flags.md §9.) Ours since #2378: yes [hypothesis from the
-     data: ED-E's greetings, the securitrons' "Engaging target." and the first-generation
+     data: ED-E's greetings, the securitrons' attack line and the first-generation
      super mutants' death lines have no conditions of their own, only their quests name
      the speaker]. One consequence to check: the Generic quest's conditions list
      FemaleAdult11, so Julie Farkas (Old Mormon Fort) now has Generic's Goodbye
@@ -3551,10 +3551,9 @@ already talking takes over at once, same topic or another; nothing is queued or 
      the later one [observed: records]:
      - On House's path, install the override chip in the Hoover Dam control room
        (VHDControlOverrideBoxSCRIPT runs `VHDMainControlPanel1REF.StartConversation
-       Player, Greeting`). Does the panel say 0x001554D8 ("I knew you'd make it.
-       Resourceful, as always."; VHDHouseBattle, Say Once) or House's generic Lucky 38
-       greeting 0x00125EBD ("The Legion's assault could begin at any moment.";
-       VDialogueMrHouse)? Both quests are priority 55; the generic line is stored first.
+       Player, Greeting`). Does the panel say 0x001554D8 (his welcome at the dam;
+       VHDHouseBattle, Say Once) or House's generic Lucky 38 greeting 0x00125EBD (about
+       the Legion's coming assault; VDialogueMrHouse)? Both quests are priority 55; the generic line is stored first.
      - In Fallout 3 (or TTW), talk to Doctor Zimmer in Rivet City before The Replicated
        Man starts: the hire line 0x0002026A (MS08, Say Once) or MS08Fin's goodbye
        0x000C84FF ("Our dealings are done...")? Both priority 50; the goodbye is stored first.
