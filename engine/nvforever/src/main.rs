@@ -794,7 +794,7 @@ struct Args {
     dlss_model: Option<upscaler::DlssModel>,
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
-    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
+    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr, legacy-pbr,
     /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
@@ -2636,6 +2636,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // which, the pack looked for only when the run asks for Physical lighting.
     let (physical_pbr, physical_words) = settings::physical_pbr_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), || game.has_material_pack());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
+    // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+    // lighting"): the run's state by the same rule; it acts only under Physical lighting.
+    let legacy_pbr = settings::legacy_pbr_after_ini(graphics.legacy_pbr, start_given.as_ref());
+    nvf_assets::authored::set_legacy_pbr(legacy_pbr);
+    if legacy_pbr {
+        app.add_systems(Startup, move || info!("legacy material support: {}", if physical_pbr { "on" } else { "off (needs Physical lighting)" }));
+    }
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
