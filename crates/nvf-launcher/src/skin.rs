@@ -6,7 +6,7 @@
 //! "skin", since egui has a `Style` of its own. Its pictures are built in, so nothing about them is
 //! repaired: a style with anything wrong is refused whole and the launcher draws plain.
 
-use crate::blend::{Blend, Role};
+use crate::blend::{Blend, Role, Shade};
 use crate::button_look::{Look, Pic, Slice};
 use crate::skin_geometry::{Anchor, admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
 use crate::theme::{self, Palette};
@@ -262,6 +262,8 @@ pub struct Worn {
     pub metrics: SkinMetrics,
     /// The colours the theme is drawn in while this is worn; none: its own (`theme::set_worn_colours`).
     pub colours: Option<Palette>,
+    /// The dark edges of the page, in a light theme.
+    pub shade: Option<Shade>,
     /// The looks of Play, regular buttons and page tabs, as `button_look::set` takes them.
     pub looks: [Option<Look>; 3],
     /// Play keeps the launcher's triangle on the style's picture.
@@ -383,6 +385,7 @@ struct Read {
 struct Files {
     metrics: SkinMetrics,
     colours: Option<Palette>,
+    shade: Option<Shade>,
     play_mark: bool,
     ink: Option<Ink>,
     /// Each picture, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
@@ -514,7 +517,7 @@ fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
         })
         .collect();
     let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
-    Some(Files { metrics: skin.metrics().unwrap_or_default(), colours: blend.map(|b| b.colours(p)), play_mark, ink, pictures, parts })
+    Some(Files { metrics: skin.metrics().unwrap_or_default(), colours: blend.map(|b| b.colours(p)), shade: blend.and_then(|b| b.page_shade(p)), play_mark, ink, pictures, parts })
 }
 
 /// A picture that is cut keeps its size, so it needs no mipmaps; one drawn whole (an icon) may be
@@ -554,7 +557,7 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         let of = |s: ButtonState| b[s as usize];
         of(ButtonState::Normal).map(|normal| Look { normal, hover: of(ButtonState::Hovered), pressed: of(ButtonState::Pressed), selected: of(ButtonState::Selected), disabled: of(ButtonState::Disabled), on_page: true })
     });
-    Worn { metrics: files.metrics, colours: files.colours, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
+    Worn { metrics: files.metrics, colours: files.colours, shade: files.shade, looks, play_mark: files.play_mark, parts, light, icons, _textures: textures.into_iter().map(|(t, _)| t).collect() }
 }
 
 /// Which style the player wants, how far it has got, and its textures.

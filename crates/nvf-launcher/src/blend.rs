@@ -134,7 +134,7 @@ pub enum Role {
     Frame,
     /// A bar, or a button on one: it stays as dark as it is, for its own pale words.
     Bar,
-    /// The page's frame, inside which the page's edges darken like old paper.
+    /// The page's frame.
     Page,
     /// The landscape behind the page.
     Scene,
@@ -163,26 +163,54 @@ pub struct Painter {
     art: f32,
     /// Whether frames get lighter, for a light page.
     light: bool,
-    /// How dark the page's edges get (0 to 1), and where they begin.
-    edges: f32,
-    shade: [f32; 2],
+}
+
+/// Edges of the page that darken towards its frame, as old paper does. Drawn under the frame, not into its
+/// picture: where a repeat of that picture is cut it is drawn twice, which shows in all that is see-through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    /// How far in from the left and from the top the frame ends, in its picture's pixels.
+    pub start: [f32; 2],
+    /// How dark it gets there (0 to 1).
+    pub depth: f32,
+}
+
+impl Shade {
+    /// How far the dark reaches into the page, in the picture's pixels.
+    pub const REACH: f32 = 50.0;
+
+    /// The dark at `across` and `down`, each the way from the nearer side's frame in parts of [`Self::REACH`].
+    pub fn at(&self, across: f32, down: f32) -> Color32 {
+        let near = |way: f32| (1.0 - way).clamp(0.0, 1.0).powi(2);
+        let dark = (1.0 - (1.0 - near(across)) * (1.0 - near(down))) * self.depth;
+        Color32::from_rgb(74, 44, 18).gamma_multiply(dark)
+    }
 }
 
 impl Blend {
     /// What draws the style's pictures for the theme `p`; none where they stay as they are: in Mojave
-    /// amber, which the styles are made for.
+    /// amber, which the styles are made for, and in a light theme that takes on the style's colours.
     pub fn painter(&self, p: &Palette) -> Option<Painter> {
         if *p == theme::builtin("mojave").palette {
             return None;
         }
         let light = theme::dark_text(p);
-        let (art, edges) = match (light, self.light) {
-            (false, _) => (1.0, 0.0),
-            (true, Light::Theme) => (0.0, 1.0),
-            (true, Light::Both) => (0.5, 0.5),
+        let art = match (light, self.light) {
+            (false, _) => 1.0,
+            (true, Light::Theme) => return None,
+            (true, Light::Both) => 0.5,
         };
         let ground = lab(if light { p.bg } else { p.panel });
-        Some(Painter { accent: lab(p.gold), ground, play: self.play, art, light, edges, shade: self.shade })
+        Some(Painter { accent: lab(p.gold), ground, play: self.play, art, light })
+    }
+
+    /// The dark edges of the page in the theme `p`; none in a dark one.
+    pub fn page_shade(&self, p: &Palette) -> Option<Shade> {
+        let depth = match self.light {
+            Light::Theme => 0.5,
+            Light::Both => 0.25,
+        };
+        theme::dark_text(p).then_some(Shade { start: self.shade, depth })
     }
 }
 
@@ -200,12 +228,7 @@ impl Painter {
         if role == Role::Keep {
             return;
         }
-        if self.art > 0.0 {
-            self.recolour(role, d);
-        }
-        if role == Role::Page && self.edges > 0.0 {
-            self.darken_edges(d);
-        }
+        self.recolour(role, d);
         d.range = Range::of(&d.rgba);
     }
 
@@ -273,30 +296,6 @@ impl Painter {
             }
         };
         rgb(mix(metal, lit, shines * t))
-    }
-
-    /// The page's edges darken towards the frame, as old paper does: a brown behind what the picture
-    /// shows, strongest where the frame ends.
-    fn darken_edges(&self, d: &mut Decoded) {
-        const BROWN: [f32; 3] = [74.0, 44.0, 18.0];
-        const REACH: f32 = 50.0;
-        let (w, h, [left, top]) = (d.width, d.height, self.shade);
-        // The frames are thicker to the right and below, where their shadow falls.
-        let near = |at: u32, of: u32, start: f32, end: f32| {
-            let (at, of) = (at as f32, of as f32);
-            (1.0 - (at - start).min(of - 1.0 - at - end).max(0.0) / REACH).clamp(0.0, 1.0).powi(2)
-        };
-        let across: Vec<f32> = (0..w).map(|x| near(x, w, left, left * 1.6)).collect();
-        for (y, row) in d.rgba.chunks_exact_mut(4 * w.max(1) as usize).enumerate() {
-            let down = near(y as u32, h, top, top * 1.3);
-            for (px, across) in row.as_chunks_mut::<4>().0.iter_mut().zip(&across) {
-                let shows = 1.0 - px[3] as f32 / 255.0;
-                let brown = (1.0 - (1.0 - across) * (1.0 - down)) * 0.5 * self.edges * shows;
-                for (v, b) in px.iter_mut().zip(BROWN.into_iter().chain([255.0])) {
-                    *v = (*v as f32 + b * brown).round().min(255.0) as u8;
-                }
-            }
-        }
     }
 }
 
@@ -505,24 +504,18 @@ pub(crate) mod tests {
 
     const AMBER: [u8; 4] = [255, 182, 66, 255];
     const STEEL: [u8; 4] = [70, 68, 62, 255];
-    const ROLES: [Role; 10] = [Role::Frame, Role::Bar, Role::Page, Role::Scene, Role::Icon, Role::Ornament, Role::LightOrnament, Role::OpenPage, Role::Play, Role::Keep];
 
     #[test]
     fn mojave_and_a_theme_that_does_all_the_bending_leave_the_pictures() {
         assert!(blend(Light::Theme).painter(&theme::builtin("mojave").palette).is_none());
         let (_, white) = light_themes()[0];
-        let painter = blend(Light::Theme).painter(&white).expect("the page's edges");
-        for role in ROLES {
-            let was = picture(40, 6, STEEL, AMBER);
-            let mut d = was.clone();
-            painter.paint(role, &mut d);
-            assert!(d.rgba == was.rgba, "{role:?}: it is opaque, so even the page's edges do not show");
-        }
-        // Where the page shows through, its edges get dark and the middle does not.
-        let mut d = picture(400, 0, STEEL, [0, 0, 0, 0]);
-        painter.paint(Role::Page, &mut d);
-        assert!(at(&d, 24, 200)[3] > 90 && at(&d, 200, 200)[3] == 0, "{:?} {:?}", at(&d, 24, 200), at(&d, 200, 200));
-        assert_eq!(d.range, Range::of(&d.rgba));
+        assert!(blend(Light::Theme).painter(&white).is_none());
+        // The page's edges get dark in a light theme only, half as much where theme and style meet half way.
+        let shade = |light, p: &Palette| blend(light).page_shade(p).map(|s| (s.depth, s.start));
+        assert_eq!((shade(Light::Theme, &white), shade(Light::Both, &white)), (Some((0.5, [20.0, 24.0])), Some((0.25, [20.0, 24.0]))));
+        assert!(dark_themes().iter().all(|(_, p)| shade(Light::Theme, p).is_none()));
+        let dark = blend(Light::Theme).page_shade(&white).unwrap();
+        assert_eq!((dark.at(0.0, 0.0).a(), dark.at(0.0, 9.0).a(), dark.at(1.0, 1.0).a()), (128, 128, 0));
     }
 
     #[test]

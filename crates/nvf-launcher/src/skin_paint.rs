@@ -160,6 +160,39 @@ pub fn scene(ui: &Ui) {
     }
 }
 
+/// Darkens the edges of the page whose content `ui` is, before its frame is drawn over them.
+pub fn page_edges(ui: &Ui) {
+    let Some((shade, frame)) = worn(ui).as_ref().and_then(|w| Some((w.shade?, points(w.art("content_frame")?, 1)))) else { return };
+    const STEPS: usize = 12;
+    let rect = ui.clip_rect();
+    // Across and down: from the window's edge to where the frame ends, and on in steps to where the
+    // dark does; the same from the other side, where a frame's shadow makes it thicker.
+    let lines = |start: f32, end: f32, thick: [f32; 2]| {
+        let line = |k: usize, thick: f32| (((thick + k as f32 / STEPS as f32 * crate::blend::Shade::REACH) * frame).min((end - start) / 2.0), k as f32 / STEPS as f32);
+        let mut all = vec![(start, 0.0)];
+        all.extend((0..=STEPS).map(|k| line(k, thick[0])).map(|(at, way)| (start + at, way)));
+        all.extend((0..=STEPS).rev().map(|k| line(k, thick[1])).map(|(at, way)| (end - at, way)));
+        all.push((end, 0.0));
+        all
+    };
+    let [left, top] = shade.start;
+    let (across, down) = (lines(rect.left(), rect.right(), [left, left * 1.6]), lines(rect.top(), rect.bottom(), [top, top * 1.3]));
+    let mut mesh = egui::Mesh::default();
+    for (y, v) in &down {
+        for (x, h) in &across {
+            mesh.colored_vertex(egui::pos2(*x, *y), shade.at(*h, *v));
+        }
+    }
+    let row = across.len() as u32;
+    for y in 0..down.len() as u32 - 1 {
+        for at in y * row..(y + 1) * row - 1 {
+            mesh.add_triangle(at, at + 1, at + row);
+            mesh.add_triangle(at + 1, at + row, at + row + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 /// The size of `art` in points when it is drawn as it is.
 fn natural(art: &Art) -> egui::Vec2 {
     egui::vec2(points(art, art.size[0]), points(art, art.size[1]))
@@ -1660,6 +1693,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_light_pages_edges_darken_under_its_frame() {
+        use crate::blend::tests::light_themes;
+        let page = |id: &str, p: &theme::Palette| {
+            let (s, ctx) = skins::load_in(skin::STYLES, id, p);
+            skin::set(s.worn());
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| page_edges(ui));
+            });
+            skin::set(None);
+            let shapes: Vec<_> = out.shapes.iter().map(|c| c.shape.clone()).filter(seen).collect();
+            out.drop_without_applying_deltas();
+            shapes.into_iter().map(|s| if let Shape::Mesh(m) = s { m } else { panic!("{s:?}") }).collect::<Vec<_>>()
+        };
+        assert!(page("riveted", &theme::builtin("phosphor").palette).is_empty(), "a dark page has none");
+        for style in skin::STYLES {
+            let [mesh] = &page(style.id, &light_themes()[0].1)[..] else { panic!("one shade") };
+            assert!(mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.is_finite()));
+            let bounds = mesh.calc_bounds();
+            assert_eq!((bounds.min, bounds.size()), (egui::Pos2::ZERO, vec2(1000.0, 700.0)), "all of the page");
+            // Along a line across, it only gets lighter up to the middle and darker again: no step at a corner.
+            let row: Vec<u8> = mesh.vertices.iter().filter(|v| v.pos.y == mesh.vertices[mesh.vertices.len() / 2].pos.y).map(|v| v.color.a()).collect();
+            let lightest = row.iter().position(|a| a == row.iter().min().unwrap()).unwrap();
+            assert!(row[..lightest].windows(2).all(|w| w[0] >= w[1]) && row[lightest..].windows(2).all(|w| w[0] <= w[1]), "{}: {row:?}", style.id);
+            assert!(row[0] > row[lightest] + 30, "{}: {row:?}", style.id);
+        }
+    }
+
+    #[test]
     fn riveted_is_there() {
         let s = skin::STYLES.iter().find(|s| s.id == "riveted").expect("Riveted Metal is in the list");
         assert_eq!((s.name, s.made_for, s.author().as_deref()), ("Riveted Metal", "mojave", Some("Certified Unlucky")));
@@ -1918,7 +1980,7 @@ pub(crate) mod tests {
             let row = d.width as usize * 4;
             let (left, right) = (text.left as usize * 4, row - text.right as usize * 4);
             let rows = d.rgba.chunks_exact(row).take((d.height - text.bottom) as usize).skip(text.top as usize);
-            rows.flat_map(|r| r[left..right].chunks_exact(4)).map(|c| [c[0], c[1], c[2], c[3]]).collect::<std::collections::BTreeSet<_>>()
+            rows.flat_map(|r| r[left..right].as_chunks::<4>().0).copied().collect::<std::collections::BTreeSet<_>>()
         };
         // As `least`, over pixels that are multiplied by their alpha already.
         let worst = |colours: &std::collections::BTreeSet<[u8; 4]>, strength: u32, under: Color32, plate: Color32, alpha: u8, ink: Color32| {
