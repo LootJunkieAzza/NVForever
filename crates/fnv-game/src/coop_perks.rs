@@ -1,29 +1,12 @@
-//! Co-op perks [design]: two perks that
-//! only mean something with another player, and the items a revive uses.
+//! Co-op and perks [design]: what the other players' companions and perks give this
+//! player.
 //!
-//! - **The perks** are NVForever's own records, put into the game's data when it is built
-//!   ([`add`]), with FormIDs no plugin uses ([`HEALING_HANDS`], [`QUACK_SURGEON`]): there
-//!   is no NVForever patch plugin yet to carry them [design]. Each is one rank, playable,
-//!   level [`LEVEL`], and requires Medicine 30 and Charisma 5 (their design's requirements)
-//!   written as the masters write a requirement (GetPermanentActorValue ≥ n on the
-//!   subject) [observed: Rapid Reload's two conditions, Guns 30 and Agility 5, at level
-//!   2: the one perk of the masters with a 30 skill and a 5 S.P.E.C.I.A.L., so the same
-//!   level here]. Their names and descriptions are NVForever's own words (LEGAL.md:
-//!   nothing transcribed), shown in the chosen language through `fnv_util::words::tr`
-//!   (a line in every `lang/*.toml`). Their pictures are the base game's own perk
-//!   pictures (owner, 2026-11-28): Healing Hands shows Better Healing's, Quack Surgeon
-//!   Living Anatomy's ([`HEALING_HANDS_ICON`], [`QUACK_SURGEON_ICON`]).
-//! - **To revisit** (owner, 2026-11-28): these two perks may need to become ESM data, a
-//!   PERK record each in an NVForever plugin, instead of records added in code here. Left
-//!   as they are for now; to be revisited at a later date.
-//! - **Only in co-op**: out of a session they are not offered at all, so a single player
-//!   game's level-up list is the original's (`crate::levelup::PerkSheet::of_player`,
-//!   [`Game::coop_session`]) [design].
-//! - **Healing Hands**: a player revived by one who has it is also cured of all
-//!   radiation, as RadAway's full course does (Rad level to 0) (nvforever `coop.rs`).
-//! - **Quack Surgeon**: a revive may use an alcoholic drink in place of a Stimpak
-//!   ([`revive_item`]): a drink first, the least worth of those carried, a Stimpak only
-//!   when there is none.
+//! The engine adds no perk of its own. Healing Hands and Quack Surgeon, once PERK
+//! records made here, are a code mod's now (owner ruling 2026-12-23, #6540: the "NVForever
+//! Extras" mod registers them through the content registry and acts through
+//! `coop-revive-v04`); a perk a mod registers as "only in co-op" is kept off a single
+//! player game's level-up list by `GameData::perk_coop_only`.
+//!
 //! - **The others' companion perks** ([`FromOthers`]): each player is the others'
 //!   companion. Its Companion Nerve comes from the others' Charisma (the highest of the
 //!   others in the session, wherever they are: one leader's, as a companion has one)
@@ -39,128 +22,14 @@
 //!   their data (they act on factions and creatures) [observed]; Lonesome Road's own
 //!   perk counts teammates (GetPlayerTeammateCount), and the other players are not
 //!   counted there [design: left as it is].
-//! - **What is alcohol**: an ingestible of equip type Alcohol (ETYP 13) [documented:
-//!   xEdit wbEquipTypeEnum] with an effect whose Editor ID is `ChemRedINAlcohol`
-//!   [observed: every drink of FalloutNV.esm and the DLCs has it (Beer, Whiskey, Vodka,
-//!   Wine, Scotch, Dixon's Whiskey, Absinthe, Moonshine, Wasteland Tequila…); the
-//!   scorpion poisons and Datura Antivenom are also of equip type 13 and have not].
 
-use crate::cond::Condition;
-use crate::data::{GameData, PerkDef};
+use crate::data::GameData;
 use crate::Game;
 use fnv_sim::FormId;
 
-/// Healing Hands and Quack Surgeon (NVForever's records, in no plugin's FormID range:
-/// 0xFE is the light plugins' index, and these sit below the co-op puppets' 0xFE00C000)
-/// [design].
-pub const HEALING_HANDS: FormId = FormId(0xFE00_B001);
-pub const QUACK_SURGEON: FormId = FormId(0xFE00_B002);
-/// Both perks' level (see the module notes).
-pub const LEVEL: u8 = 2;
-/// The Stimpak (main's `unconscious::STIMPAK`).
-pub use crate::unconscious::STIMPAK;
-/// The pictures: the base game's own perk pictures from its archives, so nothing new is
-/// shipped (owner, 2026-11-28) [observed: FalloutNV.esm's PERK records BetterHealing
-/// 0015C60B and LivingAnatomy 00146099 name these two icons].
-pub const HEALING_HANDS_ICON: &str = r"interface\icons\pipboyimages\perks\perk_better_healing.dds";
-pub const QUACK_SURGEON_ICON: &str = r"interface\icons\pipboyimages\perks\perk_living_anatomy.dds";
-
-fn at_least(code: u16, n: f64) -> Condition {
-    Condition::permanent_value_at_least(code, n)
-}
-
-/// A co-op perk; `name` and `description` come already in the chosen language (`tr`). The
-/// perks are built with the game's data, after the start has chosen the language.
-fn perk(name: &str, description: &str, icon: &str) -> PerkDef {
-    use crate::actor_values::{CHARISMA, MEDICINE};
-    PerkDef {
-        name: name.into(),
-        description: description.into(),
-        icon: Some(icon.into()),
-        is_trait: false,
-        min_level: LEVEL,
-        ranks: 1,
-        playable: true,
-        hidden: false,
-        conditions: Some(vec![at_least(MEDICINE, 30.0), at_least(CHARISMA, 5.0)]),
-        entries: Vec::new(),
-    }
-}
-
-/// Put the co-op perks into `data` (once, as it is built).
-pub fn add(data: &mut GameData) {
-    use fnv_util::words::tr;
-    data.perks.insert(
-        HEALING_HANDS,
-        perk(
-            tr("Healing Hands"),
-            tr("Co-op only. Your touch does more than patch a friend up: anyone you revive gets back on their feet with every rad flushed out of their system."),
-            HEALING_HANDS_ICON,
-        ),
-    );
-    data.perks.insert(
-        QUACK_SURGEON,
-        perk(
-            tr("Quack Surgeon"),
-            tr("Co-op only. Who needs a Stimpak? You can revive a downed friend with a bottle of liquor instead. A Stimpak is used only when you have nothing to drink."),
-            QUACK_SURGEON_ICON,
-        ),
-    );
-    for (id, edid) in [(HEALING_HANDS, "NVFCoopHealingHands"), (QUACK_SURGEON, "NVFCoopQuackSurgeon")] {
-        data.edid_of.insert(id, edid.into());
-        data.edids.insert(edid.to_ascii_lowercase(), id);
-    }
-}
-
-/// Whether the player has `perk` (a co-op perk).
+/// Whether the player has `perk`.
 pub fn has(g: &Game, perk: FormId) -> bool {
     g.player.perks.get(&perk).is_some_and(|&r| r > 0)
-}
-
-/// Healing Hands on the revived player: its rads go to 0 (as a growing value moves,
-/// `RestoreActorValue RadiationRads`). The rads it had.
-pub fn cure_rads(g: &mut Game) -> f64 {
-    use crate::aid::RAD_LEVEL;
-    let rads = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, RAD_LEVEL).unwrap_or(0.0);
-    if rads > 0.0 {
-        let _ = crate::functions::actor::shift_growing(g, FormId::PLAYER_REF, RAD_LEVEL, -rads);
-    }
-    rads
-}
-
-/// Whether `perk` is one of the co-op perks.
-pub fn is_coop_perk(perk: FormId) -> bool {
-    perk == HEALING_HANDS || perk == QUACK_SURGEON
-}
-
-/// Whether `item` is an alcoholic drink (see the module notes).
-pub fn is_alcohol(data: &GameData, item: FormId) -> bool {
-    const ALCOHOL: i64 = 13;
-    data.ingestibles.get(&item).is_some_and(|i| i.equip_type == ALCOHOL)
-        && data.effect_items.get(&item).is_some_and(|effects| effects.iter().any(|e| data.edid_of.get(&e.effect).is_some_and(|n| n.eq_ignore_ascii_case("ChemRedINAlcohol"))))
-}
-
-/// What the player revives with: with Quack Surgeon the least worth drink carried, else
-/// a Stimpak if carried; `None` with neither. `carried` is the player's inventory (item,
-/// count).
-pub fn revive_item(g: &Game, carried: impl IntoIterator<Item = (FormId, i32)>) -> Option<FormId> {
-    let quack = has(g, QUACK_SURGEON);
-    let mut stimpak = false;
-    let mut drink: Option<(i32, FormId)> = None;
-    for (item, n) in carried {
-        if n <= 0 {
-            continue;
-        }
-        if item == STIMPAK {
-            stimpak = true;
-        } else if quack && is_alcohol(g.data, item) {
-            let worth = g.data.ingestibles.get(&item).map_or(0, |i| i.value);
-            if drink.is_none_or(|(w, f)| (worth, item.0) < (w, f.0)) {
-                drink = Some((worth, item));
-            }
-        }
-    }
-    drink.map(|(_, f)| f).or(stimpak.then_some(STIMPAK))
 }
 
 /// What the other players' companion perks give this player (see the module notes).
@@ -307,15 +176,5 @@ mod tests {
         assert!((f.nerve - 0.4).abs() < 1e-9 && f.dr == 0.0);
         // Two others with Ferocious Loyalty below half health: once.
         assert_eq!(from_others([(6, true), (6, true)], 50.0).dr, 50.0);
-    }
-
-    #[test]
-    fn the_co_op_perks_need_medicine_and_charisma() {
-        let p = perk("x", "y", "z");
-        assert_eq!((p.min_level, p.ranks, p.playable), (LEVEL, 1, true));
-        let c = p.conditions.unwrap();
-        assert_eq!(c.len(), 2);
-        assert!(c.iter().all(|c| c.function == crate::cond::GET_PERMANENT_ACTOR_VALUE && c.cmp == crate::cond::Cmp::Ge));
-        assert!(is_coop_perk(HEALING_HANDS) && is_coop_perk(QUACK_SURGEON) && !is_coop_perk(STIMPAK));
     }
 }

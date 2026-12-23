@@ -384,7 +384,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
                 continue;
             }
             let mut t = forms.text(perk.0).clone();
-            // A perk no plugin has (NVForever's co-op perks, `fnv_game::coop_perks`): its
+            // A perk no plugin has (one a code mod registered, `GameData::perk`): its
             // words and picture from the game's data.
             if t.name.is_empty() {
                 if let Some(p) = g.data.perk(perk) {

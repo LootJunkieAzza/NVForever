@@ -636,7 +636,7 @@ impl Game<'_> {
             if (def.is_trait && flags & TRAITS == 0)
                 || (challenge && flags & HIDDEN_OR_CHALLENGE == 0)
                 || (!def.playable && !challenge)
-                || (!self.coop_session && (crate::coop_perks::is_coop_perk(p) || self.data.perk_coop_only(p)))
+                || (!self.coop_session && self.data.perk_coop_only(p))
             {
                 continue;
             }
