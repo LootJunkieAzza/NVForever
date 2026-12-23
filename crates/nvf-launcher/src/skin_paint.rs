@@ -150,6 +150,19 @@ pub fn dress(ui: &Ui, key: &str) {
     }
 }
 
+/// Before a list on the bar `key` whose content `ui` is: it scrolls without fading out at its ends
+/// where the bar's picture is much lighter than the panel's colour, which the fade ends in.
+pub fn list_fade(ui: &mut Ui, key: &str) {
+    let panel = theme::p().panel;
+    let light = worn(ui).as_ref().and_then(|w| w.art(key)).is_some_and(|art| {
+        let (darkest, _) = art.range.over(panel);
+        theme::luminance(darkest) > theme::luminance(panel) && theme::contrast(darkest, panel) >= 3.0
+    });
+    if light {
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+    }
+}
+
 /// The colour for words that stand on `art` with nothing round them, and how solid (out of 255) the
 /// backing of `fill` behind them is: `wish`, unless `other` needs less of it.
 pub fn inks(art: &Art, fill: Color32, wish: Color32, other: Color32) -> (Color32, u8) {
@@ -676,6 +689,31 @@ pub(crate) mod tests {
         assert!((logo.center().y - 50.0).abs() <= 1.0 && (words.center().y - 50.0).abs() <= 1.0, "{logo:?} {words:?}");
         let (logo, words) = run(false);
         assert_eq!((logo.top(), words.top()), (0.0, 0.0), "without a style they stand at the top");
+    }
+
+    #[test]
+    fn a_list_on_a_light_bar_does_not_fade_into_the_dark_panel() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let fade = |ctx: &egui::Context, worn: Option<Rc<skin::Worn>>, key: &str| {
+            let found = Cell::new((0.0, 0.0));
+            frame(ctx, worn, |ui| {
+                let before = ui.spacing().scroll.fade.strength;
+                list_fade(ui, key);
+                found.set((before, ui.spacing().scroll.fade.strength));
+            });
+            found.get()
+        };
+        let (plain, kept) = fade(&egui::Context::default(), None, "side_bar");
+        assert!(plain > 0.0 && kept == plain, "without a style nothing changes: {plain} {kept}");
+        let (light, ctx) = bar_of(210);
+        assert_eq!(fade(&ctx, Some(light), "top_bar").1, 0.0, "the panel's colour would be a dark box");
+        let (dark, ctx) = bar_of(20);
+        assert_eq!(fade(&ctx, Some(dark), "top_bar").1, plain);
+        let of_style = |id| {
+            let (s, ctx) = skins::load(skin::STYLES, id);
+            fade(&ctx, s.worn(), "side_bar").1
+        };
+        assert_eq!((of_style("riveted"), of_style("atomic")), (plain, 0.0));
     }
 
     #[test]

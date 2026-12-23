@@ -2500,6 +2500,7 @@ impl App {
         let frame = Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(margin));
         skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(210.0).resizable(false), frame).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             skin_paint::dress(ui, "side_bar");
+            skin_paint::list_fade(ui, "side_bar");
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             for (page, name) in nav_pages() {
