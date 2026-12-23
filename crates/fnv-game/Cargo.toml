@@ -39,8 +39,8 @@ fnv-save = { path = "../fnv-save" }
 nvf_capture = { path = "../../tools/capture/nvf_capture", default-features = false }
 
 [dev-dependencies]
-# The integration tests run games, which need the extender functions installed. The unit tests
-# cannot use it (they would see a second fnv-game): those run without them (ext_calls.rs).
+# For the integration tests, which make their games with it. The unit tests cannot use it (it
+# has its own copy of fnv-game): they build the extender's files with this crate's (lib.rs).
 fnv-extender = { path = "../fnv-extender" }
 # Finds the game data for the game-data tests: a counted skip line without it, a failure
 # with NVF_REQUIRE_GAME_DATA=1 (docs/game-data-tests.md).
