@@ -483,6 +483,14 @@ module's session-only lifetime.
 
 ## 12. Read-only INI getters (`GetNumericINISetting`, `GetStringINISetting`)
 
+- `fDefaultWorldFOV:Display` and `fDefault1stPersonFOV:Display` are answered with the player's
+  field of view when no INI text names them, not with the missing value: a script's own
+  `SetNumericINISetting`, else the settings page's (Field of view, Viewmodel field of view), as
+  `GetCameraFOV` reads them (ext-small.md). An INI text that names them is read first [hypothesis:
+  the original holds a value for both whatever the INI files say, 75 and 55 at start as
+  `GetCameraFOV` reports them; what the two getters return there with no INI line was not
+  captured; #9467]. A script that read the missing -1 as its base view and gave it to
+  `SetCameraFOV` zoomed the view to 1 degree.
 - `GetNumericINISetting "key:section"` and `GetStringINISetting "key:section"` look up INI
   keys case-insensitively and return `-1` for missing numeric keys, keys without a `:section`
   suffix, or string-typed keys queried via `GetNumericINISetting` [observed: Fallout: New Vegas

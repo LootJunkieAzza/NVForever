@@ -89,3 +89,26 @@ fn the_live_window_answers_above_an_ini_with_another_size() {
     g.other.jip9.window = Some((0.0, 0.0));
     assert_eq!(number(&mut g, "iSize W:Display"), 1280.0);
 }
+
+#[test]
+fn a_missing_default_fov_reads_the_players_view() {
+    // B42 Optics' case: no INI text, the base view read here and given back to the camera.
+    let f = fixture(None);
+    let mut g = game(&f);
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), -1.0, "missing while no engine tells");
+    g.ui.camera.settings_fov = (Some(75.0), Some(55.0));
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 75.0);
+    assert_eq!(number(&mut g, "FDEFAULT1STPERSONFOV:DISPLAY"), 55.0, "names ignore case");
+    let script = "Begin Function {}\nfloat fW\nfloat fF\nlet fW := GetNumericINISetting \"fDefaultWorldFOV:Display\"\nlet fF := GetNumericINISetting \"fDefault1stPersonFOV:Display\"\nSetCameraFOV fW fF\nEnd\n";
+    g.run_query(script, RunCtx::default()).unwrap();
+    assert_eq!(g.ui.camera.fov, Some((Some(75.0), Some(55.0))), "not 1 degree");
+}
+
+#[test]
+fn an_ini_default_fov_is_kept() {
+    let f = fixture(Some("[Display]\nfDefaultWorldFOV=90\nfDefault1stPersonFOV=60\n"));
+    let mut g = game(&f);
+    g.ui.camera.settings_fov = (Some(75.0), Some(55.0));
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 90.0);
+    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 60.0);
+}

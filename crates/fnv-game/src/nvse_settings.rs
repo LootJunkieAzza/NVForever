@@ -90,13 +90,32 @@ fn live_display_size(g: &Game, key: &str) -> Option<f64> {
     }
 }
 
+/// The two default fields of view, for an INI text that does not name them: a script's
+/// own write, else what the player set on the engine's settings page, as GetCameraFOV
+/// reads them. Without this a script that reads its base view here (B42 Optics) got -1
+/// (missing), and SetCameraFOV turns -1 into 1 degree. `None` for any other setting, or
+/// while no engine tells (headless runs).
+fn live_default_fov(g: &Game, key: &str) -> Option<f64> {
+    let c = &g.ui.camera;
+    let deg = match key {
+        "fdefaultworldfov:display" => c.ini_fov.0.or(c.settings_fov.0),
+        "fdefault1stpersonfov:display" => c.ini_fov.1.or(c.settings_fov.1),
+        _ => None,
+    };
+    deg.map(f64::from)
+}
+
 /// A setting's text: the live display size for `iSize W`/`iSize H`
-/// ([`live_display_size`]), else the INI text's value.
+/// ([`live_display_size`]), else the INI text's value, else the live default field of
+/// view ([`live_default_fov`]).
 fn setting_text(g: &mut Game, texts: &[String], key: &str) -> Option<String> {
     if let Some(v) = live_display_size(g, key) {
         return Some(number_text(v));
     }
-    g.ini.values(texts).get(key).cloned()
+    if let Some(s) = g.ini.values(texts).get(key) {
+        return Some(s.clone());
+    }
+    live_default_fov(g, key).map(number_text)
 }
 
 /// The functions of this file; `None` for any other name.
