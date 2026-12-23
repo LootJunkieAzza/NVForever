@@ -2,10 +2,10 @@
 //! the bars' art, the frame round the bottom bar's message, and words that stand on art. Without a
 //! style each of these draws what the launcher draws by itself.
 
-use crate::button_look::{cut_alpha, CUT_RATIO};
+use crate::button_look::{cut_alpha, CUT_RATIO, TEXT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
-use crate::skin_geometry::{joints, nine_slice, Insets, ResolvedMetrics};
+use crate::skin_geometry::{joints, nine_slice, Anchor, Insets, ResolvedMetrics};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Ui};
 
@@ -73,6 +73,39 @@ const ICON_EDGE: f32 = 13.0;
 /// How far a card's fill stays inside its frame, and a text box's frame reaches past the box.
 const FRAME_LAP: f32 = 2.0;
 
+/// The most the page's decoration shows, out of 255.
+const DECORATION_MOST: u8 = 44;
+
+/// The colour of the page's decoration: that of the theme's text, as strong as the page's words can
+/// stand on, since they run over it.
+fn decoration_tint() -> Color32 {
+    let p = theme::p();
+    let at = |a: u8| Color32::from_rgba_unmultiplied(p.text.r(), p.text.g(), p.text.b(), a);
+    let reads = |a: u8| {
+        let ground = p.bg.blend(at(a));
+        [p.text, p.weak, p.accent_text, p.gold_text, p.good, p.bad].into_iter().all(|ink| theme::contrast(ink, ground) >= TEXT_RATIO.min(theme::contrast(ink, p.bg)))
+    };
+    at((0..=DECORATION_MOST).rev().find(|&a| reads(a)).unwrap_or(0))
+}
+
+/// Draws the style's faint picture in its corner of the whole page whose content `ui` is. It is a
+/// white shape, shown in the theme's own colour; its text area says how far it stays from the corner.
+pub fn decoration(ui: &Ui) {
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art("content_decoration")) else { return };
+    let (page, size, off) = (ui.clip_rect(), natural(art), art.text);
+    let left = matches!(art.anchor, Anchor::TopLeft | Anchor::BottomLeft);
+    let top = matches!(art.anchor, Anchor::TopLeft | Anchor::TopRight);
+    let x = if left { page.left() + points(art, off.left) } else { page.right() - points(art, off.right) - size.x };
+    let y = if top { page.top() + points(art, off.top) } else { page.bottom() - points(art, off.bottom) - size.y };
+    ui.painter().add(tinted(ui, art, Rect::from_min_size(egui::pos2(x, y), size), decoration_tint()));
+}
+
+/// The size of `art` in points when it is drawn as it is.
+fn natural(art: &Art) -> egui::Vec2 {
+    egui::vec2(points(art, art.size[0]), points(art, art.size[1]))
+}
+
 /// Draws `art` over `rect`.
 pub fn part(ui: &Ui, art: &Art, rect: Rect) {
     ui.painter().add(picture(ui, art, rect));
@@ -80,16 +113,21 @@ pub fn part(ui: &Ui, art: &Art, rect: Rect) {
 
 /// `art` cut and laid over `rect`.
 fn picture(ui: &Ui, art: &Art, rect: Rect) -> egui::Shape {
+    tinted(ui, art, rect, Color32::WHITE)
+}
+
+/// [`picture`] with its colours multiplied by `tint`.
+fn tinted(ui: &Ui, art: &Art, rect: Rect, tint: Color32) -> egui::Shape {
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
     for q in nine_slice(rect, art.size, art.insets, (1.0, 1.0), art.density, ui.ctx().pixels_per_point(), art.edge) {
-        mesh.add_rect_with_uv(q.rect, q.uv, Color32::WHITE);
+        mesh.add_rect_with_uv(q.rect, q.uv, tint);
     }
     for j in joints(rect, art.size, art.insets, art.density, ui.ctx().pixels_per_point(), art.edge) {
         let first = mesh.vertices.len();
-        mesh.add_rect_with_uv(j.quad.rect, j.quad.uv, Color32::WHITE);
+        mesh.add_rect_with_uv(j.quad.rect, j.quad.uv, tint);
         for v in &mut mesh.vertices[first..] {
             let ends = if j.down { v.pos.y >= j.quad.rect.max.y } else { v.pos.x >= j.quad.rect.max.x };
-            v.color = Color32::WHITE.gamma_multiply(j.alpha[usize::from(ends)]);
+            v.color = tint.gamma_multiply(j.alpha[usize::from(ends)]);
         }
     }
     egui::Shape::mesh(mesh)
@@ -256,14 +294,34 @@ pub fn text_box(ui: &Ui, r: &egui::Response) {
     }
 }
 
-/// Draws the style's ornament beside a heading: from the right of its words `from` to `to`.
+/// Draws the style's ornament beside a heading: from the right of its words `from` to `to`. One that
+/// is not cut keeps its own size, and is left out where it does not fit.
 pub fn ornament(ui: &Ui, from: Rect, to: f32) {
-    if let Some(art) = worn(ui).as_ref().and_then(|w| w.art("heading_ornament")) {
-        let half = points(art, art.size[1]) / 2.0;
-        let room = Rect::from_min_max(egui::pos2(from.right() + ORNAMENT_GAP, from.center().y - half), egui::pos2(to, from.center().y + half));
-        if room.width() >= ORNAMENT_MIN {
-            part(ui, art, room);
-        }
+    beside(ui, "heading_ornament", from, to);
+}
+
+/// Draws the style's ornament beside the launcher's name `from`, where the top bar's picture still is
+/// the ground for words.
+pub fn title_ornament(ui: &Ui, from: Rect) {
+    let bar = ui.clip_rect();
+    let to = worn(ui).as_ref().and_then(|w| w.art("top_bar")).map_or(bar.right(), |art| words_end(art, bar));
+    beside(ui, "title_ornament", from, to);
+}
+
+/// Where the ground for words ends at the right when `art` lies over `bar`.
+fn words_end(art: &Art, bar: Rect) -> f32 {
+    let end = art.size[0].saturating_sub(art.text.right);
+    if end <= art.insets.left { bar.left() + points(art, end) } else { bar.right() - points(art, art.text.right) }
+}
+
+fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art(key)) else { return };
+    let own = natural(art);
+    let left = from.right() + ORNAMENT_GAP;
+    let (width, least) = if art.insets == Insets::ZERO { (own.x, own.x) } else { (to - left, ORNAMENT_MIN) };
+    if to - left >= least {
+        part(ui, art, Rect::from_min_size(egui::pos2(left, from.center().y - own.y / 2.0), egui::vec2(width, own.y)));
     }
 }
 
@@ -282,10 +340,12 @@ pub fn heading(ui: &mut Ui, text: impl Into<egui::RichText>) -> egui::Response {
     r
 }
 
-/// The small label over a section of a page, with the same ornament.
+/// The small label over a section of a page, with the same ornament if that is a line to the page's end.
 pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
     let r = ui.label(egui::RichText::new(text).small().strong().color(theme::p().gold_text));
-    to_the_end(ui, &r);
+    if worn(ui).as_ref().and_then(|w| w.art("heading_ornament")).is_some_and(|art| art.insets != Insets::ZERO) {
+        to_the_end(ui, &r);
+    }
     r
 }
 
@@ -695,6 +755,66 @@ mod tests {
     }
 
     #[test]
+    fn an_ornament_without_ends_keeps_its_size() {
+        // The teal for words ends 160 from the bar's left, in the corner piece.
+        let json = r#"{"format":1,"author":"A","heading_ornament":{"file":"o.png"},"title_ornament":{"file":"t.png"},
+            "top_bar":{"file":"b.png","insets":[200,4,4,4],"text":[4,4,140,4]}}"#;
+        let pictures = [("o.png", skins::framed(100, 20, 0, 200)), ("t.png", skins::framed(60, 16, 0, 200)), ("b.png", skins::framed(300, 60, 0, 20))];
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &pictures)]), "s");
+        let words = Rect::from_min_max(pos2(20.0, 10.0), pos2(80.0, 40.0));
+        let draw = |to: f32| meshes(&frame(&ctx, s.worn(), |ui| ornament(ui, words, to)));
+        assert_eq!(draw(700.0), [Rect::from_min_size(pos2(92.0, 15.0), vec2(100.0, 20.0))], "not stretched");
+        assert!(draw(180.0).is_empty(), "not cut either");
+        assert_eq!(meshes(&frame(&ctx, s.worn(), |ui| drop(heading(ui, "Mods")))).len(), 1);
+        assert!(meshes(&frame(&ctx, s.worn(), |ui| drop(section(ui, "PROGRAM")))).is_empty(), "only a page's heading has it");
+        // Beside the launcher's name it stays on the ground for the bar's words.
+        let title = |right: f32| meshes(&frame(&ctx, s.worn(), |ui| title_ornament(ui, Rect::from_min_max(pos2(20.0, 10.0), pos2(right, 40.0)))));
+        assert_eq!(title(80.0), [Rect::from_min_size(pos2(92.0, 17.0), vec2(60.0, 16.0))]);
+        assert!(title(100.0).is_empty());
+        let (other, ctx) = page_style();
+        assert!(meshes(&frame(&ctx, Some(other), |ui| title_ornament(ui, words))).is_empty(), "a style without one");
+    }
+
+    /// A style with a decoration of 40 x 30, 12 from the right and 9 from the top of its corner.
+    fn decorated(anchor: &str) -> (Rc<skin::Worn>, egui::Context) {
+        let json = format!(r#"{{"format":1,"author":"A","content_decoration":{{"file":"d.png","anchor":"{anchor}","text":[7,9,12,5]}}}}"#);
+        let (s, ctx) = skins::load(skins::styles(&[("s", &json, &[("d.png", skins::framed(40, 30, 0, 255))])]), "s");
+        (s.worn().expect("it loads"), ctx)
+    }
+
+    #[test]
+    fn the_decoration_stands_in_its_corner_under_the_page() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        // The bar of these tests is 1000 x 60.
+        for (anchor, at) in [("top_right", pos2(948.0, 9.0)), ("top_left", pos2(7.0, 9.0)), ("bottom_right", pos2(948.0, 25.0)), ("bottom_left", pos2(7.0, 25.0))] {
+            let (worn, ctx) = decorated(anchor);
+            let shapes = frame(&ctx, Some(worn), |ui| {
+                decoration(ui);
+                ui.label("page");
+            });
+            let [Shape::Mesh(mesh), Shape::Text(_)] = &shapes[..] else { panic!("the decoration, then the page: {shapes:?}") };
+            assert_eq!(mesh.calc_bounds(), Rect::from_min_size(at, vec2(40.0, 30.0)), "{anchor}");
+            let alpha = mesh.vertices[0].color.a();
+            assert!((20..=DECORATION_MOST).contains(&alpha), "it is seen, faintly: {alpha}");
+        }
+        assert!(frame(&egui::Context::default(), None, |ui| decoration(ui)).is_empty());
+    }
+
+    #[test]
+    fn page_text_reads_over_the_decoration_in_every_theme() {
+        for (name, p) in palettes() {
+            theme::set_palette(p);
+            let tint = decoration_tint();
+            assert!(tint.a() <= DECORATION_MOST, "{name}: {}", tint.a());
+            for ink in [p.text, p.weak, p.accent_text, p.gold_text, p.good, p.bad] {
+                let (bare, on) = (theme::contrast(ink, p.bg), theme::contrast(ink, p.bg.blend(tint)));
+                // A colour that does not reach it on the bare page is not made worse.
+                assert!(on >= TEXT_RATIO.min(bare), "{name}: {ink:?} at {on}, bare {bare}");
+            }
+        }
+    }
+
+    #[test]
     fn an_icon_stands_at_the_right_of_its_button() {
         let (worn, ctx) = page_style();
         let tab = Rect::from_min_max(pos2(12.0, 5.0), pos2(198.0, 47.0));
@@ -930,7 +1050,7 @@ mod tests {
 
     #[test]
     fn riveted_reads_in_every_theme() {
-        use crate::button_look::{backing as plate_of, State, HOVER_LIGHT, PRESSED_GREY, TEXT_RATIO};
+        use crate::button_look::{backing as plate_of, State, HOVER_LIGHT, PRESSED_GREY};
         let w = riveted();
         for (name, p) in palettes() {
             theme::set_palette(p);

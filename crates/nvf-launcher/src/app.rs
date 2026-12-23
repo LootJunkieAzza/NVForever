@@ -2160,7 +2160,7 @@ impl eframe::App for App {
             self.theme_popup_window(ctx);
         }
         let margin = skin_paint::content_margin(ui);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::dress(ui, "content_frame"); skin_paint::above_frame(ui); match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::dress(ui, "content_frame"); skin_paint::decoration(ui); skin_paint::above_frame(ui); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods if self.warning.pending() => {
@@ -2340,7 +2340,8 @@ impl App {
                 skin_paint::column(ui, styled, |ui| {
                     let p = theme::p();
                     ui.add_space(2.0);
-                    skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
+                    let name = skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
+                    skin_paint::title_ornament(ui, name.rect);
                     ui.horizontal(|ui| {
                         skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
                         self.theme_picker(ui);
