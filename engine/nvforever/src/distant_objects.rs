@@ -23,7 +23,8 @@
 //!   flag or its base's, in any plugin's version: `fnv_world::placed::visible_when_distant`)
 //!   is left to the block while its cell's segment is not empty or not known yet
 //!   (`lod::BlockContents`). Every other reference is drawn from its LOD model when one
-//!   exists ([`lod_model`]: `<model>_lod.nif`, else `<model>_lod_0.nif`), else from its
+//!   exists ([`lod_model`]: `<model>_lod.nif`, else `<model>_lod_0.nif`) and its scaled
+//!   bound radius (OBND) is at least [`LOD_SIZE_RATIO`] of its distance, else from its
 //!   full model when its scaled bound radius (OBND) is at least [`SIZE_RATIO`] of its
 //!   distance from the centre of the loaded grid's middle cell, else not at all.
 //! - **Triangle budget** ([`fit_budget`], [`Budget`]): the full models drawn may sum to at
@@ -184,6 +185,13 @@ impl DistantObjects {
 /// radius is at least this part of its distance: 328 units at 8 cells, 492 at 12
 /// [engineering choice; the angular rule of `shadow_thin.rs`].
 pub const SIZE_RATIO: f32 = 0.01;
+
+/// A reference with a LOD model is drawn only when its scaled bound radius is at least this
+/// part of its distance: 49 units at 4 cells, 98 at 8, 147 at 12. Before, the small rocks,
+/// shrubs and clutter that have a LOD model were drawn at any size, thousands of draws a few
+/// pixels high. One without bounds is still drawn [engineering choice: about 8 pixels
+/// across at 1440 lines and the default field of view].
+pub const LOD_SIZE_RATIO: f32 = 0.003;
 
 /// A full model already drawn stays while its radius is at least this part of the
 /// threshold ([`size_passes`]): the hysteresis that keeps a model on the edge of the rule
@@ -374,7 +382,7 @@ pub fn choose(j: Judge, segment: Option<bool>, distance: f32, ratio: f32, was_fu
         }
     }
     if j.has_lod {
-        Choice::Lod
+        if j.radius <= 0.0 || size_passes(j.radius, distance, LOD_SIZE_RATIO, false) { Choice::Lod } else { Choice::Small }
     } else if size_passes(j.radius, distance, ratio, was_full) {
         Choice::Full
     } else {
@@ -2096,7 +2104,10 @@ pub(crate) mod tests {
         assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(true), d, SIZE_RATIO, false), Choice::Held, "held whatever its models");
         assert_eq!(choose(Judge { has_lod: true, ..flagged }, Some(false), d, SIZE_RATIO, false), Choice::Lod, "an empty segment: drawn");
         assert_eq!(choose(Judge { has_lod: true, ..J }, None, d, SIZE_RATIO, false), Choice::Lod, "unflagged: the block never holds it");
-        assert_eq!(choose(Judge { has_lod: true, radius: 1.0, ..J }, Some(true), d, SIZE_RATIO, false), Choice::Lod, "a LOD model at any size");
+        let small = Judge { has_lod: true, radius: 60.0, ..J };
+        assert_eq!(choose(small, Some(true), 4.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Lod, "0.0037 at 4 cells: far below a full model's size");
+        assert_eq!(choose(small, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Small, "0.0018 at 8 cells");
+        assert_eq!(choose(Judge { radius: 0.0, ..small }, Some(true), 8.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Lod, "no bounds: drawn");
         // 400 units at 8 cells (32,768): 0.0122 of the distance.
         assert_eq!(choose(J, Some(true), d, SIZE_RATIO, false), Choice::Full);
         assert_eq!(choose(J, Some(true), 12.0 * CELL_SIZE, SIZE_RATIO, false), Choice::Small, "0.0081 at 12 cells");

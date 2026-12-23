@@ -3784,7 +3784,9 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   to the block while its cell's segment is not empty or not known yet (`lod::BlockContents`,
   filled when the LOD prepares the square's block; a square with no block file holds
   nothing). Every other reference is drawn from its LOD model when the load order has one
-  (`<model>_lod.nif`, else `<model>_lod_0.nif`, one pack's naming), else from its full
+  (`<model>_lod.nif`, else `<model>_lod_0.nif`, one pack's naming) and its bound radius is at
+  least `LOD_SIZE_RATIO` 0.003 of that distance [design] (49 units at 4 cells, 98 at 8, 147 at
+  12; one without bounds is drawn); one with no LOD model is drawn from its full
   model when its bound radius (OBND, times its scale) is at least `SIZE_RATIO` 0.01 of its
   distance from the middle cell's centre (328 units at 8 cells, 492 at 12), else not at
   all. The full model is the angular rule `shadow_thin.rs` uses.

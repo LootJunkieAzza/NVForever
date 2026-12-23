@@ -2465,10 +2465,11 @@ graphics preset leaves the switch off. Enhanced turns it on.
   presets. Outdoors, beyond the loaded cells and the full-detail scenery, statics and
   static collections the distant LOD blocks do not hold are drawn out to 8 or 12 grid
   steps from yours: from their own `_lod` model when the load order has one beside the
-  full model (as LOD resource packs supply), else from the full model when it is large
-  for its distance. References a block may hold (flagged visible when distant) are left
-  to it. Draw-only: no collision, scripts or AI. Greyed while Distant terrain and objects
-  is off. Switches in play. Kept in the INI as `Off`, `8 cells` or `12 cells`.
+  full model (as LOD resource packs supply) and they are not too small to see at their
+  distance, else from the full model when it is large for its distance. References a
+  block may hold (flagged visible when distant) are left to it. Draw-only: no collision,
+  scripts or AI. Greyed while Distant terrain and objects is off. Switches in play. Kept in
+  the INI as `Off`, `8 cells` or `12 cells`.
 - Command-line switches: `--graphics-only` (`--graphics-only distant-objects-8`,
   `distant-objects-12`)
 - More: docs/design/graphics-enhanced.md §3.21
