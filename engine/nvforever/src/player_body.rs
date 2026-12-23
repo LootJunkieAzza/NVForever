@@ -326,6 +326,9 @@ const HEAD_SLOTS: u32 = first_person::HEAD_SLOTS;
 /// landing, seconds [engineering choice: steps and slopes leave the ground briefly].
 const AIRBORNE_LOOP: f32 = 0.15;
 const AIRBORNE_LAND: f32 = 0.35;
+/// How long after its touchdown a crouched jump is still measured, seconds: the landing
+/// clip's time and more (`Motion::crouched_jump`).
+const CROUCHED_JUMP_AFTER: f32 = 1.0;
 /// The jump loop (falling) starts only with the ground farther below the feet than this,
 /// or out of the controller's reach, game units: running down a slope or sliding over
 /// rocks leaves the ground for a few steps without a fall [engineering choice: the
@@ -2116,6 +2119,10 @@ struct Motion {
     /// Whether the body in first person last stood further back for a wide view's open
     /// neck (`own_neck_clear`), as logged (#5328).
     neck_clear_told: bool,
+    /// The body in first person through crouched jumps: seconds left of the one going on
+    /// ([`CROUCHED_JUMP_AFTER`]) and the most its eyes stood over the view's, units (`None`:
+    /// no crouched jump yet; the exit summary, #9768).
+    crouched_jump: (f32, Option<f32>),
     /// Seconds since the motion's last debug line.
     third_log: f32,
     /// A script moving the upper body by nodes holds the motion back
@@ -2194,6 +2201,7 @@ impl Default for Motion {
             third_told: None,
             first_body_told: None,
             neck_clear_told: false,
+            crouched_jump: (0.0, None),
             third_log: 0.0,
             third_stood_down: false,
         }
@@ -3008,6 +3016,9 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
             m.sights_peak[1],
             m.sights_peak[2]
         );
+        if let Some(over) = m.crouched_jump.1 {
+            info!("player body summary: through the crouched jumps the body's eyes stood at most {over:.1} units over the view's");
+        }
         let p = m.third.peaks();
         if p.frames > 0 {
             info!(
@@ -4749,7 +4760,9 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // fifth playtest, 2026-11-14: "jumping from crouch … looks like the character stands and
     // then jumps"; tenth: "sometimes still"; the trace `movement-inertia-trace-crouch-jump`].
     let first_inertia = f.inertia && rig.view == View::First;
-    let keep_crouch = f.crouch_jump && rig.view == View::First && f.stance == Stance::Sneak;
+    // The body drawn under the arms keeps it too: stood up by its jump clip, with the view
+    // still at the crouched eye, it was in front of the camera (#9768).
+    let keep_crouch = f.crouch_jump && (rig.view == View::First || f.upright) && f.stance == Stance::Sneak;
     if f.airborne >= AIRBORNE_LOOP && !keep_crouch {
         if let Some(c) = rig.clip(ctx, ClipKey::Jump(f.stance, f.drawn, main_dir, false)) {
             want.push((c, TAG_JUMP, 1.0, Mode::Loop));
@@ -7458,6 +7471,14 @@ fn drive_body(
         if (clear > curve) != m.neck_clear_told {
             m.neck_clear_told = clear > curve;
             info!("player body: first person, {} units behind the camera{}", clear.max(curve).round(), if clear > curve { " for the wide view's open neck" } else { "" });
+        }
+        m.crouched_jump.0 = match (stance == Stance::Sneak, m.airborne > 0.0) {
+            (true, true) => CROUCHED_JUMP_AFTER,
+            (true, false) => (m.crouched_jump.0 - dt).max(0.0),
+            (false, _) => 0.0,
+        };
+        if m.crouched_jump.0 > 0.0 {
+            m.crouched_jump.1 = Some(m.crouched_jump.1.map_or(head.z - cam.z, |most| most.max(head.z - cam.z)));
         }
         if let Ok(mut t) = transforms.get_mut(body.third.root) {
             t.translation += upright_body_offset(root, cam, head, player.pitch, vfov);
