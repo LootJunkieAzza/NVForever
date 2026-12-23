@@ -563,6 +563,7 @@ mod shared_table_tests {
         ("anisotropic", "Graphics"),
         ("authored-materials", "Graphics"),
         ("authored-reflections", "Graphics"),
+        ("legacy-env-reflections", "Graphics"),
         ("screen-space-reflections", "Graphics"),
         ("screen-space-reflections-reach", "Graphics"),
         ("terrain-height-blend", "Graphics"),

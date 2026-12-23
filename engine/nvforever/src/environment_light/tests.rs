@@ -9,7 +9,7 @@ fn all_keys() -> Vec<Key> {
     for lighting in LIGHTINGS {
         for view in VIEWS {
             for bits in 0..16u8 {
-                let rows = Rows { reflections: bits & 1 != 0, authored: bits & 2 != 0, scene: bits & 4 != 0 };
+                let rows = Rows { reflections: bits & 1 != 0, authored: bits & 2 != 0, legacy_env: false, scene: bits & 4 != 0 };
                 keys.push(Key { lighting, view, rows, reflecting_sets: bits & 8 != 0 });
             }
         }
@@ -241,7 +241,7 @@ fn writer_app(lighting: Lighting, on: bool, scene: bool, gate: fn() -> GateState
     let mut app = App::new();
     app.init_resource::<Assets<Image>>().add_plugins(EnvironmentLightPlugin(EnvironmentLightRun {
         lighting,
-        rows: Rows { reflections: on, authored: on, scene },
+        rows: Rows { reflections: on, authored: on, legacy_env: false, scene },
         reflecting_sets: on,
         gate,
     }));
@@ -968,4 +968,35 @@ fn no_other_file_writes_the_light() {
         }
     }
     assert!(writes.is_empty(), "only environment_light.rs writes Bevy's EnvironmentMapLight (module notes):\n{}", writes.join("\n"));
+}
+
+/// #8734 stage 1: under Physical lighting, legacy_env enables the reflection / scene cube
+/// table rows on the world camera even when authored materials and reflecting_sets are off,
+/// while Display lighting ignores legacy_env.
+#[test]
+fn legacy_env_enables_physical_world_cube_without_authored_sets() {
+    let phys_scene = Key {
+        lighting: Lighting::Physical,
+        view: ViewKind::World,
+        rows: Rows { reflections: true, authored: false, legacy_env: true, scene: true },
+        reflecting_sets: false,
+    };
+    assert!(phys_scene.on());
+    assert_eq!(
+        table(phys_scene),
+        &[
+            (Diffuse::Sky, Specular::Captured),
+            (Diffuse::Sky, Specular::Analytic),
+            (Diffuse::Sky, Specular::Sky),
+            (Diffuse::Black, Specular::Analytic),
+        ]
+    );
+    let phys_sky_room = Key { rows: Rows { scene: false, ..phys_scene.rows }, ..phys_scene };
+    assert_eq!(
+        table(phys_sky_room),
+        &[(Diffuse::Sky, Specular::Analytic), (Diffuse::Sky, Specular::Sky), (Diffuse::Black, Specular::Analytic)]
+    );
+    let display = Key { lighting: Lighting::Display, ..phys_scene };
+    assert!(!display.on());
+    assert_eq!(table(display), &[]);
 }

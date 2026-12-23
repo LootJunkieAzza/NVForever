@@ -794,7 +794,7 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, screen-space-reflections, legacy-env-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
@@ -2672,20 +2672,37 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // every rule below that asks for it on takes Sky and room and Scene alike.
     let reflection_choice = settings::reflections_after_ini(graphics.reflections(), start_given.as_ref());
     let reflections = reflection_choice != graphics::Reflections::Off;
+    let legacy_env_row = settings::legacy_env_reflections_after_ini(graphics.legacy_env_reflections, start_given.as_ref());
+    let legacy_env = physical_pbr && reflections && legacy_env_row;
     let mut index_line = None;
-    let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
+    let has_authored_sets = if reflections && authored && physical_pbr {
         index_line = Some(game.pbr_index().summary());
         nvf_assets::authored::mount_has_reflecting_sets(&game)
-    });
+    } else {
+        false
+    };
+    let reflection_run = reflection_sky::run_switch_with_legacy(reflections, authored, physical_pbr, legacy_env, || has_authored_sets);
     nvf_assets::reflection_cube::set_enabled(reflection_run);
+    nvf_assets::reflection_cube::set_legacy_env(legacy_env && reflection_run);
     // Screen-space reflections (#6151, surface_buffer/reflect.rs): the run's row by the same rule,
     // fixed before the surface buffer's plugin is added; they run only where the world camera gets
-    // a cube (the reflections above on and an authored set with an `_orm` in the mount: without
-    // one the NIF main pass marks nothing to reflect).
+    // a cube (the reflections above on and an authored set with an `_orm` in the mount, or legacy
+    // environment reflections under Physical lighting).
     let ssr_row = settings::screen_space_reflections_after_ini(graphics.screen_space_reflections, start_given.as_ref());
-    let ssr_cube = ssr_row && reflection_run && nvf_assets::authored::mount_has_reflecting_sets(&game);
+    let ssr_cube = ssr_row && reflection_run && (legacy_env || if physical_pbr { has_authored_sets } else { nvf_assets::authored::mount_has_reflecting_sets(&game) });
     surface_buffer::reflect::set_run(ssr_row, ssr_cube);
     app.add_systems(Startup, move || info!("{}", surface_buffer::reflect::start_line(ssr_row, ssr_cube)));
+    app.add_systems(Startup, move || {
+        info!(
+            "legacy environment reflections: {}",
+            match (legacy_env_row, physical_pbr, reflections) {
+                (true, true, true) => "on (legacy environment-mapped shapes reflect the live cube under Physical lighting)",
+                (true, false, _) => "off (needs Physical lighting)",
+                (true, true, false) => "off (Reflections on authored materials is Off)",
+                (false, _, _) => "off (setting)",
+            }
+        )
+    });
     if let Some(line) = index_line {
         app.add_systems(Startup, move || info!("{line}"));
     }
@@ -2696,7 +2713,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
-                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
+                (true, true) if physical_pbr && has_authored_sets => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
+                (true, true) if physical_pbr && legacy_env => "on (no authored set in the mount; legacy environment reflections pair the world camera's cube beside the sky's diffuse image-based light)",
                 (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
@@ -2712,17 +2730,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
-    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
+    let scene_mode = scene_cube::run_mode_with_legacy(scene_row, reflections, authored, legacy_env, scene_aid.as_deref());
     // Only with the capture installed is the bound capture's room left without a room probe
     // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
-    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
+    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, legacy_env, scene: scene_mode.is_some() });
     // The start's line names the choice in effect: the row's Scene, or the row's choice the
     // developer aid overrides.
     let scene_source = scene_aid.as_ref().map_or_else(
         || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
         |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
     );
-    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, scene_aid.as_deref()) {
+    if let Some(why) = scene_cube::off_reason_with_legacy(scene_row, reflections, authored, legacy_env, scene_aid.as_deref()) {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
@@ -2735,8 +2753,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // mount has a reflecting set (`decide`).
     app.add_plugins(environment_light::EnvironmentLightPlugin(environment_light::EnvironmentLightRun {
         lighting: if physical_pbr { environment_light::Lighting::Physical } else { environment_light::Lighting::Display },
-        rows: environment_light::Rows { reflections, authored, scene: scene_mode.is_some() },
-        reflecting_sets: !physical_pbr || reflection_run,
+        rows: environment_light::Rows { reflections, authored, legacy_env, scene: scene_mode.is_some() },
+        reflecting_sets: !physical_pbr || has_authored_sets,
         gate: nvf_assets::reflection_cube::gate_state,
     }));
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per

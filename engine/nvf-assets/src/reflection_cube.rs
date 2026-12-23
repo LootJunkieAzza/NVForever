@@ -68,8 +68,17 @@ use std::sync::{Arc, OnceLock};
 /// lights.rs checks the two agree).
 pub const REFLECT_DEF: &str = "NVF_PBR_REFLECT";
 
+/// The shader def by which legacy environment-mapped shapes (`SF_Environment_Mapping` /
+/// `SF_Window_Environment_Mapping`, #8734 stage 1) take the view's reflection cube under
+/// Physical lighting instead of their static slot-4 additive cubemap.
+pub const LEGACY_ENV_DEF: &str = "NVF_LEGACY_ENV_CUBE";
+
 /// The run's state of reflections on authored materials ([`set_enabled`]).
 static RUN: OnceLock<bool> = OnceLock::new();
+
+/// The run's state of real-time cube reflections on legacy environment-mapped shapes
+/// ([`set_legacy_env`], #8734 stage 1).
+static LEGACY_ENV: OnceLock<bool> = OnceLock::new();
 
 /// Fix the run's state, before the first material is made and the first NIF pipeline is
 /// specialized: the settings' Reflections on authored materials row and Authored materials
@@ -89,6 +98,21 @@ pub fn set_enabled(on: bool) {
 /// has authored sets (nvforever reflection_sky.rs).
 pub fn enabled() -> bool {
     *RUN.get_or_init(|| false)
+}
+
+/// Fix whether legacy environment-mapped shapes read the view's reflection cube in this run
+/// (#8734 stage 1; Physical lighting + Reflections not Off + Legacy environment reflections).
+/// Called once at the start before the first material and NIF pipeline are built.
+pub fn set_legacy_env(on: bool) {
+    if LEGACY_ENV.set(on).is_err() && legacy_env_enabled() != on {
+        warn!("legacy environment reflections: already {} for this run; the setting takes effect at the next start", if legacy_env_enabled() { "on" } else { "off" });
+    }
+}
+
+/// Whether legacy environment-mapped shapes read the view's reflection cube in this run
+/// ([`set_legacy_env`]), else off.
+pub fn legacy_env_enabled() -> bool {
+    *LEGACY_ENV.get_or_init(|| false)
 }
 
 /// Whether the reflection gate is in `pbr_functions` (nvforever lights.rs).

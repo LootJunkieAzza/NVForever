@@ -558,6 +558,25 @@ fn terrain_macro_strata_validates_on_loaded_and_lod_terrain_under_physical_pbr()
     );
 }
 
+#[test]
+fn legacy_env_cube_validates_across_physical_pbr_permutations() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for extra in [
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP", "VERTEX_UVS_A"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP", "VERTEX_UVS_A", "NVF_OUTFIT"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP", "VERTEX_UVS_A", "FIRST_PERSON_DEPTH"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP", "NIF_SURFACE_BLEND"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_LEGACY_ENV_CUBE", "ENVIRONMENT_MAP", "VERTEX_UVS_A", "NVF_SURFACE_BUFFER"][..],
+    ] {
+        let compiled = compiler.compile("nvf_assets/nif_material.wesl", extra);
+        assert!(
+            compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+            "nif_material.wesl with {extra:?} validates"
+        );
+    }
+}
+
 /// Physical directional PCSS (`nvf_sample_directional_pcss`) compiles and validates under
 /// Naga with point-sampled depth loads (`nvf_load_directional_depth`), receiver-plane bias,
 /// and all combinations of `PCSS_SAMPLERS_AVAILABLE`, `TEMPORAL_JITTER`,

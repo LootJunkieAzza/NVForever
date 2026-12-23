@@ -247,6 +247,9 @@ pub struct WorkerTextures {
     opaques: Mutex<HashMap<String, bool>>,
     /// Whether a texture has a solid texel, by resolved path ([`Self::solid_texels`]).
     solids: Mutex<HashMap<String, SolidTexels>>,
+    /// Chromatic tint and inferred roughness of static slot-4 cubemaps, by resolved path
+    /// ([`Self::cube_profile`], #8734 stage 1).
+    cube_profiles: Mutex<HashMap<String, CubeProfile>>,
     /// Authored material sets' scalar files and warnings (`crate::authored::find`), shared
     /// by the main thread and the workers.
     pub(crate) authored: crate::authored::Memo,
@@ -2674,6 +2677,115 @@ impl WorkerTextures {
         let path = resolved_path(raw_path, |p| data.vfs.exists(p));
         remembered(&self.solids, path, |path| data.read(path).and_then(|bytes| alpha_solidity(&bytes)).unwrap_or(SolidTexels::None))
     }
+
+    /// Chromatic tint and inferred perceptual roughness of a static slot-4 cubemap
+    /// ([`cube_profile_from_dds`], #8734 stage 1). Computed once per resolved path and cached
+    /// across worker and main threads.
+    pub fn cube_profile(&self, raw_path: &str, data: &GameData) -> CubeProfile {
+        let path = resolved_path(raw_path, |p| data.vfs.exists(p));
+        remembered(&self.cube_profiles, path, |path| data.read(path).and_then(|bytes| cube_profile_from_dds(&bytes)).unwrap_or(CubeProfile::DEFAULT))
+    }
+}
+
+/// Chromatic tint and inferred perceptual roughness extracted from a legacy static slot-4
+/// `_e.dds` cubemap (#8734 stage 1) [design].
+///
+/// - `tint`: normalized linear RGB chromaticity (`max(r, g, b) == 1.0`) so neutral chrome
+///   stays `[1, 1, 1]` while tinted cubemaps (such as warm bronze or brass) retain their hue.
+/// - `roughness`: inferred perceptual roughness in `0.10..=0.45` from the cubemap's normalized
+///   luminance contrast (pre-blurred/dull cubemaps have low contrast and map rougher; sharp
+///   high-contrast chrome cubemaps map smoother).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubeProfile {
+    pub tint: [f32; 3],
+    pub roughness: f32,
+}
+
+impl CubeProfile {
+    pub const DEFAULT: Self = Self { tint: [1.0, 1.0, 1.0], roughness: 0.22 };
+}
+
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let x = v as f32 / 255.0;
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Derive a [`CubeProfile`] from a DDS cubemap's texels (#8734 stage 1) [design].
+///
+/// Decodes one mip per face (the smallest mip at least 8 px wide, or mip 0 if smaller;
+/// strided when a chosen face exceeds 32 px) so work stays bounded to a few thousand texels
+/// per unique cubemap. Returns `None` if `bytes` is not a valid six-face square cubemap.
+pub fn cube_profile_from_dds(bytes: &[u8]) -> Option<CubeProfile> {
+    let dds = Dds::parse(bytes).ok()?;
+    if !dds.header.is_cubemap() || dds.levels.len() != 6 || dds.header.width != dds.header.height {
+        return None;
+    }
+    let mips = dds.levels[0].len();
+    if mips == 0 || dds.levels.iter().any(|f| f.len() != mips) {
+        return None;
+    }
+    // Prefer the smallest mip >= 8 px so we keep face contrast without decoding huge mips.
+    let mut chosen = 0usize;
+    for m in 0..mips {
+        let (lw, _) = dds.header.level_dims(m as u32);
+        if lw >= 8 {
+            chosen = m;
+        }
+    }
+    let (lw, lh) = dds.header.level_dims(chosen as u32);
+    let block = matches!(dds.format, Format::Dxt1 | Format::Dxt3 | Format::Dxt5);
+    let step = (lw / 32).max(1) as usize;
+
+    let mut sum_r = 0.0f64;
+    let mut sum_g = 0.0f64;
+    let mut sum_b = 0.0f64;
+    let mut sum_l = 0.0f64;
+    let mut sum_l2 = 0.0f64;
+    let mut count = 0u64;
+
+    for face in &dds.levels {
+        let level = &face[chosen];
+        let rgba = if block {
+            fnv_dds::decode_blocks(dds.format, lw, lh, level)?
+        } else {
+            to_rgba8(dds.format, level)?
+        };
+        let w = lw as usize;
+        let h = lh as usize;
+        for y in (0..h).step_by(step) {
+            for x in (0..w).step_by(step) {
+                let o = (y * w + x) * 4;
+                if o + 3 >= rgba.len() {
+                    continue;
+                }
+                let r = srgb_u8_to_linear(rgba[o]) as f64;
+                let g = srgb_u8_to_linear(rgba[o + 1]) as f64;
+                let b = srgb_u8_to_linear(rgba[o + 2]) as f64;
+                let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                sum_r += r;
+                sum_g += g;
+                sum_b += b;
+                sum_l += l;
+                sum_l2 += l * l;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let n = count as f64;
+    let mr = (sum_r / n) as f32;
+    let mg = (sum_g / n) as f32;
+    let mb = (sum_b / n) as f32;
+    let max_c = mr.max(mg).max(mb);
+    let tint = if max_c > 1e-4 { [mr / max_c, mg / max_c, mb / max_c] } else { [1.0, 1.0, 1.0] };
+    let mean_l = (sum_l / n) as f32;
+    let var_l = ((sum_l2 / n) - (sum_l / n).powi(2)).max(0.0) as f32;
+    let cv = var_l.sqrt() / mean_l.max(1e-4);
+    let sharpness = ((cv - 0.15) / 0.65).clamp(0.0, 1.0);
+    let roughness = 0.45 - 0.35 * sharpness;
+    Some(CubeProfile { tint, roughness })
 }
 
 /// `compute`'s answer for `key`, worked out the first time only. The map is not held while
@@ -4713,5 +4825,62 @@ mod kept_level_tests {
         assert!(done[0].result.is_err(), "{:?}", done[0].result);
         same(&cache, &images, "failed");
         assert_eq!(cache.view_swaps.take_asks(), vec![view_swap::Ask::Watch(wall.id()), view_swap::Ask::Unwatch(wall.id())]);
+    }
+
+    /// #8734 stage 1: static slot-4 cubemap profile extraction recovers warm chromatic tint
+    /// and separates high-contrast sharp chrome cubemaps from flat pre-blurred dull ones.
+    #[test]
+    fn cube_profile_recovers_tint_and_sharpness_from_synthetic_cubemaps() {
+        let make_cube = |faces: [[u8; 4]; 6]| -> Vec<u8> {
+            let side = 8usize;
+            let mut body = Vec::with_capacity(6 * side * side * 4);
+            for rgba in faces {
+                for _ in 0..(side * side) {
+                    // Uncompressed DDS uses BGRA byte order in this helper.
+                    body.extend_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+                }
+            }
+            let mut h = [0u8; 128];
+            h[0..4].copy_from_slice(b"DDS ");
+            h[4..8].copy_from_slice(&124u32.to_le_bytes());
+            h[8..12].copy_from_slice(&0x1007u32.to_le_bytes());
+            h[12..16].copy_from_slice(&(side as u32).to_le_bytes());
+            h[16..20].copy_from_slice(&(side as u32).to_le_bytes());
+            h[76..80].copy_from_slice(&32u32.to_le_bytes());
+            h[80..84].copy_from_slice(&0x41u32.to_le_bytes()); // DDPF_RGB | DDPF_ALPHAPIXELS
+            h[88..92].copy_from_slice(&32u32.to_le_bytes());
+            h[92..96].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+            h[96..100].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+            h[100..104].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+            h[104..108].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+            h[108..112].copy_from_slice(&0x1008u32.to_le_bytes()); // DDSCAPS_COMPLEX | TEXTURE
+            h[112..116].copy_from_slice(&0xfe00u32.to_le_bytes()); // cubemap + all 6 faces
+            [h.as_slice(), &body].concat()
+        };
+
+        // Uniform warm bronze cube: low contrast (dull) and warm chromatic tint.
+        let bronze = make_cube([[220, 140, 60, 255]; 6]);
+        let bp = super::cube_profile_from_dds(&bronze).expect("valid bronze cube");
+        assert!((bp.tint[0] - 1.0).abs() < 1e-4, "red dominates warm tint: {:?}", bp.tint);
+        assert!(bp.tint[1] > 0.25 && bp.tint[1] < 0.55, "mid green in linear bronze: {:?}", bp.tint);
+        assert!(bp.tint[2] < 0.12, "low blue in linear bronze: {:?}", bp.tint);
+        assert!((bp.roughness - 0.45).abs() < 1e-3, "uniform cube maps to dull roughness: {}", bp.roughness);
+
+        // High-contrast neutral chrome cube: bright upper face, dark lower/side faces.
+        let sharp = make_cube([
+            [35, 35, 35, 255],
+            [35, 35, 35, 255],
+            [245, 245, 245, 255],
+            [18, 18, 18, 255],
+            [40, 40, 40, 255],
+            [40, 40, 40, 255],
+        ]);
+        let sp = super::cube_profile_from_dds(&sharp).expect("valid sharp cube");
+        assert!((sp.tint[0] - 1.0).abs() < 1e-3 && (sp.tint[1] - 1.0).abs() < 1e-3 && (sp.tint[2] - 1.0).abs() < 1e-3, "neutral tint: {:?}", sp.tint);
+        assert!(sp.roughness < 0.15, "high-contrast cube maps to smooth chrome: {}", sp.roughness);
+
+        // Flat non-cubemap DDS is rejected.
+        let flat = dds(b"DXT1", 8, 8, 1, &[0; 32]);
+        assert!(super::cube_profile_from_dds(&flat).is_none());
     }
 }

@@ -1277,3 +1277,24 @@ fn interior_reflection_fog_ignores_the_stored_power() {
     assert_eq!(light.fog_range, Some([0.0, 2000.0, 1.0]));
     assert_eq!(interior_light(&sky, None, None, true).expect("an interior").fog_range, None);
 }
+
+/// #8734 stage 1: legacy_env turns on the reflection cube and scene capture under Physical
+/// lighting even when Authored materials is off and no `_orm` sets exist.
+#[test]
+fn legacy_env_enables_reflection_sky_and_scene_cube_without_authored_sets() {
+    assert!(run_switch_with_legacy(true, false, true, true, || false));
+    assert!(!run_switch_with_legacy(false, false, true, true, || false));
+    assert!(!run_switch_with_legacy(true, false, false, true, || false));
+    assert_eq!(
+        decide_with_legacy(true, false, true, || false, GateState::Installed, true),
+        Decision::Allocate
+    );
+    assert_eq!(
+        crate::scene_cube::run_mode_with_legacy(true, true, false, true, None),
+        Some(crate::scene_cube::Mode::Moved)
+    );
+    assert_eq!(
+        crate::scene_cube::off_reason_with_legacy(true, true, false, true, None),
+        None
+    );
+}

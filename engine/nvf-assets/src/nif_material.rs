@@ -1078,6 +1078,10 @@ pub struct NifSurface {
     /// environment map read at the shading normal, 2 at the vertex normal (`env_map::EnvNormal`; a premultiplied one is premultiplied by it even where the
     /// reflection has faded out). All zero without an environment map.
     pub env_how: Vec4,
+    /// Chromatic tint (`.rgb`) and inferred perceptual roughness (`.w`) extracted from the
+    /// static slot-4 cubemap for real-time legacy cube reflections (#8734 stage 1;
+    /// `texture::CubeProfile`). Neutral `[1, 1, 1, 0.22]` when unused.
+    pub env_cube_tint: Vec4,
     /// The environment cube (texture-set slot 4), loaded as a cube map
     /// (`texture::dds_cube_image`); `None` without an environment map.
     #[texture(54, dimension = "cube")]
@@ -1143,9 +1147,10 @@ pub struct NifSurfaceUniform {
     /// a reflection cube, on authored materials); z [`NifSurface::outfit_kind`]; w
     /// [`NifSurface::skin_body`] (1 body skin, 0 head/other).
     pub terrain: Vec4,
-    /// [`NifSurface::env`], [`NifSurface::env_how`].
+    /// [`NifSurface::env`], [`NifSurface::env_how`], [`NifSurface::env_cube_tint`].
     pub env: Vec4,
     pub env_how: Vec4,
+    pub env_cube_tint: Vec4,
 }
 
 /// Screen UV of shift per unit of refraction strength and of view-space tilt
@@ -1157,7 +1162,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how, env_cube_tint: s.env_cube_tint }
     }
 }
 
@@ -1319,6 +1324,12 @@ impl Default for NifSurface {
             height_overlay: false,
             env: Vec4::ZERO,
             env_how: Vec4::ZERO,
+            env_cube_tint: Vec4::new(
+                crate::texture::CubeProfile::DEFAULT.tint[0],
+                crate::texture::CubeProfile::DEFAULT.tint[1],
+                crate::texture::CubeProfile::DEFAULT.tint[2],
+                crate::texture::CubeProfile::DEFAULT.roughness,
+            ),
             env_cube: None,
             env_mask: None,
             skin: false,
@@ -1520,6 +1531,7 @@ impl MaterialExtension for NifSurface {
         let metallic_def: &[&str] = if crate::authored::metallic_debug() && !reflect { &["NVF_PBR_METALLIC"] } else { &[] };
         let mask_def: &[&str] = if crate::authored::parallax_mask() { &[PARALLAX_MASK_DEF] } else { &[] };
         let reflect_def: &[&str] = if reflect { &[crate::reflection_cube::REFLECT_DEF] } else { &[] };
+        let legacy_env_def: &[&str] = if reflect && crate::reflection_cube::legacy_env_enabled() { &[crate::reflection_cube::LEGACY_ENV_DEF] } else { &[] };
         // The metallic hold and the metal base lift, also under Physical lighting with
         // reflections off (METAL_DEF).
         let metal_def = metal_defs(reflect, crate::authored::physical_pbr());
@@ -1564,9 +1576,9 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && legacy_env_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(legacy_env_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2223,15 +2235,15 @@ mod tests {
         assert_eq!(slab_limit, StandardMaterial::bindless_slot_count().unwrap().resolve());
         #[cfg(not(apple_metal))]
         assert_eq!(slab_limit, 512);
-        assert_eq!(NifSurfaceUniform::min_size().get(), 176);
-        assert_eq!(NifSurfaceUniform::from(&NifSurface::default()).size().get(), 176);
+        assert_eq!(NifSurfaceUniform::min_size().get(), 192);
+        assert_eq!(NifSurfaceUniform::from(&NifSurface::default()).size().get(), 192);
         let descriptor = NifSurface::bindless_descriptor().unwrap();
         assert_eq!(descriptor.index_tables.len(), 1);
         let table = &descriptor.index_tables[0];
         assert_eq!((table.indices.start.0, table.indices.end.0, table.binding_number.0), (50, 57, 100));
         assert_eq!(&descriptor.resources[50..], &[R::DataBuffer, R::Texture2d, R::SamplerFiltering, R::Texture2d, R::TextureCube, R::SamplerFiltering, R::Texture2d]);
         assert_eq!(descriptor.buffers.len(), 1);
-        assert_eq!((descriptor.buffers[0].binding_number.0, descriptor.buffers[0].bindless_index.0, descriptor.buffers[0].size), (101, 50, Some(176)));
+        assert_eq!((descriptor.buffers[0].binding_number.0, descriptor.buffers[0].bindless_index.0, descriptor.buffers[0].size), (101, 50, Some(192)));
         // Non-bindless declarations are from this exact derived production type.
         let source = include_str!("nif_material.rs");
         let extension = source.split("pub struct NifSurface {").nth(1).unwrap().split("\n}").next().unwrap();
@@ -2817,7 +2829,7 @@ mod tests {
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
         assert!(NifSurfaceKey::from(&NifSurface { outfit_kind: 1.0, ..default() }).outfit);
-        assert_eq!(NifSurfaceUniform::min_size().get(), 176);
+        assert_eq!(NifSurfaceUniform::min_size().get(), 192);
     }
 
     #[test]
