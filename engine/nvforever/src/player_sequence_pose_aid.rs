@@ -1,6 +1,5 @@
 //! [design: player-script-sequence-pose-aid.md] Observer only: reads the real
 //! post-propagation rigs. It never writes requests, clips, layers or transforms.
-use fnv_extender::traits::*;
 use super::*;
 use nvf_play::script::ScriptState;
 use serde_json::Value;
