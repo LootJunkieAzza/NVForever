@@ -1336,6 +1336,16 @@ impl ThemedButton<'_> {
         };
         let plate = self.fill.filter(|c| c.a() == 255).unwrap_or(plate);
         let ink = self.ink.unwrap_or(ink);
+        let rest = if on { crate::button_look::State::Selected } else { crate::button_look::State::Normal };
+        let theirs = (plate, ink);
+        let (plate, ink) = crate::button_look::suited(&look, rest, theirs);
+        // Words that bring no colour of their own are drawn in the one the theme gives all words.
+        let style = (theirs != (plate, ink)).then(|| ui.style().clone());
+        if style.is_some() {
+            let v = ui.visuals_mut();
+            v.override_text_color = Some(ink);
+            v.widgets.active.fg_stroke.color = ink;
+        }
         let slot = ui.painter().add(egui::Shape::Noop);
         let mut b = egui::Button::new(self.atoms).fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE);
         if self.small {
@@ -1352,6 +1362,9 @@ impl ThemedButton<'_> {
         }
         let r = add(b, ui);
         ui.spacing_mut().button_padding = padding;
+        if let Some(style) = style {
+            ui.set_style(style);
+        }
         let state = look_state(&r, on);
         let shapes = crate::button_look::shapes(&look, state, r.rect, plate, ink, ui.pixels_per_point());
         ui.painter().set(slot, egui::Shape::Vec(shapes));
@@ -1392,15 +1405,15 @@ pub fn paint_look(ui: &egui::Ui, kind: Kind, rect: egui::Rect, r: &egui::Respons
 /// first of `pairs`, unless the button wears a cut picture that has to hide less of itself behind
 /// the second. So a red Play button keeps its red, under light words, in a theme whose own Play
 /// button is gold under dark ones. The picture it rests in decides, so the words keep their colour
-/// under the mouse.
+/// under the mouse. Where both would hide the picture it is the picture's own pair, if it has one.
 #[cfg(feature = "desktop")]
 pub fn label_on(ui: &egui::Ui, kind: Kind, on: bool, pairs: [(Color32, Color32); 2]) -> (Color32, Color32) {
-    use crate::button_look::{backing, look_for, State};
+    use crate::button_look::{backing, look_for, suited, State};
     let [first, second] = pairs;
     let Some(look) = look_for(ui, kind).filter(|l| l.normal.slice.is_some()) else { return first };
     let state = if on { State::Selected } else { State::Normal };
     let of = |(plate, ink)| backing(&look, state, plate, ink);
-    if of(second) < of(first) { second } else { first }
+    suited(&look, state, if of(second) < of(first) { second } else { first })
 }
 
 /// The outline of a button with a picture that has the keyboard's focus. egui draws its own as the

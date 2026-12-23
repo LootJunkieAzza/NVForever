@@ -2,7 +2,7 @@
 //! the bars' art, the frame round the bottom bar's message, and words that stand on art. Without a
 //! style each of these draws what the launcher draws by itself.
 
-use crate::button_look::{cut_alpha, CUT_RATIO, TEXT_RATIO};
+use crate::button_look::{cut_alpha, CUT_RATIO, TEXT_RATIO, VEIL};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
 use crate::skin_geometry::{joints, nine_slice, Anchor, Insets, ResolvedMetrics};
@@ -171,6 +171,23 @@ pub fn inks(art: &Art, fill: Color32, wish: Color32, other: Color32) -> (Color32
     if b < a { (other, b) } else { (wish, a) }
 }
 
+/// The colours for the words of `wishes` that stand on `art` over one backing, that backing's colour
+/// and how solid it is: as [`inks`] picks them, unless that hides too much of the picture ([`VEIL`])
+/// and the style's own words hide less.
+pub fn stand<const N: usize>(art: &Art, fill: Color32, wishes: [Color32; N], other: Color32) -> ([Color32; N], Color32, u8) {
+    let picked = wishes.map(|wish| inks(art, fill, wish, other));
+    let most = picked.iter().map(|(_, alpha)| *alpha).max().unwrap_or(0);
+    if let Some(own) = art.ink.filter(|_| most > VEIL) {
+        let (dark, light) = art.range.over(fill);
+        let words = wishes.map(|wish| own.like(wish, &theme::p()));
+        let alpha = words.iter().map(|ink| backing(dark, light, own.plate, *ink)).max().unwrap_or(0);
+        if alpha < most {
+            return (words, own.plate, alpha);
+        }
+    }
+    (picked.map(|(ink, _)| ink), fill, most)
+}
+
 /// The least backing of `fill` that keeps `ink` readable on art showing `dark` to `light`, in a
 /// theme with scanlines also under strong ones.
 fn backing(dark: Color32, light: Color32, fill: Color32, ink: Color32) -> u8 {
@@ -196,10 +213,10 @@ pub fn legible<R>(ui: &mut Ui, fill: Color32, alpha: u8, add: impl FnOnce(&mut U
     }
 }
 
-/// Runs `add` with the colour its words take on the part `key` ([`inks`]), over the backing they need
+/// Runs `add` with the colour its words take on the part `key` ([`stand`]), over the backing they need
 /// there. Without that part: with `wish`.
 pub fn words<R>(ui: &mut Ui, key: &str, fill: Color32, wish: Color32, other: Color32, add: impl FnOnce(&mut Ui, Color32) -> R) -> R {
-    let (ink, alpha) = worn(ui).as_ref().and_then(|w| w.art(key)).map_or((wish, 0), |art| inks(art, fill, wish, other));
+    let ([ink], fill, alpha) = worn(ui).as_ref().and_then(|w| w.art(key)).map_or(([wish], fill, 0), |art| stand(art, fill, [wish], other));
     legible(ui, fill, alpha, |ui| add(ui, ink))
 }
 
@@ -355,12 +372,11 @@ pub fn title_end(ui: &Ui) -> f32 {
 pub fn ground(ui: &Ui, key: &str, at: Rect, fill: Color32, wishes: [Color32; 2], other: Color32) -> [Color32; 2] {
     let w = worn(ui);
     let Some(art) = w.as_ref().and_then(|w| w.art(key)) else { return wishes };
-    let [a, b] = wishes.map(|wish| inks(art, fill, wish, other));
-    let alpha = a.1.max(b.1);
+    let (inks, fill, alpha) = stand(art, fill, wishes, other);
     if alpha > 0 {
         ui.painter().rect_filled(at, theme::p().radius(4), panel_fill(fill, alpha));
     }
-    [a.0, b.0]
+    inks
 }
 
 /// The part the bottom bar's words stand on.
@@ -571,7 +587,7 @@ pub(crate) mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), density: 1, range }
+        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), density: 1, range, ink: None }
     }
 
     /// A style with one bar whose middle is `v`.
@@ -776,6 +792,39 @@ pub(crate) mod tests {
         assert_eq!(inks(&a, p.panel, p.text, dim), (p.text, 0));
         // With nothing between them it is the one asked for.
         assert_eq!(inks(&art(grey(0, 5)), p.panel, p.gold, p.text).0, p.gold);
+    }
+
+    /// The light theme of [`palettes`].
+    pub(crate) fn parchment() -> theme::Palette {
+        palettes().into_iter().find(|(name, _)| *name == "parchment").unwrap().1
+    }
+
+    /// Cream words over near black.
+    fn cream() -> skin::Ink {
+        let of = |r, g, b| Color32::from_rgb(r, g, b);
+        skin::Ink { text: of(240, 224, 192), weak: of(208, 192, 160), accent: of(255, 208, 138), good: of(169, 212, 140), bad: of(255, 156, 134), plate: of(28, 19, 10) }
+    }
+
+    #[test]
+    fn a_styles_own_words_stand_only_where_the_themes_would_hide_its_picture() {
+        let own = cream();
+        let plain = art(grey(30, 60));
+        let inked = Art { ink: Some(own), ..art(grey(30, 60)) };
+        let light = parchment();
+        theme::set_palette(light);
+        assert_eq!(stand(&inked, light.panel, [light.text], light.text), ([own.text], own.plate, 0));
+        assert_eq!(stand(&inked, light.panel, [light.good, light.bad], light.text).0, [own.good, own.bad], "two words share one ground");
+        // Without inks of its own it is as it was: the theme's words on a pale box.
+        let (ink, alpha) = inks(&plain, light.panel, light.weak, light.text);
+        assert!(alpha > VEIL);
+        assert_eq!(stand(&plain, light.panel, [light.weak], light.text), ([ink], light.panel, alpha));
+        // On pale art the theme's own dark words read by themselves.
+        let pale = Art { ink: Some(own), ..art(grey(225, 240)) };
+        assert_eq!(stand(&pale, light.panel, [light.text], light.text), ([light.text], light.panel, 0));
+        // And so do Mojave's light ones on dark art.
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        assert_eq!(stand(&inked, p.panel, [p.text], p.text), ([p.text], p.panel, 0));
     }
 
     #[test]
@@ -1412,15 +1461,15 @@ pub(crate) mod tests {
 
     #[test]
     fn every_style_reads_in_every_theme() {
-        use crate::button_look::{backing as plate_of, State, HOVER_LIGHT, PRESSED_GREY};
+        use crate::button_look::{backing as plate_of, suited, State, HOVER_LIGHT, PRESSED_GREY};
         for style in skin::STYLES {
             let w = built_in(style.id);
             for (name, p) in palettes() {
                 theme::set_palette(p);
                 for (key, fill, wish, other) in bare_words(&w, &p) {
                     let art = w.art(key).unwrap();
-                    let (ink, alpha) = inks(art, fill, wish, other);
-                    let c = least(&colours(style, key, None, art.text), 255, fill, fill, alpha, ink);
+                    let ([ink], plate, alpha) = stand(art, fill, [wish], other);
+                    let c = least(&colours(style, key, None, art.text), 255, fill, plate, alpha, ink);
                     assert!(c >= TEXT_RATIO, "{}, {name}: {ink:?} on {key} with a backing of {alpha}: {c}", style.id);
                 }
                 for (key, i, on, pairs) in labels(&p) {
@@ -1428,7 +1477,7 @@ pub(crate) mod tests {
                     let rest = if on { State::Selected } else { State::Normal };
                     // As `theme::label_on` picks.
                     let [a, b] = pairs;
-                    let (plate, ink) = if plate_of(&look, rest, b.0, b.1) < plate_of(&look, rest, a.0, a.1) { b } else { a };
+                    let (plate, ink) = suited(&look, rest, if plate_of(&look, rest, b.0, b.1) < plate_of(&look, rest, a.0, a.1) { b } else { a });
                     let own = on && look.selected.is_some();
                     let pic = if own { look.selected.unwrap() } else { look.normal };
                     let slice = pic.slice.unwrap();
@@ -1459,7 +1508,7 @@ pub(crate) mod tests {
         for style in skin::STYLES {
             let w = built_in(style.id);
             for (key, fill, wish, other) in bare_words(&w, &p) {
-                let (ink, alpha) = inks(w.art(key).unwrap(), fill, wish, other);
+                let ([ink], _, alpha) = stand(w.art(key).unwrap(), fill, [wish], other);
                 // A red message stands on the bar itself only where the window has no room for the message
                 // frame. Red on metal needs more than this, and it stays red.
                 let unframed = key.starts_with("bottom_bar") && wish == p.bad;

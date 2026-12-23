@@ -46,6 +46,9 @@ pub struct Pic {
     /// How it is cut (a skin's picture); `None`: it is stretched whole over the button (a
     /// player-made theme's).
     pub slice: Option<Slice>,
+    /// The plate and the label colour that suit it (a style's picture), for a theme whose own would
+    /// hide it.
+    pub ink: Option<(Color32, Color32)>,
 }
 
 /// What a kind of button wears: its picture, and those of its other states when it has them.
@@ -113,6 +116,9 @@ pub const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
 const LABEL_EDGE: f32 = 3.0;
 /// How far a label stays from the frame of a cut picture, in points.
 const LABEL_GAP: f32 = 3.0;
+/// The most of a style's picture (out of 255) that a backing behind words in the theme's colours may
+/// cover, before the style's own words are used where they need less.
+pub const VEIL: u8 = 110;
 /// The least height of a button in a cut picture, and of a small one: a frame needs room to show.
 const CUT_HEIGHT: f32 = 34.0;
 pub const CUT_HEIGHT_SMALL: f32 = 28.0;
@@ -228,6 +234,16 @@ pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
     }
     let (dark, light) = bounds(at_strength(pic.range, strength_of(show)));
     plate_alpha_for(CUT_RATIO, dark, light, plate, ink)
+}
+
+/// The plate and the label colour for a button wearing `look`: `pair`, unless that would hide too much
+/// of the picture ([`VEIL`]) and the picture's own hides less.
+pub fn suited(look: &Look, state: State, pair: (Color32, Color32)) -> (Color32, Color32) {
+    let hidden = |(plate, ink)| backing(look, state, plate, ink);
+    match choose(look, state).0.ink {
+        Some(own) if hidden(pair) > VEIL && hidden(own) < hidden(pair) => own,
+        _ => pair,
+    }
 }
 
 /// What is laid over a whole picture to show a state it has no picture for.
@@ -369,7 +385,7 @@ mod tests {
 
     /// A picture stretched whole.
     fn whole(id: u64, range: Range) -> Pic {
-        Pic { id: TextureId::Managed(id), range, slice: None }
+        Pic { id: TextureId::Managed(id), range, slice: None, ink: None }
     }
 
     /// A picture of 32 x 24 pixels, cut 8 from the left and right and 6 from the top and bottom.
@@ -550,7 +566,11 @@ mod tests {
 
     /// The shapes one frame draws for a button added by `add`, in a panel or in a window.
     fn frame(window: bool, add: impl Fn(&mut egui::Ui)) -> String {
-        let ctx = egui::Context::default();
+        format!("{:?}", frame_in(&egui::Context::default(), window, add))
+    }
+
+    /// The same as shapes, in `ctx`.
+    fn frame_in(ctx: &egui::Context, window: bool, add: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 200.0))), ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| {
             if window {
@@ -559,7 +579,7 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| add(ui));
             }
         });
-        let shapes = format!("{:?}", out.shapes);
+        let shapes = std::mem::take(&mut out.shapes);
         out.textures_delta.clear();
         shapes
     }
@@ -598,7 +618,7 @@ mod tests {
 
     /// A red enamel button: calm where its label stands.
     fn red(slice: Option<Slice>) -> Look {
-        only(Pic { id: TextureId::Managed(7), range: Range { lo: [110, 18, 12], hi: [150, 34, 26], alpha_lo: 255, alpha_hi: 255 }, slice })
+        only(Pic { id: TextureId::Managed(7), range: Range { lo: [110, 18, 12], hi: [150, 34, 26], alpha_lo: 255, alpha_hi: 255 }, slice, ink: None })
     }
 
     /// What [`theme::label_on`] answers in a panel whose buttons wear `look`.
@@ -629,6 +649,51 @@ mod tests {
         // The picture of the state it rests in decides: here, that of an open tab.
         let open = Look { selected: Some(pale.normal), ..look };
         assert_eq!(label(open, true, [gold, light]), gold);
+    }
+
+    #[test]
+    fn a_dark_button_in_a_light_theme_wears_its_pictures_own_words() {
+        let light = crate::skin_paint::tests::parchment();
+        let (plate, cream) = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
+        let look = only(Pic { ink: Some((plate, cream)), ..cut(7, range(30, 60)) });
+        let pair = |p: &theme::Palette| [(p.button, p.text); 2];
+        theme::set_palette(light);
+        assert_eq!(label(look, false, pair(&light)), (plate, cream));
+        // The words get that colour however the button was asked for, unless they have one.
+        let drawn = |words: fn() -> egui::RichText, small: bool| {
+            set([Some(look); 3]);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let shapes = frame_in(&ctx, false, |ui| {
+                let b = theme::button(Kind::Regular, words());
+                let _ = ui.add(if small { b.small() } else { b });
+                ui.label("after");
+            });
+            set([None; 3]);
+            let words: Vec<Color32> = shapes.iter().flat_map(|c| ink_of(&c.shape)).collect();
+            words
+        };
+        for small in [true, false] {
+            assert_eq!(drawn(|| "Save".into(), small), [cream, light.text]);
+            assert_eq!(drawn(|| egui::RichText::new("Save").strong(), small), [cream, light.text]);
+        }
+        // In Mojave the theme's own words read on it, and stay.
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        assert_eq!(label(look, false, pair(&p)), (p.button, p.text));
+        assert_eq!(drawn(|| "Save".into(), false), [p.text, p.text]);
+    }
+
+    /// The colours of the words in `shape`.
+    fn ink_of(shape: &Shape) -> Vec<Color32> {
+        match shape {
+            Shape::Vec(v) => v.iter().flat_map(ink_of).collect(),
+            Shape::Text(t) => vec![t.override_text_color.unwrap_or_else(|| match t.galley.job.sections[0].format.color {
+                Color32::PLACEHOLDER => t.fallback_color,
+                c => c,
+            })],
+            _ => vec![],
+        }
     }
 
     #[test]

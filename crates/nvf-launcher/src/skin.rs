@@ -10,7 +10,7 @@ use crate::button_look::{Look, Pic, Slice};
 use crate::skin_geometry::{Anchor, admit_parts, part_max_side, BudgetItem, BudgetOutcome, ButtonState, EdgeMode, Insets, PartKind, Skin, SkinMetrics, SkinPart, ICON_KEYS, SKIN_DISK_CAP, SKIN_TEXTURE_BUDGET};
 use crate::theme;
 use crate::theme_picture::{self as pic, Decoded, Range};
-use eframe::egui::{self, Context, TextureHandle, TextureOptions, Ui};
+use eframe::egui::{self, Color32, Context, TextureHandle, TextureOptions, Ui};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -142,6 +142,43 @@ const PARTS: [(&str, PartKind); 15] = [
     ("warning_plate", PartKind::WarningPlate),
 ];
 
+/// The words of a style's own, which suit its pictures: they are used in a theme whose words would need
+/// so much of a backing that little of a picture is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ink {
+    pub text: Color32,
+    pub weak: Color32,
+    pub accent: Color32,
+    pub good: Color32,
+    pub bad: Color32,
+    /// The colour of the backing behind them, where they need one.
+    pub plate: Color32,
+}
+
+impl Ink {
+    /// The style's word for one that the theme `p` draws in `wish`.
+    pub fn like(&self, wish: Color32, p: &theme::Palette) -> Color32 {
+        match wish {
+            c if c == p.text => self.text,
+            c if c == p.good => self.good,
+            c if c == p.bad => self.bad,
+            c if c == p.weak => self.weak,
+            c if [p.accent_text, p.gold_text, p.gold].contains(&c) => self.accent,
+            _ => self.text,
+        }
+    }
+}
+
+/// The colours `names` of the `"ink"` in `of`. `Err`: it is there, but not whole.
+fn inks_of<const N: usize>(of: &serde_json::Map<String, serde_json::Value>, names: [&str; N]) -> Result<Option<[Color32; N]>, ()> {
+    let Some(ink) = of.get("ink") else { return Ok(None) };
+    let mut out = [Color32::BLACK; N];
+    for (c, name) in out.iter_mut().zip(names) {
+        *c = ink.get(name).and_then(|v| v.as_str()).and_then(crate::custom_theme::parse_hex).ok_or(())?;
+    }
+    Ok(Some(out))
+}
+
 /// One part, uploaded.
 pub struct Art {
     pub texture: TextureHandle,
@@ -157,6 +194,8 @@ pub struct Art {
     pub density: u8,
     /// The colours it holds where its text stands.
     pub range: Range,
+    /// The style's own words, if it has any.
+    pub ink: Option<Ink>,
 }
 
 /// What the window wears.
@@ -268,12 +307,15 @@ struct Read {
     anchor: Anchor,
     density: u8,
     range: Range,
+    /// The plate and the words of a button's picture.
+    label: Option<(Color32, Color32)>,
 }
 
 /// A style's files, decoded and measured, ready to become textures.
 struct Files {
     metrics: SkinMetrics,
     play_mark: bool,
+    ink: Option<Ink>,
     /// Each picture, and whether it is drawn whole at other sizes than its own (then it needs mipmaps).
     pictures: Vec<(String, Decoded, bool)>,
     parts: Vec<Read>,
@@ -321,6 +363,8 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
     if skin.is_newer_format() {
         return None;
     }
+    let ink = inks_of(&skin.0, ["text", "weak", "accent", "good", "bad", "plate"]).ok()?;
+    let ink = ink.map(|[text, weak, accent, good, bad, plate]| Ink { text, weak, accent, good, bad, plate });
     let mut files: Vec<(String, &'static [u8], bool)> = Vec::new();
     let mut items = Vec::new();
     let mut parts = Vec::new();
@@ -338,7 +382,8 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
             return None;
         }
         items.push(BudgetItem { key: format!("{place:?}"), kind, file: name.to_string(), width, height, mipmaps: whole, disk_bytes: bytes.len() as u64 });
-        parts.push((place, file, part));
+        let label = inks_of(&part.0, ["plate", "text"]).ok()?.map(|[plate, text]| (plate, text)).or(ink.map(|i| (i.plate, i.text)));
+        parts.push((place, file, part, label));
     }
     if admit_parts(&items, SKIN_TEXTURE_BUDGET, SKIN_DISK_CAP).iter().any(|d| d.outcome != BudgetOutcome::Admitted) {
         return None;
@@ -346,7 +391,7 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
     let pictures = files.into_iter().map(|(name, bytes, whole)| Some((name, pic::decode(bytes, max_side).ok()?, whole))).collect::<Option<Vec<_>>>()?;
     let parts = parts
         .into_iter()
-        .map(|(place, file, part)| {
+        .map(|(place, file, part, label)| {
             let (insets, density) = (part.insets(), part.density());
             let text = match place {
                 // A small button's label reaches over the frame at the top and the bottom.
@@ -356,11 +401,11 @@ fn read(style: &BuiltIn, max_side: u32) -> Option<Files> {
                 }),
                 _ => part.text(),
             };
-            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), density, range: range_inside(&pictures[file].1, text) }
+            Read { place, file, insets, text, edge: part.edge(), anchor: part.anchor(), density, range: range_inside(&pictures[file].1, text), label }
         })
         .collect();
     let play_mark = skin.main_button(ButtonState::Normal).is_some_and(|p| p.flag("mark"));
-    Some(Files { metrics: skin.metrics().unwrap_or_default(), play_mark, pictures, parts })
+    Some(Files { metrics: skin.metrics().unwrap_or_default(), play_mark, ink, pictures, parts })
 }
 
 /// A picture that is cut keeps its size, so it needs no mipmaps; one drawn whole (an icon) may be
@@ -369,8 +414,8 @@ fn texture_options(whole: bool) -> TextureOptions {
     TextureOptions { mipmap_mode: whole.then_some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
 }
 
-fn art(texture: TextureHandle, size: [u32; 2], r: &Read) -> Art {
-    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, density: r.density, range: r.range }
+fn art(texture: TextureHandle, size: [u32; 2], r: &Read, ink: Option<Ink>) -> Art {
+    Art { texture, size, insets: r.insets, text: r.text, edge: r.edge, anchor: r.anchor, density: r.density, range: r.range, ink }
 }
 
 fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
@@ -389,10 +434,10 @@ fn upload(id: &str, files: Files, ctx: &Context) -> Worn {
         match r.place {
             Place::Button(kind, state) => {
                 let slice = Slice { size, insets: r.insets, text: r.text, density: r.density, edge: r.edge };
-                buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice) });
+                buttons[kind][state as usize] = Some(Pic { id: texture.id(), range: r.range, slice: Some(slice), ink: r.label });
             }
-            Place::Part(key) => drop(parts.insert(key, art(texture, size, &r))),
-            Place::Icon(key, open) => drop(icons.insert((key, open), art(texture, size, &r))),
+            Place::Part(key) => drop(parts.insert(key, art(texture, size, &r, files.ink))),
+            Place::Icon(key, open) => drop(icons.insert((key, open), art(texture, size, &r, files.ink))),
         }
     }
     let looks = buttons.map(|b| {
@@ -586,6 +631,32 @@ pub(crate) mod tests {
         assert_eq!(width("mods", true), None);
         assert!(!w.play_mark);
         assert!(worn(r#","mark":true"#).play_mark);
+    }
+
+    #[test]
+    fn a_style_can_have_inks_of_its_own() {
+        let ink = r##""ink":{"text":"#F0E0C0","weak":"#D0C0A0","accent":"#FFD08A","good":"#A9D48C","bad":"#FF9C86","plate":"#1C130A"},"##;
+        let worn = |ink: &str, own: &str| {
+            let json = format!(r#"{{"format":1,"author":"A",{ink}"top_bar":{{"file":"a.png"}},"button":{{"normal":{{"file":"a.png"}}}},"main_button":{{"normal":{{"file":"a.png"{own}}}}}}}"#);
+            let (s, _ctx) = load(styles(&[("s", &json, &[("a.png", framed(16, 16, 0, 9))])]), "s");
+            s.worn()
+        };
+        let hex = |s| crate::custom_theme::parse_hex(s).unwrap();
+        let w = worn(ink, r##","ink":{"text":"#201000","plate":"#FFC860"}"##).expect("it loads");
+        let own = w.art("top_bar").unwrap().ink.expect("every part has the style's inks");
+        assert_eq!((own.text, own.plate), (hex("#F0E0C0"), hex("#1C130A")));
+        assert_eq!(w.looks[1].unwrap().normal.ink, Some((own.plate, own.text)));
+        assert_eq!(w.looks[0].unwrap().normal.ink, Some((hex("#FFC860"), hex("#201000"))), "Play has its own");
+        // Each of the theme's words has its like.
+        let p = theme::builtin("mojave").palette;
+        let like = [p.text, p.weak, p.accent_text, p.gold, p.good, p.bad].map(|c| own.like(c, &p));
+        assert_eq!(like, [own.text, own.weak, own.accent, own.accent, own.good, own.bad]);
+        // A style that says nothing has none, and one that says it wrong is refused.
+        let w = worn("", "").expect("it loads");
+        assert!(w.art("top_bar").unwrap().ink.is_none() && w.looks[1].unwrap().normal.ink.is_none());
+        assert!(worn(&ink.replace("#FF9C86", "red"), "").is_none());
+        assert!(worn(&ink.replace("\"weak\"", "\"week\""), "").is_none());
+        assert!(worn("", r##","ink":{"text":"#201000"}"##).is_none());
     }
 
     #[test]

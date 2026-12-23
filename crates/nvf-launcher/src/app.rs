@@ -3238,7 +3238,10 @@ fn shows_open(ui: &egui::Ui) -> bool {
 /// A tab of the Settings page.
 fn settings_tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let p = theme::p();
-    let (plate, ink) = if on { theme::label_on(ui, theme::Kind::Tab, true, [(p.gold, p.on_gold), (p.selected, p.text)]) } else { (Color32::TRANSPARENT, p.text) };
+    let (plate, ink) = match on {
+        true => theme::label_on(ui, theme::Kind::Tab, true, [(p.gold, p.on_gold), (p.selected, p.text)]),
+        false => (Color32::TRANSPARENT, theme::label_on(ui, theme::Kind::Tab, false, [(p.button, p.text); 2]).1),
+    };
     let b = theme::button(theme::Kind::Tab, RichText::new(name).strong().color(ink)).on(on).ink(ink).fill(plate).stroke(Stroke::NONE);
     let r = ui.add(b);
     if on && !shows_open(ui) {
@@ -11357,7 +11360,7 @@ mod tests {
     fn both_lines_of_a_big_button_read_over_a_picture() {
         use crate::button_look::{self as look, Look, Pic};
         let range = crate::theme_picture::Range { lo: [0; 3], hi: [255; 3], alpha_lo: 255, alpha_hi: 255 };
-        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range, slice: None }, hover: None, pressed: None, selected: None, disabled: None };
+        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range, slice: None, ink: None }, hover: None, pressed: None, selected: None, disabled: None };
         for t in theme::THEMES {
             theme::set_palette(t.palette);
             for primary in [true, false] {
@@ -11400,7 +11403,7 @@ mod tests {
         use crate::button_look::{self as look, Look, Pic, Slice};
         use crate::skin_geometry::{EdgeMode, Insets};
         let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), density: 1, edge: EdgeMode::Stretch };
-        let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice) };
+        let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice), ink: None };
         look::set([Some(Look { normal: pic(7), hover: None, pressed: None, selected: Some(pic(8)), disabled: None }); 3]);
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))), ..Default::default() };
         let mut at = egui::Rect::NOTHING;
@@ -12150,7 +12153,7 @@ mod nav_tests {
     fn an_open_tab_with_its_own_picture_has_no_bar_or_glow() {
         let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), edge: EdgeMode::Stretch, density: 1 });
         let dark = Range { lo: [20; 3], hi: [20; 3], alpha_lo: 255, alpha_hi: 255 };
-        let pic = |id| Pic { id: egui::TextureId::Managed(id), range: dark, slice };
+        let pic = |id| Pic { id: egui::TextureId::Managed(id), range: dark, slice, ink: None };
         let plain = Look { normal: pic(7), hover: None, pressed: None, selected: None, disabled: None };
         assert!(boxes(None) >= 4, "the glow and the bar");
         assert!(boxes(Some(plain)) >= 4, "a picture that does not show it is open keeps them");
