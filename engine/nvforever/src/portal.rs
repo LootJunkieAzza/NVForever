@@ -82,13 +82,17 @@
 //! opening's screen rect, so the two can be compared in picture and frame
 //! time. Measurement only; never set in play.
 //!
-//! Far-depth aid `NVF_PORTAL_FAR_DEPTH=0` [design]: the pass that puts the far world's
-//! depth, normals and motion into the main view's prepass at the opening's pixels does not
-//! run, leaving the gate plane's flat depth there. Measurement only; never set in play.
+//! Far-depth aid `NVF_PORTAL_FAR_DEPTH` [design]: by default the pass that puts the far world's
+//! depth, normals and motion into the main view's prepass at the opening's pixels runs only
+//! while the volumetric clouds draw (measured for everyone, left so: seamless-locations.md §5);
+//! `0` never, `quads` writes the quads for the light in the air without the pass, `all` runs it
+//! whenever a portal is on. Jitter aid `NVF_PORTAL_FOLLOW_JITTER=1` makes the portal views take
+//! the main view's jitter and mip bias, scaled (far.rs `follow_jitter`); `NVF_PORTAL_JITTER_LOG=1`
+//! logs them. Measurement only; never set in play.
 
 use crate::place_layers::{Opening, PlaceSlots, SeamSides, SeamView, SeamViewSet, Slot};
 mod far;
-pub(crate) use far::{far_depth_aid, PortalFarFrame, PortalFarOn};
+pub(crate) use far::{far_mode, far_wanted, PortalFarFrame, PortalFarOn};
 use bevy::asset::{embedded_asset, RenderAssetUsages};
 use bevy::camera::primitives::Frustum;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
@@ -593,11 +597,6 @@ fn full_view_aid() -> bool {
     *ON
 }
 
-/// Test aid `NVF_PORTAL_FAR_DEPTH=0`: no far depth in the main view's prepass (module notes).
-fn far_depth_on() -> bool {
-    far_depth_aid()
-}
-
 /// The portal camera's layers under the parity aid: the main camera's, less
 /// the quad's own layer (the texture must not draw the quad that samples
 /// it) and the volumetric clouds' layer (that volume is the main view's
@@ -648,12 +647,14 @@ fn view(
         let clip_from_world = persp.as_ref().map(|p| p.get_clip_from_view() * gt.to_matrix().inverse());
         (c.is_active, *gt, persp, fog.clone(), *msaa, clip_from_world, layers.cloned(), ao.copied(), jitter.is_some(), bias.is_some(), normal, motion)
     });
-    // Only while the volumetric clouds draw (the volume's trace then marches the opening's sky and
-    // the quad composes it, [`portal_clouds`]): the pass runs for nothing else yet [design]. Last
-    // frame's `CloudVolumeShown`: this system runs before the volume's own decision.
-    let far_wanted = far_depth_on() && volume_shown.as_deref().is_some_and(|s| s.0);
-    far_frame.main = if far_wanted { main_entity } else { None };
+    // Last frame's `CloudVolumeShown` (this system runs before the volume's own decision): by default
+    // the quads whenever a portal is on (the light in the air's openings) and the pass only while
+    // the volumetric clouds draw.
+    let (far_quads, far_pass) = far_wanted(far_mode(), volume_shown.as_deref().is_some_and(|s| s.0));
+    far_frame.main = main_entity;
+    far_frame.pass = far_pass;
     far_frame.quads = [None, None];
+    far_frame.views = [None, None];
     far_frame.normals = main.as_ref().is_some_and(|m| m.10);
     far_frame.motion = main.as_ref().is_some_and(|m| m.11);
     let cam_pos = main.as_ref().map_or(Vec3::ZERO, |m| m.1.translation());
@@ -848,10 +849,13 @@ fn view(
         // With no rect (a corner behind the camera: it stands at the opening) the portal draws its whole
         // target and the far pass clips the quad to the near plane, so the walk-through's last frames
         // before the portal goes off keep the far world's depth.
-        if active && far_wanted {
-            if !*far_logged {
+        if active {
+            far_frame.views[usize::from(pidx.0)] = Some(pentity);
+        }
+        if active && far_quads {
+            if far_pass && !*far_logged {
                 *far_logged = true;
-                info!("portal: far depth on (NVF_PORTAL_FAR_DEPTH=1, volumetric clouds drawing): the near road's prepass carries the far world's depth at the opening");
+                info!("portal: far depth on ({:?}): the near road's prepass carries the far world's depth at the opening", far_mode());
             }
             if let (Some((_, _, s, _, _)), Some(m)) = (job, &main) {
                 let rot_inv = m.1.compute_transform().rotation.inverse();

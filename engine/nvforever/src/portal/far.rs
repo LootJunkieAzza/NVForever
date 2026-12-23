@@ -23,9 +23,49 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 use std::collections::HashMap;
 use wgpu::{Operations, LoadOp, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
-/// Whether the far-depth pass runs (`NVF_PORTAL_FAR_DEPTH`, anything but `0`).
-pub(crate) fn far_depth_aid() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PORTAL_FAR_DEPTH").map_or(true, |v| v != "0"));
+/// What the far frame does (`NVF_PORTAL_FAR_DEPTH`; measurement aid): `0` nothing; `quads` the
+/// quads only (the light in the air's openings, no far-depth pass); `all` the quads and the
+/// far-depth pass whenever a portal is on; unset: the quads whenever a portal is on and the
+/// pass only while the volumetric clouds draw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FarMode {
+    Off,
+    Quads,
+    All,
+    Clouds,
+}
+
+pub(crate) fn far_mode() -> FarMode {
+    static MODE: std::sync::LazyLock<FarMode> = std::sync::LazyLock::new(|| match std::env::var("NVF_PORTAL_FAR_DEPTH").as_deref() {
+        Ok("0") => FarMode::Off,
+        Ok("quads") => FarMode::Quads,
+        Ok("all") => FarMode::All,
+        _ => FarMode::Clouds,
+    });
+    *MODE
+}
+
+/// Whether the far quads are written and whether the far-depth pass runs, for `mode` while the
+/// volumetric clouds do (`clouds_draw`). The quads are the light in the air's openings
+/// (medium_air_grid.rs), so they are not the clouds' to give and take; only the pass is.
+pub(crate) fn far_wanted(mode: FarMode, clouds_draw: bool) -> (bool, bool) {
+    match mode {
+        FarMode::Off => (false, false),
+        FarMode::Quads => (true, false),
+        FarMode::All => (true, true),
+        FarMode::Clouds => (true, clouds_draw),
+    }
+}
+
+/// Whether the portal views follow the main view's jitter (`NVF_PORTAL_FOLLOW_JITTER=1`; measurement aid).
+fn follow_jitter_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PORTAL_FOLLOW_JITTER").is_ok_and(|v| v == "1"));
+    *ON
+}
+
+/// Log the views' jitter and mip bias now and then (`NVF_PORTAL_JITTER_LOG=1`; measurement aid).
+fn jitter_log_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PORTAL_JITTER_LOG").is_ok_and(|v| v == "1"));
     *ON
 }
 
@@ -36,8 +76,14 @@ pub(crate) fn far_depth_aid() -> bool {
 /// normal and motion-vector prepasses. Entities are render entities here.
 #[derive(Resource, Default, Clone)]
 pub(crate) struct PortalFarFrame {
+    /// The main camera (a render entity here), always, for the systems that look it up by entity.
     pub main: Option<Entity>,
+    /// Whether the far-depth pass runs this frame.
+    pub pass: bool,
     pub quads: [Option<(Entity, [Vec3; 4])>; 2],
+    /// The active portal cameras, whether or not their quads are written (the jitter follows
+    /// them all).
+    pub views: [Option<Entity>; 2],
     pub normals: bool,
     pub motion: bool,
     /// Per portal, whether the far-depth pass drew its quad in the last frame the render
@@ -108,25 +154,85 @@ fn extract_far(
     for slot in &mut taken.quads {
         *slot = slot.as_ref().and_then(|(e, corners)| map(*e).map(|r| (r, *corners)));
     }
+    for slot in &mut taken.views {
+        *slot = slot.and_then(map);
+    }
     if taken.main.is_none() {
         taken.quads = [None, None];
+        taken.views = [None, None];
     }
     commands.insert_resource(taken);
 }
 
-/// Copy the main view's jitter and mip bias onto the portal views, scaled to the portal's
-/// target, once the upscaler has written the main view's this frame.
+/// The main view's jitter and mip bias as a portal view draws them [design]: the offset scaled
+/// by the portal target's size over the main pass's, the bias lowered by that ratio's log2 (a
+/// bigger target samples sharper), and the ratio. Bevy applies a view's offset in its own
+/// viewport's pixels (`prepare_view_uniforms`: offset × 2 / `main_pass_viewport`'s size, for a
+/// portal its rect, in target pixels), and the quad reads the portal's texture at each main-pass
+/// pixel's place (portal.wesl), one main-pass pixel being `ratio` target pixels: an offset of
+/// `offset × ratio` moves the opening's content as far on screen as the main view's own moves
+/// the world around it. Without this the portal views' jitter and bias stay zero
+/// (seamless-locations.md §5).
+pub(crate) fn scaled_jitter(offset: Vec2, bias: f32, main_size: UVec2, target: UVec2) -> (Vec2, f32, Vec2) {
+    let ratio = target.as_vec2() / main_size.as_vec2().max(Vec2::ONE);
+    (offset * ratio, bias + ratio.y.max(1e-3).log2(), ratio)
+}
+
+/// Copy the main view's jitter and mip bias onto the portal views (`NVF_PORTAL_FOLLOW_JITTER=1`:
+/// measurement aid, off in play: seamless-locations.md §5), scaled to the portal's
+/// target, once the upscaler has written the main view's this frame. The views are found by
+/// their render entities ([`PortalFarFrame`]): the main world's `FlyCam` and `PortalCamera`
+/// markers are not in the render world.
 #[allow(clippy::type_complexity)]
 fn follow_jitter(
-    mains: Query<(&ExtractedView, Option<&MainPassResolutionOverride>, &TemporalJitter, &MipBias), (With<crate::fly::FlyCam>, Without<super::PortalCamera>)>,
-    mut portals: Query<(&ExtractedView, &mut TemporalJitter, &mut MipBias), With<super::PortalCamera>>,
+    frame: Option<Res<PortalFarFrame>>,
+    mut views: ParamSet<(
+        Query<(&ExtractedView, Option<&MainPassResolutionOverride>, Option<&TemporalJitter>, Option<&MipBias>)>,
+        Query<(&ExtractedView, &ExtractedCamera, Option<&mut TemporalJitter>, Option<&mut MipBias>)>,
+    )>,
+    mut frames_seen: Local<u32>,
 ) {
-    let Some((main_view, override_size, jitter, bias)) = mains.iter().next() else { return };
-    let main_size = override_size.map_or(main_view.viewport.zw(), |o| o.0);
-    for (view, mut pj, mut pb) in &mut portals {
-        let ratio = view.viewport.zw().as_vec2() / main_size.as_vec2().max(Vec2::ONE);
-        pj.offset = jitter.offset * ratio;
-        pb.0 = bias.0 + ratio.y.max(1e-3).log2();
+    let Some(frame) = frame else { return };
+    let Some(main) = frame.main else { return };
+    let (follow, log) = (follow_jitter_on(), jitter_log_on());
+    if !follow && !log {
+        return;
+    }
+    let (main_size, offset, bias) = {
+        let mains = views.p0();
+        let Ok((view, resolution, jitter, bias)) = mains.get(main) else { return };
+        (view.main_pass_viewport(resolution).zw(), jitter.map(|j| j.offset), bias.map(|b| b.0))
+    };
+    *frames_seen += 1;
+    let say = log && *frames_seen % 120 == 1;
+    if say {
+        info!("portal jitter: main view {main:?} main pass {main_size}, jitter {offset:?}, mip bias {bias:?}, follow {follow}");
+    }
+    let mut portals = views.p1();
+    for entity in frame.views.iter().flatten().copied() {
+        let Ok((view, camera, jitter, mip)) = portals.get_mut(entity) else { continue };
+        if say {
+            info!(
+                "portal jitter: portal view {entity:?} viewport {} target {:?}, jitter {:?}, mip bias {:?} (as extracted)",
+                view.viewport,
+                camera.physical_target_size,
+                jitter.as_ref().map(|j| j.offset),
+                mip.as_ref().map(|b| b.0)
+            );
+        }
+        if !follow {
+            continue;
+        }
+        let (new_offset, new_bias, ratio) = scaled_jitter(offset.unwrap_or(Vec2::ZERO), bias.unwrap_or(0.0), main_size, camera.physical_target_size.unwrap_or(view.viewport.zw()));
+        if let (Some(mut pj), Some(_)) = (jitter, offset) {
+            pj.offset = new_offset;
+        }
+        if let (Some(mut pb), Some(_)) = (mip, bias) {
+            pb.0 = new_bias;
+        }
+        if say {
+            info!("portal jitter: portal view {entity:?} follows: ratio {ratio}");
+        }
     }
 }
 
@@ -165,7 +271,7 @@ fn prepare_pipelines(
     mains: Query<&ViewPrepassTextures>,
 ) {
     let (Some(frame), Some(shader)) = (frame, pipelines.shader.clone()) else { return };
-    if frame.main.is_none() || frame.quads.iter().all(Option::is_none) {
+    if !frame.pass || frame.main.is_none() || frame.quads.iter().all(Option::is_none) {
         return;
     }
     // The main view by its render entity (`frame.main`): the main world's `FlyCam` marker is not in
@@ -242,6 +348,12 @@ fn far_pass(
     let Some(frame) = frame else { return };
     // Every camera's Core3d runs this system: the flags are written by the main view's run alone.
     let Some(main_entity) = frame.main else { return };
+    if !frame.pass {
+        for r in frame.ran.iter() {
+            r.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        return;
+    }
     if frame.quads.iter().all(Option::is_none) {
         for r in frame.ran.iter() {
             r.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -392,6 +504,30 @@ mod tests {
 
     fn quad(z: [f32; 4]) -> [Vec3; 4] {
         [Vec3::new(-1.0, -1.0, z[0]), Vec3::new(1.0, -1.0, z[1]), Vec3::new(1.0, 1.0, z[2]), Vec3::new(-1.0, 1.0, z[3])]
+    }
+
+    #[test]
+    fn the_far_frame_runs_by_mode_and_by_the_clouds() {
+        // Unset: the quads whenever a portal is on, the pass only while the clouds draw; `quads`:
+        // the quads without the pass; `all`: both whenever a portal is on; `0`: neither.
+        assert_eq!(far_wanted(FarMode::Clouds, false), (true, false));
+        assert_eq!(far_wanted(FarMode::Clouds, true), (true, true));
+        assert_eq!(far_wanted(FarMode::Quads, false), (true, false));
+        assert_eq!(far_wanted(FarMode::All, false), (true, true));
+        assert_eq!(far_wanted(FarMode::Off, true), (false, false));
+    }
+
+    #[test]
+    fn a_portal_view_takes_the_main_jitter_scaled_to_its_target() {
+        // The main pass at 853 x 533 (FSR Quality), the portal target 1280 x 800: offsets grow by
+        // the ratio, the bias drops by log2 of it.
+        let (offset, bias, ratio) = scaled_jitter(Vec2::new(0.25, -0.5), -1.5, UVec2::new(853, 533), UVec2::new(1280, 800));
+        assert!((ratio - Vec2::new(1.5006, 1.5009)).abs().max_element() < 1e-3, "{ratio}");
+        assert!((offset - Vec2::new(0.3751, -0.7504)).abs().max_element() < 1e-3, "{offset}");
+        assert!((bias - (-1.5 + 1.5009f32.log2())).abs() < 1e-4, "{bias}");
+        // Same size: unchanged.
+        let (offset, bias, _) = scaled_jitter(Vec2::new(0.1, 0.2), -0.5, UVec2::new(1280, 800), UVec2::new(1280, 800));
+        assert_eq!((offset, bias), (Vec2::new(0.1, 0.2), -0.5));
     }
 
     #[test]
