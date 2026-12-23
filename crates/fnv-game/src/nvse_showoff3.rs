@@ -7,6 +7,8 @@
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_showoff3::{Mt19937, Seeded};
 
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {
@@ -56,59 +58,6 @@ fn list(g: &mut Game, items: impl Iterator<Item = XVal>) -> XVal {
 /// [observed: showoff3 so3.seed.default 82 14 91 84 13, so3.seed.20.twice, so3.seed.advance,
 /// so3.seed.range.wide and .bits: MT19937's outputs for those seeds scaled so].
 pub const DEFAULT_SEED: u32 = 5489;
-
-/// MT19937 (Matsumoto and Nishimura, 1998): the 32-bit Mersenne Twister, the standard
-/// C++ library's `std::mt19937` [documented: ISO C++ [rand.predef], its parameters and the
-/// check that the 10000th output of a default-constructed one is 4123659995].
-#[derive(Debug, Clone)]
-pub struct Mt19937 {
-    state: Box<[u32; 624]>,
-    at: usize,
-}
-
-impl Mt19937 {
-    pub fn new(seed: u32) -> Mt19937 {
-        let mut state = Box::new([0u32; 624]);
-        state[0] = seed;
-        for i in 1..624 {
-            state[i] = 1_812_433_253u32.wrapping_mul(state[i - 1] ^ (state[i - 1] >> 30)).wrapping_add(i as u32);
-        }
-        Mt19937 { state, at: 624 }
-    }
-
-    pub fn next_u32(&mut self) -> u32 {
-        if self.at >= 624 {
-            for i in 0..624 {
-                let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7FFF_FFFF);
-                let mut v = self.state[(i + 397) % 624] ^ (y >> 1);
-                if y & 1 != 0 {
-                    v ^= 0x9908_B0DF;
-                }
-                self.state[i] = v;
-            }
-            self.at = 0;
-        }
-        let mut y = self.state[self.at];
-        self.at += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9D2C_5680;
-        y ^= (y << 15) & 0xEFC6_0000;
-        y ^ (y >> 18)
-    }
-}
-
-/// One mod's seed: the seed and the generator at its place in the sequence.
-#[derive(Debug, Clone)]
-pub struct Seeded {
-    pub seed: u32,
-    pub rng: Mt19937,
-}
-
-impl Seeded {
-    fn new(seed: u32) -> Seeded {
-        Seeded { seed, rng: Mt19937::new(seed) }
-    }
-}
 
 /// The equip slots a filter mask names: bits 0–19, the slots of GetEquippedObject (0
 /// head … 5 weapon … 19 body addon 3) [documented: GetEquippedItemsAsBitMask's example,
@@ -209,7 +158,7 @@ impl Game<'_> {
         for f in hs {
             let ctx = RunCtx::default();
             if let Err(error) = self.run_function(&f, None, vec![XVal::Str(name.to_string()), XVal::Ref(owner.0)], None, ctx) {
-                self.emit(crate::trace::EventKind::ScriptError { unit: "aux timer start handler".into(), error });
+                self.handler_failed("aux timer start handler".into(), error);
             }
         }
     }
@@ -256,7 +205,7 @@ impl Game<'_> {
                 let ctx = RunCtx::default();
                 let args = vec![XVal::Str(name.clone()), XVal::Ref(owner.0), XVal::Num(d)];
                 if let Err(error) = self.run_function(&f, None, args, None, ctx) {
-                    self.emit(crate::trace::EventKind::ScriptError { unit: "aux timer update handler".into(), error });
+                    self.handler_failed("aux timer update handler".into(), error);
                 }
             }
         }

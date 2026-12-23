@@ -128,7 +128,7 @@ impl ParamTypes {
                 continue;
             }
             let Some(name) = f.get("name").and_then(Json::as_str) else { continue };
-            let Some(op) = crate::nvse_debug::opcode_of(name).and_then(|o| u16::try_from(o).ok()).filter(|o| *o >= 0x1000) else { continue };
+            let Some(op) = crate::command_opcodes::opcode_of(name).and_then(|o| u16::try_from(o).ok()).filter(|o| *o >= 0x1000) else { continue };
             if let Some(t) = extender_param_types(name, f.get("params").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[])) {
                 m.entry(op - 0x1000).or_insert(t);
             }

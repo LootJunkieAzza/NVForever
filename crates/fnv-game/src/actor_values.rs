@@ -239,7 +239,7 @@ impl<'a> Game<'a> {
         if let Some(flags) = self.acbs_flags_override(b) {
             return flags;
         }
-        if let Some(fnv_script::vm::XVal::Num(x)) = crate::nvse::record_value(self, b, "ACBS", "flags") {
+        if let Some(fnv_script::vm::XVal::Num(x)) = crate::live_reads::record_value(self, b, "ACBS", "flags") {
             return x as u32;
         }
         self.data.actors.get(&self.unclone(b)).map_or(0, ActorDef::authored_acbs_flags)
@@ -306,7 +306,7 @@ impl<'a> Game<'a> {
         if &def.sig != b"CREA" {
             return None;
         }
-        crate::nvse::record_value(self, id, "TNAM", "").and_then(|v| v.num().ok()).map(|v| v as f32)
+        crate::live_reads::record_value(self, id, "TNAM", "").and_then(|v| v.num().ok()).map(|v| v as f32)
     }
 
     /// The resolved `(base_id, ActorDef)` supplying `r`'s traits (template flag "Traits").

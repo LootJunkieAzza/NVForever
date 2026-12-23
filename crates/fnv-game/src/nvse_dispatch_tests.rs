@@ -34,7 +34,7 @@ fn discovery_distinguishes_setters_aliases_and_literal_text() {
     ] {
         assert_eq!(probe_handler(&mut g, name).owner(), Some(owner), "{name}");
     }
-    let op = crate::nvse_debug::opcode_of("SetWeight").unwrap();
+    let op = crate::command_opcodes::opcode_of("SetWeight").unwrap();
     assert!(reaches_handler(&mut g, &data.table, u16::try_from(op).unwrap()));
 
     // A bare word that compiles as a string has no script handler. Direct dispatch

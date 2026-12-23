@@ -1109,7 +1109,9 @@ pub(crate) fn rotation(a: [f32; 3]) -> Mat {
     mul(&rz, &mul(&ry, &rx))
 }
 
-/// The rotation a node of those angles (radians, [`SceneNode::rotation`]) is drawn with.
+/// The rotation a node of those angles (radians, [`SceneNode::rotation`]) is drawn with, and
+/// a reference of those angles too: `fnv_world::transform::ref_rotation`,
+/// Rx(-x)·Ry(-y)·Rz(-z), is this transpose [observed: docs/spec-notes/world.md §4].
 pub(crate) fn drawn(a: [f32; 3]) -> Mat {
     transpose(&rotation(a))
 }
@@ -1118,15 +1120,23 @@ pub(crate) fn transpose(m: &Mat) -> Mat {
     [[m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]], [m[0][2], m[1][2], m[2][2]]]
 }
 
-/// [`rotation`]'s angles back, in degrees.
+/// [`rotation`]'s angles back, in degrees. A drawn rotation's angles ([`drawn`]) are those
+/// of its transpose ([`drawn_angles`]).
 pub(crate) fn extrinsic_angles(m: &Mat) -> [f32; 3] {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     [m[2][1].atan2(m[2][2]), y, m[1][0].atan2(m[0][0])].map(f32::to_degrees)
 }
 
+/// [`drawn`]'s angles back, in degrees: those a node or a reference keeps for the rotation
+/// it is drawn with.
+pub(crate) fn drawn_angles(m: &Mat) -> [f32; 3] {
+    extrinsic_angles(&transpose(m))
+}
+
 /// A node's translation and drawn rotation ([`drawn`]): as its parent holds it, or
 /// (`world`) in the world, through the nodes above it and the reference's own position
-/// and angles. `None` without the tree or the node.
+/// and angles, turned as the engine draws the reference (#9109). `None` without the tree
+/// or the node.
 pub(crate) fn node_place(g: &mut Game, r: FormId, node: &str, world: bool) -> Option<([f32; 3], Mat)> {
     node_place_for(g, r, node, world, ModelView::Reference)
 }
@@ -1147,7 +1157,7 @@ fn node_place_for(g: &mut Game, r: FormId, node: &str, world: bool, view: ModelV
         i = p;
     }
     let (rp, ra) = g.ref_pos_rot(r)?;
-    let rr = rotation(ra);
+    let rr = drawn(ra);
     let p = apply(&rr, pos);
     Some(([p[0] + rp[0], p[1] + rp[1], p[2] + rp[2]], mul(&rr, &rot)))
 }
@@ -1192,7 +1202,7 @@ pub(crate) fn root_name(g: &mut Game, r: FormId) -> Option<String> {
 /// The model file of a base form (MODL), under meshes.
 pub fn model_of(g: &Game, f: FormId) -> Option<String> {
     let b = crate::functions::base_of(g, f).unwrap_or(f);
-    match crate::nvse::record_value(g, b, "MODL", "").or_else(|| crate::nvse::record_value(g, b, "MODL", "model")) {
+    match crate::live_reads::record_value(g, b, "MODL", "").or_else(|| crate::live_reads::record_value(g, b, "MODL", "model")) {
         Some(XVal::Str(s)) if !s.is_empty() => Some(s),
         _ => None,
     }
@@ -1555,7 +1565,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 None => return Some(Ok(zero)),
             };
             // JIPPPLN's runtime node lists (`crate::nvse_jippp`) keep every well-formed call.
-            crate::nvse_jippp::record(g, target_ref, name == "attachmodel", &spec, mode);
+            (crate::ext_calls::EXTENDER.record_runtime_node)(g, target_ref, name == "attachmodel", &spec, mode);
             let player_both = target_ref == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
             if name == "attachmodel" && mode.is_finite() && (0.0..=3.0).contains(&mode) && mode.fract() == 0.0 {
                 if add {
@@ -1665,8 +1675,8 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         // `block [getWorld] [pcModel]` (the three variables taken out by the VM): 1 and
         // the translation, or 0 and the variables unchanged [documented]. The world
-        // position adds the nodes above and the reference's own place [hypothesis: the
-        // reference's angles turn its model as a node's do]. The selected player
+        // position adds the nodes above and the reference's own place, turned as it is
+        // drawn (`node_place`). The selected player
         // model uses its own mirror.
         "getnifblocktranslationalt" => {
             let world = num(args, 1, 0.0) != 0.0;
@@ -1684,7 +1694,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "getnifblockrotationalt" => {
             let which = num(args, 1, 0.0) as i64;
             let Some((_, m)) = node_place_for(g, r, &text(args, 0), which == 1 || which == 3, view) else { return Some(Ok(outputs(g, 0.0, &[]))) };
-            let a = if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) };
+            let a = if which >= 2 { extrinsic_angles(&m) } else { drawn_angles(&m) };
             outputs(g, 1.0, &a.map(f64::from))
         }
         // `form block` (formatted by the VM): the form's model has a node of that exact name [observed:
@@ -1697,7 +1707,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             // base-form InsertNode entries) for base forms and references awaiting their
             // first publication.
             let reference = f == FormId::PLAYER_REF
-                || crate::nvse_jg_nif::is_camera_overlay_ref(f)
+                || crate::ext_state::nvse_jg_nif::is_camera_overlay_ref(f)
                 || g.world.placed.get(f).is_some()
                 || g.world.peek(f).is_some();
             // On the player with separate 1st/3rd-person models, follow the active

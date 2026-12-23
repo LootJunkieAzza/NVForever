@@ -342,6 +342,9 @@ impl Game<'_> {
             h.event == event && h.func == func && h.filters.len() >= filters.len() && h.filters.iter().zip(&filters).all(|(a, b)| filters_eq(a, b))
         };
         if add {
+            if !self.admit_handler(&format!("JIP {event} handler"), &func, registrar.as_deref()) {
+                return false;
+            }
             // Only latch `dialog_menu_queried` for explicit `DialogMenu` paths or explicit
             // menu `1009` filters; unfiltered `OnMenuOpen`/`OnMenuClose` handlers must not
             // force `DialogMenu` XML parsing in vanilla conversations [design, #6541].
@@ -700,7 +703,7 @@ impl Game<'_> {
         let buttons = self.jip2.told.pad.buttons | self.jip2.told.pad.held_buttons;
         let triggers = self.trigger_mask();
         self.jip_key_edges();
-        self.itr_key_gestures();
+        (crate::ext_calls::EXTENDER.itr_key_gestures)(self);
         self.control_edges(controls);
         self.button_edges(buttons);
         self.trigger_edges(triggers);
@@ -777,7 +780,7 @@ impl Game<'_> {
                 .reticle
                 .and_then(|r| r.hit)
                 .map(f64::from)
-                .or_else(|| crate::nvse_showoff5::distance_between(self, FormId::PLAYER_REF, candidate));
+                .or_else(|| crate::live_reads::distance_between(self, FormId::PLAYER_REF, candidate));
             if dist.is_some_and(|d| d > max_dist) {
                 return None;
             }

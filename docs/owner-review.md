@@ -354,8 +354,7 @@ the bullet and note the ruling in the spec it links to.
     pop-up is only known from a mod's readme). The Tweaks tab's Map Marker Added Names
     the Place adds the name. (`engine/nvf-play/src/marker_added.rs`)
 83. **Hardcore need messages (#1891).** In Hardcore, a dehydration or sleep stage changing
-    now shows the masters' own line ("Your dehydration level has increased." and the
-    rest), for everyone; which change says which is our reading (observer check 194). The
+    now shows the masters' own line (the MESG of that stage), for everyone; which change says which is our reading (observer check 194). The
     Tweaks tab can turn each off. (`crates/fnv-game/src/needs.rs`)
 73. **World borders (#1891).** A region flagged Border Region now keeps the player inside
     its areas: step past and you are put back with the masters' "You cannot proceed in
@@ -370,6 +369,13 @@ the bullet and note the ruling in the spec it links to.
     pack brahmin about 300 of 450); its rule is not known. Keep the fixed 150, take a
     share of the distance, or the old stop at the distance?
     ([actor-behaviour §5.1](design/actor-behaviour.md), `FOLLOW_STOP_INSET`)
+
+- **In the Pip-Boy a controller's B puts it away; only Start pauses over it (#8986).**
+  [design] Esc on the keyboard and Start open the pause menu over the Pip-Boy, as you asked.
+  B presses Esc in every menu, so it would have paused too; it stays the back button that
+  puts the Pip-Boy away. The container and barter menus still close on Esc (#8995 asks
+  whether they should pause too). Rule otherwise and B pauses as Esc does
+  ([pipboy.md §6](spec-notes/pipboy.md)).
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
@@ -898,8 +904,7 @@ the bullet and note the ruling in the spec it links to.
     troopers, then the big beam. Observer check 164 asks the original's timing.
     ([use-weapon §2](design/use-weapon.md))
 76. **A line's group condition on the speaker wins over its fixed speaker (#2548).**
-    Cottonwood Cove's "Halt! What business have you in Cottonwood Cove, outsider?"
-    (0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
+    Cottonwood Cove's challenge to an outsider (INFO 0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
     faction, which all four explorers are in; the other three force-greeted the player
     with the generic "Move along." and could never be shown the Mark of Caesar. Ours
     now: a condition on the speaker naming a group (faction, class, race, voice type,
@@ -933,10 +938,10 @@ the bullet and note the ruling in the spec it links to.
     still die in some case outside Hardcore, say which. Observer check 165 asks the
     original. ([unconscious §2.2a](spec-notes/unconscious.md))
 82. **Anders can be cut down only after Diane's errand (#2472).** In FalloutNV.esm the
-    choice "Let's get you down from there." is reached only through "Are you Anders?
-    Jack and Diane sent me…", a topic that is not top-level and is learnt only from
+    choice to cut him down (AndersFree) is reached only through the one that names Jack
+    and Diane (AndersJackandDiane), a topic that is not top-level and is learnt only from
     Diane's two lines at Red Rock Canyon (taking her errand in VMS46, or a VMS45 line).
-    Before that he offers "Who did this to you?" and the drugs topic, as your log shows;
+    Before that he offers AndersCross and the drugs topic, as your log shows;
     no condition tests a Great Khans' quest stage, and no script or activator frees him
     any other way. Ours follows the data and is unchanged; after her errand the choice is
     offered, frees him and he leaves the cross. You remember freeing him at any stage: if
@@ -1078,6 +1083,15 @@ the bullet and note the ruling in the spec it links to.
   itself would never switch a mod off. Ruling for it adds that prompt in the launcher (and
   the game's Settings page) from the same table, `nvf_settings_layout::mod_overlap`;
   ruling against keeps the warnings.
+
+- **Blend meshes into ground is refused on RX 7000 and 9000 cards (#8607).** [design, #8607] A
+  stopgap: under Windows with AMD's driver 26.10.44 to 26.12.1 the row does nothing on RDNA3 and
+  RDNA4 cards, because the graphics device was lost there. *Rule otherwise on:* (1) the newest
+  driver: the next one is admitted until a loss is seen on it; an open end would refuse it too,
+  and every later one, until someone tests. (2) Players on FSR: two such runs lasted hours with
+  the blend on (#9542), and they lose it as well unless they set the key. (3) The key: it is the
+  ray-traced rows' `rt-ignore-known-crash`, so on a Radeon 780M it admits both.
+  [graphics-enhanced](design/graphics-enhanced.md) §3.14 "The known-crash rule".
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 

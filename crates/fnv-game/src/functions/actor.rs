@@ -190,7 +190,7 @@ fn told<R>(g: &mut Game, actor: FormId, code: u16, change: impl FnOnce(&mut Game
     if let (Some(old), Ok(new)) = (before, actor_value(g, actor, code)) {
         // Report this change before a frenzy callback can write another value.
         if tell_jg && new != old {
-            g.av_event(actor, code, old, new);
+            (crate::ext_calls::EXTENDER.av_event)(g, actor, code, old, new);
         }
         if tell_frenzy && old > 0.0 && new <= 0.0 {
             g.frenzy_handlers_running.insert(actor);
@@ -567,13 +567,13 @@ pub fn set_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 /// where the value is written ([`told`]) [observed: data3, ModAV Luck +1 gave (11, 10,
 /// 11), -1 (11, 11, 10)].
 fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> Result<Value, String>) -> Result<Value, String> {
-    let target = ctx.subject().ok().zip(a.code(0).ok()).filter(|_| g.jg8_listening(crate::nvse_jg8::Ev::NpcActorValue));
+    let target = ctx.subject().ok().zip(a.code(0).ok()).filter(|_| g.jg8_listening(crate::ext_state::nvse_jg8::Ev::NpcActorValue));
     let before = target.and_then(|(r, c)| underlying_current(g, r, c).ok());
     let out = f(g, ctx, a)?;
     if let (Some((r, c)), Some(old)) = (target, before) {
         if let Ok(new) = underlying_current(g, r, c) {
             if new != old {
-                g.jg8_actor_value(r, c, old, new);
+                (crate::ext_calls::EXTENDER.jg8_actor_value)(g, r, c, old, new);
             }
         }
     }
@@ -582,7 +582,7 @@ fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> R
 
 pub fn set_actor_value_watched(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // UnsetAV's base to go back to (`crate::nvse_jg6`).
-    crate::nvse_jg6::note_set_av(g, ctx, a);
+    (crate::ext_calls::EXTENDER.note_set_av)(g, ctx, a);
     watched(g, ctx, a, set_actor_value)
 }
 pub fn mod_actor_value_watched(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -1080,7 +1080,7 @@ pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value,
     };
     let flags = g.actor_race(npc)
         .filter(|&race| g.data.sig(g.unclone(race)) == Some(*b"RACE"))
-        .and_then(|race| crate::nvse::record_value(g, race, "DATA", "flags"))
+        .and_then(|race| crate::live_reads::record_value(g, race, "DATA", "flags"))
         .and_then(|flags| flags.num().ok())
         .unwrap_or(0.0) as u32;
     yes(flags & 1 != 0)
@@ -1167,14 +1167,19 @@ flag!(set_unconscious_flag, get_unconscious, unconscious);
 /// animation [documented: GECK wiki SetUnconscious notes, "Using this on dead actors will
 /// cause them to be resurrected, but will not cause them to play a "get up" animation"];
 /// that it then lies unconscious under a flag of 1 is [hypothesis]. Unconscious, it
-/// detects no one from this call on (`Game::forget_detected_by`).
+/// detects no one from this call on (`Game::forget_detected_by`). Set by the actor's own
+/// OnLoad block it is noted as such (`RefExtra::unconscious_on_load`, #9541); a later 1
+/// from elsewhere keeps the note, a 0 from anywhere ends it.
 pub fn set_unconscious(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if g.is_dead(r) {
         g.resurrect(r, false);
     }
     let done = set_unconscious_flag(g, ctx, a)?;
-    if g.extra.get(&r).is_some_and(|e| e.unconscious) {
+    let own_onload = g.onload_of == Some(r);
+    let e = g.extra.entry(r).or_default();
+    e.unconscious_on_load = e.unconscious && (e.unconscious_on_load || own_onload);
+    if e.unconscious {
         g.forget_detected_by(r);
     }
     Ok(done)

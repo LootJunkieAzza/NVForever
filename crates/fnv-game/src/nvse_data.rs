@@ -5,12 +5,9 @@
 use crate::game::Game;
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
-
-/// Clone ids: from here for a clone that belongs to no plugin (GetSourceModIndex 255);
-/// the calling script's (mod index 0 for a runtime script) from [`CLONE_LOCAL`]
-/// [observed: TempCloneForm with and without indexToCallingScript].
-pub const CLONE_BASE: u32 = 0xFE00_0000;
-pub const CLONE_LOCAL: u32 = 0x00FE_0000;
+// Shared with the rules, so defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_data::{CLONE_BASE, CLONE_LOCAL};
+pub(crate) use crate::ext_state::nvse_data::next_revision;
 
 fn text(args: &[XVal], k: usize) -> String {
     match args.get(k) {
@@ -32,42 +29,12 @@ fn yes(b: bool) -> XVal {
 }
 
 
-/// A new revision number, never handed out before in this process ([`Game::clones_revision`]).
-pub(crate) fn next_revision() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 impl Game<'_> {
-    /// The original a clone was made from, through clones of clones; the form itself
-    /// otherwise.
-    pub fn unclone(&self, mut f: FormId) -> FormId {
-        while let Some(&o) = self.clones.get(&f) {
-            f = o;
-        }
-        f
-    }
-
     /// Read-only view of active `TempCloneForm` alias -> parent mappings.
     /// A number that changes whenever the clone list does and is never the same in two
     /// games: a reader keyed on it walks `clones` only when it changed (#9315).
     pub fn clones_revision(&self) -> u64 {
         self.clones_revision
-    }
-
-    pub fn clones(&self) -> &std::collections::HashMap<FormId, FormId> {
-        &self.clones
-    }
-
-    /// Snapshot `source`'s session `MODL/` override (if any) onto `clone` at
-    /// `TempCloneForm` creation time so pre-clone `SetModelPath` / `SetIdleAnimPath`
-    /// edits carry onto `clone`, while post-clone edits to `source` remain isolated
-    /// [observed: `w4g_02_tempcloneform_world_proj_csty`,
-    /// `w4g_13_isidleplaying_and_idle_replace`].
-    pub(crate) fn snapshot_model_path(&mut self, source: FormId, clone: FormId) {
-        if let Some(val) = self.field_overrides.get(&(source, "MODL/".into())).cloned() {
-            self.field_overrides.insert((clone, "MODL/".into()), val);
-        }
     }
 }
 
