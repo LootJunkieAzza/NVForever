@@ -309,13 +309,13 @@ fn reads(fg: Color32, bg: Color32, floor: f32, scan: bool) -> bool {
 
 /// The colour nearest `c` on the way to `end` that reaches `floor` on every one of `backs`
 /// (`end` itself when nothing nearer does).
-fn reach(c: Color32, end: Color32, backs: &[Color32], floor: f32, scan: bool) -> Color32 {
+pub fn reach(c: Color32, end: Color32, backs: &[Color32], floor: f32, scan: bool) -> Color32 {
     let ok = |x: Color32| backs.iter().all(|&b| reads(x, b, floor, scan));
     (0..=40).map(|i| toward(c, end, i as f32 / 40.0)).find(|&x| ok(x)).unwrap_or(end)
 }
 
 /// Black or white, whichever reads better on the worst of `fills`.
-fn best_ink(fills: &[Color32]) -> Color32 {
+pub fn best_ink(fills: &[Color32]) -> Color32 {
     let worst = |ink: Color32| fills.iter().map(|&f| contrast(ink, f)).fold(f32::MAX, f32::min);
     if worst(Color32::BLACK) >= worst(Color32::WHITE) { Color32::BLACK } else { Color32::WHITE }
 }

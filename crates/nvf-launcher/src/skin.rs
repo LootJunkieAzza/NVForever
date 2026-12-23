@@ -219,7 +219,7 @@ impl Ink {
 }
 
 /// The colours `names` of the `"ink"` in `of`. `Err`: it is there, but not whole.
-fn inks_of<const N: usize>(of: &serde_json::Map<String, serde_json::Value>, names: [&str; N]) -> Result<Option<[Color32; N]>, ()> {
+pub fn inks_of<const N: usize>(of: &serde_json::Map<String, serde_json::Value>, names: [&str; N]) -> Result<Option<[Color32; N]>, ()> {
     let Some(ink) = of.get("ink") else { return Ok(None) };
     let mut out = [Color32::BLACK; N];
     for (c, name) in out.iter_mut().zip(names) {

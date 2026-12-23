@@ -3,6 +3,8 @@
 #[cfg(feature = "desktop")]
 mod app;
 #[cfg(feature = "desktop")]
+mod blend;
+#[cfg(feature = "desktop")]
 pub mod protocol;
 pub mod bench;
 pub mod catalog;
