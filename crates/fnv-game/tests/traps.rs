@@ -86,7 +86,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(CELL)));
     g
 }
@@ -173,7 +173,7 @@ fn a_waiting_child_survives_a_save_and_load() {
     let text = serde_json::to_string(&g.snapshot()).unwrap();
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.due_children, g.due_children);
     for _ in 0..2 {
         h.tick();

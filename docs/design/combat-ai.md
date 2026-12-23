@@ -489,7 +489,7 @@ NPCs should not be able to move at full speed whilst aiming" (the player's half 
   teammate stay out of this rule, and so does a helper the player committed a crime against).
 - Smoke scenario `provoked-yield` [observed 2026-10-12]: in the general store the player
   shoots Chet (`provocation: GSChetRef 0x00104C79 (neutral) is attacked by the player
-  and fights back`, his Assault line "What was that for?"), he fights back with his .357,
+  and fights back`, his Assault line), he fights back with his .357,
   the weapon put away 4 s later: `accepts the yield (3.8 s into the fight) and stops
   fighting`, AcceptYield said; shot again and the weapon put away: `ignores the yield …:
   it forgave the player recently`.

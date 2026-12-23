@@ -5174,7 +5174,7 @@ mod tests {
         let order = LoadOrder::new(&[]).unwrap();
         let refs = RefTable::default();
         let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(), &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
-        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+        let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
         test(&mut game);
     }
 

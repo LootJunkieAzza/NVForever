@@ -51,6 +51,7 @@
 //! prompt), `shot` (a screenshot `recipe_menu.png` in the working folder). Open the menu through a script, e.g. the console aid's `player.craft
 //! WorkbenchRecipes`.
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, bc_supported, plain_font, u};
 use crate::menu::readability::Typeface as Face;
 use crate::menu::look::ROWS_BAR_W;
@@ -1012,7 +1013,7 @@ fn make_recipe(
                 info!("recipe menu: made {:?} ({what})", recipe.name);
             }
             sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Picked });
-            // ToggleCraftingMessages 0 keeps them off (`fnv_game::nvse_jip6`).
+            // ToggleCraftingMessages 0 keeps them off (`fnv_extender::nvse_jip6`).
             if let Some(c) = corner.filter(|_| rt.game.crafting_messages_shown()) {
                 for (i, k) in added {
                     let name = crate::menu::model::display_name(&sim.world, i);
@@ -1558,7 +1559,7 @@ fn draw(
     let drawn_for=(text_size,crate::vector_menu::drawn_for());
     let resized=*previous_size!=drawn_for;*previous_size=drawn_for;
     if look.row.scale!=text_size {look.title.scale=text_size;look.value.scale=text_size;look.row.scale=text_size;}
-    // GetRecipeMenuCategory and GetRecipeMenuSelection (`fnv_game::nvse_jip12`), before
+    // GetRecipeMenuCategory and GetRecipeMenuSelection (`fnv_extender::nvse_jip12`), before
     // the tiled sheet may return.
     let mut shown = view(rt, &mut sim, open);
     rt.game.set_recipe_menu(Some((Some(open.category), shown.rows.get(shown.selected).map(|r| r.recipe))));

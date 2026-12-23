@@ -533,7 +533,7 @@ type for music.rs (`Game::music_requests`, traced `music_asked`; §13).
 Since a sound's file is read on a worker (§7, #1428), a script's sound can still be
 waiting for its file when the script acts on it again. What the original does in these
 cases is not known; NVForever does this [engineering choice; hypothesis for the
-original] (`fnv-game/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
+original] (`fnv-extender/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
 `play` and `begin`):
 
 - `PlaySound X; StopSound X` in one frame plays nothing: the stop covers the sounds of X

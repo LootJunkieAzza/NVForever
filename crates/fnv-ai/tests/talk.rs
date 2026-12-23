@@ -397,7 +397,7 @@ struct Sim<'a> {
 /// A game with one actor handed to the AI and the player standing at `player`.
 fn sim<'a>(f: &'a Fixture, actor: u32, player: [f32; 3]) -> Sim<'a> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, FormId(actor)).unwrap();
@@ -999,7 +999,7 @@ fn an_actor_with_nothing_to_say_is_done_with_its_package() {
 fn an_actor_waits_for_a_player_who_is_nowhere() {
     let f = fixture();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig::default());
     ai.add(&game, FormId(R_COME)).unwrap();
@@ -1266,7 +1266,7 @@ fn a_fixed_actor_never_turns() {
 /// would cross the room in one update, a walk does not.
 fn far_sim<'a>(f: &'a Fixture, actor: u32, player: [f32; 3]) -> Sim<'a> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig { walk_speed: 2.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, FormId(actor)).unwrap();
@@ -1869,7 +1869,7 @@ fn a_dialogue_trigger_box_greets_when_player_capsule_grazes_outer_edge() {
     // Shape 3 (collision plane) in JIP14 primitives must not act as a trigger box.
     let marker_trig = Trigger::NearReference { reference: FormId(MARK_WAIT), radius: 0.0 };
     assert!(!marker_trig.has_room(&s.game));
-    s.game.other.jip14.primitives.insert(FormId(MARK_WAIT), fnv_game::nvse_jip14::ScriptPrimitive { shape: 3, bounds: [500.0, 500.0, 500.0] });
+    s.game.other.jip14.primitives.insert(FormId(MARK_WAIT), fnv_extender::nvse_jip14::ScriptPrimitive { shape: 3, bounds: [500.0, 500.0, 500.0] });
     assert!(!marker_trig.has_room(&s.game));
     assert!(!marker_trig.holds_actor(&s.game, actor_place, FormId(PLAYER), at([200.0, 1000.0, 0.0])));
     s.game.other.jip14.primitives.remove(&FormId(MARK_WAIT));

@@ -122,7 +122,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig::default());
     g.new_game();
     g.player_entered(Some(FormId(CELL_A)));
     g
@@ -177,7 +177,7 @@ fn reload<'a>(f: &'a Fixture, g: &Game) -> Game<'a> {
 fn from_json<'a>(f: &'a Fixture, g: &Game, v: Json) -> Game<'a> {
     let s: GameSnapshot = serde_json::from_value(v).unwrap();
     let world = World::restore(&f.forms, &f.refs, &s.sim).unwrap();
-    Game::restore(&f.data, world, g.cfg, &s).unwrap()
+    fnv_extender::restore(&f.data, world, g.cfg, &s).unwrap()
 }
 
 fn set_state(g: &mut Game, actor: FormId, state: State) {
@@ -284,7 +284,7 @@ fn fighters_follow_a_remapped_load_order_and_a_gone_plugin_takes_its_own() {
     assert_eq!(s.fighting, Some([GUARD_REF].into_iter().collect()));
     assert_eq!(s.awareness.keys().copied().collect::<Vec<_>>(), [GUARD_REF]);
     let world = World::restore(&f.forms, &f.refs, &s.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &s).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &s).unwrap();
     h.tick();
     assert_eq!(counts(&h), (1.0, 1.0, 0.0));
 }

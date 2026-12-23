@@ -214,7 +214,7 @@ impl<'a> Game<'a> {
         }
         let target = self.package_target(actor, def);
         // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
-        let conds = self.condition_list(crate::nvse_one111::ListKey::One(package), &def.conditions);
+        let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(package), &def.conditions);
         let pass = self.conditions_pass(&conds, Some(actor), target, &format!("PACK {package}"));
         // 6. A Dialogue package whose conversation is over is not chosen again while its
         // conditions hold; once they fail it may be taken up afresh later
@@ -236,7 +236,7 @@ impl<'a> Game<'a> {
     pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
         let Some(def) = self.package_def(&package) else { return false };
         let target = self.package_target(actor, def);
-        let conds = self.condition_list(crate::nvse_one111::ListKey::One(package), &def.conditions);
+        let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(package), &def.conditions);
         self.conditions_pass(&conds, Some(actor), target, &format!("PACK {package}"))
     }
 
@@ -335,7 +335,7 @@ impl<'a> Game<'a> {
     /// Day, nothing else ends it) has only its change script set the cake stage CG02 16
     /// the birthday party waits for; issue #2221. Most of the 99 packages of the TTW
     /// load order with both scripts give them the same lines].
-    pub(crate) fn set_package(&mut self, actor: FormId, package: Option<FormId>) {
+    pub fn set_package(&mut self, actor: FormId, package: Option<FormId>) {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
@@ -1095,7 +1095,7 @@ impl<'a> Game<'a> {
     /// Processing [hypothesis: the game goes on choosing for
     /// actors it has started; observed: actors in unloaded interiors changed package at
     /// their schedule, together, ai-observer.md §7].
-    pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
+    pub fn package_actors(&self) -> BTreeSet<FormId> {
         let placed = self.world.placed;
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
         let mut out: BTreeSet<FormId> = BTreeSet::new();

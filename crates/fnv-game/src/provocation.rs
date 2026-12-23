@@ -868,7 +868,7 @@ impl Game<'_> {
         if orig == FormId::PLAYER_REF {
             return false;
         }
-        if crate::nvse_nx::is_creature(self, sender) != Some(true) || crate::nvse_nx::is_creature(self, orig) != Some(true) {
+        if crate::live_reads::is_creature(self, sender) != Some(true) || crate::live_reads::is_creature(self, orig) != Some(true) {
             return false;
         }
         !self.comrades(receiver, orig)
