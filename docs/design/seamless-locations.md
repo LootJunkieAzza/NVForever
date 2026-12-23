@@ -572,7 +572,18 @@ camera is active, no quad is drawn, and every layer is as before [design].
   full to nothing over frames 0..+87 (2 s, `nvf_play::fade`) and back in from +88, and
   five more fade in from +12..+21. Walking out of the Strip shows none, and the East gate's
   walk-in no script fade at the crossing [observed: state stream schema 5 (`rig.presence`),
-  frames and log, 2026-12-23, owner's ini].
+  frames and log, 2026-12-23, owner's ini]. The door script only starts quest 0x00151E2B;
+  the moves and enables are SCPT 0x0016A99B's GameMode runs while that quest runs: all
+  the `MoveToMarkerWithFade` calls in one run, then one Disable or Enable per run, 15
+  runs [documented: fnvtool script decompile]. At a seam walk-through that batch is now
+  instant (`nvf_play::fade`, `SEAM_INSTANT_SECONDS`): a fade starting within 1 s of the
+  game's clock after the crossing, for a reference in the place entered, draws its end
+  state in the frame it starts, and the simulation hold behind it ends at the next tick
+  (a `MoveToMarkerWithFade` moves then, its meshes drawn where they stood until it does;
+  a held `Disable` disables then), so the crowd is already placed and functioning on
+  arrival. Fades outside that window or place (0x0016473A, GSVictorDisabledRef, is a
+  Goodsprings creature, not in the Strip), and every classic-door fade, are timed as before
+  [design].
 - Apart from that the far NPCs appear, they do not fade: the staged copy's cells go in
   fully drawn (`fade_levels` stayed empty on the staged and view streamers), and a body is
   drawn by one of two paths that give it no fade range of its own: a placed actor with no

@@ -35,6 +35,17 @@
 //!   the reference fades out while the simulation holds its move
 //!   (`ScriptLooks::fade_moves`), stays hidden ([`FadeHidden`]) until the move, then fades
 //!   in where it went. It is never disabled.
+//! - **A seam walk-through's crossing batch is instant**: a `PlaceSwap` carrying a seam
+//!   offset (#8713, `crate::seamless::seam::walk_through`) opens a window of
+//!   [`SEAM_INSTANT_SECONDS`] of the game's clock (`Time<Virtual>`) for references in the
+//!   place entered. A fade starting inside it ends in the frame it starts and the
+//!   simulation hold behind it is shortened to end at the next tick, so a
+//!   `MoveToMarkerWithFade` moves then and a held `Disable` disables then, instead of
+//!   after [`FADE_SECONDS`] [design: behind the original's loading screen at a gate the
+//!   batch is not seen, docs/design/seamless-locations.md §6]. An instant fade out of a
+//!   move keeps the meshes drawn where they stand until the move lands (no hide, no
+//!   [`FadeHidden`]: the reference jumps, it does not blink); an instant Disable hides at
+//!   once, an instant Enable shows at once. Every other fade is unchanged.
 //! - A reference its critical stage culls (`crate::activate::drawn`) is not shown by a
 //!   fade.
 //!
@@ -58,6 +69,19 @@ use std::collections::{HashMap, HashSet};
 /// screenshot of the fade captures failed].
 pub const FADE_SECONDS: f32 = 2.0;
 
+/// Seconds of the game's clock after a seam walk-through (`PlaceSwap` with an offset,
+/// #8713) during which a fade of a reference in the place entered is instant instead of
+/// timed (module notes). The Strip's arrival batch is SCPT 0x0016A99B [documented:
+/// fnvtool script decompile of FalloutNV.esm]: with quest 0x00151E2B running, one
+/// GameMode run makes every `MoveToMarkerWithFade`, then each following run does one step
+/// and returns (`icount` 0..14: eight Disables, the Enables of 0x0012299D, 0x001229A1,
+/// 0x0012299F, 0x0013BB18 and 0x001522D0, an equip, a cell-buffer purge), so the batch is
+/// 15 runs after the moves. Measured on the state stream, the last fade starts 21 frames
+/// (about 0.3-0.5 s of game clock) after the crossing [observed: 2026-12-23, Strip out].
+/// One second covers that with margin, and covers the 15 runs down to 15 runs a second;
+/// a scripted fade later than that is timed again.
+pub const SEAM_INSTANT_SECONDS: f32 = 1.0;
+
 /// Fade a reference in or out (sent by `script` after the reference's `RefChanged`).
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct RefFade {
@@ -76,10 +100,11 @@ impl Plugin for FadePlugin {
         // `bind_rig_materials`, so the rig binds under it ([`HeldCopy`]). Otherwise the rig's
         // own is put on over the copy and the fade gives back the model's material (#3919).
         app.add_message::<RefFade>()
+            .add_message::<crate::seamless::PlaceSwap>()
             .init_resource::<Fades>()
             .add_systems(
                 Update,
-                (start, step)
+                (note_swaps, start, step)
                     .chain()
                     .after(crate::activate::sync_visuals)
                     .after(crate::script_draw::sync)
@@ -99,6 +124,9 @@ struct Active {
     fade_in: bool,
     /// `Time<Virtual>` seconds when it started.
     since: f32,
+    /// An instant fade out of a `MoveToMarkerWithFade`: the meshes stay drawn until the
+    /// move lands.
+    hold: bool,
 }
 
 #[derive(Resource, Default)]
@@ -107,12 +135,50 @@ pub struct Fades {
     /// The meshes of each reference given a new own material by a rig while they were
     /// see-through (#3919), counted in the fade's "done" line.
     renewed: HashMap<u32, HashSet<Entity>>,
+    /// `Time<Virtual>` seconds of the last seam walk-through and the place entered: set by
+    /// [`note_swaps`], `None` before the first one.
+    seam_at: Option<f32>,
+    seam_to: Option<crate::Location>,
 }
 
 impl Fades {
     /// The reference is fading out: it is still drawn though disabled.
     pub fn fading_out(&self, id: u32) -> bool {
         self.active.get(&id).is_some_and(|a| !a.fade_in)
+    }
+
+    /// Whether a fade of `id` starting at `now` (`Time<Virtual>` seconds) is in a seam
+    /// crossing batch: inside the window [`note_swaps`] opened and `id` in the place
+    /// entered.
+    fn seam_instant(&self, sim: &SimState, now: f32, id: u32) -> bool {
+        self.seam_at.is_some_and(|at| now - at <= SEAM_INSTANT_SECONDS)
+            && self.seam_to.is_some_and(|to| in_entered_place(sim, to, id))
+    }
+}
+
+/// Whether reference `id` is in place `to`: its cell is that interior, or (an exterior)
+/// its cell's worldspace is that world.
+fn in_entered_place(sim: &SimState, to: crate::Location, id: u32) -> bool {
+    let id = FormId(id);
+    match to.interior {
+        Some(cell) => {
+            sim.world.peek(id).and_then(|s| s.cell).is_some_and(|c| c.0 == cell)
+                || sim.refs.refs.get(&id).and_then(|p| p.cell).is_some_and(|c| c.0 == cell)
+        }
+        None => sim.world.worldspace_of(id).is_some_and(|w| w.0 == to.world),
+    }
+}
+
+/// Open the instant window at a seam walk-through (`PlaceSwap` with an offset, #8713:
+/// written by `seamless::seam::walk_through` in `PlaySet::Physics`, before the scripts
+/// and this set). A door crossing (`offset: None`) opens none.
+fn note_swaps(mut swaps: MessageReader<crate::seamless::PlaceSwap>, time: Res<Time<Virtual>>, mut st: ResMut<Fades>) {
+    for s in swaps.read() {
+        if s.offset.is_some() {
+            st.seam_at = Some(time.elapsed_secs());
+            st.seam_to = Some(s.to);
+            info!("fade: seam crossing into {:?}: fades of its references are instant for {SEAM_INSTANT_SECONDS} s", s.to);
+        }
     }
 }
 
@@ -447,22 +513,46 @@ pub struct FadeHidden;
 fn start(
     mut fades: MessageReader<RefFade>,
     sim: Res<SimState>,
-    script: Option<Res<ScriptState>>,
+    mut script: Option<ResMut<ScriptState>>,
     time: Res<Time<Virtual>>,
     mut st: ResMut<Fades>,
     visuals: Query<&RefVisual>,
     cache: Option<Res<crate::visual_root_cache::VisualRootCache>>,
 ) {
+    let now = time.elapsed_secs();
     for f in fades.read() {
         if going_out(&sim, script.as_deref(), f.form_id) == f.fade_in {
             continue;
         }
-        st.active.insert(f.form_id, Active { fade_in: f.fade_in, since: time.elapsed_secs() });
+        // A seam crossing batch fade is instant: backdated so `step` ends it this frame
+        // with its end state drawn, and its simulation hold (a fade move's wait, a held
+        // Disable) is shortened to the next tick so the move/disable lands then; the
+        // follow-on fade-in of a move is inside the same window and likewise instant.
+        let instant = st.seam_instant(&sim, now, f.form_id);
+        let since = if instant { now - FADE_SECONDS } else { now };
+        let hold = instant && !f.fade_in && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.script_looks.fade_moves.contains_key(&FormId(f.form_id)));
+        st.active.insert(f.form_id, Active { fade_in: f.fade_in, since, hold });
+        if instant && !f.fade_in {
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                let at = rt.game.time;
+                let id = FormId(f.form_id);
+                if let Some(m) = rt.game.script_looks.fade_moves.get_mut(&id) {
+                    m.at = m.at.min(at);
+                }
+                if let Some(d) = rt.game.script_looks.fading_out.get_mut(&id) {
+                    *d = (*d).min(at);
+                }
+            }
+        }
         let n = match cache.as_deref() {
             Some(cache) => cache.entities(f.form_id).iter().filter(|&&e| visuals.get(e).is_ok_and(|r| r.0 == f.form_id)).count(),
             None => visuals.iter().filter(|r| r.0 == f.form_id).count(),
         };
-        info!("fade: 0x{:08X} {} over {FADE_SECONDS} s ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
+        if instant {
+            info!("fade: 0x{:08X} {} instant at seam crossing ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
+        } else {
+            info!("fade: 0x{:08X} {} over {FADE_SECONDS} s ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
+        }
     }
 }
 
@@ -492,7 +582,7 @@ fn step_mesh(
             // The entity may go with its cell before this is applied (#2757).
             queue_presence(commands, e, None);
         }
-        let hide = out || culled;
+        let hide = (out && !a.hold) || culled;
         vis.set_if_neq(if hide { Visibility::Hidden } else { Visibility::Inherited });
         if hide && sim.present(id) && !fade_hidden {
             commands.entity(e).insert(FadeHidden);
@@ -846,5 +936,115 @@ mod tests {
         assert!(app.world().get::<Fading>(keep).is_none());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(keep).unwrap().0, mat);
         assert!(app.world().get::<Fading>(other).is_none());
+    }
+
+    /// A seam crossing batch (#8713, §6): at game time 0 a `PlaceSwap` (a seam offset, unless
+    /// `seam` is false) enters a place of interior cell `to_cell`; the mesh's reference is
+    /// placed in `ref_cell`.
+    fn seam_app(ref_cell: u32, to_cell: u32, seam: bool) -> (App, Entity) {
+        const ID: u32 = 0x0000_0D20;
+        let mut placed = crate::sim::placed_ref(ID);
+        placed.cell = Some(FormId(ref_cell));
+        let mut app = App::new();
+        app.insert_resource(SimState::over_placed([placed]))
+            .insert_resource(crate::script::ScriptState::over_no_plugins())
+            .init_resource::<Assets<NifMaterial>>()
+            .init_resource::<Time<Virtual>>();
+        let mat = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nvf_assets::nif_material::nif_material(StandardMaterial::default()));
+        let mesh = app.world_mut().spawn((RefVisual(ID), MeshMaterial3d(mat), Visibility::Inherited)).id();
+        app.add_plugins(FadePlugin);
+        app.world_mut().write_message(crate::seamless::PlaceSwap {
+            from: crate::Location { world: 1, interior: Some(0xB0B) },
+            to: crate::Location { world: 0, interior: Some(to_cell) },
+            door: 0xE0,
+            partner: 0xE1,
+            cell: to_cell,
+            feet: [0.0; 3],
+            heading_deg: 0.0,
+            mode: crate::seamless::SwapMode::Cut,
+            offset: seam.then_some([1.0, 2.0, 3.0]),
+        });
+        app.update();
+        (app, mesh)
+    }
+
+    const SEAM_ID: u32 = 0x0000_0D20;
+    const SEAM_CELL: u32 = 0x5EA0;
+
+    #[test]
+    fn a_seam_crossing_enable_is_present_at_once() {
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, true);
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert!(app.world().get::<Fading>(mesh).is_none(), "no presence ramp");
+        assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Inherited));
+        assert!(app.world().resource::<Fades>().active.is_empty(), "the fade ended in its first frame");
+    }
+
+    #[test]
+    fn a_seam_crossing_disable_hides_at_once_and_ends_the_hold() {
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, true);
+        app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.time = 10.0;
+        app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.script_looks.fading_out.insert(FormId(SEAM_ID), 99.0);
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: false });
+        app.update();
+        assert!(app.world().get::<Fading>(mesh).is_none());
+        assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Hidden), "hidden at once, not fading out");
+        let rt = app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap();
+        assert_eq!(rt.game.script_looks.fading_out[&FormId(SEAM_ID)], 10.0, "the hold ends at the next tick, so the simulation disables it then");
+    }
+
+    #[test]
+    fn a_seam_crossing_fade_move_moves_at_the_next_tick_and_shows_at_once() {
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, true);
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let rt = script.rt.as_mut().unwrap();
+            rt.game.time = 10.0;
+            rt.game.script_looks.fade_moves.insert(FormId(SEAM_ID), fnv_game::functions::misc::FadeMove { marker: FormId(0x9999), offset: [0.0; 3], at: 99.0 });
+        }
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: false });
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Inherited), "drawn where it stood until the move lands: no blink");
+        assert!(app.world().get::<FadeHidden>(mesh).is_none());
+        assert!(app.world().get::<Fading>(mesh).is_none());
+        let rt = app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap();
+        assert_eq!(rt.game.script_looks.fade_moves[&FormId(SEAM_ID)].at, 10.0, "the move is made at the next tick, not after the fade-out hold");
+        // The tick makes the move (its entry goes, as `finish_fade_moves` takes it) and the
+        // follow-on fade-in, still in the window, is instant too.
+        app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.script_looks.fade_moves.remove(&FormId(SEAM_ID));
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert!(app.world().get::<Fading>(mesh).is_none(), "no fade-in ramp at the destination");
+        assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Inherited));
+        assert!(app.world().get::<FadeHidden>(mesh).is_none(), "no FadeHidden leaks past the move");
+    }
+
+    #[test]
+    fn a_fade_after_the_seam_window_or_of_another_place_fades_as_before() {
+        // Inside the window but a reference of another place: timed.
+        let (mut app, mesh) = seam_app(0x07E1, SEAM_CELL, true);
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert_eq!(app.world().get::<Fading>(mesh).and_then(Fading::presence), Some(0.0), "a timed fade in starts invisible");
+        // Late in the window still instant; after it (game time, not frames) timed.
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, true);
+        app.world_mut().resource_mut::<Time<Virtual>>().advance_by(std::time::Duration::from_secs_f32(SEAM_INSTANT_SECONDS - 0.1));
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert!(app.world().get::<Fading>(mesh).is_none(), "inside the window");
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, true);
+        app.world_mut().resource_mut::<Time<Virtual>>().advance_by(std::time::Duration::from_secs_f32(SEAM_INSTANT_SECONDS + 0.1));
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert_eq!(app.world().get::<Fading>(mesh).and_then(Fading::presence), Some(0.0), "the window has expired");
+    }
+
+    #[test]
+    fn a_door_crossing_opens_no_instant_window() {
+        let (mut app, mesh) = seam_app(SEAM_CELL, SEAM_CELL, false);
+        app.world_mut().write_message(RefFade { form_id: SEAM_ID, fade_in: true });
+        app.update();
+        assert_eq!(app.world().get::<Fading>(mesh).and_then(Fading::presence), Some(0.0), "a classic door crossing keeps the timed fade");
     }
 }
