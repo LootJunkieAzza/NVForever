@@ -1074,6 +1074,8 @@ interface third-person-camera {
         wheel-distance: f32,
         // How far the camera is turned from behind the player, radians (0: behind).
         orbit-yaw: f32,
+        // A mod's orbit (start-orbit) is on.
+        orbiting: bool,
     }
 
     // Where the camera sits: right and up of the player's upper body, game units, as
@@ -1084,6 +1086,14 @@ interface third-person-camera {
         max-distance: option<f32>,
     }
 
+    // The mouse's turn of the camera around the player, as multiples of how far it turns
+    // the view, and the farthest the camera may be from the player, game units.
+    record camera-orbit {
+        turn-across: f32,
+        turn-up-down: f32,
+        max-distance: option<f32>,
+    }
+
     // Requires `game.read`. None until the player is in the world.
     get-camera-state: func() -> result<option<camera-state>, error>;
     // Requires `input.bind`. The third-person camera goes to `spot` and stays until the
@@ -1091,6 +1101,13 @@ interface third-person-camera {
     // and centres it while the player circles. The latest mod to set one has it. First
     // person and conversations are left alone.
     set-camera-spot: func(spot: option<camera-spot>) -> result<_, error>;
+    // Requires `input.bind`. The look turns the camera around the player instead of the
+    // player, until the mod stops it or the game does: the player moves, leaves third
+    // person or opens a menu, or another camera takes the view. It does not start while
+    // one of those holds; camera-state.orbiting tells. Called again it changes the values.
+    start-orbit: func(orbit: camera-orbit) -> result<_, error>;
+    // Requires `input.bind`. Ends the mod's own orbit, if it is on.
+    stop-orbit: func() -> result<_, error>;
 }
 
 // Host link surface. Optional exports are resolved separately.

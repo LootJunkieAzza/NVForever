@@ -1778,11 +1778,16 @@ declare nvf: {
         -- `orbit_yaw` is radians from behind the player.
         state: () -> ({
             third_person: boolean, aiming: boolean, weapon_out: boolean,
-            wheel_distance: number, orbit_yaw: number,
+            wheel_distance: number, orbit_yaw: number, orbiting: boolean,
         }?, HostError?),
         -- input.bind. Right and up of the player's upper body, game units, no farther
         -- behind than max_distance. The game moves the camera; nil gives it back.
         set_spot: (spot: { right: number, up: number, max_distance: number? }?) -> (boolean?, HostError?),
+        -- input.bind. The look circles the camera around the player until stop_orbit, or
+        -- until the player moves, leaves third person or opens a menu (`state().orbiting`).
+        -- The turns are multiples of how far the mouse turns the view.
+        start_orbit: (orbit: { turn_across: number, turn_up_down: number, max_distance: number? }) -> (boolean?, HostError?),
+        stop_orbit: () -> (boolean?, HostError?),
     },
 
     events_v04: {

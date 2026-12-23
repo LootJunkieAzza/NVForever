@@ -624,7 +624,7 @@ pub(crate) fn import_any_permissions(
         "dialogue-v04" => &["dialogue.scene"],
         "third-person-camera" => match function {
             Some("get-camera-state") => &["game.read"],
-            Some("set-camera-spot") => &["input.bind"],
+            Some("set-camera-spot" | "start-orbit" | "stop-orbit") => &["input.bind"],
             _ => &["game.read", "input.bind"],
         },
         "events-v04" => &["events"],

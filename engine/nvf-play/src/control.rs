@@ -324,6 +324,8 @@ impl PlayerControl {
             weapon_out: self.weapon_out,
             wheel_distance: self.distance,
             orbit_yaw: self.orbit.yaw,
+            // The mods' own claim, which the caller knows.
+            orbiting: false,
         }
     }
 

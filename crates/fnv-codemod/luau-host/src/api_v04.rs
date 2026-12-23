@@ -10,7 +10,7 @@ use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
     anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
     procedural_gfx, radio_audio, third_person_camera, vfx_render_v04, world_builder_v04,
-    world_destruct, ActorCue, BatchInstance, BlitOp, CameraKeyframe, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
+    world_destruct, ActorCue, BatchInstance, BlitOp, CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
     DialogueCloseReason, DialogueLayout, DialogueSceneSpec, DialogueStageSpec, EventV04,
     EventV04Kind, FractureStage, HeightfieldSpec, HttpHeader, HttpMethod, HttpRequestSpec,
@@ -1101,7 +1101,8 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
     Ok(())
 }
 
-/// `nvf.third_person_camera` (#9752): `state()` and `set_spot(spot or nil)`.
+/// `nvf.third_person_camera` (#9752): `state()`, `set_spot(spot or nil)`, `start_orbit(orbit)`
+/// and `stop_orbit()`.
 fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
     let m = lua.create_table()?;
     m.set(
@@ -1115,6 +1116,7 @@ fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
                 t.set("weapon_out", c.weapon_out)?;
                 t.set("wheel_distance", c.wheel_distance)?;
                 t.set("orbit_yaw", c.orbit_yaw)?;
+                t.set("orbiting", c.orbiting)?;
                 Ok(MultiValue::from_iter([Value::Table(t)]))
             }
             Err(e) => multi_err(lua, e),
@@ -1140,6 +1142,31 @@ fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
                 Ok(()) => multi_ok_unit(),
                 Err(e) => multi_err(lua, e),
             }
+        })?,
+    )?;
+    m.set(
+        "start_orbit",
+        lua.create_function(|lua, t: Table| {
+            let need = |key: &str| {
+                opt_f32(&t, key)?
+                    .ok_or_else(|| Error::runtime(format!("missing number field {key:?}")))
+            };
+            let orbit = CameraOrbit {
+                turn_across: need("turn_across")?,
+                turn_up_down: need("turn_up_down")?,
+                max_distance: opt_f32(&t, "max_distance")?,
+            };
+            match third_person_camera::start_orbit(orbit) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "stop_orbit",
+        lua.create_function(|lua, ()| match third_person_camera::stop_orbit() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
         })?,
     )?;
     nvf.set("third_person_camera", m)?;

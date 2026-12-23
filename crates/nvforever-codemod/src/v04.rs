@@ -116,7 +116,7 @@ pub use procedural_gfx::{
 pub use radio_audio::{
     MusicStem, MusicStemsSpec, RadioStationSpec, RadioTrack, RadioTransmitter,
 };
-pub use third_person_camera::{CameraSpot, CameraState};
+pub use third_person_camera::{CameraOrbit, CameraSpot, CameraState};
 pub use vfx_render_v04::{BatchInstance, ReflectionProbeSpec, StaticBatchSpec, TextureCaps};
 pub use world_builder_v04::{
     CellDefSpec, HeightfieldSpec, LightingVolumeShape, LightingVolumeSpec, PlaceKey,

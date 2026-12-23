@@ -362,7 +362,7 @@ lapses whenever `allow_hosts` changes.*
 ## 11.1 The third-person camera (`third-person-camera`) [design]
 
 For the camera features that leave the settings page (#9744, #9752). No new permission:
-`get-camera-state` is under `game.read`, `set-camera-spot` under `input.bind`.
+`get-camera-state` is under `game.read`, the other three under `input.bind`.
 
 - The state is published once a frame, before the mods run and only while a mod is loaded
   (`publish_camera_state`, `engine/nvf-play/src/codemod_p2b.rs`).
@@ -373,6 +373,8 @@ For the camera features that leave the settings page (#9744, #9752). No new perm
 - One spot per mod, kept in `CameraLayerState` and dropped with the mod; the latest mod to
   take the camera has it. Bounds: 200 units sideways and up; the engine keeps the least of
   `max-distance` and the wheel's distance.
+- An orbit is the vanity camera on a key (`engine/nvf-play/src/vanity.rs`) with the mod's
+  values, so both start and end on the same rules. There is one; the latest mod to ask has it.
 
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 

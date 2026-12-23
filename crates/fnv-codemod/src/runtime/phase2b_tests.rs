@@ -342,7 +342,7 @@ fn phase2b_finished_handle_reclamation_frees_quota() {
 /// command, bad spots refused, and each function behind its own permission.
 #[test]
 fn third_person_camera_reads_the_view_and_sets_a_spot() {
-    use crate::phase2b::{CameraSpot, CameraState};
+    use crate::phase2b::{CameraOrbit, CameraSpot, CameraState};
     let run = |permissions: &str| {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -369,7 +369,7 @@ function-prefix = "Cam_"
 local cam = nvf.third_person_camera
 local ids = {}
 function on_init()
-    for _, name in { "State", "Set", "Bad", "Clear" } do
+    for _, name in { "State", "Set", "Bad", "Clear", "Orbit", "BadOrbit", "Stop" } do
         ids[script.register_function("Cam_" .. name, {}, "text")] = name
     end
 end
@@ -380,11 +380,17 @@ function on_call(id)
         local s, err = cam.state()
         if err then return err.code end
         if s == nil then return "none" end
-        return `{s.third_person} {s.aiming} {s.weapon_out} {s.wheel_distance} {s.orbit_yaw}`
+        return `{s.third_person} {s.aiming} {s.weapon_out} {s.wheel_distance} {s.orbit_yaw} {s.orbiting}`
     elseif name == "Set" then
         return said(cam.set_spot({ right = 35, up = 5, max_distance = 70 }))
     elseif name == "Bad" then
         return said(cam.set_spot({ right = 1000, up = 5 })) .. " " .. said(cam.set_spot({ right = 0, up = 0, max_distance = 0 }))
+    elseif name == "Orbit" then
+        return said(cam.start_orbit({ turn_across = 5, turn_up_down = 3, max_distance = 300 }))
+    elseif name == "BadOrbit" then
+        return said(cam.start_orbit({ turn_across = 0, turn_up_down = 3 }))
+    elseif name == "Stop" then
+        return said(cam.stop_orbit())
     end
     return said(cam.set_spot(nil))
 end
@@ -402,8 +408,8 @@ end
             other => panic!("{name}: {other:?}"),
         };
         let mut said = vec![ask("Cam_State")];
-        p2b.set_camera_state(Some(CameraState { third_person: true, aiming: true, weapon_out: true, wheel_distance: 170.0, orbit_yaw: 0.5 }));
-        said.extend(["Cam_State", "Cam_Set", "Cam_Bad", "Cam_Clear"].map(&mut ask));
+        p2b.set_camera_state(Some(CameraState { third_person: true, aiming: true, weapon_out: true, wheel_distance: 170.0, orbit_yaw: 0.5, orbiting: true }));
+        said.extend(["Cam_State", "Cam_Set", "Cam_Bad", "Cam_Clear", "Cam_Orbit", "Cam_BadOrbit", "Cam_Stop"].map(&mut ask));
         let spots: Vec<_> = p2b
             .commands()
             .into_iter()
@@ -412,16 +418,43 @@ end
                 _ => None,
             })
             .collect();
-        (said, spots)
+        let orbits = p2b
+            .commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Phase2bCommand::SetCameraOrbit { orbit, .. } => Some(orbit),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (said, spots, orbits)
     };
-    let (said, spots) = run("\"game.read\", \"input.bind\"");
-    assert_eq!(said, ["none", "true true true 170 0.5", "ok", "invalid-arg invalid-arg", "ok"]);
+    let (said, spots, orbits) = run("\"game.read\", \"input.bind\"");
+    assert_eq!(
+        said,
+        [
+            "none",
+            "true true true 170 0.5 true",
+            "ok",
+            "invalid-arg invalid-arg",
+            "ok",
+            "ok",
+            "invalid-arg",
+            "ok"
+        ]
+    );
+    assert_eq!(orbits, [Some(CameraOrbit { turn: [5.0, 3.0], max_distance: Some(300.0) }), None]);
     let id = "camera-spot".to_owned();
     assert_eq!(spots, [(id.clone(), Some(CameraSpot { right: 35.0, up: 5.0, max_distance: Some(70.0) })), (id, None)]);
 
-    let (said, spots) = run("\"game.read\"");
-    assert_eq!((said[1].as_str(), said[2].as_str()), ("true true true 170 0.5", "denied"));
-    assert!(spots.is_empty());
-    let (said, spots) = run("\"input.bind\"");
-    assert_eq!((said[1].as_str(), said[2].as_str(), spots.len()), ("denied", "ok", 2));
+    let (said, spots, orbits) = run("\"game.read\"");
+    assert_eq!(
+        (said[1].as_str(), said[2].as_str(), said[5].as_str()),
+        ("true true true 170 0.5 true", "denied", "denied")
+    );
+    assert!(spots.is_empty() && orbits.is_empty());
+    let (said, spots, orbits) = run("\"input.bind\"");
+    assert_eq!(
+        (said[1].as_str(), said[2].as_str(), spots.len(), orbits.len()),
+        ("denied", "ok", 2, 2)
+    );
 }

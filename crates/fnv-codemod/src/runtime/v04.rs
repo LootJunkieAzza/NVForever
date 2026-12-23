@@ -2507,6 +2507,7 @@ impl third_person_camera::Host for Data {
             weapon_out: c.weapon_out,
             wheel_distance: c.wheel_distance,
             orbit_yaw: c.orbit_yaw,
+            orbiting: c.orbiting,
         }))
     }
 
@@ -2527,6 +2528,36 @@ impl third_person_camera::Host for Data {
         self.scope.state().record_phase2b_command(
             &owner,
             crate::phase2b::Phase2bCommand::SetCameraSpot { owner: owner.clone(), spot },
+        );
+        Ok(())
+    }
+
+    fn start_orbit(&mut self, orbit: third_person_camera::CameraOrbit) -> Result<(), types::Error> {
+        let orbit = crate::phase2b::CameraOrbit {
+            turn: [orbit.turn_across, orbit.turn_up_down],
+            max_distance: orbit.max_distance,
+        };
+        self.set_camera_orbit(Some(orbit))
+    }
+
+    fn stop_orbit(&mut self) -> Result<(), types::Error> {
+        self.set_camera_orbit(None)
+    }
+}
+
+impl Data {
+    fn set_camera_orbit(
+        &mut self,
+        orbit: Option<crate::phase2b::CameraOrbit>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        if let Some(o) = &orbit {
+            o.validate().map_err(invalid_arg)?;
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetCameraOrbit { owner: owner.clone(), orbit },
         );
         Ok(())
     }

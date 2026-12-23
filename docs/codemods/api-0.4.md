@@ -109,7 +109,7 @@ permissions = ["events", "audio.radio"]
 | `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
 | `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
-| `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`) | `v04::third_person_camera` |
+| `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -258,6 +258,11 @@ are Wasm-only.
   moves the camera there and back, keeps it out of walls and centres it while the player
   circles, and leaves first person and conversations alone. With several mods, the latest
   to take the camera has it; it also goes before the settings page's own spots.
+- `start-orbit` (`input.bind`) lets the look circle the camera around the player instead of
+  turning them: the mouse's turn across and up and down as multiples of the view's (above 0,
+  at most 20), and an optional farthest distance. It lasts until `stop-orbit`, or until the
+  player moves, leaves third person or opens a menu, or another camera takes the view; it
+  does not start while one of those holds. `camera-state.orbiting` tells whether it is on.
 
 ```lua
 function on_event(kind, _data)

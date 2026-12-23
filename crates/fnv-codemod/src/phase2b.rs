@@ -491,6 +491,31 @@ pub struct CameraState {
     pub wheel_distance: f32,
     /// Radians from behind the player.
     pub orbit_yaw: f32,
+    /// A mod's orbit is on.
+    pub orbiting: bool,
+}
+
+/// How a mod lets the look circle the camera around the player (`start-orbit`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraOrbit {
+    /// The mouse's turn across, and up and down, as multiples of the view's.
+    pub turn: [f32; 2],
+    pub max_distance: Option<f32>,
+}
+
+/// The most an orbit may multiply the mouse's turn by [design].
+pub const MAX_ORBIT_TURN: f32 = 20.0;
+
+impl CameraOrbit {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.turn.iter().all(|t| t.is_finite() && *t > 0.0 && *t <= MAX_ORBIT_TURN) {
+            return Err("camera orbit: the turns must be above 0 and at most 20");
+        }
+        if self.max_distance.is_some_and(|d| !d.is_finite() || d <= 0.0) {
+            return Err("camera orbit: max-distance must be finite and above 0");
+        }
+        Ok(())
+    }
 }
 
 /// Where a mod puts the third-person camera (`set-camera-spot`): right and up of the
@@ -537,6 +562,12 @@ pub enum Phase2bCommand {
     SetCameraSpot {
         owner: OwnerScope,
         spot: Option<CameraSpot>,
+    },
+    /// Circle the camera around the player (`Some`), or end that (`None`)
+    /// (`third-person-camera`, 0.4).
+    SetCameraOrbit {
+        owner: OwnerScope,
+        orbit: Option<CameraOrbit>,
     },
     /// Put the player's weapon away (`player-facing.put-weapon-away`, 0.3).
     PutWeaponAway {

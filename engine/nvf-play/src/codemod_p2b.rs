@@ -822,6 +822,9 @@ pub struct CameraLayerState {
     /// The third-person camera spots mods hold (`third-person-camera`, 0.4), one per mod,
     /// the latest set last.
     spots: Vec<(String, fnv_codemod::phase2b::CameraSpot)>,
+    /// The mod whose orbit is on or asked for (`start-orbit`), and how it turns
+    /// (`crate::vanity` starts and ends it).
+    orbit: Option<(String, fnv_codemod::phase2b::CameraOrbit)>,
 }
 
 impl CameraLayerState {
@@ -832,6 +835,7 @@ impl CameraLayerState {
             && self.fov_multiplier.is_empty()
             && self.trauma.is_empty()
             && self.spots.is_empty()
+            && self.orbit.is_none()
     }
 
     /// `owner` puts the third-person camera at `spot`, or gives it back (`None`). A mod that
@@ -846,6 +850,26 @@ impl CameraLayerState {
             }
             (None, None) => {}
         }
+    }
+
+    /// `owner` asks for an orbit, or ends its own (`None`; another mod's stays). The latest
+    /// mod to ask has it.
+    pub fn set_orbit(&mut self, owner: &str, orbit: Option<fnv_codemod::phase2b::CameraOrbit>) {
+        match orbit.filter(|o| o.validate().is_ok()) {
+            Some(o) => self.orbit = Some((owner.to_owned(), o)),
+            None if self.orbit.as_ref().is_some_and(|(o, _)| o == owner) => self.orbit = None,
+            None => {}
+        }
+    }
+
+    /// The orbit a mod has on or asks for.
+    pub fn orbit(&self) -> Option<fnv_codemod::phase2b::CameraOrbit> {
+        self.orbit.as_ref().map(|(_, o)| *o)
+    }
+
+    /// The game ended a mod's orbit, or could not start it.
+    pub fn end_orbit(&mut self) {
+        self.orbit = None;
     }
 
     /// The spot the third-person camera goes to for a mod: the latest mod's to take it.
@@ -1038,6 +1062,10 @@ impl CameraLayerState {
         let before_spots = self.spots.len();
         self.spots.retain(|(o, _)| o != owner);
         removed += before_spots - self.spots.len();
+        if self.orbit.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.orbit = None;
+            removed += 1;
+        }
         removed
     }
 
@@ -3325,8 +3353,12 @@ fn publish_camera_state(
     player: Option<Res<crate::player::Player>>,
     control: Option<Res<crate::control::PlayerControl>>,
     combat: Option<Res<crate::combat::Combat>>,
+    camera: Res<CameraLayerState>,
 ) {
-    bridge.publish_camera_state(player.and(control).map(|c| c.camera_state(combat.as_deref())));
+    bridge.publish_camera_state(player.and(control).map(|c| fnv_codemod::phase2b::CameraState {
+        orbiting: camera.orbit.is_some(),
+        ..c.camera_state(combat.as_deref())
+    }));
 }
 
 fn to_camera_spec(
@@ -3384,6 +3416,7 @@ fn drive_phase2b_play(
                     }
                 }
                 Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
+                Phase2bCommand::SetCameraOrbit { owner, orbit } => camera.set_orbit(&owner.mod_id, orbit),
                 Phase2bCommand::PutWeaponAway { .. } => {
                     if let Some(c) = control.as_deref_mut() {
                         put_weapon_away(c);
