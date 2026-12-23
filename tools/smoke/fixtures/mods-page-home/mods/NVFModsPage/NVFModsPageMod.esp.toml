@@ -4,6 +4,8 @@
 # Built by tools/smoke/smoke/esp.py [design: our own; the page's traits are the guide's,
 # docs/spec-notes/mcm.md 1].
 
+masters = ["NVFModsPage.esp"]
+
 [[form]]
 type = "MISC"
 id = 0x801

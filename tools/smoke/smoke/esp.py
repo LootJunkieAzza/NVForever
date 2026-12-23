@@ -5,9 +5,10 @@ fixture that needs a mod's plugin keeps `<name>.esp.toml`, and `runner.fresh_hom
 `<name>.esp` beside it in the run's own copy of the fixture. Only what those fixtures need
 is written, with nothing of the game in it.
 
+    masters = ["Other.esp"]   # optional, in load order; a script names a master's forms
     [[form]]
     type = "FLST"             # GLOB (value), FLST, MISC (name), SCPT (source), QUST (script)
-    id = 0x801                # the plugin has no masters: its own forms, from 0x800
+    id = 0x801                # the plugin's own forms, from 0x800, without the load index
     edid = "MCMMods"
 
 A SCPT's `source` is its text; `quest = true` makes it a quest script, otherwise it is an
@@ -61,7 +62,7 @@ def _script(f: dict) -> bytes:
     return out + _sub("SCTX", source.encode("cp1252"))
 
 
-def _form(f: dict) -> bytes:
+def _form(f: dict, own: int) -> bytes:
     kind = f.get("type")
     if kind not in KEYS:
         raise PluginError(f"{f.get('edid')}: type {kind!r} is not one of {sorted(KEYS)}")
@@ -76,25 +77,27 @@ def _form(f: dict) -> bytes:
     elif kind == "SCPT":
         body += _script(f)
     elif kind == "QUST":
-        body += _sub("SCRI", struct.pack("<I", f["script"])) + _sub("DATA", struct.pack("<If", 1, 0.01))
-    return _record(kind, f["id"], body)
+        body += _sub("SCRI", struct.pack("<I", own | f["script"])) + _sub("DATA", struct.pack("<If", 1, 0.01))
+    return _record(kind, own | f["id"], body)
 
 
 def build(text: str) -> bytes:
     """The plugin's bytes from its text: one group a type, in the order the types come."""
     data = tomllib.loads(text)
     forms = data.get("form", [])
-    if set(data) != {"form"}:
-        raise PluginError("a plugin text holds [[form]] tables and nothing else")
+    masters = data.get("masters", [])
+    if set(data) - {"masters"} != {"form"}:
+        raise PluginError("a plugin text holds masters and [[form]] tables, nothing else")
     for key in ("id", "edid"):
         values = [f.get(key) for f in forms]
         if len(set(values)) != len(values):
             raise PluginError(f"two forms share one {key}")
     groups: dict[str, bytes] = {}
     for f in forms:
-        done = _form(f)
+        done = _form(f, len(masters) << 24)
         groups[f["type"]] = groups.get(f["type"], b"") + done
-    out = _record("TES4", 0, _sub("HEDR", struct.pack("<fiI", 1.34, len(forms) + len(groups), 0x800)))
+    out = _record("TES4", 0, _sub("HEDR", struct.pack("<fiI", 1.34, len(forms) + len(groups), 0x800))
+                  + b"".join(_sub("MAST", _z(m)) + _sub("DATA", bytes(8)) for m in masters))
     for sig, body in groups.items():
         out += b"GRUP" + struct.pack("<I4siII", 24 + len(body), sig.encode("ascii"), 0, 0, 0) + body
     return out

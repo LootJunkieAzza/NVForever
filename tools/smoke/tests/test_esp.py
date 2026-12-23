@@ -16,9 +16,9 @@ MOD = HOME / "mods" / "NVFModsPage"
 # texts the engine's tests load: the two builders write the same bytes.
 FINGERPRINTS = {
     "NVFModsPage.esp": "2533 5e30fa9cf64d8826",
-    "NVFModsPageExt.esp": "1878 c44a36991d9fa676",
-    "NVFModsPageLate.esp": "1619 05e448bd16cad427",
-    "NVFModsPageMod.esp": "1609 651576b3f7a61293",
+    "NVFModsPageExt.esp": "1914 2f0321c2185aa2a8",
+    "NVFModsPageLate.esp": "1655 8149811b93737a52",
+    "NVFModsPageMod.esp": "1645 c70519cb2f2e2290",
 }
 
 
@@ -48,14 +48,15 @@ class PluginTexts(unittest.TestCase):
     def test_a_built_plugin_reads_back(self):
         data = esp.build((MOD / "NVFModsPageMod.esp.toml").read_text(encoding="utf-8"))
         got = records(data)
-        self.assertEqual([(s, i) for s, i, _ in got], [("TES4", 0), ("MISC", 0x801), ("SCPT", 0x810), ("QUST", 0x811)])
+        self.assertEqual([(s, i) for s, i, _ in got], [("TES4", 0), ("MISC", 0x1000801), ("SCPT", 0x1000810), ("QUST", 0x1000811)])
         # The header counts the records and groups after it.
         self.assertEqual(struct.unpack("<fiI", got[0][2]["HEDR"][0])[1:], (6, 0x800))
         script = got[2][2]
         self.assertEqual([v.rstrip(b"\0") for v in script["SCVR"]], [b"fTimer", b"iListed", b"fValue"])
         self.assertEqual([v[16] for v in script["SLSD"]], [0, 1, 0], "only the short is whole")
         self.assertEqual(struct.unpack("<IIIIHH", script["SCHR"][0])[2:5], (len(script["SCDA"][0]), 3, 1))
-        self.assertEqual(struct.unpack("<I", got[3][2]["SCRI"][0])[0], 0x810)
+        self.assertEqual(struct.unpack("<I", got[3][2]["SCRI"][0])[0], 0x1000810)
+        self.assertEqual(got[0][2]["MAST"], [b"NVFModsPage.esp\0"])
 
     def test_a_text_that_cannot_be_built_says_why(self):
         for text, why in [

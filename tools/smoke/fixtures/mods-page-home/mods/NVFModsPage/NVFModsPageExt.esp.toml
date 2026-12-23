@@ -4,6 +4,8 @@
 # main-loop callback, which fills that menu's page (mod index 255); its closing resets
 # MCM's quest.
 
+masters = ["NVFModsPage.esp"]
+
 [[form]]
 type = "MISC"
 id = 0x801

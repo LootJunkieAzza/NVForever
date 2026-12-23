@@ -26,7 +26,7 @@ const EXT: &str = "NVFModsPageExt.esp";
 
 /// `esp.fingerprint` of each built plugin.
 const FINGERPRINTS: [(&str, &str); 4] =
-    [(MCM, "2533 5e30fa9cf64d8826"), (MOD, "1609 651576b3f7a61293"), (LATE, "1619 05e448bd16cad427"), (EXT, "1878 c44a36991d9fa676")];
+    [(MCM, "2533 5e30fa9cf64d8826"), (MOD, "1645 c70519cb2f2e2290"), (LATE, "1655 8149811b93737a52"), (EXT, "1914 2f0321c2185aa2a8")];
 
 /// The places the scenarios click, in interface units: MCM's first and second mod rows and
 /// the first option.
@@ -43,10 +43,12 @@ fn text(path: &str) -> String {
 fn build(name: &str) -> Vec<u8> {
     let doc: toml::Table = text(&format!("{name}.toml")).parse().unwrap();
     let forms = doc["form"].as_array().unwrap();
+    let masters: Vec<&str> = doc.get("masters").map_or(Vec::new(), |m| m.as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect());
+    let own = u32::try_from(masters.len()).unwrap() << 24;
     let mut groups: Vec<([u8; 4], Vec<u8>)> = Vec::new();
     for f in forms {
         let s = |k: &str| f[k].as_str().unwrap();
-        let n = |k: &str| u32::try_from(f[k].as_integer().unwrap()).unwrap();
+        let n = |k: &str| own | u32::try_from(f[k].as_integer().unwrap()).unwrap();
         let sig: [u8; 4] = s("type").as_bytes().try_into().unwrap();
         let bytes = match &sig {
             b"FLST" => record(b"FLST", n("id"), &[sub(b"EDID", z(s("edid")))]),
@@ -80,7 +82,9 @@ fn build(name: &str) -> Vec<u8> {
     }
     let count = i32::try_from(forms.len() + groups.len()).unwrap();
     let hedr = [1.34f32.to_le_bytes(), count.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
-    let mut out = record(b"TES4", 0, &[sub(b"HEDR", hedr)]);
+    let mut head = vec![sub(b"HEDR", hedr)];
+    head.extend(masters.iter().flat_map(|m| [sub(b"MAST", z(m)), sub(b"DATA", vec![0; 8])]));
+    let mut out = record(b"TES4", 0, &head);
     for (sig, body) in &groups {
         out.extend(top(sig, body));
     }
