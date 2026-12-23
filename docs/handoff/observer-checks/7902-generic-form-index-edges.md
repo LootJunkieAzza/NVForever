@@ -26,3 +26,24 @@ three readings come from different runs and lists. Read them together:
    differ.
 
 Report the probe's `PROBE|…` line and the commit of the catalog that holds it.
+
+## Answer for parts 1 and 2, 2026-12-15 (part 3 is open)
+
+[observed: capture job `o45n_generic_form_7902` (batch o45, #8270), save `nvftest`, xNVSE 6.4.9
+and JIP LN; each case on a fresh `TempCloneForm` of a loaded FormList, cleared and filled
+with `ListAddForm` (A, B, C = 0x4326, 0x421C, 0x15169; D = 0x434F added); the return, the
+count after and the order read back with `ListGetNthForm`]
+
+| List | -3 | -2 | -1 | 0 | len - 1 | len | len + 1 | 999 |
+|---|---|---|---|---|---|---|---|---|
+| empty | -1, unchanged | 0, `D` | -1 | 0, `D` | (= -1) | (= 0) | -1 | -1 |
+| `A` | -1 | 0, `AD` | -1 | 0, `DA` | (= 0) | -1 | -1 | -1 |
+| `ABC` | -1 | 2, `ABCD` | -1 | 0, `DABC` | 2, `ABDC` | -1 | -1 | -1 |
+
+- `-2` appends and returns the length before the add, minus 1 (0 on an empty list), and the
+  other edges match the rule as it stands.
+- `GenericDeleteForm 13 <ABC> -1`, `-2` and `-3` each took out **A**, the first entry,
+  leaving `BC`.
+
+Both match NVForever (`nvse_lists.rs`): the register's rule `generic-add-form-index` no
+longer rests on a hypothesis. Part 3 (list code 7) was not run.
