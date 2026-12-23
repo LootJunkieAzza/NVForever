@@ -26,8 +26,8 @@
 //!   original's amber (`SCREEN_TINT`, fitted). The game's `fBrightenPipboy=1.3`
 //!   [documented: `Fallout_default.ini` `[InterfaceFX]`] is not applied as such: what it
 //!   brightens is not known, and the fit already matches the screenshot.
-//! - The model's glass while the menus are on the screen: `ScreenLit:8`, a lit and glossy
-//!   copy of the screen in the same place, stays hidden; `glare:0`, a sheet added 0.47
+//! - The model's glass: `ScreenLit:8`, a lit and glossy copy of the screen in the same
+//!   place, stays hidden, the menus on the screen or not; `glare:0`, a sheet added 0.47
 //!   units in front of it with `ScreenGlare.dds` [observed: their properties and
 //!   vertices], is drawn on a copy of its material that adds in linear light
 //!   ([`glare_material`]). Through the engine's display-value add it lay over the menus as
@@ -73,7 +73,7 @@ pub const UV_EXTENT: f32 = 0.8;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PipBoyPart {
     Screen,
-    /// The lit copy of the screen (`ScreenLit:8`), hidden while the menus are on it.
+    /// The lit copy of the screen (`ScreenLit:8`), never drawn: it fights the screen.
     ScreenLit,
     /// The glare sheet (`glare:0`), drawn over the menus ([`glare_material`]).
     Glare,
@@ -410,6 +410,17 @@ pub(crate) fn glow_lit(pip: &PipBoy, page: Page) -> bool {
     !pip.on_arm() || pip.live || page == pip.page
 }
 
+/// Whether a glow or the lit copy of the screen is drawn; `None` for the parts that are not
+/// switched here. `ScreenLit:8` never is: it lies exactly on the screen, so with both drawn
+/// the two fight for the same pixels, on the lowered arm too (#8726) [design].
+fn part_shown(pip: &PipBoy, part: PipBoyPart) -> Option<bool> {
+    match part {
+        PipBoyPart::Glow(page) => Some(glow_lit(pip, page)),
+        PipBoyPart::ScreenLit => Some(false),
+        _ => None,
+    }
+}
+
 /// The glare's material while the menus are on the screen, from the shape's own: its
 /// texture × [`GLARE_LINEAR_SCALE`] × its vertex colour, unlit, added in linear light as the
 /// terminal's glare is (`terminal_view.rs`) [design]. Not on Bevy's own additive material as
@@ -698,7 +709,7 @@ pub(crate) fn show_screen(
             swapped.warned = true;
         }
     }
-    // The glows and the lit copy of the screen (hidden while the menus are on it).
+    // The glows and the lit copy of the screen (never drawn).
     let glow_parent_name = |page: Page| match page {
         Page::Stats => "statsglow",
         Page::Items => "itemsglow",
@@ -708,11 +719,7 @@ pub(crate) fn show_screen(
     let mut lit: [bool; 3] = default();
     let mut keep_unhidden: std::collections::HashSet<Entity> = default();
     for (e, p, _) in &parts {
-        let shown = match *p {
-            PipBoyPart::Glow(page) => glow_lit(&pip, page),
-            PipBoyPart::ScreenLit => !screen.on_model,
-            _ => continue,
-        };
+        let Some(shown) = part_shown(&pip, *p) else { continue };
         // [observed: fnvtool bsa extract + fnvtool nif decode --schema schemas/nif on
         // Fallout - Meshes.bsa meshes/pipboy3000/pipboyarm.nif and
         // meshes/pipboy3000/pipboyarmfemale.nif, 2026-12-08: StatsGlow, ItemsGlow, and DataGlow
@@ -1433,6 +1440,19 @@ pub(crate) mod tests {
         app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
         app.update();
         assert!(!app.world().resource::<nvf_play::loading::Loading>().pipboy_warming);
+    }
+
+    #[test]
+    fn the_lit_copy_of_the_screen_is_never_drawn() {
+        let mut pip = PipBoy::default();
+        for phase in [Phase::Down, Phase::Raising] {
+            pip.phase = phase;
+            assert_eq!(part_shown(&pip, PipBoyPart::ScreenLit), Some(false), "it lies on the screen (#8726)");
+        }
+        pip.phase = Phase::Down;
+        assert_eq!(part_shown(&pip, PipBoyPart::Glow(Page::Items)), Some(true), "lowered: every glow is lit");
+        assert_eq!(part_shown(&pip, PipBoyPart::Screen), None, "the screen itself is not switched here");
+        assert_eq!(part_shown(&pip, PipBoyPart::Glare), None);
     }
 
     #[test]

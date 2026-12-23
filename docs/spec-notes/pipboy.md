@@ -264,7 +264,10 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     §7), at a linear scale of (3.2, 1.4, 0.75) on the texture, warmer than the texture.
     The copy keeps the shape's squeezed first-person depth, which Bevy's plain additive
     material would not, and the sheet's soft intersection is off.
-  - `ScreenLit:8` stays hidden: `screen.dds` is black, `Screen_n.dds` is flat and its
+  - `ScreenLit:8` stays hidden, with the arm lowered too: it lies exactly on
+    `pipboyscreen:0`, and with both drawn the two fight for the same pixels, dark squares on
+    the worn screen in third person [design, #8726; whether the original draws it on the
+    lowered arm is not known]. `screen.dds` is black, `Screen_n.dds` is flat and its
     specular colour black [observed: the files; `fnvtool nif decode`], so it carries no
     falloff. Both shapes used are unlit, so nothing here is lit by the world [design]; the
     hour does not move it here, the grade being left off.
