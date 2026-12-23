@@ -4,7 +4,7 @@
 the load-order dump (4), screenshots and QR codes (5), and the functions of the network,
 the desktop, the clipboard and the computer's fonts and language (18), which give their
 pages' nothing values by the owner's decisions of 2026-11-08. Code:
-`crates/fnv-game/src/nvse_sup5.rs` (the functions), `crates/fnv-game/src/xls.rs` (the
+`crates/fnv-extender/src/nvse_sup5.rs` (the functions), `crates/fnv-game/src/xls.rs` (the
 workbook format), `crates/fnv-game/src/image_files.rs` (the picture files),
 `crates/fnv-game/src/mod_files.rs` (binary files in NVForever's layer) and the engine's
 side in `engine/nvf-play/src/sup_shots.rs`. Tests: `crates/fnv-game/tests/sup5.rs` and the

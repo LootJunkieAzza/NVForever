@@ -546,8 +546,8 @@ controller type, with the models, bases and references whose sequences have one:
 ## 8. Sound keys of groups: a trap heard
 
 - The bear trap (`TrapBearTrap`, `beartrap01.nif`, 31 refs; script `0x0002CBA1`): on
-  activation by the player it shows `TrapBearDetectMsg` with "Leave it alone." and
-  "Disarm the Bear Trap."; with Repair at least `trapbearskillreq01` (23, set by stage 1
+  activation by the player it shows `TrapBearDetectMsg` with its two buttons (leave it,
+  disarm it); with Repair at least `trapbearskillreq01` (23, set by stage 1
   of quest `0x0002012B`, which every trap's OnLoad sets) button 1 disarms it and plays
   Forward with flag 1. Forward (clamp, 0.1 s) carries `Sound: TRPBearFire` at 0.033 s;
   Backward `Sound: TRPBearOpen` [observed]. Tripwires (`TrapTripwire01`, 31 refs) carry

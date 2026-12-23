@@ -2169,7 +2169,7 @@ impl Residents {
             // The catalogue the scripts use: built in, or the explicit override (#7897).
             let (json, table) = nvf_play::script::function_catalogue()?;
             let data: &'static GameData = Box::leak(Box::new(GameData::build(world.lo, world.schema, table, &json, refs)));
-            let game = Game::new(data, World::new(forms, refs, SimConfig::default()), GameConfig::default());
+            let game = fnv_extender::new_game(data, World::new(forms, refs, SimConfig::default()), GameConfig::default());
             for r in &core.list {
                 let packages = game.package_list(r.actor);
                 startup.push((
@@ -5726,7 +5726,7 @@ pub(crate) mod tests {
         let table = fnv_script::FunctionTable::load(&path).unwrap();
         let mut data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, world.placed);
         data.actors.insert(GECKO, fnv_game::data::ActorDef { sig: *b"CREA", ..Default::default() });
-        let mut g = Game::new(Box::leak(Box::new(data)), world, Default::default());
+        let mut g = fnv_extender::new_game(Box::leak(Box::new(data)), world, Default::default());
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         residents.core.add_resident(gecko, GECKO.0, true, 1.0, [0.0; 3], "gecko".into(), false);
         // Looked up as one that walks (it has its movement animations), and handed over.
@@ -5737,7 +5737,7 @@ pub(crate) mod tests {
         let rooted = |r: &Residents| (r.core.list[0].rooted, r.core.ai.agents[&gecko].rooted);
         assert_eq!(rooted(&residents), (Some(false), false), "it walks");
         let ctx = fnv_game::game::RunCtx { self_ref: None, action_ref: None, quest: None };
-        let set_high = |g: &mut Game, half: f64| fnv_game::nvse::call(g, &ctx, "setactorbaseflagshigh", Some(gecko), &[XVal::Num(half)]).unwrap().unwrap();
+        let set_high = |g: &mut Game, half: f64| fnv_extender::nvse::call(g, &ctx, "setactorbaseflagshigh", Some(gecko), &[XVal::Num(half)]).unwrap().unwrap();
         // Immobile is ACBS bit 23, bit 7 of the high half [documented: GECK wiki
         // Animation Tab; the issue's run set 128].
         set_high(&mut g, 128.0);
@@ -6830,7 +6830,7 @@ pub(crate) mod tests {
             PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::InCell(Some(target)), radius: 0 }), ..default() },
         );
         let data: &'static fnv_game::GameData = Box::leak(Box::new(data));
-        let mut g = fnv_game::game::Game::new(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
+        let mut g = fnv_extender::new_game(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         let mut streamer = Streamer {
@@ -6997,7 +6997,7 @@ pub(crate) mod tests {
             PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::NearReference(Some(mark_sammy)), radius: 64 }), ..default() },
         );
         let data: &'static fnv_game::GameData = Box::leak(Box::new(data));
-        let mut g = fnv_game::game::Game::new(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
+        let mut g = fnv_extender::new_game(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
         set_global(&mut g, clock::GAME_HOUR, 12.0).unwrap();
 
         // Build minimal 3-space NavGraph: c_pad -> ParadiseFalls -> Wasteland.

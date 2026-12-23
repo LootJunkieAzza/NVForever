@@ -252,7 +252,7 @@ pub struct RefState {
     /// no DLL or source consulted; hypothesis: X/Y axes and save persistence].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub made_rot: Option<[f32; 3]>,
-    /// A shot's temporary reference for scripts (`fnv_game::nvse_proj`): the engine draws
+    /// A shot's temporary reference for scripts (`fnv_extender::nvse_proj`): the engine draws
     /// the shot's flying model along its flight, so this reference is neither drawn nor
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]

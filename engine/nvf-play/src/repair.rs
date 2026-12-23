@@ -39,6 +39,7 @@
 //! stay, [`draw`] spawns only a sheet that keeps the pointer from what is under the menu, and
 //! what the tiles are asked comes in as [`RepairServicesInput`].
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, bc_supported, plain_font, u, Pictures};
 use crate::pause::AidTime;
 use crate::menu::readability::Typeface as Face;

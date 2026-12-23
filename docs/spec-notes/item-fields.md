@@ -68,8 +68,8 @@ weapon wheel. In this order:
 
 1. The player is female and the item is an armour with a female icon: that one. The field
    is `ICO2` [documented: xEdit wbDefinitionsFNV.pas ARMO], or what `SetBipedIconPathAlt
-   path 1` or `SetBipedIconPath path 1` put there [documented: the functions set the
-   female icon]. That the menus pick it by the **player's** sex is [hypothesis: no source
+   path 1` or `SetBipedIconPath path 1` put there [documented: the G.E.C.K. wiki
+   pages in ext-jg5.md]. That the menus pick it by the **player's** sex is [hypothesis: no source
    in the repo says when the original reads ICO2; observer check
    9643-female-inventory-icon].
 2. Else `ICON`, or what `SetTexturePath`, `SetIconPath` or a biped setter's male code put
