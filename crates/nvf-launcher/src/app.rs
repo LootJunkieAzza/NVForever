@@ -3198,7 +3198,8 @@ fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: 
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let plate = if on { theme::p().selected } else { theme::p().button };
     let own = if on { theme::p().gold } else { theme::p().text };
-    let (_, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, theme::p().text)]);
+    // The backing goes with the words: a style's pale words on the theme's pale one cannot be read.
+    let (plate, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, theme::p().text)]);
     let words = theme::heading_text(name);
     let mut font = crate::fonts::title(15.0);
     // Beside a style's picture the words stand at the left, and keep clear of it.
@@ -3241,7 +3242,11 @@ fn settings_tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let p = theme::p();
     let (plate, ink) = match on {
         true => theme::label_on(ui, theme::Kind::Tab, true, [(p.gold, p.on_gold), (p.selected, p.text)]),
-        false => (Color32::TRANSPARENT, theme::label_on(ui, theme::Kind::Tab, false, [(p.button, p.text); 2]).1),
+        false => match theme::label_on(ui, theme::Kind::Tab, false, [(p.button, p.text); 2]) {
+            (plate, ink) if plate == p.button => (Color32::TRANSPARENT, ink),
+            // Words of a style's picture bring the backing they are read on.
+            own => own,
+        },
     };
     let b = theme::button(theme::Kind::Tab, RichText::new(name).strong().color(ink)).on(on).ink(ink).fill(plate).stroke(Stroke::NONE);
     let r = ui.add(b);
@@ -12159,6 +12164,46 @@ mod nav_tests {
         assert!(boxes(None) >= 4, "the glow and the bar");
         assert!(boxes(Some(plain)) >= 4, "a picture that does not show it is open keeps them");
         assert_eq!(boxes(Some(Look { selected: Some(pic(8)), ..plain })), 0);
+    }
+
+    #[test]
+    fn a_dark_tab_under_the_mouse_in_a_light_theme_has_no_pale_box() {
+        let own = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), edge: EdgeMode::Stretch, density: 1 });
+        // The pale words read on it at rest, and no more when the mouse lights it.
+        let art = Range { lo: [40; 3], hi: [95; 3], alpha_lo: 255, alpha_hi: 255 };
+        let look = Look { normal: Pic { id: egui::TextureId::Managed(7), range: art, slice, ink: Some(own) }, hover: None, pressed: None, selected: None, disabled: None, on_page: true };
+        theme::set_palette(crate::skin_paint::tests::parchment());
+        for tab in [nav_button, settings_tab] {
+            button_look::set([Some(look); 3]);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let at = std::cell::Cell::new(egui::Rect::NOTHING);
+            let frame = |events| {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| at.set(tab(ui, "MODS", false).rect));
+                });
+                let shapes = std::mem::take(&mut out.shapes);
+                out.drop_without_applying_deltas();
+                shapes
+            };
+            frame(vec![]);
+            frame(vec![egui::Event::PointerMoved(at.get().center())]);
+            let shapes = frame(vec![]);
+            button_look::set([None; 3]);
+            let fills: Vec<_> = shapes.iter().flat_map(|c| fills_of(&c.shape)).collect();
+            assert!(!fills.is_empty(), "the lit picture needs a backing");
+            assert!(fills.iter().all(|f| theme::luminance(*f) < 0.05), "{fills:?}");
+        }
+    }
+
+    fn fills_of(shape: &egui::Shape) -> Vec<Color32> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().flat_map(fills_of).collect(),
+            egui::Shape::Rect(r) if r.fill.a() > 0 => vec![r.fill],
+            _ => vec![],
+        }
     }
 }
 
