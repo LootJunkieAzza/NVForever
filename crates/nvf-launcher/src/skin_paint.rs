@@ -536,6 +536,9 @@ fn words_end(art: &Art, bar: Rect) -> f32 {
 fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
     let w = worn(ui);
     let Some(art) = w.as_ref().and_then(|w| w.art(key)) else { return };
+    if art.around {
+        return round(ui, art, from, to);
+    }
     let own = natural(art);
     let left = from.right() + ORNAMENT_GAP;
     let (width, least) = if art.insets == Insets::ZERO { (own.x, own.x) } else { (to - left, ORNAMENT_MIN) };
@@ -544,26 +547,40 @@ fn beside(ui: &Ui, key: &str, from: Rect, to: f32) {
     }
 }
 
-/// [`ornament`] beside the line `words` that `ui` just laid out, up to the end of the page. Not in a
+/// Draws `art` round the words `from`: its text area says how far it reaches past them. It is cut off
+/// at `to`.
+fn round(ui: &Ui, art: &Art, from: Rect, to: f32) {
+    let px = |v: u32| points(art, v);
+    let at = Rect::from_min_max(from.min - egui::vec2(px(art.text.left), px(art.text.top)), from.max + egui::vec2(px(art.text.right), px(art.text.bottom)));
+    let clip = ui.clip_rect();
+    ui.painter().with_clip_rect(clip.with_max_x(clip.right().min(to))).add(picture(ui, art, at));
+}
+
+/// The ornament `key` with the line `words` that `ui` just laid out, up to the end of the page. Not in a
 /// row: what follows would stand on it, so the row's owner places it.
-fn to_the_end(ui: &Ui, words: &egui::Response) {
+fn to_the_end(ui: &Ui, key: &str, words: &egui::Response) {
     if ui.layout().is_vertical() {
-        ornament(ui, words.rect, ui.max_rect().right());
+        beside(ui, key, words.rect, ui.max_rect().right());
     }
 }
 
 /// A page's heading, with the style's ornament up to the end of the page.
 pub fn heading(ui: &mut Ui, text: impl Into<egui::RichText>) -> egui::Response {
     let r = ui.heading(text);
-    to_the_end(ui, &r);
+    to_the_end(ui, "heading_ornament", &r);
     r
 }
 
-/// The small label over a section of a page, with the same ornament if that is a line to the page's end.
+/// The small label over a section of a page, with its own ornament, else with the heading's if that is a
+/// line to the page's end.
 pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
     let r = ui.label(egui::RichText::new(text).small().strong().color(theme::p().gold_text));
-    if worn(ui).as_ref().and_then(|w| w.art("heading_ornament")).is_some_and(|art| art.insets != Insets::ZERO) {
-        to_the_end(ui, &r);
+    let w = worn(ui);
+    let has = |key: &str| w.as_ref().and_then(|w| w.art(key));
+    if has("section_ornament").is_some() {
+        to_the_end(ui, "section_ornament", &r);
+    } else if has("heading_ornament").is_some_and(|art| art.insets != Insets::ZERO && !art.around) {
+        to_the_end(ui, "heading_ornament", &r);
     }
     r
 }
@@ -643,7 +660,7 @@ pub(crate) mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), density: 1, range, ink: None }
+        Art { texture, size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, edge: EdgeMode::Stretch, anchor: Default::default(), around: false, density: 1, range, ink: None }
     }
 
     /// A style with one bar whose middle is `v`.
@@ -1317,6 +1334,48 @@ pub(crate) mod tests {
             assert_eq!(mesh.vertices[0].color.a(), scene_strength(worn.art("page_scene").unwrap(), &theme::p()));
         }
         assert!(frame(&egui::Context::default(), None, |ui| scene(ui)).is_empty());
+    }
+
+    #[test]
+    fn an_ornament_can_go_round_its_words() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        // 60 x 24, of it 4 at the left, 3 above, 40 at the right and 5 below for what is round the words.
+        let of = |around: &str| {
+            let part = |key: &str| format!(r#""{key}":{{"file":"o.png","insets":[4,3,40,5],"text":[4,3,40,5]{around}}}"#);
+            let json = format!(r#"{{"format":1,"author":"A",{},{}}}"#, part("heading_ornament"), part("section_ornament"));
+            let (s, ctx) = skins::load(skins::styles(&[("s", &json, &[("o.png", skins::framed(60, 24, 0, 200))])]), "s");
+            (s.worn().expect("it loads"), ctx)
+        };
+        let (worn, ctx) = of(r#","around":true"#);
+        let words = Rect::from_min_max(pos2(20.0, 10.0), pos2(120.0, 40.0));
+        let draw = |to: f32| {
+            skin::set(Some(worn.clone()));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| ornament(ui, words, to));
+            skin::set(None);
+            let shapes: Vec<_> = std::mem::take(&mut out.shapes).into_iter().filter(|c| seen(&c.shape)).collect();
+            out.drop_without_applying_deltas();
+            let [one] = &shapes[..] else { panic!("one ornament: {shapes:?}") };
+            (one.shape.visual_bounding_rect(), one.clip_rect.right())
+        };
+        assert_eq!(draw(700.0).0, Rect::from_min_max(pos2(16.0, 7.0), pos2(160.0, 45.0)));
+        let (whole, cut) = draw(130.0);
+        assert_eq!((whole.right(), cut), (160.0, 130.0), "cut off where the room ends, not pressed together");
+        // A heading and a section on a page: round their words, and no taller than without.
+        let page = |ui: &mut Ui| (heading(ui, "Mods").rect, section(ui, "PROGRAM").rect);
+        let run = |(worn, ctx): &(Rc<skin::Worn>, egui::Context)| {
+            let at = Cell::new((Rect::NOTHING, Rect::NOTHING));
+            let drawn = meshes(&frame(ctx, Some(worn.clone()), |ui| at.set(page(ui))));
+            (drawn, at.get())
+        };
+        let (drawn, (h, s)) = run(&(worn.clone(), ctx.clone()));
+        assert_eq!(drawn.len(), 2);
+        for (got, of) in drawn.iter().zip([h, s]) {
+            let want = Rect::from_min_max(of.min - vec2(4.0, 3.0), of.max + vec2(40.0, 5.0));
+            assert!((got.min - want.min).length() <= 1.0 && (got.max - want.max).length() <= 1.0, "{got:?} for {want:?}");
+        }
+        let (beside, at) = run(&of(""));
+        assert_eq!(at, (h, s), "the words stay where they are");
+        assert!(beside.iter().all(|r| r.left() > h.right()), "beside them, as before: {beside:?}");
     }
 
     #[test]
