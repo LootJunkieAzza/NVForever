@@ -2008,17 +2008,27 @@ fn mirror_game_impl(
                 game.scene.forget_model(r, view);
                 continue;
             }
-            // A player rig's root is told in the reference's own frame (its position and
-            // angles), as the world positions compose it back (`fnv_game::nif_blocks::
-            // node_place`): its pose, not the entity's transform, which the first-person
-            // lens holds at the eye and the third person in the world. Without it a
-            // first-person node's world position was the player's feet [observed: B42
-            // True Leaning's `B42TLCamB` at the feet, its sideways ray along the ground].
-            let posed = rigs.1.as_deref().filter(|_| r == FormId::PLAYER_REF).and_then(|p| p.posed_root(view == ModelView::FirstPerson));
-            let placed = sim.as_deref().and_then(|s| s.world.peek(r)).map(|s| (s.pos, s.rot));
-            let root_told = posed.zip(placed).map(|(p, (rp, ra))| root_in_reference(p, rp, ra));
+            // A rig's root is told in the reference's own frame (its position and angles),
+            // as the world positions compose it back (`fnv_game::nif_blocks::node_place`):
+            // the pose, not the entity's transform, which the first-person lens holds at the
+            // eye and the third person in the world. Without it a first-person node's world
+            // position was the player's feet [observed: B42 True Leaning's `B42TLCamB` at the
+            // feet, its sideways ray along the ground]. A rig's root entity is spawned with
+            // the reference's world transform (actors.rs), so its own transform is the pose:
+            // a `SyncPos` target's world position doubled for as long as `node_place_for`
+            // walked up through that root and added the reference's place a second time
+            // (#9267).
             let rig_entry = index.rig_of(r.0, view);
             let is_rig_root = rig_entry.is_some_and(|rig| rig.root == root);
+            let posed = if r == FormId::PLAYER_REF {
+                rigs.1.as_deref().and_then(|p| p.posed_root(view == ModelView::FirstPerson))
+            } else if is_rig_root {
+                nodes.get(root).ok().map(|n| *n.1)
+            } else {
+                None
+            };
+            let placed = sim.as_deref().and_then(|s| s.world.peek(r)).map(|s| (s.pos, s.rot));
+            let root_told = posed.zip(placed).map(|(p, (rp, ra))| root_in_reference(p, rp, ra));
             let has_placed_particles = view != ModelView::FirstPerson && placed_particle_refs.contains(&r.0);
             let assets_changed = assets.as_ref().is_some_and(DetectChanges::is_changed);
             let mut resolved_model: Option<Option<String>> = None;

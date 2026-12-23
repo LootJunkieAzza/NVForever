@@ -1630,11 +1630,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             } else {
                 d
             };
-            if let Ok(st) = g.world.get(r) {
-                st.pos = to;
-            }
-            g.moved.insert(r);
-            g.teleported.insert(r);
+            // Through the position path, not a bare `st.pos` write: a reference is told of
+            // the move as a MoveTo is (SetPosEx on the player reaches the same near-move
+            // rules as SetPos), and the cell follows the new place [observed: #9267, the
+            // player's SetPosEx was dropped and the next frame wrote the old feet back].
+            g.set_ref_position_by_script(r, to).map_err(|e| e.to_string()).ok();
             zero
         }
         // No tilt shows on a person [observed: gaps10, Doc reads 0 before and after
