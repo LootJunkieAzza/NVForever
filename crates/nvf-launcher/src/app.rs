@@ -3347,9 +3347,15 @@ fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// Whether the style in use keeps the triangle on its picture for the primary big button.
+fn play_mark(ui: &egui::Ui) -> bool {
+    crate::skin::worn(ui).is_some_and(|w| w.play_mark)
+}
+
 /// How wide the primary big button is, in heights: without the triangle its lines need less.
 fn play_ratio(ui: &egui::Ui) -> f32 {
     match crate::button_look::look_for(ui, theme::Kind::Play).and_then(|l| l.normal.slice) {
+        Some(_) if play_mark(ui) => 4.4,
         Some(_) => 4.0,
         None => 4.8,
     }
@@ -3378,7 +3384,16 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     if !pictured {
         p.rect(rect, CornerRadius::same(theme::p().radius(4)), fill, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
     }
-    // In a style's plate: both lines in the middle, on what its frame leaves.
+    let icon = (height * 0.15).clamp(5.0, 13.0);
+    let gap = (height * 0.06).clamp(3.0, 8.0);
+    let triangle = |left: f32| {
+        let c = egui::pos2(left + icon, rect.center().y);
+        let points = vec![c + Vec2::new(-icon * 0.78, -icon), c + Vec2::new(icon, 0.0), c + Vec2::new(-icon * 0.78, icon)];
+        p.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        left + icon * 2.1 + gap
+    };
+    // In a style's plate: both lines in the middle, on what its frame leaves. Where the style keeps
+    // the triangle, they start beside it.
     if let Some(slice) = crate::button_look::look_for(ui, kind).and_then(|l| l.normal.slice) {
         let room = slice.label(rect);
         let (title_px, sub_px) = ((height * 0.33).clamp(10.0, 30.0), (height * 0.23).clamp(8.0, 18.0));
@@ -3388,22 +3403,16 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
         let line = (room.height() / (title_px + sub_px)).min(1.2);
         let (title_h, sub_h) = (title_px * line, sub_px * line);
         let top = room.center().y - (title_h + sub_h) / 2.0;
+        let (x, align) = if primary && play_mark(ui) { (triangle(room.left() + gap), egui::Align2::LEFT_CENTER) } else { (rect.center().x, egui::Align2::CENTER_CENTER) };
+        let width = if align == egui::Align2::LEFT_CENTER { room.right() - x } else { room.width() };
         for (text, font, y) in [(title, crate::fonts::title(title_px), top + title_h / 2.0), (sub, egui::FontId::proportional(sub_px), top + title_h + sub_h / 2.0)] {
-            let (text, font) = fit_button_line(p, text, font, ink, room.width());
-            p.text(egui::pos2(rect.center().x, y), egui::Align2::CENTER_CENTER, text, font, ink);
+            let (text, font) = fit_button_line(p, text, font, ink, width);
+            p.text(egui::pos2(x, y), align, text, font, ink);
         }
         return resp;
     }
     let pad_x = (height * 0.14).clamp(6.0, 18.0);
-    let icon = (height * 0.15).clamp(5.0, 13.0);
-    let left = rect.left() + pad_x;
-    let c = egui::pos2(left + icon, rect.center().y);
-    p.add(egui::Shape::convex_polygon(
-        vec![c + Vec2::new(-icon * 0.78, -icon), c + Vec2::new(icon, 0.0), c + Vec2::new(-icon * 0.78, icon)],
-        ink,
-        Stroke::NONE,
-    ));
-    let text_x = left + icon * 2.1 + (height * 0.06).clamp(3.0, 8.0);
+    let text_x = triangle(rect.left() + pad_x);
     let max_w = (rect.right() - pad_x - text_x).max(8.0);
     let title_px = (height * 0.32).clamp(10.0, 30.0);
     let sub_px = (height * 0.18).clamp(8.0, 18.0);
@@ -11452,6 +11461,34 @@ mod tests {
         // A long line shrinks to stay on the plate.
         let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Continue", "A save with a long name in the Mojave Outpost · level 12", true, 48.0));
         assert!(lines(&shapes).iter().all(|l| rect.shrink2(Vec2::new(12.0, 0.0)).expand(0.5).contains_rect(l.0)));
+    }
+
+    #[test]
+    fn a_style_can_keep_plays_triangle() {
+        use crate::skin::{self, tests as skins};
+        theme::set_palette(theme::builtin("mojave").palette);
+        let red = crate::theme_picture::Range { lo: [100, 30, 15], hi: [140, 50, 30], alpha_lo: 255, alpha_hi: 255 };
+        let json = r#"{"format":1,"author":"A","main_button":{"normal":{"file":"b.png","insets":[4,4,4,4],"mark":true}}}"#;
+        let (s, _ctx) = skins::load(skins::styles(&[("s", json, &[("b.png", skins::framed(40, 20, 4, 9))])]), "s");
+        let draw = |title: &str, sub: &str, primary: bool, height: f32| {
+            skin::set(s.worn());
+            let (rect, shapes) = dressed(red, |ui| big_button(ui, title, sub, primary, height));
+            skin::set(None);
+            let marks: Vec<_> = shapes.iter().filter_map(|s| if let egui::Shape::Path(p) = s { Some((p.visual_bounding_rect(), p.fill)) } else { None }).collect();
+            (rect, marks, lines(&shapes))
+        };
+        for (height, title, sub) in [(36.0, "Play", "new game"), (52.0, "Play", "new game from the main menu"), (58.0, "Continue", "A save with a long name in the Mojave Outpost · level 12")] {
+            let (rect, marks, said) = draw(title, sub, true, height);
+            let plate = rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.5);
+            let ([(mark, fill)], [title, sub]) = (&marks[..], &said[..]) else { panic!("the triangle and two lines: {marks:?} {said:?}") };
+            assert!(plate.contains_rect(*mark) && (mark.center().y - rect.center().y).abs() < 0.5, "{mark:?} in {rect:?}");
+            assert_eq!(*fill, title.2, "in the colour of the words");
+            for line in [title, sub] {
+                assert!(line.0.left() >= mark.right() + 3.0 && plate.contains_rect(line.0), "{line:?} right of {mark:?} in {rect:?}");
+            }
+            assert!((title.0.left() - sub.0.left()).abs() <= 2.0, "{title:?} over {sub:?}");
+        }
+        assert!(draw("Main menu", "load a game", false, 52.0).1.is_empty(), "only Play has it");
     }
 
     #[test]
