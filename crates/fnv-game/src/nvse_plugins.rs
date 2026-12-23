@@ -628,7 +628,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             if let Some(target) = form(args, 0) {
                 let on = num(args, 1, 0.0) != 0.0;
                 let tb = base(g, target);
-                let items: Vec<FormId> = if g.data.sig(tb) == Some(*b"FLST") {
+                let items: Vec<FormId> = if crate::functions::refs::is_form_list(g, tb) {
                     crate::functions::list_members(g, tb).into_iter().map(|m| base(g, m)).collect()
                 } else {
                     vec![tb]

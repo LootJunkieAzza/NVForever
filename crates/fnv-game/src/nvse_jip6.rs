@@ -430,7 +430,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "setmessagedisabled" => {
             let off = num(args, 1, 0.0) != 0.0;
             let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
-            let ms: Vec<FormId> = if g.data.sig(f) == Some(*b"FLST") { crate::functions::refs::list_members(g, f) } else { vec![f] };
+            let ms: Vec<FormId> = if crate::functions::refs::is_form_list(g, f) { crate::functions::refs::list_members(g, f) } else { vec![f] };
             for m in ms.into_iter().filter(|&m| g.data.sig(m) == Some(*b"MESG")) {
                 if off {
                     g.other.jip6.disabled_messages.insert(m);

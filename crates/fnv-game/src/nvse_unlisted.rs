@@ -387,7 +387,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `list`: its forms in list order as an array; no array for another form
         // [observed: cmd2.listtoarray 18 of 18, first and last as ListGetNthForm;
         // listtoarray.notlist ar_Size -1] (§3.5).
-        "listtoarray" => match form(args, 0).filter(|&f| g.data.sig(f) == Some(*b"FLST")) {
+        "listtoarray" => match form(args, 0).filter(|&f| crate::functions::refs::is_form_list(g, f)) {
             Some(f) => {
                 let entries = crate::functions::list_members(g, f).into_iter().enumerate().map(|(i, m)| (XKey::Num(i as f64), XVal::Ref(m.0))).collect();
                 XVal::Array(g.ext.new_array(ArrayKind::List, entries))

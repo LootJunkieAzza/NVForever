@@ -726,6 +726,15 @@ pub fn list_members(g: &Game, list: FormId) -> Vec<FormId> {
     v
 }
 
+/// Whether `f` is a form list: an FLST record, or a `TempCloneForm` copy of one, whose
+/// entries are its own ([`list_members`]; ListClear and ListAddForm fill it). Every
+/// function that takes "an item or a form list" asks this, so a clone reads as the list
+/// it is and not as one item [hypothesis, fit to a mod that counts the player's items of a
+/// cleared and refilled clone with GetItemCount; jip-cloned-list-wildcard.md].
+pub fn is_form_list(g: &Game, f: FormId) -> bool {
+    g.data.sig(g.unclone(f)) == Some(*b"FLST")
+}
+
 /// Zero-allocation membership test for a form list: matches [`list_members`].contains(&item).
 #[inline]
 pub fn list_members_contains(g: &Game, list: FormId, item: FormId) -> bool {
@@ -763,7 +772,7 @@ pub fn is_in_list(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn add_form_to_form_list(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let list = a.form(0)?;
     let f = a.form(1)?;
-    if g.data.sig(list).as_ref() != Some(b"FLST") {
+    if !is_form_list(g, list) {
         return Err(format!("{} is not a form list", g.data.name(list)));
     }
     // A list the xNVSE functions edited this session gets the form too, at the top.

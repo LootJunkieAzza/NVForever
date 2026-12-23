@@ -34,7 +34,7 @@ fn text(args: &[XVal], k: usize) -> Option<String> {
 /// A form, or the forms of a form list [documented: MarkActivatorAshPile and
 /// SetTerminalUIModel take either].
 fn form_or_list(g: &Game, f: FormId) -> Vec<FormId> {
-    if g.data.sig(f) == Some(*b"FLST") {
+    if crate::functions::refs::is_form_list(g, f) {
         crate::functions::list_members(g, f)
     } else {
         vec![f]

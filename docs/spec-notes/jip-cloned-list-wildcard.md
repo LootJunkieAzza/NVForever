@@ -65,3 +65,39 @@ build and remains separately retained as unexecuted preparation evidence.
 PlayGroup keyword interpretation outside this repair. It does not exercise an
 automatic animation producer; manually dispatching a real Game event does not
 establish that playing an animation will produce that event in the client.
+
+## A cloned list to the functions that take an item or a form list (#9343)
+
+- [documented: GECK wiki AddItem and RemoveItem notes, as `functions/items.rs` cites
+  them] A form list given as the item applies the count to each item in it; the same
+  item reader serves GetItemCount and GetEquipped. ListGetCount, ListToArray and
+  AddFormToFormList take a form list, and the extender functions below take an item or
+  a list, by their parameter names in `schemas/script/functions.json` (`formOrList`,
+  `itemOrFormlist`, `objectRefOrList`, `baseFormOrList`, `messageOrList`,
+  `terminalOrList`, `item/list`, `activator/list`).
+- [observed in this code] A clone's GetType already reads 85 (a form list): the script
+  host's `form_sig` follows `unclone`, as do the event filters' list matching
+  (`list_members`) and the wildcard above. The functions below asked the record table
+  for the form's type instead. A clone made at run time has no record there, so they
+  took the clone for one item: GetItemCount of a cleared and refilled clone read 0,
+  ListGetCount read 0, and ForEach over it stopped the script ("neither a form list nor
+  a container").
+- [hypothesis, fit to a mod] The original counts, gives, takes and walks a clone's own
+  entries in these functions. Stimpak Hotcontrol 2.0 (Nexus mod 79120) clones a form
+  list, clears it, adds the stimpaks its INI names with ListAddForm, and asks the
+  player's GetItemCount of the clone before its hotkey uses one. The published mod works
+  in the original, and it has no other way to find a stimpak. No probe has checked it in
+  the original yet.
+- [design] One check, `functions::refs::is_form_list`: an FLST record, or a
+  TempCloneForm copy of one through `unclone`. Every function that takes an item or a
+  form list asks it, and reads the clone's entries with `list_members`:
+  - GetItemCount, AddItem, RemoveItem and GetEquipped (`functions/items.rs`);
+  - ListGetCount, GetNumItems and ForEach (the script host's `members`);
+  - AddFormToFormList, ListToArray, SetMessageDisabled, AssignKeyword and
+    RemoveKeyword, ToggleItemUnique, GetEquippedItemRefForItem,
+    ShowBarterMenuBlacklist and ShowBarterMenuWhitelist, GetHasContact and
+    GetHasContactBase, MarkActivatorAshPile and SetTerminalUIModel.
+- Left as it is: a weapon's ammo list (`nvse_items.rs`). It comes from the record's
+  NAM0, which no script function writes, so it is never a clone. A clone nothing has
+  cleared or filled still has no entries here (copied-list membership, above, is
+  separate work).

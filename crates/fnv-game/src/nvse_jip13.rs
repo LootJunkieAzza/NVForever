@@ -180,7 +180,7 @@ fn is_actor(g: &Game, r: FormId) -> bool {
 
 /// A form list's members, or the form itself.
 fn list_or_one(g: &mut Game, f: FormId) -> Vec<FormId> {
-    if g.data.sig(f) == Some(*b"FLST") {
+    if crate::functions::refs::is_form_list(g, f) {
         crate::functions::list_members(g, f)
     } else {
         vec![f]

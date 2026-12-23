@@ -18,7 +18,7 @@ mod container_inventory_count_tests;
 /// list [documented: GECK wiki AddItem and RemoveItem notes, a form list applies the
 /// count to each item in it].
 fn items(g: &Game, item: FormId) -> Vec<FormId> {
-    if g.data.sig(item).as_ref() == Some(b"FLST") {
+    if super::refs::is_form_list(g, item) {
         super::refs::list_members(g, item)
     } else {
         vec![item]

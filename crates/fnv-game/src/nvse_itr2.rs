@@ -1520,7 +1520,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // alone allowed for) sale, for the engine's barter menu [documented: the pages;
         // hypothesis: the flag is ShowBarterMenu's discount].
         "showbartermenublacklist" | "showbartermenuwhitelist" => {
-            let (Some(m), Some(l)) = (actor, form(args, 0).filter(|&l| g.data.sig(l) == Some(*b"FLST"))) else { return Some(Ok(zero)) };
+            let (Some(m), Some(l)) = (actor, form(args, 0).filter(|&l| crate::functions::refs::is_form_list(g, l))) else { return Some(Ok(zero)) };
             g.other.itr2.barter_filter = Some((l, name == "showbartermenuwhitelist"));
             g.barter_requests.push(crate::game::BarterRequest { merchant: m, discount: num(args, 1, 0.0) as i32, opened_in_game: false });
             one

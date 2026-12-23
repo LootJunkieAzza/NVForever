@@ -33,6 +33,7 @@ mod campfire;
 mod caravan_data;
 mod clone_calling_reference;
 mod cloned_sound_traits;
+mod cloned_form_lists;
 mod combat_blocks;
 mod combat_lines_data;
 mod combat_transitions;

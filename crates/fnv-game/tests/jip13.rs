@@ -162,6 +162,9 @@ fn bodies_through_the_view() {
     assert_eq!(n(&mut g, "BoxRef.GetHasContact OtherRef"), 1.0);
     assert_eq!(n(&mut g, "BoxRef.GetHasContact NpcRef"), 0.0);
     assert_eq!(n(&mut g, "BoxRef.GetHasContact TestList"), 1.0);
+    // A TempCloneForm copy of a list is a list too, with the entries it was given.
+    let cloned = "set rItem to TempCloneForm TestList\nListClear rItem\nListAddForm rItem OtherRef\nSetFunctionValue (BoxRef.GetHasContact rItem)";
+    assert_eq!(q(&mut g, cloned), XVal::Num(1.0));
     assert_eq!(n(&mut g, "BoxRef.GetHasContactBase TestStatic"), 1.0);
     assert_eq!(n(&mut g, "ar_Size (BoxRef.GetContactRefs)"), 1.0);
     assert_eq!(n(&mut g, "BoxRef.IsGrabbable"), 1.0);

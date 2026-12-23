@@ -361,7 +361,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // inventory reference; 0 when none is [documented: GetEquippedItemRefForItem].
         "getequippeditemrefforitem" => {
             let (Some(a), Some(f)) = (subject, form(args, 0)) else { return Some(Ok(XVal::Ref(0))) };
-            let candidates = if g.data.sig(f) == Some(*b"FLST") { crate::functions::list_members(g, f) } else { vec![f] };
+            let candidates = if crate::functions::refs::is_form_list(g, f) { crate::functions::list_members(g, f) } else { vec![f] };
             let worn: Vec<FormId> = g.world.get(a).ok().and_then(|s| s.inventory.as_ref()).map(|inv| inv.equipped()).unwrap_or_default();
             match candidates.into_iter().find(|c| worn.contains(c)) {
                 Some(i) => XVal::Ref(g.temp_ref(a, i).0),
