@@ -95,6 +95,9 @@ pub struct Tables {
     pub chat: bool,
     /// The host: players in the session that negotiated text chat (the host too).
     pub chat_peers: Vec<u8>,
+    /// The host: guests that negotiated optional feature 8621 (`nvf_coop::net::PARTY_BOX_VARS_FEATURE`),
+    /// whose Party-mode boxes carry their text's numbers (#8621). Others get the box without them.
+    pub box_vars_peers: Vec<u8>,
     /// Actions to send: table, game, blob.
     pub actions_out: Vec<(u32, u8, Vec<u8>)>,
     /// Actions from the others: from, table, game, blob.

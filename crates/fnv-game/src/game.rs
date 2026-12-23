@@ -3120,6 +3120,10 @@ pub struct Game<'a> {
     pub loading: bool,
     /// Button state for message forms, modeless boxes, and older snapshots.
     pub message_box: Option<MessageBox>,
+    /// The numbers `ShowMessage` formatted into the text of the box it last left waiting
+    /// ([`Game::message_box`]), so Party mode can send them with the box to the guest it
+    /// was shown for (`crate::coop_party_menu`, #8621). Not saved.
+    pub(crate) message_box_vars: Vec<f64>,
     /// Unread answers to queued form-less boxes, ordered by showing.
     unread_box_replies: BTreeMap<u64, BoxReply>,
     /// Message boxes shown and not yet closed, in the order they were shown; the first
@@ -4671,6 +4675,7 @@ impl<'a> Game<'a> {
             book_serial: 0,
             loading: false,
             message_box: None,
+            message_box_vars: Vec::new(),
             unread_box_replies: BTreeMap::new(),
             boxes: Vec::new(),
             queued: Vec::new(),

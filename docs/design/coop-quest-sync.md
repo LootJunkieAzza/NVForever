@@ -240,7 +240,12 @@ Off, everything above and the guest's limits are as they were.
    chosen button (`Button`, `T_BUTTON = 7`), which the host passes straight to the object's
    `GameMode` block under `party_swap`. Declared as required wire feature `8122` revision `1`
    in `engine/nvf-coop/features/party-guest-menu.wire`, so builds that differ on it do not
-   join [design].
+   join [design]. The numbers `ShowMessage` gave for the box's text (`MenuThen::Shown::vars`,
+   at most 9, each as its 64 bits, a number that is not finite sent as 0) go only to a guest
+   that negotiated optional feature `8621` (`engine/nvf-coop/features/party-box-vars.wire`),
+   in a box of its own kind (`MENU_SHOWN_VARS = 3`); the guest's game formats the message's
+   text with them. Another guest gets the box as revision 1 sends it and shows the text's raw
+   `%` codes, e.g. a trap's "(Repair %.0f or higher required)", as before #8621 [design].
 2. **Items are the guest's.** For one request the host's game seats the guest's items in the
    player's place: a condition on the player's items is asked of what that guest carries, a script's
    RemoveItem and AddItem change the guest's items, and the change goes back to the guest in the

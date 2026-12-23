@@ -11,6 +11,9 @@ pub(super) const RESTART: u32 = 5908;
 pub(super) const PARTY_GUEST_MENU: u32 = 8122;
 pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const CHAT: u32 = 8124;
+/// A relayed Party-mode box carries its text's numbers (#8621): sent only to a guest that
+/// has it; one without gets the box as before and shows the text as written.
+pub(super) const PARTY_BOX_VARS: u32 = 8621;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);
