@@ -43,7 +43,7 @@ impl Game<'_> {
     /// Current `ARMO` `BMDT/general_flags` byte for `armor` (session override first, then
     /// decoded record field, else reconstructed from `World::resolve_item`).
     pub(crate) fn armo_general_flags(&self, armor: FormId) -> u8 {
-        if let Some(XVal::Num(x)) = crate::nvse::record_value(self, armor, "BMDT", "general_flags") {
+        if let Some(XVal::Num(x)) = crate::live_reads::record_value(self, armor, "BMDT", "general_flags") {
             return (x.max(0.0) as u32 & 0xFF) as u8;
         }
         let Some(it) = self.world.resolve_item(armor) else { return 0 };
@@ -161,24 +161,24 @@ impl Game<'_> {
         if !self.is_armo(source) {
             return;
         }
-        let slots = match crate::nvse::record_value(self, source, "BMDT", "biped_flags") {
+        let slots = match crate::live_reads::record_value(self, source, "BMDT", "biped_flags") {
             Some(XVal::Num(x)) => x.max(0.0) as u32,
             _ => self.world.effective_slots(source).unwrap_or(0),
         };
         let general = self.armo_general_flags(source);
-        let dt = match crate::nvse::record_value(self, source, "DNAM", "dt") {
+        let dt = match crate::live_reads::record_value(self, source, "DNAM", "dt") {
             Some(XVal::Num(x)) => Some(x),
             _ => self.world.effective_armor_dt(source).map(f64::from),
         };
-        let dr_raw = match crate::nvse::record_value(self, source, "DNAM", "dr") {
+        let dr_raw = match crate::live_reads::record_value(self, source, "DNAM", "dr") {
             Some(XVal::Num(x)) => Some(x),
             _ => self.world.effective_armor_dr(source).map(|d| f64::from(d) * 100.0),
         };
-        let weight = match crate::nvse::record_value(self, source, "DATA", "weight") {
+        let weight = match crate::live_reads::record_value(self, source, "DATA", "weight") {
             Some(XVal::Num(x)) => Some(x),
             _ => self.world.effective_weight(source).map(f64::from),
         };
-        let health = match crate::nvse::record_value(self, source, "DATA", "health") {
+        let health = match crate::live_reads::record_value(self, source, "DATA", "health") {
             Some(XVal::Num(x)) => Some(x),
             _ => self.world.effective_health(source).map(f64::from),
         };

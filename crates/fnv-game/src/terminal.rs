@@ -311,7 +311,7 @@ pub(crate) fn listed(g: &mut Game, reference: FormId, base: FormId, i: usize, an
     const GET_HAS_NOTE: u16 = 0x117E;
     let Some(item) = item(g, base, i) else { return false };
     let conds = match slots(g, base).get(i).copied().flatten() {
-        Some(k) => g.condition_list(crate::nvse_one111::ListKey::Two(base, k as i32), &item.conditions),
+        Some(k) => g.condition_list(crate::ext_state::nvse_one111::ListKey::Two(base, k as i32), &item.conditions),
         None => std::borrow::Cow::Borrowed(item.conditions.as_slice()),
     };
     let label = format!("terminal 0x{:08X} item {i}", base.0);

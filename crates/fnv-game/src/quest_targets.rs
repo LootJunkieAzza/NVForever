@@ -73,9 +73,9 @@ impl Game<'_> {
         for objective in open {
             // One111's key for a target's list: the objective by its place among the
             // quest's objectives, the target by its place in the record
-            // (`crate::nvse_one111::ListKey::Three`).
+            // (`crate::ext_state::nvse_one111::ListKey::Three`).
             let place = def.objectives.keys().position(|k| *k == objective).and_then(|p| i32::try_from(p).ok()).unwrap_or(-2);
-            let key = |t: usize| crate::nvse_one111::ListKey::Three(quest, place, i32::try_from(t).unwrap_or(-1));
+            let key = |t: usize| crate::ext_state::nvse_one111::ListKey::Three(quest, place, i32::try_from(t).unwrap_or(-1));
             // The scripts' target list when they changed it (`crate::nvse_jip10`): a
             // record's target keeps its conditions, an added one has none [hypothesis].
             if self.objective_targets_changed(quest, objective) {

@@ -11,42 +11,11 @@ use crate::combat::{HitInfo, LimbHit};
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-/// A gesture an actor plays (Gesture), for the engine's head bone.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Gesture {
-    /// "nod", "shake" or "tilt".
-    pub kind: String,
-    /// Peak angle in degrees, total seconds, seconds a cycle.
-    pub amplitude: f64,
-    pub duration: f64,
-    pub speed: f64,
-    /// `Game::time` when it started.
-    pub started: f64,
-}
-
-/// A ragdoll asked for (Ragdoll, RagdollLimb), for the engine's physics.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RagdollAsk {
-    pub actor: FormId,
-    /// The limb, -1 the whole body.
-    pub limb: i64,
-    pub push: [f64; 3],
-    pub spin: f64,
-    pub duration: f64,
-    pub flags: i64,
-}
-
-/// A temporary NIF effect at a position and normal in game space.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TempParticleRequest {
-    pub nif_path: String,
-    pub position: [f32; 3],
-    pub normal: [f32; 3],
-    pub scale: f32,
-    pub duration: f32,
-}
+use std::collections::{BTreeSet, HashMap};
+// Shared with the rules, so defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_itr2::TempParticleRequest;
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_itr2::{Gesture, Itr2State, RagdollAsk};
 
 // [design, #5737] NVForever's own plain diagnostic wording for a missing or null caller.
 // Only opcode 0x40DE is observed in tools/capture/jip-probes/itr230.steps.json and the
@@ -89,46 +58,6 @@ fn spawn_temp_particle(
         nif_path, position: [x, y, z], normal: [nx, ny, nz], scale, duration,
     });
     Ok(true)
-}
-
-impl Game<'_> {
-    /// Drain the pending requests once the current world's renderer can consume them.
-    pub fn take_temp_particle_requests(&mut self) -> Vec<TempParticleRequest> {
-        std::mem::take(&mut self.other.itr2.temp_particles)
-    }
-}
-
-/// ITR's batch-2 state. The session keeps pending temporary particle requests.
-/// Loading clears the remaining state.
-#[derive(Debug, Clone, Default)]
-pub struct Itr2State {
-    /// AddDialogueTopicEntry's entries (prompt, id) for the dialogue menu now shown.
-    pub topic_entries: Vec<(String, u32)>,
-    /// SetDialogueTopicEntryAlpha's alphas by entry index, for the menu now shown.
-    pub entry_alpha: BTreeMap<usize, i64>,
-    /// SetDialogueTopicHidden's and SetDialogueTopicOrder's rules, by topic or info.
-    pub hidden: Vec<FormId>,
-    pub order: Vec<(FormId, i64)>,
-    /// The dialogue menu's entries are being built (ITR:OnDialogueMenuBuild runs).
-    pub building: bool,
-    /// ForceCombatTarget's targets by actor.
-    pub forced_targets: BTreeMap<FormId, FormId>,
-    pub gestures: BTreeMap<FormId, Gesture>,
-    /// ForceReload's actors, FakeImpact's (reference, weapon, material) and the ragdolls,
-    /// for the engine to take.
-    pub reloads: Vec<FormId>,
-    pub impacts: Vec<(FormId, FormId, Option<u8>)>,
-    pub ragdolls: Vec<RagdollAsk>,
-    /// SetRaceAlt's races by reference (not saved [documented: "Not save baked"]).
-    pub races: BTreeMap<FormId, FormId>,
-    /// The barter menu's sale filter: the form list and whether it is a whitelist.
-    pub barter_filter: Option<(FormId, bool)>,
-    /// StartNewGame was called: the engine goes to a new game.
-    pub start_new_game: bool,
-    /// ToggleAllPrimitives: primitives and markers shown.
-    pub primitives_shown: bool,
-    /// Waiting for the live renderer to consume them.
-    pub(crate) temp_particles: Vec<TempParticleRequest>,
 }
 
 /// AddDialogueTopicEntry's limits [documented: "between 0 and 16777215", "Up to 16"].
@@ -313,16 +242,6 @@ struct Eligibility {
 }
 
 impl Game<'_> {
-    /// SetRaceAlt's race for a reference (`Game::actor_race` reads it first).
-    pub(crate) fn itr_race(&self, r: FormId) -> Option<FormId> {
-        self.other.itr2.races.get(&r).copied()
-    }
-
-    /// ForceCombatTarget's target while it is alive (`Game::combat_target_of`).
-    pub(crate) fn itr_forced_target(&self, actor: FormId) -> Option<FormId> {
-        self.other.itr2.forced_targets.get(&actor).copied().filter(|&t| !self.is_dead(t))
-    }
-
     /// The dialogue menu's entries as ITR's rules leave them (`Game::build_choices`): the
     /// hidden topics and lines dropped, the ordered ones first by their order (ties and
     /// the rest keeping theirs) [documented: SetDialogueTopicHidden; SetDialogueTopicOrder];

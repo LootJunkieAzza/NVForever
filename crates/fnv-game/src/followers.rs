@@ -56,7 +56,7 @@ impl Game<'_> {
     }
 
     /// Whether `actor` resolves to an `NPC_` record (including placed `LVLN` leveled NPCs,
-    /// without following actor templates; same resolver as `nvse_nx::is_creature`).
+    /// without following actor templates; same resolver as `live_reads::is_creature`).
     pub fn is_human_npc(&self, actor: FormId) -> bool {
         let Some(base) = crate::functions::base_of(self, actor) else { return false };
         self.template_source(base, actor, |_| false).is_some_and(|(_, d)| &d.sig == b"NPC_")

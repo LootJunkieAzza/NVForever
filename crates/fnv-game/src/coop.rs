@@ -1261,11 +1261,11 @@ impl Game<'_> {
         let (icon, seconds) = (def.icon, def.display_seconds);
         let text = self.expand_codes(&text);
         self.emit(crate::trace::EventKind::MessageShown { message: m, text: Some(text.clone()), buttons: Vec::new(), hidden: Vec::new() });
-        let icon = match icon.and_then(|i| crate::nvse::record_value(self, i, "ICON", "")) {
+        let icon = match icon.and_then(|i| crate::live_reads::record_value(self, i, "ICON", "")) {
             Some(fnv_script::vm::XVal::Str(p)) => p,
             _ => String::new(),
         };
-        self.queue_corner_message(&text, &icon, seconds.map_or(crate::nvse_hud::CORNER_SECONDS, f64::from));
+        (crate::ext_calls::EXTENDER.queue_corner_message)(self, &text, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
         true
     }
 
