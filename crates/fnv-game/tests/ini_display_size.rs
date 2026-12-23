@@ -105,10 +105,46 @@ fn a_missing_default_fov_reads_the_players_view() {
 }
 
 #[test]
-fn an_ini_default_fov_is_kept() {
+fn the_live_default_fov_answers_above_an_ini_with_another() {
     let f = fixture(Some("[Display]\nfDefaultWorldFOV=90\nfDefault1stPersonFOV=60\n"));
     let mut g = game(&f);
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 90.0, "the INI's while no engine tells");
     g.ui.camera.settings_fov = (Some(75.0), Some(55.0));
-    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 90.0);
-    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 60.0);
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 75.0);
+    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 55.0);
+}
+
+#[test]
+fn a_slider_moved_after_a_scripts_write_is_read() {
+    // A script writes both keys, then the player moves both sliders: the settings page takes
+    // the write off the camera (nvforever settings.rs `set_fov`, `set_viewmodel_fov`), and
+    // the value the write left in the INI must not answer any more (#9467).
+    let f = fixture(None);
+    let mut g = game(&f);
+    g.ui.camera.settings_fov = (Some(75.0), Some(55.0));
+    let write = "Begin Function {}\nSetNumericINISetting \"fDefaultWorldFOV:Display\" 80\nSetNumericINISetting \"fDefault1stPersonFOV:Display\" 65\nEnd\n";
+    g.run_query(write, RunCtx::default()).unwrap();
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 80.0, "the script's own write");
+    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 65.0);
+    // The world slider alone: the other write stays.
+    g.ui.camera.ini_fov.0 = None;
+    g.ui.camera.settings_fov.0 = Some(95.0);
+    assert_eq!(number(&mut g, "fDefaultWorldFOV:Display"), 95.0, "the slider, not the old write");
+    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 65.0);
+    g.ui.camera.ini_fov.1 = None;
+    g.ui.camera.settings_fov.1 = Some(70.0);
+    assert_eq!(number(&mut g, "fDefault1stPersonFOV:Display"), 70.0);
+}
+
+#[test]
+fn get_string_ini_setting_answers_the_default_fov_too() {
+    let f = fixture(None);
+    let mut g = game(&f);
+    let read = "Begin Function {}\nSetFunctionValue (GetStringINISetting \"fDefaultWorldFOV:Display\")\nEnd\n";
+    assert!(!matches!(g.run_query(read, RunCtx::default()), Ok(XVal::Str(_))), "missing while no engine tells");
+    g.ui.camera.settings_fov = (Some(75.0), Some(55.0));
+    match g.run_query(read, RunCtx::default()) {
+        Ok(XVal::Str(s)) => assert_eq!(s.parse::<f64>().unwrap(), 75.0),
+        other => panic!("{other:?}"),
+    }
 }

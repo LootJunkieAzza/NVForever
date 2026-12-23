@@ -483,14 +483,19 @@ module's session-only lifetime.
 
 ## 12. Read-only INI getters (`GetNumericINISetting`, `GetStringINISetting`)
 
-- `fDefaultWorldFOV:Display` and `fDefault1stPersonFOV:Display` are answered with the player's
-  field of view when no INI text names them, not with the missing value: a script's own
-  `SetNumericINISetting`, else the settings page's (Field of view, Viewmodel field of view), as
-  `GetCameraFOV` reads them (ext-small.md). An INI text that names them is read first [hypothesis:
-  the original holds a value for both whatever the INI files say, 75 and 55 at start as
-  `GetCameraFOV` reports them; what the two getters return there with no INI line was not
-  captured; #9467]. A script that read the missing -1 as its base view and gave it to
-  `SetCameraFOV` zoomed the view to 1 degree.
+- `fDefaultWorldFOV:Display` and `fDefault1stPersonFOV:Display` are answered by both getters
+  with the player's field of view: a script's own `SetNumericINISetting`, else the settings
+  page's (Field of view, Viewmodel field of view), as `GetCameraFOV` reads them
+  (ext-small.md) [hypothesis: the original holds a value for both whatever the INI files say,
+  75 and 55 at start as `GetCameraFOV` reports them; what the two getters return there with no
+  INI line was not captured; #9467]. A script that read the missing -1 as its base view and
+  gave it to `SetCameraFOV` zoomed the view to 1 degree. The INI files are often silent:
+  `Fallout_default.ini` has `fDefault1stPersonFOV=55` and `fDefaultFOV=75` but no
+  `fDefaultWorldFOV` [observed: buckallobill, GOG and Steam files, #9714]. The live view is
+  read before an INI text that names the keys [design]: the engine takes no field of view
+  from that text, and a script's write stays there after the player moves the slider, so it
+  could answer with an old number. Only while no engine tells its view (headless runs) does
+  the INI text answer.
 - `GetNumericINISetting "key:section"` and `GetStringINISetting "key:section"` look up INI
   keys case-insensitively and return `-1` for missing numeric keys, keys without a `:section`
   suffix, or string-typed keys queried via `GetNumericINISetting` [observed: Fallout: New Vegas
