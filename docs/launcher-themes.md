@@ -20,16 +20,18 @@ The built-in themes never change: your own themes are copies.
 ## Styles
 
 [design: `docs/design/launcher-custom-themes.md` "Phase 4", #6949] A theme is colours. A style is a look:
-metal, enamel, neon, frames and icons, drawn in the colours of your theme. **Styles** in the theme
+metal, enamel, neon, frames and icons. **Styles** in the theme
 dropdown offers three by the artist Certified Unlucky:
 
 - **Riveted Metal**: rusty riveted plates and a dark screen in a metal frame.
 - **Atomic Radio**: teal and cream enamel, chrome lines and glowing tubes.
 - **Desert Dusk**: teal rust, neon and the desert at dusk behind the page.
 
-Tick one to turn it on and click it again to turn it off. None is on until you pick one. A style never
-changes your theme and works with every theme, your own too. All three were made to match
-**Mojave amber**.
+Tick one to turn it on and click it again to turn it off. None is on until you pick one. All three were
+made to match **Mojave amber** and work with every theme, your own too: theme and style meet half way. The
+style's lines and icons take on your theme's accent, and your theme's colours lean a little to the style
+while it is on. Glowing tubes, bulbs and neon signs keep their own colours. Your theme itself is not changed:
+turn the style off and its colours are back.
 
 While a style is on, your own theme's background and button pictures rest; its colours and window icon
 stay. If the launcher closed while loading a style, that style is off at the next start: click it to try

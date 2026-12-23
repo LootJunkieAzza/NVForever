@@ -334,8 +334,8 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
 
 `[design]` (#6949). The launcher says "style"; the code says `skin`, since egui has a `Style` type.
 
-- **What it is:** a look, drawn in the colours of the theme in use. One theme and at most one style are on at
-  the same time; picking one never changes the other. Three are built in, *Riveted Metal*, *Atomic Radio* and
+- **What it is:** a look, worn over the theme in use. One theme and at most one style are on at
+  the same time; picking one never changes the other's setting. Three are built in, *Riveted Metal*, *Atomic Radio* and
   *Desert Dusk*, drawn after three mockups by **Certified Unlucky**. Players cannot add styles: `theme.json`
   has no key for one. Without a style the launcher draws as before.
 - **Setting:** `[Launcher] Style=<id>` (`riveted`, `atomic`, `dusk`). Missing, empty or unknown means none, the
@@ -365,6 +365,19 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   - `light` inside a part is another whole part, worn while the theme's page is light.
   - `ink` is a style's own words (`text`, `weak`, `accent`, `good`, `bad`) and the backing's colour (`plate`);
     inside a button's picture it is `text` and `plate`. See "Readable" below.
+  - `blend` says how the style goes with a theme, see "Theme and style" below: `paper` and `accent`, the colours a
+    light theme leans to; `play`, how Play's face is told from its metal (`light`, the face's OKLab lightness, and
+    `frame`, the metal's width in pixels; without it the face is what has a strong colour); `shade`, how far in
+    from the left and the top the page's dark edges begin, in pixels; and `ink`, words for light themes only.
+  - `"keep": true` on a part leaves its picture as it is in every theme.
+- **Theme and style (`src/blend.rs`, `[design]`):** both go half of the way. While a style is worn, a light theme's
+  surfaces lean to the style's paper and its accent to the style's; a dark theme leans, less far, to Mojave amber,
+  and the style's pictures lean to the theme: lit lines and icons to its accent, metal a little to its ground.
+  On a light page the frames get lighter and the page darkens towards its edge; the bars stay dark. Words are then
+  moved towards black or white until they read. The theme's own file and setting are never changed, and without a
+  style its colours are exactly its own. Mojave amber, which the styles were made for, stays as it is, pictures
+  and all. Lamps and neon shine in their own colours in every theme: Atomic Radio's tubes (`top_bar_centre`) and
+  Desert Dusk's bulbs and neon (`top_bar`, `top_bar_centre`, `bottom_bar_strip`) say `keep`.
 - **Sizes (`metrics`, in points):** `top_bar_height` 60 to 120, `top_bar_padding` 4 to 24, `content_margin` 8 to
   48, `card_margin` 8 to 32, `side_bar_margin` 8 to 32, `bottom_bar_height` 48 to 160 (the default height: the
   player's own wins), `bottom_bar_padding` 4 to 24, `warning_padding` 4 to 16. In a small window they shrink
