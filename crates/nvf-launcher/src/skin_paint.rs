@@ -349,16 +349,33 @@ pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
     r
 }
 
+/// Draws the style's mark over the open page's button `tab`: across all of it, and past both its sides
+/// by as much as the picture's text area says.
+pub fn marker(ui: &Ui, tab: Rect) {
+    let w = worn(ui);
+    let Some(art) = w.as_ref().and_then(|w| w.art("selected_marker")) else { return };
+    let half = natural(art).y / 2.0;
+    let (left, right) = (tab.left() - points(art, art.text.left), tab.right() + points(art, art.text.right));
+    let at = Rect::from_min_max(egui::pos2(left, tab.center().y - half), egui::pos2(right, tab.center().y + half));
+    // What scrolls in the side bar is clipped at the buttons' sides.
+    let mut clip = ui.clip_rect();
+    (clip.min.x, clip.max.x) = (clip.min.x.min(left), clip.max.x.max(right));
+    let mut over = ui.painter().clone();
+    over.set_clip_rect(clip);
+    over.add(picture(ui, art, at));
+}
+
 /// How much of a page button the picture of `key` takes at its right, if the style in use has one.
-pub fn icon_room(ui: &Ui, key: &'static str) -> Option<f32> {
+/// `open`: it is the open page's.
+pub fn icon_room(ui: &Ui, key: &'static str, open: bool) -> Option<f32> {
     let w = worn(ui)?;
-    let art = w.icon(key, false)?;
+    let art = w.icon(key, open)?;
     Some(points(art, art.size[0]) + ICON_EDGE)
 }
 
 /// Draws the picture of the page button `key` at the right of the button `tab`.
-pub fn icon(ui: &Ui, key: &'static str, tab: Rect) {
-    if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key, false)) {
+pub fn icon(ui: &Ui, key: &'static str, tab: Rect, open: bool) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.icon(key, open)) {
         let size = egui::vec2(points(art, art.size[0]), points(art, art.size[1]));
         let middle = egui::pos2(tab.right() - ICON_EDGE - size.x / 2.0, tab.center().y);
         part(ui, art, Rect::from_center_size(middle, size));
@@ -686,7 +703,7 @@ mod tests {
             card(ui, |ui| ui.label("in it"));
             let r = ui.add(egui::TextEdit::singleline(text));
             text_box(ui, &r);
-            icon(ui, "mods", r.rect);
+            icon(ui, "mods", r.rect, false);
             warning(ui, "not there");
         }
     }
@@ -815,13 +832,42 @@ mod tests {
     }
 
     #[test]
+    fn the_marker_reaches_past_the_open_button() {
+        let json = r#"{"format":1,"author":"A","selected_marker":{"file":"m.png","insets":[10,0,10,0],"text":[8,0,6,0]},
+            "icons":{"game":{"file":"i.png","selected":{"file":"m.png"}}}}"#;
+        let pictures = [("m.png", skins::framed(30, 12, 0, 200)), ("i.png", skins::framed(20, 20, 0, 200))];
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &pictures)]), "s");
+        let tab = Rect::from_min_max(pos2(20.0, 8.0), pos2(200.0, 52.0));
+        skin::set(s.worn());
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // As in the side bar: what scrolls is clipped at the buttons' sides, and here below them.
+            ui.set_clip_rect(Rect::from_min_max(pos2(20.0, 0.0), pos2(200.0, 40.0)));
+            marker(ui, tab);
+        });
+        skin::set(None);
+        let drawn: Vec<_> = out.shapes.iter().filter(|c| matches!(c.shape, Shape::Mesh(_))).map(|c| (c.shape.visual_bounding_rect(), c.clip_rect)).collect();
+        out.drop_without_applying_deltas();
+        let at = Rect::from_min_max(pos2(12.0, 24.0), pos2(206.0, 36.0));
+        assert_eq!(drawn, [(at, Rect::from_min_max(pos2(12.0, 0.0), pos2(206.0, 40.0)))], "seen at both sides, still scrolled away below");
+        let (other, ctx) = page_style();
+        assert!(meshes(&frame(&ctx, Some(other), |ui| marker(ui, tab))).is_empty(), "a style without one");
+        // The open page's button has the picture made for it.
+        let (_, ctx) = page_style();
+        let wide = |open: bool| meshes(&frame(&ctx, s.worn(), |ui| {
+            assert_eq!(icon_room(ui, "game", open), Some(if open { 30.0 } else { 20.0 } + ICON_EDGE));
+            icon(ui, "game", tab, open);
+        }))[0].width();
+        assert_eq!((wide(false), wide(true)), (20.0, 30.0));
+    }
+
+    #[test]
     fn an_icon_stands_at_the_right_of_its_button() {
         let (worn, ctx) = page_style();
         let tab = Rect::from_min_max(pos2(12.0, 5.0), pos2(198.0, 47.0));
         let draw = |key: &'static str| meshes(&frame(&ctx, Some(worn.clone()), |ui| {
             // 26 wide, and as far from the button's end as it stands.
-            assert_eq!(icon_room(ui, key), (key == "mods").then_some(26.0 + ICON_EDGE));
-            icon(ui, key, tab);
+            assert_eq!(icon_room(ui, key, false), (key == "mods").then_some(26.0 + ICON_EDGE));
+            icon(ui, key, tab, false);
         }));
         let [one] = draw("mods")[..] else { panic!("one icon") };
         assert_eq!((one.size(), one.center().y), (vec2(26.0, 22.0), 26.0));

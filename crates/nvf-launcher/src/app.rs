@@ -3153,7 +3153,7 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let words = theme::heading_text(name);
     let mut font = crate::fonts::title(15.0);
     // Beside a style's picture the words stand at the left, and keep clear of it.
-    let icon = nav_icon(name).and_then(|key| Some((key, skin_paint::icon_room(ui, key)?)));
+    let icon = nav_icon(name).and_then(|key| Some((key, skin_paint::icon_room(ui, key, on)?)));
     if let Some((_, room)) = icon {
         let pad = ui.spacing().button_padding;
         let pad = crate::button_look::look_for(ui, theme::Kind::Tab).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
@@ -3168,7 +3168,10 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
         .stroke(Stroke::new(1.0, if on { theme::p().gold_dim } else { theme::p().line }));
     let r = ui.add(b);
     if let Some((key, _)) = icon {
-        skin_paint::icon(ui, key, r.rect);
+        skin_paint::icon(ui, key, r.rect, on);
+    }
+    if on {
+        skin_paint::marker(ui, r.rect);
     }
     if on && !shows_open(ui) {
         theme::glow(ui.painter(), r.rect);
