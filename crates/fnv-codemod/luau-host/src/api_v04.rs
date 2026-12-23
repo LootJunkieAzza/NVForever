@@ -202,6 +202,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_vfx_render_v04(lua, &nvf)?;
     install_anim_ik_v04(lua, &nvf)?;
     install_dialogue_v04(lua, &nvf)?;
+    install_content_v04(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1097,6 +1098,57 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("dialogue_v04", m)?;
+    Ok(())
+}
+
+/// `nvf.content_v04.define_perk(spec)`: 0.2's `content.define_perk` fields plus
+/// `icon`, `requirements` (`{ { actor_value = n, at_least = x }, ... }`) and
+/// `coop_only` (#6540).
+fn install_content_v04(lua: &Lua, nvf: &Table) -> Result<()> {
+    use nvforever_codemod::v02::PerkDef;
+    use nvforever_codemod::v04::{content_v04, PerkExtras, PerkRequirement};
+    let m = lua.create_table()?;
+    m.set(
+        "define_perk",
+        lua.create_function(|lua, t: Table| {
+            let small = |key: &str, default: u8| -> Result<u8> {
+                match opt_u32(&t, key)? {
+                    None => Ok(default),
+                    Some(v) => u8::try_from(v).map_err(|_| Error::runtime(format!("{key} must be 0 to 255"))),
+                }
+            };
+            let spec = PerkDef {
+                key: text(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: text(&t, "name")?,
+                description: opt_str(&t, "description")?.unwrap_or_default(),
+                min_level: small("min_level", 1)?,
+                ranks: small("ranks", 1)?,
+                playable: opt_bool(&t, "playable")?.unwrap_or(true),
+            };
+            let mut requirements = Vec::new();
+            if let Some(list) = t.get::<Option<Table>>("requirements")? {
+                for row in list.sequence_values::<Table>() {
+                    let row = row?;
+                    let code = opt_u32(&row, "actor_value")?.ok_or_else(|| Error::runtime("a requirement needs actor_value"))?;
+                    requirements.push(PerkRequirement {
+                        actor_value: u16::try_from(code).map_err(|_| Error::runtime("actor_value must be an actor value code"))?,
+                        at_least: opt_f32(&row, "at_least")?.ok_or_else(|| Error::runtime("a requirement needs at_least"))?,
+                    });
+                }
+            }
+            let extras = PerkExtras {
+                icon: opt_str(&t, "icon")?,
+                requirements,
+                coop_only: opt_bool(&t, "coop_only")?.unwrap_or(false),
+            };
+            match content_v04::define_perk_v04(&spec, &extras) {
+                Ok(res) => crate::api_v02::wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("content_v04", m)?;
     Ok(())
 }
 

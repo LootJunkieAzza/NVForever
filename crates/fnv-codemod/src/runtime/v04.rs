@@ -90,7 +90,7 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
+    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, content_v04, dialogue_v04,
     events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
     physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
     world_destruct,
@@ -2492,6 +2492,32 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl content_v04::Host for Data {
+    /// `content.define-perk` with a picture, requirements and "only in co-op" (#6540).
+    /// The stage, permission, quota and validation are 0.2's `define-perk`'s.
+    fn define_perk_v04(
+        &mut self,
+        spec: crate::runtime::v02::nvforever::api0_2_0::content::PerkDef,
+        extras: content_v04::PerkExtras,
+    ) -> Result<crate::runtime::v02::nvforever::api0_2_0::content::RuntimeFormResult, types::Error> {
+        self.v04_api("content-v04")?;
+        self.define_runtime_form_inner(crate::phase2c::RuntimeFormSpec::Perk(crate::phase2c::PerkDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            description: spec.description,
+            min_level: spec.min_level,
+            ranks: spec.ranks,
+            playable: spec.playable,
+            extras: Some(crate::phase2c::PerkExtras {
+                icon: extras.icon,
+                requirements: extras.requirements.into_iter().map(|r| (r.actor_value, r.at_least)).collect(),
+                coop_only: extras.coop_only,
+            }),
+        }))
     }
 }
 

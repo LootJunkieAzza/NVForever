@@ -1058,6 +1058,35 @@ interface dialogue-v04 {
     close-dialogue-scene: func(scene: u64) -> result<bool, error>;
 }
 
+// Gated by `content.define` (api = "0.4"). Gameplay tier (Wasm & Luau).
+// What a PERK needs beyond 0.2's `define-perk` (#6540): a picture, requirements of
+// its own and "only in co-op".
+interface content-v04 {
+    use nvforever:api/types@0.1.0.{error};
+    use nvforever:api/content@0.2.0.{perk-def, runtime-form-result};
+
+    // The player's permanent actor value (the game's actor value code) must be at
+    // least `at-least`, as the game's own perks write a requirement.
+    record perk-requirement {
+        actor-value: u16,
+        at-least: f32,
+    }
+
+    record perk-extras {
+        // A picture from the game's files: a `.dds` path under `textures\`. None
+        // keeps the picture of the perk `clone-from` names, if any.
+        icon: option<string>,
+        // The perk's requirements, all of which must hold (at most 8). They replace
+        // the requirements of the perk `clone-from` names.
+        requirements: list<perk-requirement>,
+        // Offered only in a co-op game.
+        coop-only: bool,
+    }
+
+    // `content.define-perk` with a picture, requirements and "only in co-op".
+    define-perk-v04: func(spec: perk-def, extras: perk-extras) -> result<runtime-form-result, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1079,6 +1108,7 @@ world code-mod-host-v04 {
     import vfx-render-v04;
     import anim-ik-v04;
     import dialogue-v04;
+    import content-v04;
     import events-v04;
 }
 
@@ -1102,6 +1132,7 @@ world code-mod-v04 {
     import vfx-render-v04;
     import anim-ik-v04;
     import dialogue-v04;
+    import content-v04;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

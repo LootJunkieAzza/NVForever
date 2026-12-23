@@ -90,7 +90,18 @@ pub struct Condition {
     pub rhs: Operand,
 }
 
+/// GetPermanentActorValue's condition index [observed: the masters' perk requirements,
+/// 495].
+pub const GET_PERMANENT_ACTOR_VALUE: u16 = 0x1EF;
+
 impl Condition {
+    /// A perk requirement as the masters write one: the subject's permanent actor value
+    /// `code` is at least `n` (GetPermanentActorValue ≥ n) [observed: Rapid Reload's two
+    /// conditions, Guns 30 and Agility 5].
+    pub fn permanent_value_at_least(code: u16, n: f64) -> Condition {
+        Condition { cmp: Cmp::Ge, or: false, run_on: RunOn::Subject, function: GET_PERMANENT_ACTOR_VALUE, params: vec![ArgValue::Enum(code)], rhs: Operand::Value(n) }
+    }
+
     pub fn opcode(&self) -> u16 {
         0x1000 + self.function
     }

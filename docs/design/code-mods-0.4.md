@@ -359,6 +359,29 @@ lapses whenever `allow_hosts` changes.*
 - **WIT surface (`dialogue-v04`):** `open-dialogue-scene`,
   `set-dialogue-stage`, `close-dialogue-scene`.
 
+## 11a. `content-v04`: what a registered perk still lacked (#6540) [design]
+
+- **Permission token:** `content.define`, the 0.2 token; no new permission.
+  Unlocks `nvforever:api/content-v04@0.4.0`.
+- **WIT surface:** `define-perk-v04(spec: perk-def, extras: perk-extras)`. It takes
+  0.2's `perk-def` unchanged and runs 0.2's `define-perk` path (stage, quota of 256
+  runtime forms, `(mod id, key)` identity, `runtime_forms_v1`), so a mod may move from
+  one call to the other without its perk changing id.
+- **Why a second function:** 0.2 is released, and a WIT record cannot grow a field
+  without breaking compiled guests.
+- **`perk-extras`:** `icon` (a relative `.dds` path under the game's `textures\`
+  folder, at most 260 bytes, no drive and no `..`: a mod ships no picture this way, it
+  names one the game's files or a texture mod provide), `requirements` (at most 8,
+  each "permanent actor value `actor-value` ≥ `at-least`", written into the game's data
+  as the masters write a perk requirement, GetPermanentActorValue ≥ n on the subject),
+  `coop-only`.
+- **Engine:** `engine/nvf-play/src/codemod_p2c.rs` `runtime_perk_def` builds the
+  game's `PerkDef`; `GameData::perk_coop_only` is the mark the level-up list
+  (`PerkSheet::of_player`) and the perk lists (ITR's GetAllPerks) read. With no mod
+  using it nothing changes: the mark lives in the runtime overlay behind its flag.
+- **Not here yet:** text in the chosen language from the mod's own `lang` files,
+  effects (entry points), and ids that agree between co-op players (#6540).
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -374,5 +397,5 @@ The bundled Luau script host (`crates/fnv-codemod/assets/luau_host.wasm`)
 implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motion
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
-`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `events_v04`). Motion-tier
+`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `content_v04`, `events_v04`). Motion-tier
 interfaces remain Wasm-only.

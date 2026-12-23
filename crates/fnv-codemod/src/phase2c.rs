@@ -217,6 +217,43 @@ pub struct PerkDef {
     pub min_level: u8,
     pub ranks: u8,
     pub playable: bool,
+    /// What 0.4's `define-perk-v04` adds; `None` from 0.2's `define-perk`.
+    pub extras: Option<PerkExtras>,
+}
+
+/// A registered perk's picture, requirements and "only in co-op" (`content-v04`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PerkExtras {
+    /// A `.dds` under the game's `textures\` folder; `None` keeps a cloned perk's.
+    pub icon: Option<String>,
+    /// (actor value code, least permanent value), all of which must hold.
+    pub requirements: Vec<(u16, f32)>,
+    pub coop_only: bool,
+}
+
+/// The most requirements one registered perk may have.
+pub const MAX_PERK_REQUIREMENTS: usize = 8;
+/// The longest picture path of a registered perk, in bytes.
+pub const MAX_PERK_ICON_BYTES: usize = 260;
+/// Actor value codes run below this [documented: GECK wiki Stats List, 0 to 72;
+/// `fnv_script::table::AV_NAMES`].
+pub const PERK_REQUIREMENT_AV_END: u16 = 73;
+
+/// A registered perk's picture: a relative `.dds` path that stays inside the game's
+/// `textures\` folder (either slash, no drive, no `..`).
+pub fn validate_perk_icon(path: &str) -> Result<(), String> {
+    let ok = !path.is_empty()
+        && path.len() <= MAX_PERK_ICON_BYTES
+        && path.to_ascii_lowercase().ends_with(".dds")
+        && !path.starts_with(['\\', '/'])
+        && !path.contains(':')
+        && path.split(['\\', '/']).all(|part| !part.is_empty() && part != ".." && part != ".")
+        && path.chars().all(|c| !c.is_control());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("perk icon {path:?} must be a relative .dds path under textures of at most {MAX_PERK_ICON_BYTES} bytes"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -630,6 +667,22 @@ pub fn validate_runtime_form_spec(spec: &RuntimeFormSpec) -> Result<(), String> 
             }
             if d.ranks == 0 {
                 return Err("perk ranks must be >= 1".to_string());
+            }
+            if let Some(extras) = &d.extras {
+                if let Some(icon) = &extras.icon {
+                    validate_perk_icon(icon)?;
+                }
+                if extras.requirements.len() > MAX_PERK_REQUIREMENTS {
+                    return Err(format!("perk requirements exceed {MAX_PERK_REQUIREMENTS}"));
+                }
+                for &(code, least) in &extras.requirements {
+                    if code >= PERK_REQUIREMENT_AV_END {
+                        return Err(format!("perk requirement names actor value {code}; the codes end at {}", PERK_REQUIREMENT_AV_END - 1));
+                    }
+                    if !least.is_finite() || !(0.0..=1000.0).contains(&least) {
+                        return Err(format!("perk requirement at-least {least} is outside 0 to 1000"));
+                    }
+                }
             }
         }
         RuntimeFormSpec::Faction(d) => {

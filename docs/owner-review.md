@@ -1248,11 +1248,17 @@ NVForever's own compiler. Hooks for ESP scripts are a third option.
 
 Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is built.
 
-- **How the first-party mod ships and starts (#6540, step 3).** Proposed: its files are
-  built into the game and written to the home's `codemods` folder at start, it is on
-  with its permissions accepted without the prompt, and the launcher and the Code Mods
-  page list it and turn it off like any mod. Rule otherwise (a folder in the release
-  archive, or the prompt shown once) and the step changes shape, not size.
+- **Ruled 2026-12-23 (owner, in session): the co-op perks leave the engine like the
+  minigames and extras.** Healing Hands and Quack Surgeon become a code mod in the
+  official source (`LootJunkieAzza/NVForever-Codemods`), installed and turned on by the
+  player; nothing is built into the game and co-op does not rely on them. This replaces
+  #6540's "ships with NVForever and is on by default" and the 2026-12-07 note that the
+  two perks' bonuses stay inside the engine's revive: the engine's revive is a plain
+  Stimpak revive, and what the perks add is the mod's to do.
+- **Ruled 2026-12-23 (owner, in session): one code mod for all of it.** The perks, the
+  minigames and the extras (#6538 Part 2's rows) go into a single code mod in the
+  official source, the perks first and each other row as its API lands; a row is a
+  switch in that mod's settings, so one can be off without the others.
 - **New API areas the other rows need** (AGENTS.md: a new capability domain needs your
   word). A prompt with a second action beside the original one (campfire, #9732); the
   cursor's position and models from the game's files as light visuals and hand props

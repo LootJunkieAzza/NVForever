@@ -1772,6 +1772,23 @@ declare nvf: {
         close_dialogue_scene: (scene: number) -> (boolean?, HostError?),
     },
 
+    content_v04: {
+        -- content.define_perk's fields (key, name, description, clone_from, min_level,
+        -- ranks, playable) plus a picture, requirements and "only in co-op".
+        define_perk: (spec: {
+            key: string,
+            name: string,
+            description: string?,
+            clone_from: number?,
+            min_level: number?,
+            ranks: number?,
+            playable: boolean?,
+            icon: string?,
+            requirements: { { actor_value: number, at_least: number } }?,
+            coop_only: boolean?,
+        }) -> (RuntimeFormResult?, HostError?),
+    },
+
     events_v04: {
         subscribe: (kind: EventV04Kind) -> (),
         unsubscribe: (kind: EventV04Kind) -> (),

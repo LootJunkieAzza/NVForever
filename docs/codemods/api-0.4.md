@@ -36,6 +36,7 @@ checks.
 | `vfx.draw` / `render.material` / `assets.preload` *(0.2+/0.3+/0.3.1+)* | `vfx-render-v04` | Static prop batches, local reflection probes, GPU texture capability queries |
 | `anim.rig` / `combat.vats` *(0.3+/0.4)* | `anim-ik-v04` | `NavGraph` rig locomotion and joint-bound physics/VATS hit proxies |
 | `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
+| `content.define` *(0.2+)* | `content-v04` | A registered perk's picture, requirements and "only in co-op" |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -108,6 +109,7 @@ permissions = ["events", "audio.radio"]
 | `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
 | `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
+| `content-v04` | `nvf.content_v04` | `v04::content_v04` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -245,3 +247,21 @@ are Wasm-only.
   `close-dialogue-scene`.
 - Subscribe to `events-v04::dialogue-choice` and `dialogue-closed`. Modal input
   leases always release cleanly on close, `Esc`, interrupt, or mod unload.
+
+
+### 11. A perk with a picture, requirements and "only in co-op" (`content-v04`, `content.define`)
+- `define-perk-v04(spec, extras)` registers a perk as `content.define-perk` does
+  (same key, form id, quota and save behaviour) and adds what a PERK record has
+  beside its name: `icon`, a `.dds` from the game's files given as a path under
+  `textures\`; `requirements`, up to `8` rows of "the player's permanent actor value
+  `actor-value` is at least `at-least`" (the game's actor value codes, `0` to `72`;
+  `at-least` from `0` to `1000`), all of which must hold; and `coop-only`, which keeps
+  the perk off the level-up list outside a co-op game.
+- With `clone-from`, the extras' requirements replace the source perk's (an empty
+  list means none), and no `icon` keeps the source's picture.
+- Luau: `nvf.content_v04.define_perk({ key = "medic", name = "Medic", min_level = 2,
+  icon = "interface\\icons\\...\\medic.dds",
+  requirements = { { actor_value = 5, at_least = 6 } }, coop_only = true })`.
+- The engine treats the perk as any PERK: the level-up list shows it with its
+  requirement line, the Pip-Boy lists it once taken with its picture, and the perk
+  functions read it. It has no effects of its own (entry points) yet.

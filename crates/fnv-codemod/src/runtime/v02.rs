@@ -2911,7 +2911,7 @@ impl Data {
         self.scope.state().phase2c()
     }
 
-    fn define_runtime_form_inner(
+    pub(super) fn define_runtime_form_inner(
         &mut self,
         spec: phase2c::RuntimeFormSpec,
     ) -> Result<content::RuntimeFormResult, types::Error> {
@@ -3076,6 +3076,7 @@ impl content::Host for Data {
             min_level: spec.min_level,
             ranks: spec.ranks,
             playable: spec.playable,
+            extras: None,
         }))
     }
 

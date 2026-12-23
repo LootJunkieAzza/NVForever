@@ -1710,6 +1710,9 @@ pub(crate) fn sync_phase2c_world(
                 rt.game
                     .data
                     .upsert_runtime_perk(fid, runtime_perk_def(rt.game.data, perk, full_name.as_deref()));
+                rt.game
+                    .data
+                    .set_runtime_perk_coop_only(fid, perk.extras.as_ref().is_some_and(|e| e.coop_only));
             }
             rt.game
                 .data
@@ -2123,6 +2126,19 @@ fn runtime_perk_def(
     def.min_level = spec.min_level;
     def.ranks = spec.ranks.max(1);
     def.playable = spec.playable;
+    // 0.4's `define-perk-v04`: a picture and requirements of the perk's own.
+    if let Some(extras) = &spec.extras {
+        if let Some(icon) = &extras.icon {
+            def.icon = Some(icon.clone());
+        }
+        def.conditions = Some(
+            extras
+                .requirements
+                .iter()
+                .map(|&(code, least)| fnv_game::cond::Condition::permanent_value_at_least(code, f64::from(least)))
+                .collect(),
+        );
+    }
     def
 }
 
@@ -3013,6 +3029,7 @@ mod tests {
                     min_level,
                     ranks: 2,
                     playable: true,
+                    extras: None,
                 }),
             })]);
             FormId(form_id)
@@ -3047,6 +3064,73 @@ mod tests {
         let rt = script.rt.as_mut().unwrap();
         assert!(!rt.game.data.is_perk(first) && !rt.game.data.is_perk(second));
         assert!(!PerkSheet::of_player(&mut rt.game, 10).perks.contains(&second));
+    }
+
+    /// Code Mods 0.4's perk extras (#6540): the picture and the requirements are the
+    /// perk's own (they replace a cloned perk's requirements), and a perk marked "only in
+    /// co-op" is offered at a level-up only in a co-op game.
+    #[test]
+    fn a_defined_perks_picture_requirements_and_coop_only_reach_the_game() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_codemod::phase2c::{PerkDef, PerkExtras};
+        use fnv_game::actor_values::CHARISMA;
+        use fnv_game::levelup::PerkSheet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = Phase2cBridge::default();
+        let mut world = build_actor_play_world(dir.path(), &bridge);
+        let owner = test_owner("mod-a", 1);
+        let define = |key: &str, clone_from: Option<u32>, extras: Option<PerkExtras>, token: u64| {
+            let form_id = bridge.allocate_runtime_form("mod-a", key, RuntimeFormKind::Perk).unwrap();
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::DefineRuntimeForm {
+                owner: owner.clone(),
+                token: HandleToken::new(token).unwrap(),
+                form_id,
+                spec: RuntimeFormSpec::Perk(PerkDef {
+                    key: key.to_owned(),
+                    clone_from,
+                    name: key.to_owned(),
+                    description: String::new(),
+                    min_level: 2,
+                    ranks: 1,
+                    playable: true,
+                    extras,
+                }),
+            })]);
+            FormId(form_id)
+        };
+        let icon = r"interface\icons\ours\medic.dds";
+        // Charisma no player has: the requirement is what keeps the perk from being taken.
+        let medic = define("medic", None, Some(PerkExtras { icon: Some(icon.into()), requirements: vec![(CHARISMA, 11.0)], coop_only: true }), 1);
+        world.run_system_once(sync_phase2c_world).unwrap();
+        // A clone with extras that name no requirement: the source's requirement is gone,
+        // its picture is kept.
+        let open = define("open", Some(medic.0), Some(PerkExtras::default()), 2);
+        // A 0.2 clone (no extras): everything of the source's is kept.
+        let same = define("same", Some(medic.0), None, 3);
+        world.run_system_once(sync_phase2c_world).unwrap();
+
+        let mut script = world.resource_mut::<crate::script::ScriptState>();
+        let rt = script.rt.as_mut().unwrap();
+        let data = rt.game.data;
+        let p = data.perk(medic).unwrap();
+        assert_eq!(p.icon.as_deref(), Some(icon));
+        assert_eq!(p.conditions, Some(vec![fnv_game::cond::Condition::permanent_value_at_least(CHARISMA, 11.0)]));
+        assert_eq!(data.perk(open).unwrap().conditions, Some(Vec::new()));
+        assert_eq!(data.perk(open).unwrap().icon.as_deref(), Some(icon));
+        assert_eq!(data.perk(same).unwrap().conditions, p.conditions);
+        assert!(data.perk_coop_only(medic) && !data.perk_coop_only(open) && !data.perk_coop_only(same));
+
+        // Out of a co-op game the co-op perk is not on the list at all.
+        rt.game.coop_session = false;
+        let sheet = PerkSheet::of_player(&mut rt.game, 10);
+        assert!(!sheet.perks.contains(&medic) && sheet.can_take(open));
+        assert!(sheet.perks.contains(&same) && !sheet.can_take(same), "listed, its requirement unmet");
+        // In one it is listed, and its requirement still decides.
+        rt.game.coop_session = true;
+        let sheet = PerkSheet::of_player(&mut rt.game, 10);
+        assert!(sheet.perks.contains(&medic) && !sheet.can_take(medic));
+        rt.game.coop_session = false;
     }
 
     #[test]

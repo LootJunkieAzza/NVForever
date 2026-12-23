@@ -45,10 +45,9 @@
 //!   Wine, Scotch, Dixon's Whiskey, Absinthe, Moonshine, Wasteland Tequila…); the
 //!   scorpion poisons and Datura Antivenom are also of equip type 13 and have not].
 
-use crate::cond::{Cmp, Condition, Operand, RunOn};
+use crate::cond::Condition;
 use crate::data::{GameData, PerkDef};
 use crate::Game;
-use fnv_script::vm::ArgValue;
 use fnv_sim::FormId;
 
 /// Healing Hands and Quack Surgeon (NVForever's records, in no plugin's FormID range:
@@ -60,8 +59,6 @@ pub const QUACK_SURGEON: FormId = FormId(0xFE00_B002);
 pub const LEVEL: u8 = 2;
 /// The Stimpak (main's `unconscious::STIMPAK`).
 pub use crate::unconscious::STIMPAK;
-/// GetPermanentActorValue's condition index [observed: the masters' requirements, 495].
-const GET_PERMANENT_ACTOR_VALUE: u16 = 0x1EF;
 /// The pictures: the base game's own perk pictures from its archives, so nothing new is
 /// shipped (owner, 2026-11-28) [observed: FalloutNV.esm's PERK records BetterHealing
 /// 0015C60B and LivingAnatomy 00146099 name these two icons].
@@ -69,7 +66,7 @@ pub const HEALING_HANDS_ICON: &str = r"interface\icons\pipboyimages\perks\perk_b
 pub const QUACK_SURGEON_ICON: &str = r"interface\icons\pipboyimages\perks\perk_living_anatomy.dds";
 
 fn at_least(code: u16, n: f64) -> Condition {
-    Condition { cmp: Cmp::Ge, or: false, run_on: RunOn::Subject, function: GET_PERMANENT_ACTOR_VALUE, params: vec![ArgValue::Enum(code)], rhs: Operand::Value(n) }
+    Condition::permanent_value_at_least(code, n)
 }
 
 /// A co-op perk; `name` and `description` come already in the chosen language (`tr`). The
@@ -318,7 +315,7 @@ mod tests {
         assert_eq!((p.min_level, p.ranks, p.playable), (LEVEL, 1, true));
         let c = p.conditions.unwrap();
         assert_eq!(c.len(), 2);
-        assert!(c.iter().all(|c| c.function == GET_PERMANENT_ACTOR_VALUE && c.cmp == Cmp::Ge));
+        assert!(c.iter().all(|c| c.function == crate::cond::GET_PERMANENT_ACTOR_VALUE && c.cmp == crate::cond::Cmp::Ge));
         assert!(is_coop_perk(HEALING_HANDS) && is_coop_perk(QUACK_SURGEON) && !is_coop_perk(STIMPAK));
     }
 }

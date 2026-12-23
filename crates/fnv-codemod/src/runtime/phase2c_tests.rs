@@ -563,3 +563,101 @@ function-prefix = "P2cQ_"
         "quota-rejected spawn_ref calls must never allocate past 256 world refs"
     );
 }
+
+/// Code Mods 0.4 `content-v04.define-perk-v04` from Luau (#6540): the picture, the
+/// requirements and "only in co-op" reach the registry beside 0.2's fields, and a bad
+/// picture path, a requirement on no actor value and too many requirements are refused
+/// without a form.
+#[test]
+fn luau_v04_define_perk_carries_picture_requirements_and_coop_only() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    local res, err = nvf.content_v04.define_perk({
+        key = "night-shift",
+        name = "Night Shift",
+        description = "Ours.",
+        min_level = 4,
+        ranks = 2,
+        icon = "interface\\icons\\ours\\night_shift.dds",
+        requirements = { { actor_value = 5, at_least = 6 }, { actor_value = 41, at_least = 30 } },
+        coop_only = true,
+    })
+    assert(res ~= nil and err == nil, "define_perk failed: " .. tostring(err and err.message))
+    local plain = nvf.content_v04.define_perk({ key = "plain", name = "Plain" })
+    assert(plain ~= nil, "a perk with no extras is accepted")
+    local bad = {
+        { key = "bad-icon", name = "B", icon = "..\\secret.dds" },
+        { key = "bad-ext", name = "B", icon = "interface\\a.png" },
+        { key = "bad-av", name = "B", requirements = { { actor_value = 73, at_least = 1 } } },
+        { key = "bad-least", name = "B", requirements = { { actor_value = 5, at_least = -1 } } },
+    }
+    local many = {}
+    for i = 1, 9 do many[i] = { actor_value = 5, at_least = i } end
+    bad[#bad + 1] = { key = "bad-many", name = "B", requirements = many }
+    for _, spec in ipairs(bad) do
+        local r, e = nvf.content_v04.define_perk(spec)
+        assert(r == nil and e ~= nil and e.code == "invalid-arg", spec.key .. " must be refused")
+    end
+end
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "p2c-perk-v04"
+name = "Perk extras"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "define-perk-v04"
+permissions = ["content.define"]
+function-prefix = "P2cP_"
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let p2c = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::clone(&p2c) as Arc<dyn Phase2cHost>).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("p2c-perk-v04"));
+
+    let perks: Vec<crate::phase2c::PerkDef> = p2c
+        .actions()
+        .into_iter()
+        .filter_map(|a| match a {
+            Phase2cAction::Command(Phase2cCommand::DefineRuntimeForm { spec: crate::phase2c::RuntimeFormSpec::Perk(p), .. }) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(perks.len(), 2, "the refused ones define nothing: {perks:?}");
+    assert_eq!(
+        perks[0],
+        crate::phase2c::PerkDef {
+            key: "night-shift".into(),
+            clone_from: None,
+            name: "Night Shift".into(),
+            description: "Ours.".into(),
+            min_level: 4,
+            ranks: 2,
+            playable: true,
+            extras: Some(crate::phase2c::PerkExtras {
+                icon: Some(r"interface\icons\ours\night_shift.dds".into()),
+                requirements: vec![(5, 6.0), (41, 30.0)],
+                coop_only: true,
+            }),
+        }
+    );
+    assert_eq!(perks[1].extras, Some(crate::phase2c::PerkExtras::default()));
+    for key in ["bad-icon", "bad-ext", "bad-av", "bad-least", "bad-many"] {
+        assert!(p2c.resolve_runtime_form("p2c-perk-v04", key).is_none(), "{key} got a form");
+    }
+}

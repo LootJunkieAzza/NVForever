@@ -330,7 +330,7 @@ impl PerkSheet {
             .perk_ids()
             .into_iter()
             .filter(|id| {
-                (g.coop_session || !crate::coop_perks::is_coop_perk(*id))
+                (g.coop_session || !(crate::coop_perks::is_coop_perk(*id) || g.data.perk_coop_only(*id)))
                     && g.perk_def(*id).is_some_and(|p| {
                         !p.is_trait && p.playable && !p.hidden && p.min_level > 0 && g.player.perks.get(id).copied().unwrap_or(0) < p.ranks.max(1)
                     })

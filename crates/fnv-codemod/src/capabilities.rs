@@ -156,7 +156,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "content.define",
         "Add items, actors and world objects",
-        &["content", "quests-world", "rpg-economy", "status-effects"],
+        &["content", "content-v04", "quests-world", "rpg-economy", "status-effects"],
     ),
     v02("ai.control", "Direct actors and companions", &["ai-patrols"]),
     v02("dialogue.write", "Add dialogue", &["dialogue-audio"]),
@@ -426,6 +426,7 @@ const V04_GATED: &[&str] = &[
     "vfx-render-v04",
     "anim-ik-v04",
     "dialogue-v04",
+    "content-v04",
     "events-v04",
 ];
 
@@ -620,6 +621,7 @@ pub(crate) fn import_any_permissions(
             _ => &["anim.rig"],
         },
         "dialogue-v04" => &["dialogue.scene"],
+        "content-v04" => &["content.define"],
         "events-v04" => &["events"],
         _ => &[],
     }
