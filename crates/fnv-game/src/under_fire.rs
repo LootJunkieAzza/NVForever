@@ -57,7 +57,7 @@ impl UnderFire {
 impl Game<'_> {
     /// `shooter` fired its weapon: a shot at the actor it fights now. Not the player's
     /// (module notes), nor a shot of an actor that fights nobody.
-    pub(crate) fn note_shot(&mut self, shooter: FormId) {
+    pub fn note_shot(&mut self, shooter: FormId) {
         let Some(target) = self.fights_now(shooter).filter(|&t| t != FormId::PLAYER_REF) else { return };
         let Some(at) = position(self, shooter) else { return };
         self.awareness.under_fire.shots.insert((target, shooter), (self.time, at));

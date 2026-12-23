@@ -584,7 +584,7 @@ fn the_crosshair_copy_has_an_alpha_to_read() {
 #[test]
 fn copies_exist_by_name_and_index_on_load_and_rebuild() {
     use fnv_esm::{LoadOrder, Plugin, Schema};
-    use fnv_game::{ui_loading, Game, GameConfig, GameData};
+    use fnv_game::{ui_loading, GameConfig, GameData};
     use fnv_script::FunctionTable;
     use fnv_sim::{FormStore, RefTable, SimConfig, World};
     let plugins = vec![Plugin::parse(&common::tes4(), "Empty.esm".into()).unwrap()];
@@ -595,7 +595,7 @@ fn copies_exist_by_name_and_index_on_load_and_rebuild() {
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &functions, &refs);
-    let mut game = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+    let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
     for _ in 0..2 {
         let files = copy_files(&[]);
         ui_loading::load(&mut game, Box::new(files), ["menus/hud.xml".into()]);

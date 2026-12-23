@@ -220,7 +220,7 @@ pub(crate) fn start_fade_move(g: &mut Game, r: FormId, marker: FormId, offset: [
 
 /// Put `r` at `pos` in `cell` (with `angles` in radians, else its own), told as MoveTo
 /// tells a move ([`move_ref`]); JIP's moves and rotations (`crate::nvse_jip13`).
-pub(crate) fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
+pub fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
     let from = (r == FormId::PLAYER_REF).then(|| g.world.peek(r).map(|p| (p.cell, p.pos))).flatten();
     let cell = cell.map(|c| g.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
     let Ok(s) = g.world.get(r) else { return };

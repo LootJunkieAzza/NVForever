@@ -539,7 +539,7 @@ impl Awareness {
         }
     }
 
-    pub(crate) fn hunts(&self, who: FormId) -> bool {
+    pub fn hunts(&self, who: FormId) -> bool {
         self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
     }
 
@@ -838,7 +838,7 @@ impl Awarenesses {
 }
 
 /// Where a reference is now, game space.
-pub(crate) fn position(g: &Game, r: FormId) -> Option<[f32; 3]> {
+pub fn position(g: &Game, r: FormId) -> Option<[f32; 3]> {
     g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos))
 }
 
@@ -2233,7 +2233,7 @@ impl Game<'_> {
 
 /// How a combat start ended ([`Game::start_combat_outcome`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CombatStart {
+pub enum CombatStart {
     Started,
     /// The actor cannot fight (dead, a fixture, restrained, the player …).
     Refused,
@@ -2284,7 +2284,7 @@ impl Game<'_> {
     }
 
     /// [`Game::start_combat`], telling a refusal from a handler's veto.
-    pub(crate) fn start_combat_outcome(&mut self, actor: FormId, target: FormId) -> CombatStart {
+    pub fn start_combat_outcome(&mut self, actor: FormId, target: FormId) -> CombatStart {
         self.begin_combat(actor, target, None)
     }
 

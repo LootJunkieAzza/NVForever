@@ -662,7 +662,7 @@ into it.
 
 **Compatibility** (`fnv_actor::furniture_facts`) has three answers. What the actor is comes
 from its own record, a leveled base's pick if its base is a list: `NPC_` is a person and `CREA`
-a creature, whatever template its model comes from (`fnv_game::nvse_nx::is_creature`). Its
+a creature, whatever template its model comes from (`fnv_extender::nvse_nx::is_creature`). Its
 skeleton is the one that template gives.
 
 | | Skeleton found, tree gives a clip from its folder | Skeleton found, no such clip | Skeleton not found, or the actor or the model not read |

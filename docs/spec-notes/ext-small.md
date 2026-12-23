@@ -1,6 +1,6 @@
 # The small extender plugins, CacheUI's and Anh's last (2026-11-01)
 
-Built in `crates/fnv-game/src/nvse_small.rs` (ArrayToString in the VM,
+Built in `crates/fnv-extender/src/nvse_small.rs` (ArrayToString in the VM,
 `crates/fnv-script/src/vm/anh.rs`): the plugins of #1020 (BookMenu, ButcherPete,
 ClimateControl, Command Extender, HotReload, Overcharge, PostalOut, TTW, Stewie's Tweaks,
 hNVSE, yUI, and the catalogue's "Sandbox" row), CacheUI's last eight (#1013), Anh's last

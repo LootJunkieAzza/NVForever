@@ -48,6 +48,7 @@ pub mod step_lift;
 mod tests;
 mod trace;
 
+use fnv_extender::traits::*;
 use crate::dropped;
 use crate::player::Player;
 use crate::seamless::{StageEvent, Staged};
@@ -1309,7 +1310,7 @@ impl PhysState {
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
     }
 
-    /// The height JIP's ClampToGround puts reference `id` at (`fnv_game::nvse_jippp`;
+    /// The height JIP's ClampToGround puts reference `id` at (`fnv_extender::nvse_jippp`;
     /// docs/spec-notes/ext-jippp.md §2): the ground straight below its origin `at`, its own
     /// collision, character and hit volumes left out, as [`Self::ground_below`] finds it from
     /// [`CLAMP_LIFT`] above the origin down to [`CLAMP_REACH`] below. `cell` is the

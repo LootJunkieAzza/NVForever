@@ -105,7 +105,7 @@ ESM gap audit row 14 (docs/handoff/esm-gap-audit-2026-10-21.md). Code:
 ## 5. The extender's note functions (#984)
 
 JIP's GetNoteRead and JohnnyGuitar's note getters and setters, in
-`crates/fnv-game/src/nvse_notes.rs` [documented: each page]:
+`crates/fnv-extender/src/nvse_notes.rs` [documented: each page]:
 
 | Function | NVForever |
 |---|---|

@@ -71,7 +71,7 @@ pub struct LevelUp {
     /// The part under the pointer (drawn lit).
     pub hover: Option<Part>,
     /// ShowPerkMenu's or ShowSkillMenu's title in place of the level's
-    /// (`fnv_game::nvse_showoff5::LevelUpOpen`).
+    /// (`fnv_extender::nvse_showoff5::LevelUpOpen`).
     pub title: Option<String>,
     /// ShowPerkMenu: the perks page alone, without Back.
     pub perks_only: bool,
