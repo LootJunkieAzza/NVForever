@@ -122,7 +122,7 @@ pub const STYLES: &[BuiltIn] = &[BuiltIn {
 }];
 
 /// The parts that are neither buttons nor icons, by their keys in `skin.json`.
-const PARTS: [(&str, PartKind); 15] = [
+const PARTS: [(&str, PartKind); 16] = [
     ("top_bar", PartKind::TopBar),
     ("side_bar", PartKind::SideBar),
     ("bottom_bar", PartKind::BottomBar),
@@ -131,6 +131,7 @@ const PARTS: [(&str, PartKind); 15] = [
     ("top_bar_readout", PartKind::TopBarCentre),
     ("bottom_bar_strip", PartKind::BottomBarStrip),
     ("message_frame", PartKind::MessageFrame),
+    ("page_scene", PartKind::PageScene),
     ("content_frame", PartKind::ContentFrame),
     ("content_decoration", PartKind::ContentDecoration),
     ("card_frame", PartKind::CardFrame),

@@ -105,6 +105,61 @@ pub fn decoration(ui: &Ui) {
     ui.painter().add(tinted(ui, art, Rect::from_min_size(egui::pos2(x, y), size), decoration_tint()));
 }
 
+/// The most the scene behind a page shows, out of 255.
+const SCENE_MOST: u8 = 235;
+/// The least solid a card over it is.
+const CARD_LEAST: u8 = 150;
+
+/// Whether the words of a page read on both of `grounds` (the ends of what may lie there) as they
+/// should: at [`CUT_RATIO`], or as well as on `plain` where that is less, scanlines counted.
+fn page_reads(p: &theme::Palette, plain: Color32, grounds: [Color32; 2]) -> bool {
+    [p.text, p.weak, p.accent_text, p.gold_text, p.good, p.bad, p.loser].into_iter().all(|ink| {
+        let brighter = |c: Color32| theme::luminance(c) > theme::luminance(ink);
+        let lined = |c: Color32| scanlined(ink, c, theme::Scanlines::Strong.alpha());
+        grounds.into_iter().all(|c| {
+            brighter(c) == brighter(plain) && theme::contrast(ink, c) >= CUT_RATIO.min(theme::contrast(ink, plain)) && (!p.scanlines || lined(c) >= CUT_RATIO.min(lined(plain)))
+        })
+    })
+}
+
+/// The two ends of what the scene `art` shows at `strength` over the page of `p`.
+fn scene_ends(art: &Art, p: &theme::Palette, strength: u8) -> [Color32; 2] {
+    let (dark, light) = art.range.over(p.bg);
+    [over(p.bg, dark, strength), over(p.bg, light, strength)]
+}
+
+/// How strong (out of 255) the scene `art` is behind a page of `p`: as much as its words can stand on.
+fn scene_strength(art: &Art, p: &theme::Palette) -> u8 {
+    (0..=SCENE_MOST).rev().find(|&a| page_reads(p, p.bg, scene_ends(art, p, a))).unwrap_or(0)
+}
+
+/// How solid (out of 255) a card over that scene is: as little as its words need.
+fn card_strength(art: &Art, p: &theme::Palette) -> u8 {
+    let ends = scene_ends(art, p, scene_strength(art, p));
+    (CARD_LEAST..=255).find(|&a| page_reads(p, p.card, ends.map(|c| over(c, p.card, a)))).unwrap_or(255)
+}
+
+/// [`scene_strength`] and [`card_strength`], worked out once for a picture and a theme.
+fn scene_look(ui: &Ui, art: &Art) -> (u8, u8) {
+    let (p, id) = (theme::p(), egui::Id::unique(("skin-scene", art.texture.id())));
+    let before = ui.data(|d| d.get_temp::<(theme::Palette, (u8, u8))>(id));
+    if let Some((_, look)) = before.filter(|(of, _)| *of == p) {
+        return look;
+    }
+    let look = (scene_strength(art, &p), card_strength(art, &p));
+    ui.data_mut(|d| d.insert_temp(id, (p, look)));
+    look
+}
+
+/// Draws the style's scene behind the whole page whose content `ui` is: its lower corners keep their
+/// size at the page's sides, and what is between them stretches.
+pub fn scene(ui: &Ui) {
+    if let Some(art) = worn(ui).as_ref().and_then(|w| w.art("page_scene")) {
+        let tint = Color32::WHITE.gamma_multiply_u8(scene_look(ui, art).0);
+        ui.painter().add(tinted(ui, art, ui.clip_rect(), tint));
+    }
+}
+
 /// The size of `art` in points when it is drawn as it is.
 fn natural(art: &Art) -> egui::Vec2 {
     egui::vec2(points(art, art.size[0]), points(art, art.size[1]))
@@ -444,7 +499,8 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let slot = ui.painter().add(egui::Shape::Noop);
     let r = egui::Frame::new().inner_margin(egui::Margin::same(margin as i8)).show(ui, add);
     let (whole, (inset, radius)) = (r.response.rect, card_fill(art));
-    ui.painter().set(slot, egui::Shape::Vec(vec![egui::Shape::rect_filled(whole.shrink(inset), radius, p.card), picture(ui, art, whole)]));
+    let fill = w.as_ref().and_then(|w| w.art("page_scene")).map_or(p.card, |scene| panel_fill(p.card, scene_look(ui, scene).1));
+    ui.painter().set(slot, egui::Shape::Vec(vec![egui::Shape::rect_filled(whole.shrink(inset), radius, fill), picture(ui, art, whole)]));
     r.inner
 }
 
@@ -1161,6 +1217,106 @@ pub(crate) mod tests {
                 assert!(on >= TEXT_RATIO.min(bare), "{name}: {ink:?} at {on}, bare {bare}");
             }
         }
+    }
+
+    /// The colours whose words stand on a page or on a card of it.
+    fn page_words(p: &theme::Palette) -> [Color32; 7] {
+        [p.text, p.weak, p.accent_text, p.gold_text, p.good, p.bad, p.loser]
+    }
+
+    /// Grounds of a scene as dark or as light as the page's own, and brighter and darker than that.
+    fn scenes(p: &theme::Palette) -> Vec<Range> {
+        if theme::dark_text(p) { vec![grey(200, 255), grey(120, 250), grey(0, 255)] } else { vec![grey(0, 40), grey(20, 110), grey(0, 255)] }
+    }
+
+    #[test]
+    fn the_scene_is_as_strong_as_the_words_allow() {
+        for (name, p) in palettes() {
+            theme::set_palette(p);
+            let strength: Vec<u8> = scenes(&p).into_iter().map(|range| {
+                let a = scene_strength(&art(range), &p);
+                for v in range.lo[0]..=range.hi[0] {
+                    let ground = over(p.bg, Color32::from_gray(v), a);
+                    for ink in page_words(&p) {
+                        let (bare, on) = (theme::contrast(ink, p.bg), theme::contrast(ink, ground));
+                        assert!(on >= TEXT_RATIO.min(bare), "{name}: {ink:?} at {on} on {v} of {range:?} at {a}, bare {bare}");
+                    }
+                }
+                a
+            }).collect();
+            assert!(strength[0] >= 90, "{name}: a scene like the page is well seen: {strength:?}");
+            assert!(strength[2] > 0 && strength[2] <= strength[0], "{name}: {strength:?}");
+            assert!(strength.iter().all(|&a| a <= SCENE_MOST), "{name}: {strength:?}");
+        }
+        // Words that are hard to read already get nothing brighter behind them.
+        let mut p = theme::builtin("mojave").palette;
+        p.weak = Color32::from_gray(90);
+        assert!(theme::contrast(p.weak, p.bg) < TEXT_RATIO);
+        assert_eq!(scene_strength(&art(grey(60, 200)), &p), 0);
+    }
+
+    #[test]
+    fn cards_let_the_scene_through_and_stay_readable() {
+        for (name, p) in palettes() {
+            theme::set_palette(p);
+            for range in scenes(&p) {
+                let art = art(range);
+                let (scene, card) = (scene_strength(&art, &p), card_strength(&art, &p));
+                assert!((CARD_LEAST..=255).contains(&card), "{name}: {card}");
+                for v in range.lo[0]..=range.hi[0] {
+                    let ground = over(over(p.bg, Color32::from_gray(v), scene), p.card, card);
+                    for ink in page_words(&p) {
+                        let (bare, on) = (theme::contrast(ink, p.card), theme::contrast(ink, ground));
+                        assert!(on >= TEXT_RATIO.min(bare), "{name}: {ink:?} at {on} on a card over {v} of {range:?}, bare {bare}");
+                    }
+                }
+            }
+        }
+        // The card itself: see-through over a scene, the theme's own colour without one.
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let fill = |(worn, ctx): (Rc<skin::Worn>, egui::Context)| {
+            let shapes = frame(&ctx, Some(worn), |ui| card(ui, |ui| drop(ui.label("in it"))));
+            let [Shape::Vec(back), ..] = &shapes[..] else { panic!("the card first: {shapes:?}") };
+            let Shape::Rect(fill) = &back[0] else { panic!("its fill first: {back:?}") };
+            fill.fill
+        };
+        let (worn, ctx) = scenic();
+        let want = panel_fill(p.card, card_strength(worn.art("page_scene").unwrap(), &p));
+        assert!(want.a() < 255, "{want:?}");
+        assert_eq!(fill((worn, ctx)), want);
+        assert_eq!(fill(page_style()), p.card);
+    }
+
+    /// A style with a scene of 300 x 200 (its lower corners 80 and 120 wide and 70 high) and a card.
+    fn scenic() -> (Rc<skin::Worn>, egui::Context) {
+        let json = r#"{"format":1,"author":"A","page_scene":{"file":"s.png","insets":[80,0,120,70]},"card_frame":{"file":"c.png","insets":[8,8,8,8]}}"#;
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &[("s.png", skins::framed(300, 200, 0, 30)), ("c.png", skins::framed(40, 40, 8, 9))])]), "s");
+        (s.worn().expect("it loads"), ctx)
+    }
+
+    #[test]
+    fn the_scenes_sides_keep_their_size() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let (worn, ctx) = scenic();
+        for size in [vec2(690.0, 410.0), vec2(3220.0, 1290.0)] {
+            skin::set(Some(worn.clone()));
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| drop(egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(12)).show(ui, |ui| {
+                scene(ui);
+                ui.label("page");
+            })));
+            skin::set(None);
+            let shapes: Vec<Shape> = out.shapes.iter().map(|c| c.shape.clone()).filter(seen).collect();
+            out.drop_without_applying_deltas();
+            let [Shape::Mesh(mesh), Shape::Text(_)] = &shapes[..] else { panic!("the scene, then the page: {shapes:?}") };
+            assert_eq!(mesh.calc_bounds(), Rect::from_min_size(egui::Pos2::ZERO, size), "all of the page, its margins too");
+            let has = |r: Rect| mesh.vertices.chunks(4).any(|v| Rect::from_points(&[v[0].pos, v[1].pos, v[2].pos, v[3].pos]) == r);
+            assert!(has(Rect::from_min_max(pos2(0.0, size.y - 70.0), pos2(80.0, size.y))), "{size:?}: left");
+            assert!(has(Rect::from_min_max(pos2(size.x - 120.0, size.y - 70.0), size.to_pos2())), "{size:?}: right");
+            assert_eq!(mesh.vertices[0].color.a(), scene_strength(worn.art("page_scene").unwrap(), &theme::p()));
+        }
+        assert!(frame(&egui::Context::default(), None, |ui| scene(ui)).is_empty());
     }
 
     #[test]

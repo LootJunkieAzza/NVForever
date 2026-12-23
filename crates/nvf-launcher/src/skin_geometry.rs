@@ -198,6 +198,8 @@ pub enum PartKind {
     TopBarCentre,
     BottomBarStrip,
     MessageFrame,
+    /// The picture behind a whole page.
+    PageScene,
     ContentFrame,
     ContentDecoration,
     CardFrame,
@@ -1546,7 +1548,8 @@ pub fn part_max_side(kind: PartKind, max_texture_side: u32) -> u32 {
         | PartKind::SideBar
         | PartKind::BottomBar
         | PartKind::TopBarCentre
-        | PartKind::BottomBarStrip => 3840,
+        | PartKind::BottomBarStrip
+        | PartKind::PageScene => 3840,
         PartKind::MessageFrame
         | PartKind::ContentFrame
         | PartKind::CardFrame
