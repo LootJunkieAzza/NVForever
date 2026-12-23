@@ -328,7 +328,7 @@ stayed locked and the host's state then locked the guest's again.
 [design] With or without Party mode:
 
 1. **The guest runs the item as before** (its items, notes, messages, the menu) and tells the host
-   its choice (`Msg::Terminal`, `T_TERMINAL = 8`, action game 41): the terminal, the menu (its own
+   its choice (`Msg::Terminal`, `T_TERMINAL = 9`, action game 41): the terminal, the menu (its own
    form or a sub menu), the item's index and whether it holds the terminal's password note. Its
    character and items as they were before the script ran go first (`Msg::Stats`, `Msg::Items`).
    Nothing is answered.
