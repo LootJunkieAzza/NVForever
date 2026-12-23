@@ -397,7 +397,7 @@ struct Sim<'a> {
 /// A game with one actor handed to the AI and the player standing at `player`.
 fn sim<'a>(f: &'a Fixture, actor: u32, player: [f32; 3]) -> Sim<'a> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, FormId(actor)).unwrap();
@@ -999,7 +999,7 @@ fn an_actor_with_nothing_to_say_is_done_with_its_package() {
 fn an_actor_waits_for_a_player_who_is_nowhere() {
     let f = fixture();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig::default());
     ai.add(&game, FormId(R_COME)).unwrap();
@@ -1266,7 +1266,7 @@ fn a_fixed_actor_never_turns() {
 /// would cross the room in one update, a walk does not.
 fn far_sim<'a>(f: &'a Fixture, actor: u32, player: [f32; 3]) -> Sim<'a> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.25, package_interval: Some(10.0), ..GameConfig::default() });
     game.new_game();
     let mut ai = Ai::new(AiConfig { walk_speed: 2.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, FormId(actor)).unwrap();
@@ -1692,6 +1692,58 @@ fn spectators_run_only_from_a_real_fight_and_not_the_players_side() {
     assert!(!ev.iter().any(|e| matches!(e, AiEvent::SpectatorFlee { fighter, .. } if *fighter == FormId::PLAYER_REF)), "the player fights nobody: {ev:?}");
 }
 
+/// #9221: an actor made a helper in a fight is no spectator of it. It does not run from
+/// either side, also while its own combat state has not begun; a helper in some other
+/// fight still runs from this one, and one already running stops once it is made a helper.
+#[test]
+fn a_helper_does_not_run_from_its_own_fight() {
+    use fnv_game::awareness::{Cause, State, Timers};
+    use fnv_game::combat_group::GroupSettings;
+    use fnv_game::provocation::{Grudge, Why};
+    let (idler, fighter, foe, stranger) = (FormId(R_IDLE), FormId(R_GREET), FormId(0xF00), FormId(0xF01));
+    let f = fixture();
+    let start = || {
+        let mut s = sim(&f, R_IDLE, [CORNER[0] + 1000.0, CORNER[1] + 1000.0, 0.0]);
+        s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 700.0, ..GroupSettings::default() });
+        s.run_social(1.0);
+        let feet = s.agent(R_IDLE).walker.feet;
+        s.game.set_actor_place(fighter, Some(FormId(CELL)), [feet[0] + 150.0, feet[1], 0.0], 0.0).unwrap();
+        s.ai.add(&s.game, fighter).unwrap();
+        s.game.awareness.actors.entry(fighter).or_default().state = State::Combat;
+        s
+    };
+    let runs = |s: &Sim| s.events().iter().any(|e| matches!(e, AiEvent::SpectatorFlee { .. }));
+    let grudge = |s: &mut Sim, against: FormId, victim: FormId| {
+        let since = s.game.time;
+        s.game.provocations.grudges.insert((idler, against), Grudge { why: Why::Assist { victim }, since });
+    };
+    // It helps someone against the fighter (the report's mutant and protectron), or helps
+    // the fighter: it stays.
+    for (against, victim) in [(fighter, foe), (foe, fighter)] {
+        let mut s = start();
+        grudge(&mut s, against, victim);
+        s.run_social(1.0);
+        assert!(!runs(&s), "helps {victim} against {against}: {:?}", s.events());
+    }
+    // An ally's call against a foe it is hostile to anyway leaves no grudge: it stays too.
+    let mut s = start();
+    let (now, t) = (s.game.time, Timers::default());
+    s.game.awareness.actors.entry(idler).or_default().alarm(fighter, [0.0; 3], 0.0, Cause::Ally, now, &t);
+    s.run_social(0.5);
+    assert!(!runs(&s), "{:?}", s.events());
+    // A helper in another fight is a spectator of this one.
+    let mut s = start();
+    grudge(&mut s, foe, stranger);
+    s.run_social(0.5);
+    assert!(runs(&s), "{:?}", s.events());
+    // Made a helper of this one while it runs: it stops running.
+    assert!(s.agent(R_IDLE).search.is_some());
+    grudge(&mut s, fighter, stranger);
+    s.run_social(0.5);
+    assert!(s.agent(R_IDLE).search.is_none());
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::SearchOver { why } if why.contains("takes a side"))), "{:?}", s.events());
+}
+
 /// A wait location that is furniture: the actor sits on it and stays seated. Without a
 /// trigger location (case 3) it does not go up to the player, but greets the player
 /// from its seat once within the activate distance, and its body does not turn
@@ -1869,7 +1921,7 @@ fn a_dialogue_trigger_box_greets_when_player_capsule_grazes_outer_edge() {
     // Shape 3 (collision plane) in JIP14 primitives must not act as a trigger box.
     let marker_trig = Trigger::NearReference { reference: FormId(MARK_WAIT), radius: 0.0 };
     assert!(!marker_trig.has_room(&s.game));
-    s.game.other.jip14.primitives.insert(FormId(MARK_WAIT), fnv_game::nvse_jip14::ScriptPrimitive { shape: 3, bounds: [500.0, 500.0, 500.0] });
+    s.game.other.jip14.primitives.insert(FormId(MARK_WAIT), fnv_extender::nvse_jip14::ScriptPrimitive { shape: 3, bounds: [500.0, 500.0, 500.0] });
     assert!(!marker_trig.has_room(&s.game));
     assert!(!marker_trig.holds_actor(&s.game, actor_place, FormId(PLAYER), at([200.0, 1000.0, 0.0])));
     s.game.other.jip14.primitives.remove(&FormId(MARK_WAIT));

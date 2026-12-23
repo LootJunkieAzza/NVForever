@@ -402,7 +402,7 @@ thread_local! {
 
 /// The Graphics rows no tier sets, each with its reason [design: #6473]. The Quality row
 /// itself is not a row it sets.
-pub const LEFT_OUT: [(&str, &str); 8] = [
+pub const LEFT_OUT: [(&str, &str); 9] = [
     ("rt-bounce-look", "a look of the bounce light, not a cost"),
     ("tonemap-preset", "a look (tonemapping and grading), not a cost"),
     ("grade", "a look (the image space's grade, Off for comparisons), not a cost"),
@@ -411,6 +411,7 @@ pub const LEFT_OUT: [(&str, &str); 8] = [
     ("foot-ik", "how actors move, not a cost of the picture"),
     ("sky-clock", "whether the sky follows the clock, not a cost"),
     ("texture-streaming", "read once at the start, on by default: it moves video memory to what is on screen, not a cost"),
+    ("no-interior-sun-shadows", "a look (no sun shadows in interiors with their own lighting, #5246), not a cost"),
 ];
 
 /// Row `key`'s place now and the place of choice `name` in the row's order (a list's

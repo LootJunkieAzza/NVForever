@@ -4246,7 +4246,7 @@ fn open(
     // The stage's clock: nothing is due before it starts (`AidTime::stage_secs`).
     let by_aid = fire(&mut aid.open, time.stage_secs().unwrap_or(f32::NEG_INFINITY));
     // ShowOff's ShowPauseMenu: each new ask opens the menu, on the page its mode names
-    // (1 load, 3 settings; the others the main page) (`fnv_game::nvse_showoff5`).
+    // (1 load, 3 settings; the others the main page) (`fnv_extender::nvse_showoff5`).
     let asked = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.game.showoff.b5.pause_asks, rt.game.showoff.b5.pause_mode));
     let by_script = match asked {
         Some((n, mode)) if n != *seen => {
@@ -6808,6 +6808,16 @@ fn choose(
                 Some(path) if yes => match fnv_save::rename(&path, ask.name()) {
                     Ok(new) => {
                         info!("pause menu: renamed {} to {}", stem(&path), stem(&new));
+                        // The extender's rename events, the old name's pair and then the new name's
+                        // (#9155). The same name entered again renames nothing and sends nothing.
+                        if new != path {
+                            let new = new.clone();
+                            commands.queue(move |world: &mut World| {
+                                let n = crate::save::save_file_events(world, "RenameGame", "RenameGameName", &path)
+                                    + crate::save::save_file_events(world, "RenameNewGame", "RenameNewGameName", &new);
+                                info!("scripts: RenameGame, RenameGameName, RenameNewGame, RenameNewGameName ({n} handlers ran)");
+                            });
+                        }
                         sounds.write(UiSound { menu: UiMenu::Pause, event: UiEvent::Picked });
                         menu.list.open(menu.cfg.dir.as_deref());
                         *selected = menu.list.saves.iter().position(|(p, _)| *p == new).unwrap_or(*selected).min(menu.list.saves.len().saturating_sub(1));
@@ -10777,6 +10787,77 @@ mod tests {
         assert_eq!(query(&mut app, "del.full.len"), XVal::Num(full.chars().count() as f64));
         assert_eq!(query(&mut app, "del.relative"), XVal::Str("Save 3.nvfsave".into()));
         assert_eq!(query(&mut app, "del.relative.len"), XVal::Num(14.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #9155: renaming a save from the load page fires the extender's RenameGame and
+    /// RenameGameName with the old name, then RenameNewGame and RenameNewGameName with the
+    /// new one, once each; a refused name and the same name again fire nothing.
+    #[test]
+    fn renaming_a_save_fires_the_rename_events_with_the_old_and_the_new_name() {
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let play = play_over(&[top(b"NPC_", &record(b"NPC_", 0, 7, &[sub(b"EDID", b"Player\0".to_vec())]))]);
+        let dir = temp_save_dir("rename-events");
+        for name in ["Save 1", "Save 2"] {
+            fnv_save::write(&fnv_save::path_of(&dir, name).unwrap(), &SaveHeader::new(SaveKind::Manual), b"", b"body", false).unwrap();
+        }
+        let (old, new) = (fnv_save::path_of(&dir, "Save 1").unwrap(), fnv_save::path_of(&dir, "Save Kept").unwrap());
+        let mut scripts = crate::script::ScriptState::over_plugins(play.lo.plugins);
+        let game = &mut scripts.rt.as_mut().unwrap().game;
+        game.run_source("SetModLocalData \"ren.order\" 0", Default::default()).unwrap();
+        // Each handler adds its digit to the order, so 1234 is each of them once, in that order.
+        for (digit, event) in [(1, "RenameGame"), (2, "RenameGameName"), (3, "RenameNewGame"), (4, "RenameNewGameName")] {
+            game.run_source(&format!("SetEventHandler \"{event}\" (begin function {{string_var sName, int iLen}}\nSetModLocalData \"ren.{event}\" sName\nSetModLocalData \"ren.{event}.len\" iLen\nSetModLocalData \"ren.order\" ((GetModLocalData \"ren.order\") * 10 + {digit})\nend)"), Default::default()).unwrap();
+        }
+        let sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
+        let mut app = resume_app();
+        app.insert_resource(play).insert_resource(sim).insert_resource(scripts)
+            .insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone()))).init_resource::<SearchKeys>();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        app.world_mut().resource_mut::<LoadList>().saves = vec![(old.clone(), SaveHeader::new(SaveKind::Manual))];
+        // R, the name typed over the old one, Enter.
+        let rename_to = |app: &mut App, name: &str| {
+            for key in [KeyCode::KeyR, KeyCode::Delete] {
+                press_only(app, key);
+                app.update();
+            }
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            app.world_mut().resource_mut::<SearchKeys>().0 = vec![SearchKey::Text(name.into())];
+            app.update();
+            app.world_mut().resource_mut::<SearchKeys>().0.clear();
+            press_only(app, KeyCode::Enter);
+            app.update();
+        };
+        let query = |app: &mut App, key: &str| app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game
+            .run_query(&format!("Begin Function {{ }}\nSetFunctionValue (GetModLocalData \"ren.{key}\")\nEnd\n"), Default::default()).unwrap();
+
+        rename_to(&mut app, "Save 2");
+        assert!(app.world().resource::<PauseView>().rename.as_ref().is_some_and(|a| a.error.is_some()), "a name in use is refused");
+        assert_eq!(query(&mut app, "order"), XVal::Num(0.0), "a refused rename fires nothing");
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+
+        rename_to(&mut app, "Save 1");
+        assert!(app.world().resource::<PauseView>().rename.is_none() && old.exists(), "the same name is accepted");
+        assert_eq!(query(&mut app, "order"), XVal::Num(0.0), "the same name again fires nothing");
+
+        // The list was read again, with both saves, and the renamed one is still chosen.
+        let row = app.world().resource::<LoadList>().saves.iter().position(|(p, _)| *p == old).unwrap();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: row });
+        rename_to(&mut app, "Save Kept");
+        assert!(!old.exists() && new.exists(), "the save is renamed");
+        assert_eq!(query(&mut app, "order"), XVal::Num(1234.0));
+        for (event, name) in [
+            ("RenameGame", old.to_string_lossy().into_owned()),
+            ("RenameGameName", "Save 1.nvfsave".to_string()),
+            ("RenameNewGame", new.to_string_lossy().into_owned()),
+            ("RenameNewGameName", "Save Kept.nvfsave".to_string()),
+        ] {
+            assert_eq!(query(&mut app, &format!("{event}.len")), XVal::Num(name.chars().count() as f64), "{event}");
+            assert_eq!(query(&mut app, event), XVal::Str(name), "{event}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
