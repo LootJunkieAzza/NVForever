@@ -5,7 +5,7 @@
 //! See docs/spec-notes/temporary-scene-bases.md for the bounded save policy.
 
 use crate::game::{Game, GameSnapshot, RetiredSceneBase};
-use crate::nvse_data::{CLONE_BASE, CLONE_LOCAL};
+use crate::ext_state::nvse_data::{CLONE_BASE, CLONE_LOCAL};
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -176,7 +176,7 @@ impl Game<'_> {
         // Guests start in the upper half of the smaller alias range, including
         // scripts run after joining but before the first host placement arrives.
         if self.coop_guest && self.coop_scene_partition {
-            self.clone_seq = self.clone_seq.max(crate::nvse_data::WIRE_MAX);
+            self.clone_seq = self.clone_seq.max(crate::ext_state::nvse_data::WIRE_MAX);
         }
         loop {
             let next = self.clone_seq.checked_add(1).filter(|n| *n <= MAX_SEQUENCE)
@@ -201,7 +201,7 @@ impl Game<'_> {
 mod guest_partition_tests {
     use super::*;
     use crate::combat_style_session_tests::{fixture, game};
-    use crate::nvse_data::WIRE_MAX;
+    use crate::ext_state::nvse_data::WIRE_MAX;
 
     #[test]
     fn both_ranges_keep_the_wire_boundary_and_exhaust_without_wrapping() {

@@ -67,7 +67,7 @@ Code: `crates/fnv-game/src/crime.rs` (the rules, the script functions), the reco
 | Seconds between warnings | GMST `fAITrespassWarningTimer` | not in the plugin; 5 by the wiki [documented: Guard Package] |
 | Karma limits | GMST `iKarmaMin`, `iKarmaMax` [documented: RewardKarma] | not in the plugin: no limit applied [observed] |
 | Days a crime lasts | GMST `iCoolDownTimerSetting` [documented: Category:Crime] | not in the plugin [observed: `fnvtool esm decode --edid` finds no record]; 3 by the wiki [documented: Category:Crime; Complete List of GameSettings] |
-| Messages | GMST `sKarmaMajorGained`, `sKarmaMinorGained` ("You've gained Karma!"), `sKarmaMajorLost`, `sKarmaMinorLost` ("You've lost Karma!") and their `…Image` icons (`glow_karma_saintly`, `_good`, `_evil`, `_bad`) | [observed] |
+| Messages | GMST `sKarmaMajorGained`, `sKarmaMinorGained`, `sKarmaMajorLost`, `sKarmaMinorLost` (one sentence each for a gain and a loss) and their `…Image` icons (`glow_karma_saintly`, `_good`, `_evil`, `_bad`) | [observed] |
 | Sounds | SOUN `UIKarmaUp` 0x0005B53F (`fx\ui\ui_karma_up.wav`), `UIKarmaDown` 0x0005B540 | [observed] |
 | Crime dialogue | global `GenericCrimeKarmaDialogueChance` | 25 [observed]; not used |
 

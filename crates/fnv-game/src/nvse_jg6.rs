@@ -8,27 +8,8 @@ use crate::functions::{Args, Ctx};
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::{ArgValue, ArrayKind, Value, XKey, XVal};
 use fnv_sim::FormId;
-use std::collections::{HashMap, HashSet};
-
-/// The session's changes of this batch.
-#[derive(Debug, Default)]
-pub struct Jg6State {
-    /// An actor value's base before the first SetActorValue on it, for UnsetAV.
-    pub set_av_before: HashMap<(FormId, u16), f64>,
-    /// SetLightingTemplateCell's cells, by lighting template.
-    pub template_cells: HashMap<FormId, FormId>,
-    /// SetRefActivationPromptOverride's prompts, by reference (read by
-    /// [`activation_prompt`]).
-    pub prompts: HashMap<FormId, String>,
-    /// References whose primitive RemovePrimitive took away.
-    pub removed_primitives: HashSet<FormId>,
-    /// Every live mine not going off, the player's included (the engine's mines,
-    /// `nvf-play` mines.rs); GetMineArmed's set leaves the player's out.
-    pub armed_mines_all: HashSet<FormId>,
-    /// Last exterior worldspace the player entered, retained indoors so `GetMoonPhase`
-    /// keeps using that worldspace's active climate (`Game::player_entered`).
-    pub last_exterior_world: Option<FormId>,
-}
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_jg6::Jg6State;
 
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {
