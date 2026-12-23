@@ -98,6 +98,10 @@ pub struct PhysState {
     /// `None` until then: the character's position may still be a default, and the
     /// fall-through rule waits for it (#6805).
     pub placed_at: Option<[f32; 3]>,
+    /// A script moved the player within the interior they are in, with no travel
+    /// (`crate::script`, #9289): the interior safety net counts it as an arrival, as it
+    /// does a [`Travel`] (#9791). Taken by the net (`crate::player`'s `interior_net`).
+    pub moved_within: bool,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -286,6 +290,7 @@ impl PhysState {
         PhysState {
             travel_serial: 0,
             placed_at: None,
+            moved_within: false,
             world: world.into(),
             sinks_owed: false,
             stepper: Stepper::default(),
