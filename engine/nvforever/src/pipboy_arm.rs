@@ -27,7 +27,8 @@
 //!   [documented: `Fallout_default.ini` `[InterfaceFX]`] is not applied as such: what it
 //!   brightens is not known, and the fit already matches the screenshot.
 //! - The model's glass: `ScreenLit:8`, a lit and glossy copy of the screen in the same
-//!   place, stays hidden, the menus on the screen or not; `glare:0`, a sheet added 0.47
+//!   place. One of the two is drawn at a time ([`screen_pairs`]): the screen while something
+//!   is on it, the menus or a mod's projected interface, and else the copy. `glare:0`, a sheet added 0.47
 //!   units in front of it with `ScreenGlare.dds` [observed: their properties and
 //!   vertices], is drawn on a copy of its material that adds in linear light
 //!   ([`glare_material`]). Through the engine's display-value add it lay over the menus as
@@ -73,7 +74,7 @@ pub const UV_EXTENT: f32 = 0.8;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PipBoyPart {
     Screen,
-    /// The lit copy of the screen (`ScreenLit:8`), never drawn: it fights the screen.
+    /// The lit copy of the screen (`ScreenLit:8`), hidden while anything is on the screen.
     ScreenLit,
     /// The glare sheet (`glare:0`), drawn over the menus ([`glare_material`]).
     Glare,
@@ -410,17 +411,6 @@ pub(crate) fn glow_lit(pip: &PipBoy, page: Page) -> bool {
     !pip.on_arm() || pip.live || page == pip.page
 }
 
-/// Whether a glow or the lit copy of the screen is drawn; `None` for the parts that are not
-/// switched here. `ScreenLit:8` never is: it lies exactly on the screen, so with both drawn
-/// the two fight for the same pixels, on the lowered arm too (#8726) [design].
-fn part_shown(pip: &PipBoy, part: PipBoyPart) -> Option<bool> {
-    match part {
-        PipBoyPart::Glow(page) => Some(glow_lit(pip, page)),
-        PipBoyPart::ScreenLit => Some(false),
-        _ => None,
-    }
-}
-
 /// The glare's material while the menus are on the screen, from the shape's own: its
 /// texture × [`GLARE_LINEAR_SCALE`] × its vertex colour, unlit, added in linear light as the
 /// terminal's glare is (`terminal_view.rs`) [design]. Not on Bevy's own additive material as
@@ -620,11 +610,55 @@ fn claim_screen(
     }
 }
 
+/// On a Pip-Boy screen hidden here because its lit copy is drawn. It is not a hide by the
+/// model or a script (`NifHidden`), so the menus can still claim the screen.
+#[derive(Component)]
+pub(crate) struct UnderGlass;
+
+/// What the choice between a model's screen and its lit copy depends on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScreenShape {
+    /// Neither the model, a script nor the slot mask hides it.
+    drawable: bool,
+    /// The menus or a projected interface are on it (screens only).
+    in_use: bool,
+    /// It is drawn see-through (lit copies only).
+    see_through: bool,
+}
+
+/// Whether the screen and its lit copy are drawn. The two lie in one place, so with both
+/// drawn they fight for the same pixels (#8726): the screen while something is on it, else
+/// the copy [design]. One that a script or the model hides leaves the place to the other, and
+/// a see-through copy hides nothing behind it.
+fn pair_shown(screen: ScreenShape, lit: ScreenShape) -> (bool, bool) {
+    let used = screen.drawable && screen.in_use;
+    let glass = lit.drawable && !used;
+    (used || !glass || lit.see_through, glass)
+}
+
+/// Each lit copy with the screen of its own model: the one it shares the nearest ancestor
+/// with. The first- and third-person models each have a pair.
+fn screen_pairs(screens: &[Entity], lits: &[Entity], parent: impl Fn(Entity) -> Option<Entity>) -> Vec<(Entity, Entity)> {
+    let chain = |e: Entity| std::iter::successors(Some(e), |e| parent(*e)).collect::<Vec<_>>();
+    let screens = screens.iter().map(|&s| (s, chain(s))).collect::<Vec<_>>();
+    lits.iter()
+        .filter_map(|&lit| {
+            let up = chain(lit);
+            screens
+                .iter()
+                .filter_map(|(s, over)| up.iter().position(|a| over.contains(a)).map(|steps| (steps, *s)))
+                .min_by_key(|(steps, _)| *steps)
+                .map(|(_, s)| (s, lit))
+        })
+        .collect()
+}
+
 type PartVisibility<'a> = (
     &'a mut Visibility,
     Option<&'a mut BipedShape>,
     Has<nvf_assets::NifHidden>,
     Option<&'a crate::nif_mirror::NifHiddenRevision>,
+    Has<UnderGlass>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -654,9 +688,9 @@ pub(crate) fn show_screen(
             }
         }
         live_visibility(e, mask, |entity| {
-            let (v, shape, _, _) = visibility.get(entity).ok()?;
+            let (v, shape, nif_hidden, _, under_glass) = visibility.get(entity).ok()?;
             let (parent, _) = parents.get(entity).ok()?;
-            Some((*v, parent, shape))
+            Some((*v, parent, shape, under_glass && !nif_hidden))
         })
     };
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
@@ -709,7 +743,44 @@ pub(crate) fn show_screen(
             swapped.warned = true;
         }
     }
-    // The glows and the lit copy of the screen (never drawn).
+    // Of the screen and its lit copy, one is drawn (`pair_shown`).
+    let of = |part: PipBoyPart| parts.iter().filter(|(_, p, _)| **p == part).map(|(e, ..)| e).collect::<Vec<_>>();
+    let pairs = screen_pairs(&of(PipBoyPart::Screen), &of(PipBoyPart::ScreenLit), |e| {
+        parents.get(e).ok().and_then(|(parent, _)| parent.map(ChildOf::parent))
+    });
+    let shape_state = |e: Entity| ScreenShape {
+        drawable: visibility.get(e).is_ok_and(|(_, shape, nif_hidden, ..)| !nif_hidden && !shape.is_some_and(|s| s.hidden(mask))),
+        in_use: (screen.on_model && claim.as_deref().is_none_or(|c| c.0 == Some(e)))
+            || projected.as_deref().is_some_and(|surfaces| surfaces.contains(e)),
+        see_through: parts.get(e).ok().and_then(|(.., m)| materials.get(&m.0))
+            .is_some_and(|m| !matches!(m.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))),
+    };
+    let mut screens_shown: std::collections::HashMap<Entity, bool> = default();
+    let mut lits_shown: std::collections::HashMap<Entity, bool> = default();
+    for (own, lit) in pairs {
+        let (screen_shown, lit_shown) = pair_shown(shape_state(own), shape_state(lit));
+        *screens_shown.entry(own).or_insert(true) &= screen_shown;
+        lits_shown.insert(lit, lit_shown);
+    }
+    for (e, shown) in screens_shown {
+        let Ok((mut v, shape, nif_hidden, _, under_glass)) = visibility.get_mut(e) else { continue };
+        if under_glass == shown {
+            if shown {
+                commands.entity(e).remove::<UnderGlass>();
+            } else {
+                commands.entity(e).insert(UnderGlass);
+            }
+        }
+        // A screen that was not hidden here keeps the visibility it has.
+        if nif_hidden || (shown && !under_glass) {
+            continue;
+        }
+        let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
+        if !shape.is_some_and(|mut shape| shape.remember_visibility(want)) {
+            v.set_if_neq(want);
+        }
+    }
+    // The glows and the lit copy of the screen.
     let glow_parent_name = |page: Page| match page {
         Page::Stats => "statsglow",
         Page::Items => "itemsglow",
@@ -719,7 +790,11 @@ pub(crate) fn show_screen(
     let mut lit: [bool; 3] = default();
     let mut keep_unhidden: std::collections::HashSet<Entity> = default();
     for (e, p, _) in &parts {
-        let Some(shown) = part_shown(&pip, *p) else { continue };
+        let shown = match *p {
+            PipBoyPart::Glow(page) => glow_lit(&pip, page),
+            PipBoyPart::ScreenLit => lits_shown.get(&e).copied().unwrap_or(!screen.on_model),
+            _ => continue,
+        };
         // [observed: fnvtool bsa extract + fnvtool nif decode --schema schemas/nif on
         // Fallout - Meshes.bsa meshes/pipboy3000/pipboyarm.nif and
         // meshes/pipboy3000/pipboyarmfemale.nif, 2026-12-08: StatsGlow, ItemsGlow, and DataGlow
@@ -738,7 +813,7 @@ pub(crate) fn show_screen(
                 let anc = parent.parent();
                 if let Ok((_, Some(name))) = parents.get(anc) {
                     if name.as_str().eq_ignore_ascii_case(want_name) {
-                        if let Ok((mut av, _, anc_hidden, anc_rev)) = visibility.get_mut(anc) {
+                        if let Ok((mut av, _, anc_hidden, anc_rev, _)) = visibility.get_mut(anc) {
                             let rev = anc_rev.map_or(0, |r| r.0);
                             if swapped.cleared_glow_hidden.get(&anc).is_some_and(|&saved| saved != rev) {
                                 swapped.cleared_glow_hidden.remove(&anc);
@@ -759,7 +834,7 @@ pub(crate) fn show_screen(
             }
         }
         let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
-        if let Ok((mut v, shape, nif_hidden, mesh_rev)) = visibility.get_mut(e) {
+        if let Ok((mut v, shape, nif_hidden, mesh_rev, _)) = visibility.get_mut(e) {
             let rev = mesh_rev.map_or(0, |r| r.0);
             if swapped.cleared_glow_hidden.get(&e).is_some_and(|&saved| saved != rev) {
                 swapped.cleared_glow_hidden.remove(&e);
@@ -773,7 +848,7 @@ pub(crate) fn show_screen(
             if unhide_mesh && swapped.cleared_glow_hidden.contains_key(&e) {
                 keep_unhidden.insert(e);
             }
-            let want = if shape.is_some() && keep_nif_hidden { Visibility::Hidden } else { want };
+            let want = if (shape.is_some() || *p == PipBoyPart::ScreenLit) && keep_nif_hidden { Visibility::Hidden } else { want };
             if !shape.is_some_and(|mut shape| shape.remember_visibility(want)) {
                 v.set_if_neq(want);
             }
@@ -786,7 +861,7 @@ pub(crate) fn show_screen(
         if keep_unhidden.contains(&entity) {
             return true;
         }
-        if let Ok((mut v, shape, _, cur_rev)) = visibility.get_mut(entity) {
+        if let Ok((mut v, shape, _, cur_rev, _)) = visibility.get_mut(entity) {
             if cur_rev.map_or(0, |r| r.0) == saved_rev {
                 commands.entity(entity).insert(nvf_assets::NifHidden);
                 if !shape.is_some_and(|mut shape| shape.remember_visibility(Visibility::Hidden)) {
@@ -1023,13 +1098,15 @@ type PointerParts<'w, 's> = Query<'w, 's, (Entity, &'static PipBoyPart, &'static
 fn live_visibility<'a>(
     mut entity: Entity,
     mask: u32,
-    get: impl Fn(Entity) -> Option<(Visibility, Option<&'a ChildOf>, Option<&'a BipedShape>)>,
+    get: impl Fn(Entity) -> Option<(Visibility, Option<&'a ChildOf>, Option<&'a BipedShape>, bool)>,
 ) -> bool {
-    while let Some((visibility, parent, shape)) = get(entity) {
+    while let Some((visibility, parent, shape, under_glass)) = get(entity) {
         if shape.is_some_and(|shape| shape.hidden(mask)) {
             return false;
         }
-        match shape.and_then(BipedShape::unmasked_visibility).unwrap_or(visibility) {
+        // A screen hidden only for its lit copy can be shown: what is over it decides.
+        let own = if under_glass { Visibility::Inherited } else { shape.and_then(BipedShape::unmasked_visibility).unwrap_or(visibility) };
+        match own {
             Visibility::Visible => return true,
             Visibility::Hidden => return false,
             Visibility::Inherited => match parent {
@@ -1043,6 +1120,7 @@ fn live_visibility<'a>(
 
 type DeviceShapeVisibility = (
     &'static Visibility, Option<&'static ChildOf>, Option<&'static BipedShape>,
+    Has<UnderGlass>, Has<nvf_assets::NifHidden>,
 );
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1053,7 +1131,7 @@ pub(crate) struct DeviceVisibility<'w, 's> {
 
 impl DeviceVisibility<'_, '_> {
     pub(crate) fn visible_or_unmeasured(&self, entity: Entity) -> bool {
-        live_visibility(entity, self.mask(), |e| self.parts.get(e).ok().map(|(v, p, s)| (*v, p, s)))
+        live_visibility(entity, self.mask(), |e| self.parts.get(e).ok().map(|(v, p, s, under_glass, nif_hidden)| (*v, p, s, under_glass && !nif_hidden)))
     }
 
     fn mask(&self) -> u32 {
@@ -1442,17 +1520,76 @@ pub(crate) mod tests {
         assert!(!app.world().resource::<nvf_play::loading::Loading>().pipboy_warming);
     }
 
+    /// The arm's screen and its lit copy, in both of the player's models, through the systems
+    /// that claim the screen and show it (#8726).
     #[test]
-    fn the_lit_copy_of_the_screen_is_never_drawn() {
-        let mut pip = PipBoy::default();
-        for phase in [Phase::Down, Phase::Raising] {
-            pip.phase = phase;
-            assert_eq!(part_shown(&pip, PipBoyPart::ScreenLit), Some(false), "it lies on the screen (#8726)");
-        }
-        pip.phase = Phase::Down;
-        assert_eq!(part_shown(&pip, PipBoyPart::Glow(Page::Items)), Some(true), "lowered: every glow is lit");
-        assert_eq!(part_shown(&pip, PipBoyPart::Screen), None, "the screen itself is not switched here");
-        assert_eq!(part_shown(&pip, PipBoyPart::Glare), None);
+    fn a_screen_and_its_lit_copy_are_never_both_drawn() {
+        let mut app = App::new();
+        app.init_resource::<PipBoy>()
+            .init_resource::<PlayerBody>()
+            .init_resource::<StealthField>()
+            .init_resource::<Assets<NifMaterial>>()
+            .init_resource::<ModelScreenClaim>()
+            .init_resource::<crate::ui_project::BoundSurfaces>()
+            .insert_resource(PipBoyScreen { image: Handle::default(), camera: Entity::PLACEHOLDER, on_model: false, pointer: None, scale: 1.0 })
+            .add_systems(Update, show_screen);
+        let world = app.world_mut();
+        let player = world.spawn(Visibility::Inherited).id();
+        // As the model has them: the copy sits one node deeper than the screen.
+        let [first, third] = [(); 2].map(|_| {
+            let root = world.spawn((Visibility::Inherited, ChildOf(player))).id();
+            let node = world.spawn((Name::new("ScreenLit"), Visibility::Inherited, ChildOf(root))).id();
+            let screen = world.spawn((PipBoyPart::Screen, MeshMaterial3d::<NifMaterial>::default(), Visibility::Inherited, ChildOf(root))).id();
+            let lit = world.spawn((PipBoyPart::ScreenLit, MeshMaterial3d::<NifMaterial>::default(), Visibility::Inherited, ChildOf(node))).id();
+            (screen, lit)
+        });
+        // (the screen is drawn, its lit copy is drawn)
+        let drawn = |app: &App, pair: (Entity, Entity)| {
+            let on = |e| *app.world().get::<Visibility>(e).unwrap() != Visibility::Hidden;
+            (on(pair.0), on(pair.1))
+        };
+        let (glass, screen) = ((false, true), (true, false));
+
+        app.update();
+        assert_eq!([drawn(&app, first), drawn(&app, third)], [glass, glass], "lowered: the lit copy alone");
+        let claimable = app.world_mut().run_system_once(move |visibility: DeviceVisibility| visibility.visible(first.0)).unwrap();
+        assert!(claimable, "the menus can still claim the screen under its lit copy");
+
+        app.world_mut().resource_mut::<PipBoy>().phase = Phase::Up;
+        app.world_mut().resource_mut::<ModelScreenClaim>().0 = Some(first.0);
+        app.world_mut().resource_mut::<PipBoyScreen>().on_model = true;
+        app.update();
+        assert_eq!([drawn(&app, first), drawn(&app, third)], [screen, glass], "the menus are on the first-person screen");
+
+        app.world_mut().resource_mut::<PipBoy>().phase = Phase::Down;
+        app.world_mut().resource_mut::<ModelScreenClaim>().0 = None;
+        app.world_mut().resource_mut::<PipBoyScreen>().on_model = false;
+        app.update();
+        assert_eq!([drawn(&app, first), drawn(&app, third)], [glass, glass], "lowered again");
+
+        // A mod's interface projected on a screen that a script keeps hidden at first.
+        app.world_mut().entity_mut(third.0).insert((nvf_assets::NifHidden, Visibility::Hidden));
+        app.world_mut().resource_mut::<crate::ui_project::BoundSurfaces>().bind_for_test(third.0);
+        app.update();
+        assert_eq!(drawn(&app, third), glass, "hidden by the script: no hole in its place");
+        let claimable = app.world_mut().run_system_once(move |visibility: DeviceVisibility| visibility.visible(third.0)).unwrap();
+        assert!(!claimable, "a script's hide counts");
+        app.world_mut().entity_mut(third.0).remove::<nvf_assets::NifHidden>().insert(Visibility::Inherited);
+        app.update();
+        assert_eq!([drawn(&app, first), drawn(&app, third)], [glass, screen], "the script shows it: the projection is seen");
+
+        // A script that hides the lit copy leaves the screen in its place.
+        app.world_mut().entity_mut(first.1).insert((nvf_assets::NifHidden, Visibility::Hidden));
+        app.update();
+        assert!(drawn(&app, first).0, "no hole when the lit copy is hidden");
+    }
+
+    #[test]
+    fn a_see_through_lit_copy_is_drawn_over_the_screen() {
+        let shape = ScreenShape { drawable: true, in_use: false, see_through: false };
+        assert_eq!(pair_shown(shape, shape), (false, true));
+        assert_eq!(pair_shown(shape, ScreenShape { see_through: true, ..shape }), (true, true));
+        assert_eq!(pair_shown(ScreenShape { in_use: true, ..shape }, ScreenShape { see_through: true, ..shape }), (true, false));
     }
 
     #[test]
