@@ -226,34 +226,63 @@ pub const THEMES: &[Theme] = &[
     Theme { id: "phosphor", name: "Phosphor green", inspired_by: Some("Fallout 3"), author: "Original None (Discord)", palette: PHOSPHOR },
 ];
 
-/// A palette colour by name: the keys of `theme.json` and the labels of the theme editor
-/// (docs/design/launcher-custom-themes.md).
+// (Variant, `Palette` field, editor's label in our own words) for every palette colour.
 #[cfg(feature = "desktop")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Field {
-    Gold,
-    OnGold,
-    AccentText,
-    OnBad,
-    Bg,
-    Panel,
-    Card,
-    Button,
-    Text,
-    Weak,
-    GoldHover,
-    GoldDim,
-    GoldText,
-    ButtonHover,
-    ButtonActive,
-    Selected,
-    Selection,
-    Line,
-    Bad,
-    Good,
-    Winner,
-    Loser,
-    Separator,
+macro_rules! fields {
+    ($($name:ident $field:ident $label:literal,)+) => {
+        /// A palette colour by name: the keys of `theme.json` and the labels of the theme editor
+        /// (docs/design/launcher-custom-themes.md). `theme.json` lists them in this order.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Field { $($name),+ }
+
+        impl Field {
+            /// The `theme.json` key (the `Palette` field's name).
+            pub fn key(self) -> &'static str {
+                match self { $(Field::$name => stringify!($field)),+ }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Field::$name => $label),+ }
+            }
+        }
+
+        impl Palette {
+            pub fn get(&self, f: Field) -> Color32 {
+                match f { $(Field::$name => self.$field),+ }
+            }
+
+            pub fn set(&mut self, f: Field, c: Color32) {
+                match f { $(Field::$name => self.$field = c),+ }
+            }
+        }
+    };
+}
+
+#[cfg(feature = "desktop")]
+fields! {
+    Gold gold "Accent",
+    OnGold on_gold "Text on accent buttons",
+    AccentText accent_text "Accent text and links",
+    OnBad on_bad "Text on red buttons",
+    Bg bg "Background",
+    Panel panel "Bars and panels",
+    Card card "Cards",
+    Button button "Buttons",
+    Text text "Text",
+    Weak weak "Dim text",
+    GoldHover gold_hover "Accent under the pointer",
+    GoldDim gold_dim "Dim accent (edges)",
+    GoldText gold_text "Dim headings",
+    ButtonHover button_hover "Buttons under the pointer",
+    ButtonActive button_active "Pressed buttons",
+    Selected selected "The open page",
+    Selection selection "Selected text",
+    Line line "Borders",
+    Bad bad "Warnings and errors",
+    Good good "Success",
+    Winner winner "Winning mod",
+    Loser loser "Losing mod",
+    Separator separator "Mod list separators",
 }
 
 #[cfg(feature = "desktop")]
@@ -285,126 +314,8 @@ impl Field {
         Field::Separator,
     ];
 
-    /// The `theme.json` key (the `Palette` field's name).
-    pub fn key(self) -> &'static str {
-        match self {
-            Field::Gold => "gold",
-            Field::OnGold => "on_gold",
-            Field::AccentText => "accent_text",
-            Field::OnBad => "on_bad",
-            Field::Bg => "bg",
-            Field::Panel => "panel",
-            Field::Card => "card",
-            Field::Button => "button",
-            Field::Text => "text",
-            Field::Weak => "weak",
-            Field::GoldHover => "gold_hover",
-            Field::GoldDim => "gold_dim",
-            Field::GoldText => "gold_text",
-            Field::ButtonHover => "button_hover",
-            Field::ButtonActive => "button_active",
-            Field::Selected => "selected",
-            Field::Selection => "selection",
-            Field::Line => "line",
-            Field::Bad => "bad",
-            Field::Good => "good",
-            Field::Winner => "winner",
-            Field::Loser => "loser",
-            Field::Separator => "separator",
-        }
-    }
-
     pub fn from_key(k: &str) -> Option<Field> {
         Field::ALL.into_iter().find(|f| f.key() == k)
-    }
-
-    /// The editor's label, in our own words.
-    pub fn label(self) -> &'static str {
-        match self {
-            Field::Gold => "Accent",
-            Field::OnGold => "Text on accent buttons",
-            Field::AccentText => "Accent text and links",
-            Field::OnBad => "Text on red buttons",
-            Field::Bg => "Background",
-            Field::Panel => "Bars and panels",
-            Field::Card => "Cards",
-            Field::Button => "Buttons",
-            Field::Text => "Text",
-            Field::Weak => "Dim text",
-            Field::GoldHover => "Accent under the pointer",
-            Field::GoldDim => "Dim accent (edges)",
-            Field::GoldText => "Dim headings",
-            Field::ButtonHover => "Buttons under the pointer",
-            Field::ButtonActive => "Pressed buttons",
-            Field::Selected => "The open page",
-            Field::Selection => "Selected text",
-            Field::Line => "Borders",
-            Field::Bad => "Warnings and errors",
-            Field::Good => "Success",
-            Field::Winner => "Winning mod",
-            Field::Loser => "Losing mod",
-            Field::Separator => "Mod list separators",
-        }
-    }
-}
-
-#[cfg(feature = "desktop")]
-impl Palette {
-    pub fn get(&self, f: Field) -> Color32 {
-        match f {
-            Field::Gold => self.gold,
-            Field::OnGold => self.on_gold,
-            Field::AccentText => self.accent_text,
-            Field::OnBad => self.on_bad,
-            Field::Bg => self.bg,
-            Field::Panel => self.panel,
-            Field::Card => self.card,
-            Field::Button => self.button,
-            Field::Text => self.text,
-            Field::Weak => self.weak,
-            Field::GoldHover => self.gold_hover,
-            Field::GoldDim => self.gold_dim,
-            Field::GoldText => self.gold_text,
-            Field::ButtonHover => self.button_hover,
-            Field::ButtonActive => self.button_active,
-            Field::Selected => self.selected,
-            Field::Selection => self.selection,
-            Field::Line => self.line,
-            Field::Bad => self.bad,
-            Field::Good => self.good,
-            Field::Winner => self.winner,
-            Field::Loser => self.loser,
-            Field::Separator => self.separator,
-        }
-    }
-
-    pub fn set(&mut self, f: Field, c: Color32) {
-        let slot = match f {
-            Field::Gold => &mut self.gold,
-            Field::OnGold => &mut self.on_gold,
-            Field::AccentText => &mut self.accent_text,
-            Field::OnBad => &mut self.on_bad,
-            Field::Bg => &mut self.bg,
-            Field::Panel => &mut self.panel,
-            Field::Card => &mut self.card,
-            Field::Button => &mut self.button,
-            Field::Text => &mut self.text,
-            Field::Weak => &mut self.weak,
-            Field::GoldHover => &mut self.gold_hover,
-            Field::GoldDim => &mut self.gold_dim,
-            Field::GoldText => &mut self.gold_text,
-            Field::ButtonHover => &mut self.button_hover,
-            Field::ButtonActive => &mut self.button_active,
-            Field::Selected => &mut self.selected,
-            Field::Selection => &mut self.selection,
-            Field::Line => &mut self.line,
-            Field::Bad => &mut self.bad,
-            Field::Good => &mut self.good,
-            Field::Winner => &mut self.winner,
-            Field::Loser => &mut self.loser,
-            Field::Separator => &mut self.separator,
-        };
-        *slot = c;
     }
 }
 
@@ -434,14 +345,14 @@ thread_local! {
 /// Sets the see-through panels' alpha for this frame ([`see_through`]).
 #[cfg(feature = "desktop")]
 pub fn set_panel_alpha(alpha: u8) {
-    PANEL_ALPHA.with(|a| a.set(alpha));
+    PANEL_ALPHA.set(alpha);
 }
 
 /// A backing's fill over this frame's background picture: `fill` at the frame's alpha, blended
 /// as the readability floor works it out (`readable::over`). Opaque when no picture is drawn.
 #[cfg(feature = "desktop")]
 pub fn see_through(fill: Color32) -> Color32 {
-    match PANEL_ALPHA.with(Cell::get) {
+    match PANEL_ALPHA.get() {
         255 => fill,
         a => crate::readable::panel_fill(fill, a),
     }
@@ -452,7 +363,7 @@ pub fn see_through(fill: Color32) -> Color32 {
 /// wherever the panel draws nothing; what it draws gets a backing ([`backed`]).
 #[cfg(feature = "desktop")]
 pub fn clear(fill: Color32) -> Color32 {
-    match PANEL_ALPHA.with(Cell::get) {
+    match PANEL_ALPHA.get() {
         255 => fill,
         _ => Color32::TRANSPARENT,
     }
@@ -464,7 +375,7 @@ pub fn clear(fill: Color32) -> Color32 {
 /// the picture shows untouched between them.
 #[cfg(feature = "desktop")]
 pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    if PANEL_ALPHA.with(Cell::get) == 255 {
+    if PANEL_ALPHA.get() == 255 {
         return add(ui);
     }
     behind(ui, see_through(fill), add)
@@ -535,56 +446,52 @@ fn backings(rects: Vec<egui::Rect>, pad: f32) -> Vec<egui::Rect> {
 /// shows one, else the palette in use.
 #[cfg(feature = "desktop")]
 pub fn p() -> Palette {
-    SCOPED.with(Cell::get).unwrap_or_else(shown)
+    SCOPED.get().unwrap_or_else(shown)
 }
 
 /// The colours the launcher shows outside [`scoped`]: the preview's, else those of the worn style, else
 /// the palette in use.
 #[cfg(feature = "desktop")]
 pub fn shown() -> Palette {
-    PREVIEW.with(Cell::get).or_else(|| WORN.with(Cell::get)).unwrap_or_else(|| ACTIVE.with(Cell::get))
+    PREVIEW.get().or_else(|| WORN.get()).unwrap_or_else(|| ACTIVE.get())
 }
 
 /// The palette in use, without the preview and as the theme has it: what a style blends with.
 #[cfg(feature = "desktop")]
 pub fn active() -> Palette {
-    ACTIVE.with(Cell::get)
+    ACTIVE.get()
 }
 
 /// Uses `palette` from now on.
 #[cfg(feature = "desktop")]
 pub fn set_palette(palette: Palette) {
-    if ACTIVE.with(|a| a.replace(palette)) != palette {
-        bump();
-    }
+    put(&ACTIVE, palette);
 }
 
 /// Shows `palette` above the one in use (the theme editor's Show), or stops showing it.
 #[cfg(feature = "desktop")]
 pub fn set_preview(palette: Option<Palette>) {
-    if PREVIEW.with(|a| a.replace(palette)) != palette {
-        bump();
-    }
+    put(&PREVIEW, palette);
 }
 
 /// Draws the palette in use in these colours while a style is worn that blends with it (`blend.rs`), or
 /// stops that. The theme itself does not change.
 #[cfg(feature = "desktop")]
 pub fn set_worn_colours(palette: Option<Palette>) {
-    if WORN.with(|a| a.replace(palette)) != palette {
-        bump();
-    }
+    put(&WORN, palette);
 }
 
 #[cfg(feature = "desktop")]
-fn bump() {
-    REVISION.with(|r| r.set(r.get().wrapping_add(1)));
+fn put<T: PartialEq + Copy>(layer: &'static std::thread::LocalKey<Cell<T>>, palette: T) {
+    if layer.replace(palette) != palette {
+        REVISION.set(REVISION.get().wrapping_add(1));
+    }
 }
 
 /// Changes whenever [`p`]'s answer does.
 #[cfg(feature = "desktop")]
 pub fn revision() -> u64 {
-    REVISION.with(Cell::get)
+    REVISION.get()
 }
 
 /// Runs `f` with `palette` as both [`p`] and egui's style, then puts both back, also when `f`
@@ -600,12 +507,12 @@ pub fn scoped<R>(ctx: &egui::Context, palette: Palette, f: impl FnOnce() -> R) -
     }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            SCOPED.with(|a| a.set(self.scoped));
+            SCOPED.set(self.scoped);
             self.ctx.set_global_style(self.style.clone());
         }
     }
-    let _restore = Restore { ctx, scoped: SCOPED.with(Cell::get), style: ctx.global_style() };
-    SCOPED.with(|a| a.set(Some(palette)));
+    let _restore = Restore { ctx, scoped: SCOPED.get(), style: ctx.global_style() };
+    SCOPED.set(Some(palette));
     ctx.set_global_style(style_for(&ctx.global_style(), &palette));
     f()
 }
@@ -632,14 +539,7 @@ pub fn heading_text(s: &str) -> String {
 /// The WCAG contrast ratio of two colours (1 to 21).
 #[cfg(feature = "desktop")]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
-    fn lum(c: Color32) -> f32 {
-        let ch = |v: u8| {
-            let s = v as f32 / 255.0;
-            if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
-    }
-    let (x, y) = (lum(a), lum(b));
+    let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
