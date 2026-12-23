@@ -1364,9 +1364,7 @@ pub fn joints(dest: Rect, tex_size: [u32; 2], insets: Insets, density: u8, pixel
             shifted.min.x -= tile - over;
         }
         for q in nine_slice(shifted, tex_size, insets, (1.0, 1.0), density, pixels_per_point, edge) {
-            // Under Tile the middle is one stretched piece, the same in both.
-            let (lo, hi) = if down { (q.uv.min.x, q.uv.max.x) } else { (q.uv.min.y, q.uv.max.y) };
-            if edge == EdgeMode::Tile && lo > 0.0 && hi < 1.0 {
+            if is_stretched(&q, edge, down) {
                 continue;
             }
             let (r, uv) = (q.rect, q.uv);
@@ -1388,6 +1386,73 @@ pub fn joints(dest: Rect, tex_size: [u32; 2], insets: Insets, density: u8, pixel
             };
             let alpha = [from, to].map(|v| ((v - start) / (end - start)).clamp(0.0, 1.0));
             out.push(Joint { quad, alpha, down });
+        }
+    }
+    out
+}
+
+/// Whether `q` is the middle under [`EdgeMode::Tile`]: one stretched piece, the same in a joint as below it.
+fn is_stretched(q: &SliceQuad, edge: EdgeMode, down: bool) -> bool {
+    let (lo, hi) = if down { (q.uv.min.x, q.uv.max.x) } else { (q.uv.min.y, q.uv.max.y) };
+    edge == EdgeMode::Tile && lo > 0.0 && hi < 1.0
+}
+
+/// A piece of a picture that [`crossed`] lays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossed {
+    pub quad: SliceQuad,
+    /// How much of its colour shows at its corners: left and right at the top, then at the bottom.
+    pub colour: [f32; 4],
+    /// Whether it covers what lies below; else it only adds its colour to it.
+    pub covers: bool,
+}
+
+/// What [`nine_slice`] and [`joints`] draw with the same arguments, for a picture whose edges are
+/// see-through: where a joint fades in, the run below it fades out, so that nothing lies there twice.
+/// How see-through an edge is must not change along it.
+pub fn crossed(dest: Rect, tex_size: [u32; 2], insets: Insets, density: u8, pixels_per_point: f32, edge: EdgeMode) -> Vec<Crossed> {
+    let joints = joints(dest, tex_size, insets, density, pixels_per_point, edge);
+    let span = |r: Rect, down: bool| if down { (r.min.y, r.max.y) } else { (r.min.x, r.max.x) };
+    let fade = |down: bool| {
+        let ends = joints.iter().filter(|j| j.down == down).map(|j| span(j.quad.rect, down));
+        ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    };
+    // `piece` as it is up to where the fade begins, and from there to its end ever less of it.
+    let fade_out = |piece: Crossed, down: bool| -> Vec<Crossed> {
+        let (r, uv) = (piece.quad.rect, piece.quad.uv);
+        let (a, b) = span(r, down);
+        let Some((start, end)) = fade(down).filter(|(start, end)| b > *start && a < *end && !is_stretched(&piece.quad, edge, down)) else { return vec![piece] };
+        let cut = start.clamp(a, b);
+        let part = |from: f32, to: f32| {
+            let [k, l] = [from, to].map(|v| (v - a) / (b - a));
+            let mix = |x: f32, y: f32, t: f32| x + (y - x) * t;
+            let c = piece.colour;
+            let [m, n] = [from, to].map(|v| 1.0 - ((v - start) / (end - start)).clamp(0.0, 1.0));
+            let (rect, uv, colour) = if down {
+                let row = |t: f32, m: f32| [mix(c[0], c[2], t) * m, mix(c[1], c[3], t) * m];
+                let ([p, q], [s, t]) = (row(k, m), row(l, n));
+                let uv = Rect::from_min_max(pos2(uv.min.x, mix(uv.min.y, uv.max.y, k)), pos2(uv.max.x, mix(uv.min.y, uv.max.y, l)));
+                (Rect::from_min_max(pos2(r.min.x, from), pos2(r.max.x, to)), uv, [p, q, s, t])
+            } else {
+                let column = |t: f32, m: f32| [mix(c[0], c[1], t) * m, mix(c[2], c[3], t) * m];
+                let ([p, s], [q, t]) = (column(k, m), column(l, n));
+                let uv = Rect::from_min_max(pos2(mix(uv.min.x, uv.max.x, k), uv.min.y), pos2(mix(uv.min.x, uv.max.x, l), uv.max.y));
+                (Rect::from_min_max(pos2(from, r.min.y), pos2(to, r.max.y)), uv, [p, q, s, t])
+            };
+            Crossed { quad: SliceQuad { rect, uv }, colour, ..piece }
+        };
+        if cut > a { vec![part(a, cut), part(cut, b)] } else { vec![part(a, b)] }
+    };
+    let run = nine_slice(dest, tex_size, insets, (1.0, 1.0), density, pixels_per_point, edge);
+    let whole = |quad| Crossed { quad, colour: [1.0; 4], covers: true };
+    let mut out: Vec<Crossed> = run.into_iter().flat_map(|q| fade_out(whole(q), false)).flat_map(|p| fade_out(p, true)).collect();
+    for j in &joints {
+        let [a, b] = j.alpha;
+        let piece = Crossed { quad: j.quad, colour: if j.down { [a, a, b, b] } else { [a, b, a, b] }, covers: false };
+        if j.down {
+            out.push(piece);
+        } else {
+            out.extend(fade_out(piece, true));
         }
     }
     out

@@ -5,7 +5,7 @@
 use crate::button_look::{cut_alpha, veil, CUT_RATIO, TEXT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
-use crate::skin_geometry::{joints, nine_slice, Anchor, Insets, ResolvedMetrics};
+use crate::skin_geometry::{crossed, joints, nine_slice, Anchor, Insets, ResolvedMetrics};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Ui};
 
@@ -211,6 +211,18 @@ fn picture(ui: &Ui, art: &Art, rect: Rect) -> egui::Shape {
 /// [`picture`] with its colours multiplied by `tint`.
 fn tinted(ui: &Ui, art: &Art, rect: Rect, tint: Color32) -> egui::Shape {
     let mut mesh = egui::Mesh::with_texture(art.texture.id());
+    // On a light page a shadow that lies twice shows, with a hard end.
+    if worn(ui).is_some_and(|w| w.shade.is_some()) {
+        for c in crossed(rect, art.size, art.insets, art.density, ui.ctx().pixels_per_point(), art.edge) {
+            let first = mesh.vertices.len();
+            mesh.add_rect_with_uv(c.quad.rect, c.quad.uv, tint);
+            for (v, colour) in mesh.vertices[first..].iter_mut().zip(c.colour) {
+                let [r, g, b, _] = tint.gamma_multiply(colour).to_array();
+                v.color = Color32::from_rgba_premultiplied(r, g, b, if c.covers { tint.a() } else { 0 });
+            }
+        }
+        return egui::Shape::mesh(mesh);
+    }
     for q in nine_slice(rect, art.size, art.insets, (1.0, 1.0), art.density, ui.ctx().pixels_per_point(), art.edge) {
         mesh.add_rect_with_uv(q.rect, q.uv, tint);
     }
@@ -1719,6 +1731,39 @@ pub(crate) mod tests {
             assert!(row[..lightest].windows(2).all(|w| w[0] >= w[1]) && row[lightest..].windows(2).all(|w| w[0] <= w[1]), "{}: {row:?}", style.id);
             assert!(row[0] > row[lightest] + 30, "{}: {row:?}", style.id);
         }
+    }
+
+    /// How much of its picture's colour and of its opacity `mesh` lays at `at`: 1 where it lies once.
+    fn laid_at(mesh: &egui::Mesh, at: egui::Pos2) -> [f32; 2] {
+        let mut sum = [0.0; 2];
+        for q in mesh.vertices.as_chunks::<4>().0 {
+            let r = Rect::from_min_max(q[0].pos, q[3].pos);
+            if !(r.left() <= at.x && at.x < r.right() && r.top() <= at.y && at.y < r.bottom()) {
+                continue;
+            }
+            let (x, y) = ((at.x - r.left()) / r.width(), (at.y - r.top()) / r.height());
+            for (v, part) in q.iter().zip([(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y]) {
+                sum[0] += f32::from(v.color.r()) / 255.0 * part;
+                sum[1] += f32::from(v.color.a()) / 255.0 * part;
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn a_frames_shadow_lies_once_on_a_light_page() {
+        let (s, ctx) = skins::load_in(skin::STYLES, "riveted", &crate::blend::tests::light_themes()[0].1);
+        let (worn, bounds) = (s.worn().unwrap(), Rect::from_min_size(egui::pos2(7.0, 9.0), vec2(1000.0, 700.0)));
+        let shapes = frame(&ctx, s.worn(), |ui| part(ui, worn.art("content_frame").unwrap(), bounds));
+        let [Shape::Mesh(mesh)] = &shapes[..] else { panic!("one mesh: {shapes:?}") };
+        // All along the shadow inside the lower edge and the right one, past where the repeats are cut.
+        let across = (0..bounds.width() as u32).map(|x| egui::pos2(bounds.left() + x as f32 + 0.5, bounds.bottom() - 40.5));
+        let down = (0..bounds.height() as u32).map(|y| egui::pos2(bounds.right() - 40.5, bounds.top() + y as f32 + 0.5));
+        for at in across.chain(down) {
+            let [colour, opacity] = laid_at(mesh, at);
+            assert!((colour - 1.0).abs() < 0.01 && (opacity - 1.0).abs() < 0.01, "{at:?} of {bounds:?}: {colour} of the colour, {opacity} of the opacity");
+        }
+        assert!(mesh.vertices.iter().any(|v| v.color.a() == 0 && v.color.r() == 255), "a repeat is cut in this window");
     }
 
     #[test]
