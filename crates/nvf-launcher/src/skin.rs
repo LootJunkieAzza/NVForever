@@ -119,6 +119,53 @@ pub const STYLES: &[BuiltIn] = &[BuiltIn {
         "top_bar_readout.webp",
         "warning_plate.webp",
     ),
+}, BuiltIn {
+    id: "dusk",
+    name: "Desert Dusk",
+    made_for: "mojave",
+    json: include_str!("../skins/dusk/skin.json"),
+    pictures: pictures!("dusk":
+        "bottom_bar.webp",
+        "bottom_bar_strip.webp",
+        "button.webp",
+        "card_frame.webp",
+        "content_frame.webp",
+        "heading_ornament.webp",
+        "heading_ornament_light.webp",
+        "icon_benchmark.webp",
+        "icon_benchmark_open.webp",
+        "icon_code_mods.webp",
+        "icon_code_mods_open.webp",
+        "icon_coop.webp",
+        "icon_coop_open.webp",
+        "icon_game.webp",
+        "icon_game_open.webp",
+        "icon_github.webp",
+        "icon_home.webp",
+        "icon_home_open.webp",
+        "icon_introduction.webp",
+        "icon_introduction_open.webp",
+        "icon_mods.webp",
+        "icon_mods_open.webp",
+        "icon_settings.webp",
+        "icon_settings_open.webp",
+        "icon_website.webp",
+        "main_button.webp",
+        "message_frame.webp",
+        "page_button.webp",
+        "page_button_open.webp",
+        "page_scene.webp",
+        "page_scene_light.webp",
+        "section_ornament.webp",
+        "section_ornament_light.webp",
+        "selected_marker.webp",
+        "side_bar.webp",
+        "text_box_frame.webp",
+        "top_bar.webp",
+        "top_bar_centre.webp",
+        "top_bar_readout.webp",
+        "warning_plate.webp",
+    ),
 }];
 
 /// The parts that are neither buttons nor icons, by their keys in `skin.json`.
@@ -898,7 +945,7 @@ pub(crate) mod tests {
             let skin = Skin(map);
             assert!(skin.author().is_some(), "{}: nobody is credited", s.id);
             assert!(!skin.is_newer_format());
-            let known = |k: &str| ["format", "author", "metrics", "icons", "main_button", "button", "page_button"].contains(&k) || PARTS.iter().any(|(p, _)| *p == k);
+            let known = |k: &str| ["format", "author", "metrics", "ink", "icons", "main_button", "button", "page_button"].contains(&k) || PARTS.iter().any(|(p, _)| *p == k);
             for key in skin.0.keys() {
                 assert!(known(key), "{}: no part is called {key}", s.id);
             }

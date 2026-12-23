@@ -9,6 +9,7 @@ use crate::custom_theme::{ICON_PART, PARTS};
 use crate::custom_theme::{self as custom, Custom, Fit};
 use crate::readable;
 use crate::skin::{BuiltIn, Trouble, STYLES};
+use crate::skin_paint;
 use crate::theme::{builtin, Field, Palette, THEMES};
 
 /// `[Launcher] ThemeUpdateSeen`: the update popups already shown ([`custom::seen_with`]).
@@ -192,7 +193,10 @@ impl App {
                     });
                 });
             }
-            None => self.theme_picker_inner(ui),
+            None => {
+                skin_paint::fields(ui, "top_bar");
+                self.theme_picker_inner(ui);
+            }
         }
     }
 

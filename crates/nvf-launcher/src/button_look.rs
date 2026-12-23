@@ -112,6 +112,11 @@ pub const TEXT_RATIO: f32 = 4.5;
 /// The contrast the plate over a cut picture is made for: [`TEXT_RATIO`] and what rounding to 8 bits,
 /// of the plate's colour and of the screen's, can take from it (one step of a colour, under 0.1).
 pub const CUT_RATIO: f32 = TEXT_RATIO + 0.1;
+/// [`VEIL`] in the theme in use: nothing in a light one, whose backing is a pale box on a dark picture
+/// however thin it is.
+pub fn veil() -> u8 {
+    if crate::theme::dark_text(&crate::theme::p()) { 0 } else { VEIL }
+}
 /// How far inside the button the plate starts, in points.
 const LABEL_EDGE: f32 = 3.0;
 /// How far a label stays from the frame of a cut picture, in points.
@@ -237,11 +242,11 @@ pub fn backing(look: &Look, state: State, plate: Color32, ink: Color32) -> u8 {
 }
 
 /// The plate and the label colour for a button wearing `look`: `pair`, unless that would hide too much
-/// of the picture ([`VEIL`]) and the picture's own hides less.
+/// of the picture ([`veil`]) and the picture's own hides less.
 pub fn suited(look: &Look, state: State, pair: (Color32, Color32)) -> (Color32, Color32) {
     let hidden = |(plate, ink)| backing(look, state, plate, ink);
     match choose(look, state).0.ink {
-        Some(own) if hidden(pair) > VEIL && hidden(own) < hidden(pair) => own,
+        Some(own) if hidden(pair) > veil() && hidden(own) < hidden(pair) => own,
         _ => pair,
     }
 }

@@ -2,7 +2,7 @@
 //! the bars' art, the frame round the bottom bar's message, and words that stand on art. Without a
 //! style each of these draws what the launcher draws by itself.
 
-use crate::button_look::{cut_alpha, CUT_RATIO, TEXT_RATIO, VEIL};
+use crate::button_look::{cut_alpha, veil, CUT_RATIO, TEXT_RATIO};
 use crate::readable::{over, panel_fill, scanlined};
 use crate::skin::{worn, Art};
 use crate::skin_geometry::{joints, nine_slice, Anchor, Insets, ResolvedMetrics};
@@ -205,6 +205,23 @@ pub fn dress(ui: &Ui, key: &str) {
     }
 }
 
+/// Gives the dropdown and the small buttons that follow in `ui`, on the bar `key`, the style's own
+/// colours in a light theme: its pale ones would lie on the bar's dark picture like paper.
+pub fn fields(ui: &mut Ui, key: &str) {
+    let Some(own) = worn(ui).as_ref().and_then(|w| w.art(key)).and_then(|art| art.ink) else { return };
+    if !theme::dark_text(&theme::p()) {
+        return;
+    }
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(own.text);
+    for (w, light) in [(&mut v.widgets.inactive, 0), (&mut v.widgets.hovered, 24), (&mut v.widgets.active, 12), (&mut v.widgets.open, 12)] {
+        let fill = own.plate.blend(own.text.gamma_multiply_u8(light));
+        (w.bg_fill, w.weak_bg_fill) = (fill, fill);
+        w.bg_stroke.color = own.weak.gamma_multiply(0.5);
+        w.fg_stroke.color = own.text;
+    }
+}
+
 /// Before a list on the bar `key` whose content `ui` is: it scrolls without fading out at its ends
 /// where the bar's picture is much lighter than the panel's colour, which the fade ends in.
 pub fn list_fade(ui: &mut Ui, key: &str) {
@@ -227,12 +244,12 @@ pub fn inks(art: &Art, fill: Color32, wish: Color32, other: Color32) -> (Color32
 }
 
 /// The colours for the words of `wishes` that stand on `art` over one backing, that backing's colour
-/// and how solid it is: as [`inks`] picks them, unless that hides too much of the picture ([`VEIL`])
+/// and how solid it is: as [`inks`] picks them, unless that hides too much of the picture ([`veil`])
 /// and the style's own words hide less.
 pub fn stand<const N: usize>(art: &Art, fill: Color32, wishes: [Color32; N], other: Color32) -> ([Color32; N], Color32, u8) {
     let picked = wishes.map(|wish| inks(art, fill, wish, other));
     let most = picked.iter().map(|(_, alpha)| *alpha).max().unwrap_or(0);
-    if let Some(own) = art.ink.filter(|_| most > VEIL) {
+    if let Some(own) = art.ink.filter(|_| most > veil()) {
         let (dark, light) = art.range.over(fill);
         let words = wishes.map(|wish| own.like(wish, &theme::p()));
         let alpha = words.iter().map(|ink| backing(dark, light, own.plate, *ink)).max().unwrap_or(0);
@@ -646,6 +663,7 @@ pub fn button_height(room: f32, width: f32, ratio: f32) -> f32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::button_look::VEIL;
     use crate::skin::{self, tests as skins};
     use crate::skin_geometry::EdgeMode;
     use crate::theme::THEMES;
@@ -898,6 +916,39 @@ pub(crate) mod tests {
         let p = theme::builtin("mojave").palette;
         theme::set_palette(p);
         assert_eq!(stand(&inked, p.panel, [p.text], p.text), ([p.text], p.panel, 0));
+    }
+
+    #[test]
+    fn in_a_light_theme_a_styles_own_words_come_before_any_pale_box() {
+        let own = cream();
+        let light = parchment();
+        theme::set_palette(light);
+        let (_, alpha) = inks(&art(grey(85, 100)), light.panel, light.text, light.text);
+        assert!(alpha > 0 && alpha <= VEIL, "a thin box: {alpha}");
+        let inked = Art { ink: Some(own), ..art(grey(85, 100)) };
+        assert_eq!(stand(&inked, light.panel, [light.text], light.text).0, [own.text]);
+    }
+
+    #[test]
+    fn a_bars_fields_wear_the_styles_own_colours_in_a_light_theme() {
+        let json = r##"{"format":1,"author":"A","top_bar":{"file":"t.png"},"ink":{"text":"#F0E0C0","weak":"#D0C0A0","accent":"#FFD08A","good":"#A9D48C","bad":"#FF9C86","plate":"#1C130A"}}"##;
+        let load = |json: &str| skins::load(skins::styles(&[("s", json, &[("t.png", skins::framed(60, 60, 0, 9))])]), "s");
+        let seen = |json: &str, p: theme::Palette| {
+            let (s, ctx) = load(json);
+            theme::set_palette(p);
+            let got = Cell::new(None);
+            frame(&ctx, s.worn(), |ui| {
+                let before = ui.visuals().clone();
+                fields(ui, "top_bar");
+                let v = ui.visuals();
+                got.set(Some((*v == before, v.widgets.inactive.weak_bg_fill, v.override_text_color)));
+            });
+            got.get().unwrap()
+        };
+        let own = cream();
+        assert_eq!(seen(json, parchment()), (false, own.plate, Some(own.text)));
+        assert!(seen(json, theme::builtin("mojave").palette).0, "a dark theme's own fields suit it");
+        assert!(seen(r#"{"format":1,"author":"A","top_bar":{"file":"t.png"}}"#, parchment()).0, "a style without words of its own");
     }
 
     #[test]
@@ -1452,16 +1503,18 @@ pub(crate) mod tests {
 
     // --- Riveted Metal, on its own pictures ---------------------------------------------------
 
+    /// The colours of a theme a player makes from a background and an accent, on top of `base`.
+    fn made(base: &'static str, bg: u32, accent: u32) -> theme::Palette {
+        let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let mut t = crate::custom_theme::Custom::new("made", base, theme::builtin(base).palette);
+        (t.background, t.accent) = (rgb(bg), rgb(accent));
+        t.simple_palette().0
+    }
+
     /// The built-in themes, and a dark and a light one as a player makes them from two colours.
     fn palettes() -> Vec<(String, theme::Palette)> {
-        let own = |name: &str, base: &'static str, bg: u32, accent: u32| {
-            let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-            let mut t = crate::custom_theme::Custom::new(name, base, theme::builtin(base).palette);
-            (t.background, t.accent) = (rgb(bg), rgb(accent));
-            (name.to_string(), t.simple_palette().0)
-        };
         let mut all: Vec<_> = THEMES.iter().map(|t| (t.id.to_string(), t.palette)).collect();
-        all.extend([own("night blue", "classic", 0x0B1730, 0x58B4FF), own("parchment", "mojave", 0xEFE6CF, 0x8A3B12)]);
+        all.extend([("night blue".to_string(), made("classic", 0x0B1730, 0x58B4FF)), ("parchment".to_string(), made("mojave", 0xEFE6CF, 0x8A3B12))]);
         all
     }
 
@@ -1623,6 +1676,75 @@ pub(crate) mod tests {
             let art = w.art(key).unwrap();
             assert!(art.text.right >= art.insets.right, "{key}");
         }
+    }
+
+    #[test]
+    fn dusk_is_there() {
+        let s = skin::STYLES.iter().find(|s| s.id == "dusk").expect("Desert Dusk is in the list");
+        assert_eq!((s.name, s.made_for, s.author().as_deref()), ("Desert Dusk", "mojave", Some("Certified Unlucky")));
+        let w = built_in("dusk");
+        for key in [
+            "top_bar", "top_bar_centre", "top_bar_readout", "side_bar", "selected_marker", "bottom_bar", "bottom_bar_strip", "message_frame",
+            "content_frame", "page_scene", "card_frame", "text_box_frame", "heading_ornament", "section_ornament", "warning_plate",
+        ] {
+            assert!(w.art(key).is_some(), "{key}");
+        }
+        for key in crate::skin_geometry::ICON_KEYS {
+            assert!(w.icon(key, false).is_some(), "the icon {key}");
+        }
+        assert_ne!(w.icon("game", true).unwrap().texture.id(), w.icon("game", false).unwrap().texture.id(), "the open page's icon is lit");
+        assert!(w.looks.iter().all(|l| l.is_some()));
+        assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
+        assert!(w.play_mark, "Play keeps its triangle");
+        for key in ["heading_ornament", "section_ornament"] {
+            assert!(w.art(key).unwrap().around, "{key}: the neon goes round its words");
+        }
+        // Words end before the plate of "Open folder" and before the strip's end.
+        for key in ["top_bar", "bottom_bar_strip"] {
+            assert!(w.art(key).unwrap().text.right > 0, "{key}");
+        }
+    }
+
+    /// Over a light theme the style has to look good, not only readable: no pale boxes behind its words
+    /// (the style's own words stand on its dark parts), the desert by day behind the page, and cards that
+    /// let it through.
+    #[test]
+    fn dusk_is_at_home_in_light_themes() {
+        use crate::button_look::{backing as plate_of, suited, State};
+        let w = built_in("dusk");
+        theme::set_palette(theme::builtin("mojave").palette);
+        let night = ["page_scene", "heading_ornament", "section_ornament"].map(|key| w.art(key).unwrap().texture.id());
+        let mut hidden = Vec::new();
+        for (name, p) in [("parchment", parchment()), ("white", made("mojave", 0xFFFFFF, 0x9A4A10)), ("blue-white", made("classic", 0xE6EEF8, 0x1F5FA8))] {
+            assert!(theme::dark_text(&p), "{name}");
+            theme::set_palette(p);
+            let pale = |plate: Color32, alpha: u8| alpha > 0 && theme::luminance(plate) > 0.2;
+            for (key, fill, wish, other) in bare_words(&w, &p) {
+                let (_, plate, alpha) = stand(w.art(key).unwrap(), fill, [wish], other);
+                if pale(plate, alpha) {
+                    hidden.push(format!("{name}: {key} {wish:?}: {alpha}"));
+                }
+            }
+            for (key, i, on, pairs) in labels(&p) {
+                let look = w.looks[i].unwrap();
+                for state in if on { vec![State::Selected] } else { vec![State::Normal, State::Hover, State::Pressed] } {
+                    let worn = pairs.map(|pair| suited(&look, state, pair)).map(|(plate, ink)| (plate_of(&look, state, plate, ink), plate));
+                    let (alpha, plate) = worn.into_iter().min_by_key(|(alpha, _)| *alpha).unwrap();
+                    // Play is a pale button itself.
+                    if key != "main_button" && pale(plate, alpha) {
+                        hidden.push(format!("{name}: {key} {state:?}: {alpha}"));
+                    }
+                }
+            }
+            for (key, night) in ["page_scene", "heading_ornament", "section_ornament"].into_iter().zip(night) {
+                assert_ne!(w.art(key).unwrap().texture.id(), night, "{name}: {key} has a picture for light themes");
+            }
+            let scene = w.art("page_scene").unwrap();
+            let (strength, card) = (scene_strength(scene, &p), card_strength(scene, &p));
+            assert!(strength >= 150, "{name}: the desert is well seen: {strength}");
+            assert!(card < 255, "{name}: a card lets it through");
+        }
+        assert!(hidden.is_empty(), "pale boxes on the art: {hidden:#?}");
     }
 
     /// Where a corner of a picture meets the piece that repeats beside it, the next line of pixels has
