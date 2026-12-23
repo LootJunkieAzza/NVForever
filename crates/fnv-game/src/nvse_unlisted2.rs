@@ -10,6 +10,8 @@
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_unlisted2::Unlisted2State;
 
 /// Commands that reach a network service, write the plugin's own log, test the plugin or
 /// read the original's memory: NVForever answers 0 and does nothing (§2) [decision:
@@ -27,27 +29,6 @@ pub const NEUTRAL: &[&str] = &[
     "suptest", "erdtestfunc", "lunettecmd", "refaddrxdata", "nullargs", "knvsereset", "dumptileinfochilds", "supwritetolog",
 ];
 
-
-/// What these commands keep for the session.
-#[derive(Debug, Default)]
-pub struct Unlisted2State {
-    /// The game was started from the New Game menu and no save has been loaded since.
-    pub new_game: bool,
-    /// SetRaceVoice / SetRaceAgeRace for the session: (race, voice, second) -> form.
-    pub race_sets: std::collections::BTreeMap<(FormId, bool, bool), FormId>,
-    /// SetCasinoDeckTexture for the session: (casino, index) -> texture path.
-    pub casino_deck_textures: std::collections::BTreeMap<(FormId, usize), String>,
-    /// ToggleHitEffects: true when hit effects have been switched off (default false = enabled/1).
-    /// Currently tracks script-visible toggle state/return value only; renderer visual hit-effect
-    /// suppression is not yet wired [design].
-    pub hit_effects_disabled: bool,
-    /// EnableImprovedRecipeMenu (JIP LN): true when the improved RecipeMenu behavior
-    /// (remembering per-category selection/filter across re-opens and skipping the quantity
-    /// prompt when only 1 item can be crafted) has been enabled for the session
-    /// [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
-    /// design, #6766: no third-party DLL or source consulted].
-    pub improved_recipe_menu: bool,
-}
 
 impl Game<'_> {
     /// Whether `EnableImprovedRecipeMenu` has been activated in this session (default `false`).
@@ -69,7 +50,7 @@ fn current_of(name: &str) -> Option<&str> {
 /// The name a command opcode belongs to: the catalogue's own name for it, else the
 /// longest of the names the opcode table gives it (an alias is the shorter) (§5).
 fn name_of_code(g: &Game, code: u32) -> Option<String> {
-    let names = crate::nvse_debug::opcode_names(code);
+    let names = crate::command_opcodes::opcode_names(code);
     let canonical = names.iter().find_map(|n| g.data.table.by_name(n).and_then(|op| g.data.table.get(op)).map(|f| f.name.clone()));
     canonical.or_else(|| names.iter().max_by_key(|n| n.len()).cloned())
 }
@@ -241,7 +222,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(XVal::Str(s)) => s.clone(),
                 _ => String::new(),
             };
-            XVal::Num(crate::nvse_debug::opcode_of(&n).map_or(-1.0, f64::from))
+            XVal::Num(crate::command_opcodes::opcode_of(&n).map_or(-1.0, f64::from))
         }
         // The command's name; no such opcode fails the call [observed: rest1.funcname.*:
         // 4110 GetActorValue, 10361 AttachLight, 1 and 65000 "script call failed"] (§5).

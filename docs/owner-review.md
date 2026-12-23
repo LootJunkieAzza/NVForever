@@ -354,8 +354,7 @@ the bullet and note the ruling in the spec it links to.
     pop-up is only known from a mod's readme). The Tweaks tab's Map Marker Added Names
     the Place adds the name. (`engine/nvf-play/src/marker_added.rs`)
 83. **Hardcore need messages (#1891).** In Hardcore, a dehydration or sleep stage changing
-    now shows the masters' own line ("Your dehydration level has increased." and the
-    rest), for everyone; which change says which is our reading (observer check 194). The
+    now shows the masters' own line (the MESG of that stage), for everyone; which change says which is our reading (observer check 194). The
     Tweaks tab can turn each off. (`crates/fnv-game/src/needs.rs`)
 73. **World borders (#1891).** A region flagged Border Region now keeps the player inside
     its areas: step past and you are put back with the masters' "You cannot proceed in
@@ -905,8 +904,7 @@ the bullet and note the ruling in the spec it links to.
     troopers, then the big beam. Observer check 164 asks the original's timing.
     ([use-weapon §2](design/use-weapon.md))
 76. **A line's group condition on the speaker wins over its fixed speaker (#2548).**
-    Cottonwood Cove's "Halt! What business have you in Cottonwood Cove, outsider?"
-    (0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
+    Cottonwood Cove's challenge to an outsider (INFO 0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
     faction, which all four explorers are in; the other three force-greeted the player
     with the generic "Move along." and could never be shown the Mark of Caesar. Ours
     now: a condition on the speaker naming a group (faction, class, race, voice type,
@@ -940,10 +938,10 @@ the bullet and note the ruling in the spec it links to.
     still die in some case outside Hardcore, say which. Observer check 165 asks the
     original. ([unconscious §2.2a](spec-notes/unconscious.md))
 82. **Anders can be cut down only after Diane's errand (#2472).** In FalloutNV.esm the
-    choice "Let's get you down from there." is reached only through "Are you Anders?
-    Jack and Diane sent me…", a topic that is not top-level and is learnt only from
+    choice to cut him down (AndersFree) is reached only through the one that names Jack
+    and Diane (AndersJackandDiane), a topic that is not top-level and is learnt only from
     Diane's two lines at Red Rock Canyon (taking her errand in VMS46, or a VMS45 line).
-    Before that he offers "Who did this to you?" and the drugs topic, as your log shows;
+    Before that he offers AndersCross and the drugs topic, as your log shows;
     no condition tests a Great Khans' quest stage, and no script or activator frees him
     any other way. Ours follows the data and is unchanged; after her errand the choice is
     offered, frees him and he leaves the cross. You remember freeing him at any stage: if

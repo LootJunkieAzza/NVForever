@@ -12,11 +12,15 @@
 //! ([`Game::take_phys_requests`]).
 
 use crate::game::{Game, RunCtx};
-use crate::nif_blocks::{apply, drawn, drawn_angles, extrinsic_angles, mul, node_place, rotation, transpose, Mat};
+use crate::nif_blocks::{apply, drawn, extrinsic_angles, mul, node_place, rotation, transpose, Mat};
 use crate::package::{Location, LocationKind, PackageDef, PackageType};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
-use std::collections::{BTreeMap, BTreeSet};
+// Shared with the rules, so defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_jip13::{PhysBody, PhysView};
+// Its state is defined in `crate::ext_state` (#9648).
+pub use crate::ext_state::nvse_jip13::{Jip13State, PhysRequest, Sync};
+pub(crate) use crate::ext_state::nvse_jip13::angles_of;
 
 /// Game units in JIP's linear velocity unit: "0.1 Meter/sec, or 7 game units/sec"
 /// [documented: GetLinearVelocityAlt].
@@ -28,91 +32,6 @@ pub const ANGULAR_UNIT: f32 = std::f32::consts::TAU;
 /// The radius of a script-forced travel's destination, game units [hypothesis: near
 /// enough to count as arrived, as a Travel package's 0 radius is in practice].
 const TRAVEL_RADIUS: i32 = 64;
-
-/// One body of a reference as the engine tells it (`fnv_phys::script::ScriptBody`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PhysBody {
-    pub node: Option<String>,
-    pub layer: u8,
-    pub dynamic: bool,
-    /// Game units a second, world axes.
-    pub linvel: [f32; 3],
-    /// Radians a second, world axes.
-    pub angvel: [f32; 3],
-    /// Row-major body to world.
-    pub rotation: [f32; 9],
-    pub mass: f32,
-    pub friction: f32,
-    pub restitution: f32,
-    pub linear_damping: f32,
-    pub angular_damping: f32,
-    pub inertia: [f32; 3],
-}
-
-/// A watched reference's physics as the engine tells it each frame.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PhysView {
-    pub bodies: Vec<PhysBody>,
-    /// The references its colliders touch.
-    pub contacts: Vec<FormId>,
-    /// The player could take it with the grab.
-    pub grabbable: bool,
-    /// An actor's ground: what it stands on (`None`: the terrain) and the ground's
-    /// collision material; `None` in the air.
-    pub ground: Option<(Option<FormId>, Option<u32>)>,
-    /// Its model has a phantom (non-solid) collision shape.
-    pub phantom: bool,
-}
-
-/// What the scripts ask of the engine's physics and movement.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PhysRequest {
-    /// A body's velocities, game units and radians a second, world axes.
-    Velocity { r: FormId, body: usize, linvel: Option<[f32; 3]>, angvel: Option<[f32; 3]> },
-    /// A body's property, JIP's index 0-7.
-    Property { r: FormId, body: usize, property: i32, value: f32 },
-    Layer { r: FormId, body: usize, layer: u8 },
-    Collision { r: FormId, on: bool },
-    /// The moving bodies' gravity, game units a second squared; `None` the world's own.
-    Gravity(Option<[f32; 3]>),
-    /// An actor is shoved along `dir` (unit, game x y) at `speed` game units a second
-    /// without falling.
-    Shove { r: FormId, dir: [f32; 2], speed: f32 },
-    /// One-frame per-axis velocity override on an actor, game units a second, world axes
-    /// (`SetActorVelocity`) [documented: GECK wiki SetActorVelocity].
-    ActorVelocity { r: FormId, velocity: [Option<f32>; 3] },
-}
-
-/// SynchronizePosition's follow: the reference kept at the target's node.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Sync {
-    pub target: FormId,
-    pub node: String,
-    pub rotation: bool,
-    pub z: f32,
-}
-
-#[derive(Debug, Default)]
-pub struct Jip13State {
-    pub watched: BTreeSet<FormId>,
-    pub views: BTreeMap<FormId, PhysView>,
-    pub requests: Vec<PhysRequest>,
-    /// The collision switched off (ToggleObjectCollision 0).
-    pub collision_off: BTreeSet<FormId>,
-    /// SetLocalGravityVector's gravity, and the interior cell it was set in (`None`: the
-    /// exteriors) [documented: an interior's lasts until it is loaded again].
-    pub gravity: Option<([f32; 3], Option<FormId>)>,
-    pub syncs: BTreeMap<FormId, Sync>,
-    /// MoveToFadeDelay's moves: when, the reference, the marker.
-    pub fade_delays: Vec<(f64, FormId, FormId)>,
-    /// The reticle's node as the engine tells it.
-    pub reticle_node: Option<String>,
-    /// FaceObject's and Turn's turns: the actor and the heading (radians, clockwise from
-    /// north) it turns on the spot to, playing its turn (`nvforever::locomotion`).
-    pub turns: Vec<(FormId, f32)>,
-    /// Travel packages made for TravelToRef and MoveAwayFrom.
-    pub made_packages: u32,
-}
 
 /// The first FormID of the travel packages made for scripts [hypothesis: past any
 /// reference the world creates, as NVForever's own temporary forms are].
@@ -203,11 +122,6 @@ fn intrinsic(a: [f32; 3]) -> Mat {
     mul(&rotation([a[0], 0.0, 0.0]), &mul(&rotation([0.0, a[1], 0.0]), &rotation([0.0, 0.0, a[2]])))
 }
 
-/// The angles a reference keeps (radians) for the rotation it is drawn with.
-fn angles_of(m: &Mat) -> [f32; 3] {
-    drawn_angles(m).map(f32::to_radians)
-}
-
 /// The material code's place in JIP's table, 0 stone, 1 dirt, 2 grass, 3 glass, 4 metal,
 /// 5 wood, 6 organic, 7 cloth, 8 water, 9 hollow metal [documented: GetGroundMaterial],
 /// by the impact material the collision code (nif.xml's `Fallout3HavokMaterial`, mod 32)
@@ -235,14 +149,6 @@ impl Game<'_> {
         self.other.jip13.watched.iter().copied()
     }
 
-    /// A watched reference's physics this frame (`None`: not in the physics world).
-    pub fn set_phys_view(&mut self, r: FormId, v: Option<PhysView>) {
-        match v {
-            Some(v) => self.other.jip13.views.insert(r, v),
-            None => self.other.jip13.views.remove(&r),
-        };
-    }
-
     /// The scripts' requests since the last frame.
     pub fn take_phys_requests(&mut self) -> Vec<PhysRequest> {
         std::mem::take(&mut self.other.jip13.requests)
@@ -263,17 +169,6 @@ impl Game<'_> {
         self.other.jip13.collision_off.contains(&r)
     }
 
-    fn view(&mut self, r: FormId) -> Option<&PhysView> {
-        // The first question about `r`: the engine's answerer, when one is lent, tells its
-        // physics now, so the answer does not wait for the next frame (#7900).
-        if self.other.jip13.watched.insert(r) && !self.other.jip13.views.contains_key(&r) {
-            if let Some(Some(v)) = crate::phys_ask::view(r) {
-                self.other.jip13.views.insert(r, v);
-            }
-        }
-        self.other.jip13.views.get(&r)
-    }
-
     /// The places of a reference's bodies on `node` ("*" every one).
     fn bodies_at(&mut self, r: FormId, node: &str) -> Vec<(usize, PhysBody)> {
         let Some(v) = self.view(r) else { return Vec::new() };
@@ -283,31 +178,6 @@ impl Game<'_> {
     /// The first moving body on `node`.
     fn moving_body(&mut self, r: FormId, node: &str) -> Option<(usize, PhysBody)> {
         self.bodies_at(r, node).into_iter().find(|(_, b)| b.dynamic)
-    }
-
-    /// Each frame (`Game::tick`): MoveToFadeDelay's moves come due, SynchronizePosition's
-    /// references follow their nodes, the gravity of an interior left goes back.
-    pub(crate) fn jip13_tick(&mut self) {
-        let now = self.time;
-        let due: Vec<(FormId, FormId)> = self.other.jip13.fade_delays.iter().filter(|(t, _, _)| *t <= now).map(|&(_, r, m)| (r, m)).collect();
-        self.other.jip13.fade_delays.retain(|(t, _, _)| *t > now);
-        for (r, marker) in due {
-            crate::functions::refs::start_fade_move(self, r, marker, [0.0; 3]);
-        }
-        let syncs: Vec<(FormId, Sync)> = self.other.jip13.syncs.iter().map(|(r, s)| (*r, s.clone())).collect();
-        for (r, s) in syncs {
-            let Some((pos, rot)) = node_place(self, s.target, &s.node, true) else { continue };
-            let cell = self.cell_of(s.target);
-            let pos = [pos[0], pos[1], pos[2] + s.z];
-            let angles = if s.rotation { Some(angles_of(&rot)) } else { None };
-            crate::functions::refs::put_ref(self, r, cell, pos, angles);
-        }
-        if let Some((_, Some(cell))) = self.other.jip13.gravity {
-            if self.cell_of(FormId::PLAYER_REF) != Some(cell) {
-                self.other.jip13.gravity = None;
-                self.other.jip13.requests.push(PhysRequest::Gravity(None));
-            }
-        }
     }
 
     fn travel_handle(&self) -> Result<FormId, String> {
