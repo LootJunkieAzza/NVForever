@@ -50,7 +50,9 @@ owner's machine (2026-12-04) a `cargo clippy -p fnv-phys -p fnv-combat` into an 
 `target/` took 4.8 s from the store instead of 60 s.
 
 The checks, the commands CI runs in its order (`python tools/smoke plan` lists the ones your
-changed files call for; the cargo deny ones need `cargo install cargo-deny`):
+changed files call for; the cargo deny ones need `cargo install cargo-deny`). On a pull
+request CI runs the cargo test and clippy ones once it is marked ready; a draft gets the
+Python suites and cargo deny only (#9641):
 
 ```bash
 cargo test --workspace --release --locked
