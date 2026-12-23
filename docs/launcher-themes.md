@@ -1,6 +1,6 @@
 # Make your own launcher look
 
-The launcher comes with three looks and lets you make your own. Nothing here changes the game
+The launcher comes with three themes and three styles, and lets you make your own themes. Nothing here changes the game
 itself: its menus keep their own colours.
 
 ## The built-in themes
@@ -16,6 +16,24 @@ title at the top left of the launcher, beside **Launcher**. It offers:
 like an old monitor. It works in themes that offer scanlines and is greyed in the others.
 
 The built-in themes never change: your own themes are copies.
+
+## Styles
+
+[design: `docs/design/launcher-custom-themes.md` "Phase 4", #6949] A theme is colours. A style is a look:
+metal, enamel, neon, frames and icons, drawn in the colours of your theme. **Styles** in the theme
+dropdown offers three by the artist Certified Unlucky:
+
+- **Riveted Metal**: rusty riveted plates and a dark screen in a metal frame.
+- **Atomic Radio**: teal and cream enamel, chrome lines and glowing tubes.
+- **Desert Dusk**: teal rust, neon and the desert at dusk behind the page.
+
+Tick one to turn it on and click it again to turn it off. None is on until you pick one. A style never
+changes your theme and works with every theme, your own too. All three were made to match
+**Mojave amber**.
+
+While a style is on, your own theme's background and button pictures rest; its colours and window icon
+stay. If the launcher closed while loading a style, that style is off at the next start: click it to try
+again. You cannot add styles of your own.
 
 ## Make a theme
 
@@ -134,7 +152,7 @@ themes: the dropdown's themes are greyed while it is open.
 - Or pick any theme in the dropdown.
 - By hand: with the launcher closed, set `Theme=classic` under `[Launcher]` in `NVForever.ini`
   (in `Documents\My Games\NVForever` on Windows, `~/.local/share/nvforever` on Linux, or
-  under `NVFOREVER_HOME` when it is set).
+  under `NVFOREVER_HOME` when it is set). An empty `Style=` there turns the style off.
 
 ## Where themes are kept
 

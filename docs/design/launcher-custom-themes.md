@@ -48,7 +48,9 @@ Each phase is its own issue and pull request.
 1. Custom colours, the editor, revert and the update popup.
 2. A background picture behind the whole window.
 3. Pictures on buttons and the window icon (after #6646, which touches the same buttons).
-4. Full stylized launcher skins (`[design]`, #6949): nine-slice and picture skins for the top/side/bottom bars, content and card frames, text boxes, buttons and tabs, page icons, heading ornaments, and warning plates, with readability backing plates and a `Skin=0` off switch.
+4. Launcher styles (`[design]`, #6949): built-in looks of pictures for the bars, the page, cards, text boxes,
+   buttons, page icons, headings and warnings. They stand beside the themes: a theme is colours, a style is a
+   look, and each is picked on its own.
 
 ## Design
 
@@ -328,94 +330,73 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   px and the icon at most 256 px. A picture nobody wants any more (the theme was switched, the editor
   closed) is dropped and its texture freed.
 
-### Phase 4: full stylized launcher skins
+### Phase 4: launcher styles
 
-All items in this section are `[design]` (#6949). A theme without a `skin` draws pixel-for-pixel as
-before, and a skin without `metrics` leaves every widget's rect unchanged.
+`[design]` (#6949). The launcher says "style"; the code says `skin`, since egui has a `Style` type.
 
-- **Schema (`skin` in `theme.json`, `src/skin_geometry.rs`):** `skin` is a JSON map preserving unknown
-  keys and values on round-trip, stamped with `skin.format` (starting at `1`; a `skin.format` above the
-  launcher's own shows the plain look, keeps `skin` untouched, and shows a read-only editor note) and
-  optional `skin.author` (one line, up to 60 characters — matching `theme.json`'s `author`, shown alongside
-  selectable skins so a skin's artist is credited separately from the palette's author).
-  - Single parts (`skin.<part>`): `top_bar`, `side_bar`, `bottom_bar`, `top_bar_centre`,
-    `bottom_bar_strip`, `message_frame`, `content_frame`, `content_decoration`, `card_frame`,
-    `text_box_frame`, `selected_marker`, `heading_ornament`, `warning_plate`.
-  - Three Phase-3-aligned button kinds with nested states (`normal`, `hovered`, `pressed`, `disabled`,
-    `selected`): `main_button`, `button`, `page_button`.
-  - Navigation icons (`skin.icons.<key>`): `home`, `settings`, `mods`, `code_mods`, `game`, `coop`,
-    `benchmark`, `website`, `github`.
-  - Each part object holds `{ file, insets, edge, fit, density, anchor, copied }` (`insets`: `[l, t, r, b]`
-    whole numbers `>= 0`; `edge`: `"stretch"` default or `"tile"`; `fit`: `"cover"`, `"stretch"`,
-    `"contain"` or `"tile"`; `density`: `1` or `2`, unknown values read as `1` while kept raw; `anchor`:
-    `"top_left"`, `"top_right"`, `"bottom_left"`, or `"bottom_right"` default). Unknown keys stay intact,
-    and `referenced_files()` scans the entire `skin` tree (including unknown parts) for `"file"` entries.
-  - Red (danger) buttons, `gold_button`, combo boxes, menus, tooltips, egui windows/dialogs, popups,
-    scrollbars, Mods rows, and the editor are never skinned.
-- **Metrics clamps and scale-back (`skin.metrics`):** optional, in points, clamped per field:
-  `top_bar_height` `60..=120`, `top_bar_padding` `4..=24`, `content_margin` `8..=48`, `card_margin`
-  `8..=32`, `side_bar_margin` `8..=32`, `bottom_bar_height` `48..=160` (default height only; drag keeps
-  its `48..=160` range), `bottom_bar_padding` `4..=24`, `warning_padding` `4..=16` (`0` when no
-  `warning_plate` is set). Per frame, window size snaps down to `8 px` steps so dragging does not flap,
-  and metrics step down in table order toward their minimums until the content interior inside
-  `content_margin` keeps at least `500 x 300 px` (including at the `900 x 560` minimum window); if even
-  all minimums do not fit, minimums stay and `floored` is set.
-- **Nine-slice and tile geometry (`src/skin_geometry.rs`):** pure `nine_slice()` and `tiles()` functions
-  scale upright source-image insets by the decoder's per-axis shrink factor, snap the destination origin
-  and cumulative slice boundaries to physical pixels so neighbouring quads share exact edges, scale
-  insets proportionally when corners exceed the destination rect, and return empty with zero `NaN`s on
-  degenerate rects. Interior cuts apply a `0.5 / tex_dim` half-texel UV inset per axis only when that
-  axis is not drawn 1:1; outer edges rely on clamp-to-edge. `tile` emits per-tile quads with clamped UVs
-  (no GPU repeat wrap, keeping GLES 2 non-power-of-two textures valid) and caps each tiled edge or strip
-  axis at `64` tiles by growing the tile size when needed. Mipmaps are used only for whole pictures
-  (strips, content decoration, background), never for nine-slice parts.
-- **Texture and disk budgets:** Phase 2's background picture stays outside the skin budget. Skin parts
-  share a `64 MiB` GPU texture budget per theme (`width * height * 4`, ceiling `133/100` with mipmaps;
-  per-part side caps: `3840 px` bars/strips, `1024 px` frames/buttons, `256 px`
-  icons/marker/ornament/decoration, clamped to GPU `max_texture_side`) and a `200 MiB` on-disk cap across
-  referenced picture files (each file counted once). Admission runs in deterministic table order before
-  decoding so the same part always loses when a budget is exceeded.
-- **Readability layers:** drawn bottom to top as picture, content decoration, hover light (textured
-  additive mesh, only when no `hovered` picture is set), selected marker, plate, label. Skin art draws
-  outside `theme::backed`, while text readability reuses Phase 2's per-part `Range` and
-  `min_panel_alpha_over` generalised to each part's palette surface (`panel`, `card`, `bg`, `button*`,
-  `selected`, `gold`).
-- **`Skin=0` switch and crash safety:** `[Launcher] Skin=0` in `NVForever.ini` disables skins while
-  keeping custom colours, paired with a **Skin** toggle in the theme dropdown. A panic while skin drawing
-  is active (or a startup crash before the first skinned frame finishes) writes `Skin=0` and a
-  `<home>/themes/skin-off-after-crash` marker so the next start opens safely and tells the player how to
-  turn the skin back on.
-- **Sequencing:** Step 1 (`src/skin_geometry.rs` pure geometry, schema, metrics, and budget planner +
-  this design section) lands independently without touching `app.rs`, `custom_theme.rs`, or
-  `theme_picture.rs`. Steps 2–5 (drawing wrappers, plates, `Skin=0` toggle/crash switch, editor section,
-  and screenshots) wait for Phase 3 (`#7210` / `#7134`) to merge first so they build on Phase 3's button
-  wrappers and keyed picture coordinator without conflicts.
-- **Built-in skins from the mockups:** The Phase 4 skin parts and looks are designed around three mockups
-  by **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. The artist
-  agreed on Discord (2026-12-09) to the styles being added and credited in the selection menu. The goal
-  is to ship these three as built-in skins, matching the mockups as closely as the schema allows, once
-  Phase 4 is wired. The art lives in its own folder (`skins/<name>/`) with a `CREDITS` file beside it
-  (artist, "used with the artist's permission, 2026-12-09", and any font's licence); the project's
-  GPL licence does not cover the art, and the `CREDITS` file says so. `skin.author` shows
-  "Certified Unlucky" in the selection menu. The art arrives in its own pull request after Phase 4 is
-  wired; the artist exports the slices from a spec sheet generated from this schema (each part's size,
-  insets and states). No game art is used (the mockup that used game assets was left out). No picture
-  assets are committed in Step 1.
+- **What it is:** a look, drawn in the colours of the theme in use. One theme and at most one style are on at
+  the same time; picking one never changes the other. Three are built in, *Riveted Metal*, *Atomic Radio* and
+  *Desert Dusk*, drawn after three mockups by **Certified Unlucky**. Players cannot add styles: `theme.json`
+  has no key for one. Without a style the launcher draws as before.
+- **Setting:** `[Launcher] Style=<id>` (`riveted`, `atomic`, `dusk`). Missing, empty or unknown means none, the
+  default. The dropdown lists the styles with a tick box each; clicking the ticked one turns it off. The hover
+  text names the author and the theme the style was made to match.
+- **With a player-made theme:** its colours and window icon stay, its background and button pictures rest while
+  a style is on. While the theme editor's **Show** is on, the style rests instead.
+- **Files:** `crates/nvf-launcher/skins/<id>/` holds `skin.json`, WebP pictures and `CREDITS`; the list of
+  styles and their pictures is `STYLES` in `src/skin.rs`, built into the program. They decode on a background
+  thread. A style with anything wrong in it is refused whole and the launcher draws plain; the dropdown says so.
+- **After a crash:** `style-loading` stands in the launcher's home while the pictures decode. If it is left over,
+  the next start keeps that style off until it is picked again. A crash later, in drawing, is not covered.
+- **`skin.json`:** `format` (`1`), `author`, `metrics`, and:
+  - Parts: `top_bar`, `side_bar`, `bottom_bar`, `top_bar_centre`, `top_bar_readout` (the ground of the release
+    countdown), `bottom_bar_strip`, `message_frame`, `page_scene` (a picture behind the whole page),
+    `content_frame`, `content_decoration`, `card_frame`, `text_box_frame`, `selected_marker`, `title_ornament`,
+    `heading_ornament`, `section_ornament`, `warning_plate`.
+  - Buttons `main_button`, `button`, `page_button`, each with `normal` and, where the style has them, `hovered`,
+    `pressed`, `disabled` and `selected`.
+  - `icons.<key>`: `home`, `settings`, `mods`, `code_mods`, `game`, `coop`, `benchmark`, `website`, `github`,
+    `introduction`; `selected` inside one is the icon of the open page.
+  - A picture is `{ file, insets, text, edge, density, … }`. `insets` (`[left, top, right, bottom]`, pixels) say
+    where it is cut in nine, `text` how far in the words stand on it, `edge` whether the pieces between the
+    corners are stretched (`"stretch"`, the default) or repeated (`"tile"`: the edges, `"repeat"`: the middle too).
+    `anchor` is the corner of `content_decoration`; `"around": true` lays an ornament round its words;
+    `"clear": true` leaves the top bar's centre out where it would meet the pieces at the bar's ends.
+  - `light` inside a part is another whole part, worn while the theme's page is light.
+  - `ink` is a style's own words (`text`, `weak`, `accent`, `good`, `bad`) and the backing's colour (`plate`);
+    inside a button's picture it is `text` and `plate`. See "Readable" below.
+- **Sizes (`metrics`, in points):** `top_bar_height` 60 to 120, `top_bar_padding` 4 to 24, `content_margin` 8 to
+  48, `card_margin` 8 to 32, `side_bar_margin` 8 to 32, `bottom_bar_height` 48 to 160 (the default height: the
+  player's own wins), `bottom_bar_padding` 4 to 24, `warning_padding` 4 to 16. In a small window they shrink
+  towards the least until the page keeps 500 x 300.
+- **Drawing (`src/skin_geometry.rs`, `src/skin_paint.rs`, `src/button_look.rs`):** pieces meet on whole screen
+  pixels. A bar of any width repeats its texture; scenery keeps its size at the sides and plain sky fills the
+  middle. The largest picture is 3840 pixels wide for bars, the strip, the scene and the top bar's centre, 1024 for
+  frames and buttons, 256 for icons and ornaments; a style's textures may take 64 MiB in all.
+- **Readable:** every word keeps 4.5:1 on the art, in a theme with scanlines also under strong ones. The launcher
+  measures the darkest and brightest colours of a picture where its words stand and puts a backing behind them,
+  only as solid as they need. Where the theme's words would need so much of it that the picture is hidden, the
+  style's `ink` is used, if that needs less. The scene behind the page is only as strong as the page's words
+  allow, and cards over it only as see-through. A theme whose own colours are unreadable is not rescued.
+- **Not dressed:** dialogs, menus, tooltips, scroll bars, the red and gold buttons, the rows of the Mods page, the
+  theme editor. The launcher's logo stays its own.
+- **The art is not under the GPL.** `CREDITS` in each folder names the artist, how the pictures were made and
+  their licence. The pictures are named one by one in `.github/workflows/game-data-guard.yml` (LEGAL.md,
+  "Licence").
 
 ### Phase 5: custom fonts (planned, not built)
 
-All items are `[design]` (#6949). A skin may name a font file (`skin.font`) in the theme folder. It
+All items are `[design]` (#6949). A style may name a font file (`skin.font`). It
 replaces only the existing heading (`TITLE`) family: the title, page headings and sidebar labels; body
 text, the editor and the Mods page stay on the system font. The file is a TTF or OTF, at most 2 MiB,
-counted in the 200 MiB disk cap, checked when the theme is saved. A file that cannot be parsed, or a
+checked with the style's pictures. A file that cannot be parsed, or a
 glyph it lacks, falls back to the system font, glyph by glyph, and is logged, never a crash. It adds no
-new dependency (egui already loads fonts). A font bundled with a built-in skin must be open-licensed
-(OFL or similar) and sit beside its licence text, and the credit names its author; a player's own skin
-carries the font's licence as the player's affair.
+new dependency (egui already loads fonts). The font must be open-licensed (OFL or
+similar) and sit beside its licence text, and the credit names its author.
 
 ### Phase 6: animation (planned, not built)
 
-Animated parts (lamps, tube glow) come after Phase 5, as their own design. Skins up to Phase 5 are static.
+Animated parts (lamps, tube glow) come after Phase 5, as their own design. Styles up to Phase 5 are static.
 The cost to weigh then is repaint load on weak hardware.
 
 ### Tests
