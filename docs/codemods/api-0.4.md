@@ -38,6 +38,7 @@ checks.
 | `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-camera` | Read the third-person camera (aiming, wheel distance, circling) and give it a spot |
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-body` | Read how the player's third-person body moves and lay a lean, turn and trail over it |
+| `game.read` / `physics.write` *(0.1+/0.2+)* | `player-gait` | Read how the player moves on foot, sprint them and set the ground inertia |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -112,6 +113,7 @@ permissions = ["events", "audio.radio"]
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
 | `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
 | `third-person-body` | `nvf.third_person_body` (`state`, `set_offset`) | `v04::third_person_body` |
+| `player-gait` | `nvf.player_gait` (`state`, `set_sprint`, `set_ground_weight`) | `v04::player_gait` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -295,3 +297,18 @@ end
   NVForever's own third-person body motion, so both sides turn the hips alike.
 - A mod sees the frame's movement after the body is posed, so an offset shows a frame later.
   To pose bones yourself in the same frame, use `pose-control` (Wasm).
+
+### 13. The player's sprint and ground inertia (`player-gait`)
+- `get-gait-state` (`game.read`) tells what a sprint goes by: the movement keys after the
+  engine's locks, sneaking, aiming, attacking, reloading, swapping weapons, over-encumbered,
+  in water, and Action Points. None on the first call: the game works it out only once a mod
+  has asked. `action-points-free` is god mode, where the two amounts are 0.
+- `set-sprint` (`physics.write`) sprints the player: how much (`share`), how fast, what it
+  costs a second, how out of breath they look and which heartbeat plays. The engine eases the
+  share, spends the Action Points (never below none, and none come back meanwhile), and plays
+  the run clips and the sprint's own look. It stays until the mod sets another or none, so set
+  it every tick; when to stop is the mod's to decide, except that nothing sprints without a movement key.
+  NVForever's own Sprint stands aside.
+- `set-ground-weight` (`physics.write`) turns the engine's ground inertia on at a weight from
+  0.25 to 1, whatever the settings say; none gives it back to them.
+- With several mods, the latest to ask has each of the two. Unloading the mod lets go of both.

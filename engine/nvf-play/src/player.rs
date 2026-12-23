@@ -2378,7 +2378,7 @@ fn step(
             let key = [x * gait, y * gait];
             // Sprint: from the gait's velocity to a multiple of the run's, all of the paces
             // above with it, by its eased share, walking or running (`crate::sprint`).
-            let sprint = sprinting.0.as_deref().zip(sprinting.1.as_deref()).map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
+            let sprint = sprinting.0.as_deref().zip(sprinting.1.as_deref()).map_or((0.0, 1.0), |(s, t)| (s.sprint_share, s.sprint_speed.unwrap_or(t.speed)));
             let key = if sprint.0 > 0.0 {
                 let [rx, ry] = velocity(&MoveIntent { walk: false, ..*intent }, player.heading, move_speeds);
                 let run = k * run_pace;

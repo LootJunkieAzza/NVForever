@@ -1790,6 +1790,37 @@ declare nvf: {
         stop_orbit: () -> (boolean?, HostError?),
     },
 
+    player_gait: {
+        -- game.read. nil until the player is in the world (and on the first call). ahead and
+        -- aside are the movement keys after the engine's locks, -1 to 1.
+        state: () -> ({
+            ahead: number,
+            aside: number,
+            sneaking: boolean,
+            aiming: boolean,
+            attacking: boolean,
+            reloading: boolean,
+            swapping_weapon: boolean,
+            overencumbered: boolean,
+            in_water: boolean,
+            toddler: boolean,
+            action_points: number,
+            action_points_most: number,
+            action_points_free: boolean,
+        }?, HostError?),
+        -- physics.write. Kept until set again or nil; the engine eases it and spends the
+        -- Action Points. share 0 to 1, speed times the run's (1 to 3), winded 0 to 1.
+        set_sprint: (sprint: {
+            share: number?,
+            speed: number?,
+            action_points_per_second: number?,
+            winded: number?,
+            heartbeat: ("off" | "slow" | "fast")?,
+        }?) -> (boolean?, HostError?),
+        -- physics.write. The engine's ground inertia at 0.25 to 1; nil: the settings' own.
+        set_ground_weight: (weight: number?) -> (boolean?, HostError?),
+    },
+
     third_person_body: {
         -- game.read. nil until the body is in the world (and on the first call). Speeds are
         -- units a second along the heading, angles radians, turns positive to the right.

@@ -566,3 +566,122 @@ end
     let (said, offsets) = run("\"input.bind\"");
     assert_eq!((said[1].as_str(), said[2].as_str(), offsets.len()), ("denied", "ok", 3));
 }
+
+/// `player-gait` (API 0.4, #9744): the keys as the engine gives them, the sprint and the
+/// ground's weight as commands within their bounds, each behind its own permission.
+#[test]
+fn player_gait_reads_the_keys_and_sets_a_sprint() {
+    use crate::phase2b::{GaitSprint, GaitState, SprintHeartbeat};
+    let run = |permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                r#"id = "gait"
+name = "Gait"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "player-gait fixture"
+permissions = ["script.functions", {permissions}]
+function-prefix = "Gait_"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+local gait = nvf.player_gait
+local ids = {}
+function on_init()
+    for _, name in { "State", "Sprint", "Far", "Bad", "Beat", "Clear", "Weight", "Light" } do
+        ids[script.register_function("Gait_" .. name, {}, "text")] = name
+    end
+end
+local function said(ok, err) return if ok then "ok" else err.code end
+function on_call(id)
+    local name = ids[id]
+    if name == "State" then
+        local s, err = gait.state()
+        if err then return err.code end
+        return if s == nil then "none" else `{s.ahead} {s.sneaking} {s.action_points}`
+    elseif name == "Sprint" then
+        return said(gait.set_sprint({ share = 0.5, speed = 1.5, heartbeat = "slow" }))
+    elseif name == "Far" then
+        return said(gait.set_sprint({ share = 9, speed = 50, winded = -1 }))
+    elseif name == "Bad" then
+        return if pcall(gait.set_sprint, { share = 0 / 0 }) then "ok" else "refused"
+    elseif name == "Beat" then
+        return if pcall(gait.set_sprint, { heartbeat = "loud" }) then "ok" else "refused"
+    elseif name == "Weight" then
+        return said(gait.set_ground_weight(0.5))
+    elseif name == "Light" then
+        return said(gait.set_ground_weight(0))
+    end
+    return said(gait.set_sprint(nil))
+end
+"#,
+        )
+        .unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let p2b = Arc::new(RecordingPhase2bHost::default());
+        let mut h = host();
+        h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+        h.load_package_in_game(&Package::open(dir.path()).unwrap(), dir.path(), None, &mut game)
+            .unwrap();
+        let mut ask =
+            |name: &str| match h.call_function(&mut game, name, &ctx(), Vec::new()).unwrap() {
+                XVal::Str(s) => s.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+        let mut said = vec![ask("Gait_State")];
+        p2b.set_gait_state(Some(GaitState {
+            ahead: 1.0,
+            sneaking: true,
+            action_points: 42.0,
+            ..Default::default()
+        }));
+        for name in ["State", "Sprint", "Far", "Bad", "Beat", "Clear", "Weight", "Light"] {
+            said.push(ask(&format!("Gait_{name}")));
+        }
+        let mut sprints = Vec::new();
+        let mut weights = Vec::new();
+        for c in p2b.commands() {
+            match c {
+                Phase2bCommand::SetGaitSprint { sprint, .. } => sprints.push(sprint),
+                Phase2bCommand::SetGroundWeight { weight, .. } => weights.push(weight),
+                _ => {}
+            }
+        }
+        (said, sprints, weights)
+    };
+    let (said, sprints, weights) = run("\"game.read\", \"physics.write\"");
+    assert_eq!(
+        said,
+        ["none", "1 true 42", "ok", "ok", "refused", "refused", "ok", "ok", "ok"]
+    );
+    assert_eq!(
+        sprints,
+        [
+            Some(GaitSprint {
+                share: 0.5,
+                speed: 1.5,
+                heartbeat: SprintHeartbeat::Slow,
+                ..Default::default()
+            }),
+            Some(GaitSprint { share: 1.0, speed: 3.0, ..Default::default() }),
+            None
+        ]
+    );
+    assert_eq!(weights, [Some(0.5), Some(0.25)]);
+    let (said, sprints, weights) = run("\"game.read\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), said[7].as_str()), ("1 true 42", "denied", "denied"));
+    assert!(sprints.is_empty() && weights.is_empty());
+    let (said, sprints, _) = run("\"physics.write\"");
+    assert_eq!((said[1].as_str(), said[2].as_str(), sprints.len()), ("denied", "ok", 3));
+}

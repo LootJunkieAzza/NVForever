@@ -92,8 +92,8 @@ mod wit_v04 {
 pub(super) use wit_v04::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
     events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
-    physical_rig, pose_control, procedural_gfx, radio_audio, third_person_body, third_person_camera,
-    vfx_render_v04, world_builder_v04, world_destruct,
+    physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
+    third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -2492,6 +2492,71 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl player_gait::Host for Data {
+    fn get_gait_state(&mut self) -> Result<Option<player_gait::GaitState>, types::Error> {
+        self.v04_read_stage("player-gait", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.gait_state()).map(|g| player_gait::GaitState {
+            ahead: g.ahead,
+            aside: g.aside,
+            sneaking: g.sneaking,
+            aiming: g.aiming,
+            attacking: g.attacking,
+            reloading: g.reloading,
+            swapping_weapon: g.swapping_weapon,
+            overencumbered: g.overencumbered,
+            in_water: g.in_water,
+            toddler: g.toddler,
+            action_points: g.action_points,
+            action_points_most: g.action_points_most,
+            action_points_free: g.action_points_free,
+        }))
+    }
+
+    fn set_sprint(&mut self, sprint: Option<player_gait::Sprint>) -> Result<(), types::Error> {
+        use crate::phase2b::{GaitSprint, Phase2bCommand, SprintHeartbeat};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        let sprint = sprint
+            .map(|s| {
+                GaitSprint {
+                    share: s.share,
+                    speed: s.speed,
+                    action_points_per_second: s.action_points_per_second,
+                    winded: s.winded,
+                    heartbeat: match s.heartbeat {
+                        player_gait::Heartbeat::Off => SprintHeartbeat::Off,
+                        player_gait::Heartbeat::Slow => SprintHeartbeat::Slow,
+                        player_gait::Heartbeat::Fast => SprintHeartbeat::Fast,
+                    },
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGaitSprint { owner: owner.clone(), sprint },
+        );
+        Ok(())
+    }
+
+    fn set_ground_weight(&mut self, weight: Option<f32>) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, LEAST_GROUND_WEIGHT};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        if weight.is_some_and(|w| !w.is_finite()) {
+            return Err(invalid_arg("ground weight must be finite"));
+        }
+        let weight = weight.map(|w| w.clamp(LEAST_GROUND_WEIGHT, 1.0));
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGroundWeight { owner: owner.clone(), weight },
+        );
+        Ok(())
     }
 }
 

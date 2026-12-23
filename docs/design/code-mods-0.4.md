@@ -388,6 +388,16 @@ the other changes to how the player's own body shows (`input-camera-ext`).
 - It is a pose layer in the gameplay tier, open to Luau, for cheap additive motion; the
   motion tier's `pose-control` stays the way to own bones. Bounds: a quarter turn, 64 units.
 
+## 11.3 The player's sprint and ground inertia (`player-gait`) [design]
+
+For the Movement rows, which leave the settings page for a code mod (#9744). No new
+permission: reads under `game.read`, the two orders under `physics.write`, as
+`physics-movement`. The mod owns the rules of a sprint; `nvf_play::sprint::update` eases it,
+spends the Action Points itself (so a sprint needs no `game.write`) and hands it on through
+`StanceMotion`, which the step, the clips and the view already read. The inertia stays the
+engine's (`MovementInertia::by_mod`): it works inside the physics step. Both are kept in
+`CameraLayerState`, dropped with their mod.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -404,5 +414,5 @@ implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motio
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
 `vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `third_person_camera`,
-`third_person_body`, `events_v04`). Motion-tier
+`third_person_body`, `player_gait`, `events_v04`). Motion-tier
 interfaces remain Wasm-only.

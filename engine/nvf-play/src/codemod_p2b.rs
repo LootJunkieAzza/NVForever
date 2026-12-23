@@ -827,6 +827,9 @@ pub struct CameraLayerState {
     orbit: Option<(String, fnv_codemod::phase2b::CameraOrbit)>,
     /// The offset a mod lays over the player's third-person body (`third-person-body`, 0.4).
     body: Option<(String, fnv_codemod::phase2b::BodyOffset)>,
+    /// The sprint a mod asks for and its weight of the ground inertia (`player-gait`, 0.4).
+    sprint: Option<(String, fnv_codemod::phase2b::GaitSprint)>,
+    ground: Option<(String, f32)>,
 }
 
 impl CameraLayerState {
@@ -839,6 +842,8 @@ impl CameraLayerState {
             && self.spots.is_empty()
             && self.orbit.is_none()
             && self.body.is_none()
+            && self.sprint.is_none()
+            && self.ground.is_none()
     }
 
     /// `owner` puts the third-person camera at `spot`, or gives it back (`None`). A mod that
@@ -874,6 +879,35 @@ impl CameraLayerState {
             None if self.body.as_ref().is_some_and(|(o, _)| o == owner) => self.body = None,
             None => {}
         }
+    }
+
+    /// `owner` sprints the player as `sprint`, or lets go of it (another mod's stays); the
+    /// latest mod to ask has it.
+    pub fn set_sprint(&mut self, owner: &str, sprint: Option<fnv_codemod::phase2b::GaitSprint>) {
+        match sprint.and_then(|s| s.bounded().ok()) {
+            Some(s) => self.sprint = Some((owner.to_owned(), s)),
+            None if self.sprint.as_ref().is_some_and(|(o, _)| o == owner) => self.sprint = None,
+            None => {}
+        }
+    }
+
+    /// The sprint a mod asks for.
+    pub fn sprint(&self) -> Option<fnv_codemod::phase2b::GaitSprint> {
+        self.sprint.as_ref().map(|(_, s)| *s)
+    }
+
+    /// `owner` puts the ground inertia at `weight`, or gives it back to the settings.
+    pub fn set_ground_weight(&mut self, owner: &str, weight: Option<f32>) {
+        match weight.filter(|w| w.is_finite()) {
+            Some(w) => self.ground = Some((owner.to_owned(), w.clamp(fnv_codemod::phase2b::LEAST_GROUND_WEIGHT, 1.0))),
+            None if self.ground.as_ref().is_some_and(|(o, _)| o == owner) => self.ground = None,
+            None => {}
+        }
+    }
+
+    /// The ground inertia's weight a mod has set.
+    pub fn ground_weight(&self) -> Option<f32> {
+        self.ground.as_ref().map(|(_, w)| *w)
     }
 
     /// The offset a mod lays over the third-person body.
@@ -1087,6 +1121,14 @@ impl CameraLayerState {
         }
         if self.body.as_ref().is_some_and(|(o, _)| o == owner) {
             self.body = None;
+            removed += 1;
+        }
+        if self.sprint.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.sprint = None;
+            removed += 1;
+        }
+        if self.ground.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.ground = None;
             removed += 1;
         }
         removed
@@ -2973,6 +3015,7 @@ struct InputSnapshotMirror {
     pad: PadSnapshot,
     camera: Option<fnv_codemod::phase2b::CameraState>,
     body: Option<fnv_codemod::phase2b::BodyState>,
+    gait: Option<fnv_codemod::phase2b::GaitState>,
 }
 
 /// Maximum number of navmesh waypoints returned by `spatial-query.find-navmesh-path`.
@@ -2996,6 +3039,8 @@ pub struct Phase2bBridge {
     phase3g: Arc<RwLock<Option<crate::codemod_p3g::Phase3gBridge>>>,
     /// A mod has asked for the third-person body's state, so it is worked out from then on.
     body_asked: Arc<std::sync::atomic::AtomicBool>,
+    /// The same for how the player moves on foot (`player-gait`).
+    gait_asked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Phase2bBridge {
@@ -3077,6 +3122,16 @@ impl Phase2bBridge {
         self.input.write().unwrap_or_else(PoisonError::into_inner).camera = camera;
     }
 
+    /// Whether a mod has asked how the player moves on foot (`publish_gait_state`).
+    pub fn gait_state_asked(&self) -> bool {
+        self.gait_asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How the player moves on foot this frame (`crate::sprint::update`).
+    pub fn publish_gait_state(&self, gait: Option<fnv_codemod::phase2b::GaitState>) {
+        self.input.write().unwrap_or_else(PoisonError::into_inner).gait = gait;
+    }
+
     /// Whether a mod has asked for the third-person body's state (`publish_body_state`).
     pub fn body_state_asked(&self) -> bool {
         self.body_asked.load(std::sync::atomic::Ordering::Relaxed)
@@ -3089,6 +3144,11 @@ impl Phase2bBridge {
 }
 
 impl Phase2bHost for Phase2bBridge {
+    fn gait_state(&self) -> Option<fnv_codemod::phase2b::GaitState> {
+        self.gait_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.input.read().unwrap_or_else(PoisonError::into_inner).gait
+    }
+
     fn body_state(&self) -> Option<fnv_codemod::phase2b::BodyState> {
         self.body_asked.store(true, std::sync::atomic::Ordering::Relaxed);
         self.input.read().unwrap_or_else(PoisonError::into_inner).body
@@ -3457,6 +3517,8 @@ fn drive_phase2b_play(
                     }
                 }
                 Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
+                Phase2bCommand::SetGaitSprint { owner, sprint } => camera.set_sprint(&owner.mod_id, sprint),
+                Phase2bCommand::SetGroundWeight { owner, weight } => camera.set_ground_weight(&owner.mod_id, weight),
                 Phase2bCommand::SetBodyOffset { owner, offset } => camera.set_body_offset(&owner.mod_id, offset),
                 Phase2bCommand::SetCameraOrbit { owner, orbit } => camera.set_orbit(&owner.mod_id, orbit),
                 Phase2bCommand::PutWeaponAway { .. } => {
@@ -3929,6 +3991,28 @@ fn drive_phase2b_play(
 mod tests {
     use super::*;
     use fnv_world::sky::RegionWeather;
+
+    /// #9757, #9761: the body's offset, the sprint and the ground's weight each go with the
+    /// latest mod to ask, stay when another lets go, and leave with their mod.
+    #[test]
+    fn a_mods_body_offset_sprint_and_ground_leave_with_it() {
+        use fnv_codemod::phase2b::{BodyOffset, GaitSprint};
+        let sprint = |speed| GaitSprint { share: 1.0, speed, ..Default::default() };
+        let mut layers = CameraLayerState::default();
+        layers.set_body_offset("a", Some(BodyOffset { turn: 0.2, ..Default::default() }));
+        layers.set_sprint("a", Some(sprint(1.2)));
+        layers.set_sprint("b", Some(sprint(9.0)));
+        layers.set_ground_weight("a", Some(0.1));
+        assert_eq!(layers.sprint().map(|s| s.speed), Some(3.0), "held to the bounds");
+        assert_eq!(layers.ground_weight(), Some(0.25));
+        layers.set_sprint("a", None);
+        layers.set_ground_weight("b", None);
+        assert!(layers.sprint().is_some() && layers.ground_weight().is_some(), "another's stays");
+        layers.retire_owner("a");
+        assert!(layers.body_offset().is_none() && layers.ground_weight().is_none() && layers.sprint().is_some());
+        layers.retire_owner("b");
+        assert!(layers.sprint().is_none() && layers.is_empty());
+    }
 
     #[test]
     fn dynamic_input_registration_edges_focus_loss_and_owner_cleanup() {

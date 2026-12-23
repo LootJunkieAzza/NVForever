@@ -285,6 +285,9 @@ pub struct MovementInertia {
     pub handling: f32,
     /// Movement Weight, 0.25 to 1 ([`MOVEMENT_WEIGHTS`]): the share of the inertia's times.
     pub weight: f32,
+    /// A code mod's ground inertia (`player-gait.set-ground-weight`, API 0.4), kept by
+    /// `crate::sprint::update`: on at this weight whatever the switches say.
+    pub by_mod: Option<f32>,
     /// The weapon in hand's weight (pounds; none: fists or nothing known) and the player's
     /// Agility and Strength now, kept by [`follow_weapon`] and `crate::combat`.
     pub weapon_weight: Option<f32>,
@@ -314,7 +317,7 @@ impl Default for MovementInertia {
     /// What a new game gets: the Global Toggle and Advanced Recoil on, the rest off, so an app
     /// that only adds the resource (a test app, `crate::player::PlayerPlugin`) plays as shipped.
     fn default() -> Self {
-        MovementInertia { advanced: true, on: false, smooth: false, recoil: true, weapon_handling: false, sprint: false, handling: 1.0, weight: 1.0, weapon_weight: None, agility: 5.0, strength: 5.0, axes: [Spring::REST; 2], last_key: [0.0; 2], starting: None, gliding: None, reports: Vec::new(), ran: true, grounded: true, last_feet: None, last_placed: None }
+        MovementInertia { advanced: true, on: false, smooth: false, recoil: true, weapon_handling: false, sprint: false, handling: 1.0, weight: 1.0, by_mod: None, weapon_weight: None, agility: 5.0, strength: 5.0, axes: [Spring::REST; 2], last_key: [0.0; 2], starting: None, gliding: None, reports: Vec::new(), ran: true, grounded: true, last_feet: None, last_placed: None }
     }
 }
 
@@ -329,9 +332,10 @@ impl MovementInertia {
         MovementInertia { on: true, smooth: true, weapon_handling: true, ..default() }
     }
 
-    /// The ground speed rides its springs (Movement Inertia under the Global Toggle).
+    /// The ground speed rides its springs (Movement Inertia under the Global Toggle, or a code
+    /// mod's).
     pub fn ground(&self) -> bool {
-        self.advanced && self.on
+        self.by_mod.is_some() || (self.advanced && self.on)
     }
 
     /// The first-person view eases into a crouch and out, and a crouched jump stays low
@@ -373,15 +377,20 @@ impl MovementInertia {
         self.weight.clamp(0.25, 1.0)
     }
 
-    /// `base` seconds of the body's inertia at the Movement Weight.
-    pub fn weighted(&self, base: f32) -> f32 {
-        base * self.weight()
+    /// The body's inertia's weight: a code mod's, or the Movement Weight.
+    pub fn ground_weight(&self) -> f32 {
+        self.by_mod.unwrap_or(self.weight).clamp(0.25, 1.0)
     }
 
-    /// `slower` times the original's time with only the part over it at the Movement Weight:
-    /// Weapon Handling's extra time shrinks, the original's stays; quicker than it stays as is.
-    fn weighted_extra(&self, slower: f32) -> f32 {
-        if slower > 1.0 { 1.0 + (slower - 1.0) * self.weight() } else { slower }
+    /// `base` seconds of the body's inertia at its weight.
+    pub fn weighted(&self, base: f32) -> f32 {
+        base * self.ground_weight()
+    }
+
+    /// `slower` times the original's time with only the part over it at `weight`: Weapon
+    /// Handling's extra time shrinks, the original's stays; quicker than it stays as is.
+    fn weighted_extra(slower: f32, weight: f32) -> f32 {
+        if slower > 1.0 { 1.0 + (slower - 1.0) * weight } else { slower }
     }
 
     /// The weapon in hand's weight for the handling's formulas: a fist or an unknown weapon
@@ -421,7 +430,7 @@ impl MovementInertia {
     /// How many times their base times the first-person hands take to come back from a
     /// reload or an attack (the weapon's handling, its part over 1 at the Movement Weight).
     pub fn hands(&self) -> f32 {
-        self.weighted_extra(self.handling).max(0.1)
+        Self::weighted_extra(self.handling, self.weight()).max(0.1)
     }
 
     /// Seconds the first-person view takes into a crouch (`down`) or out of one, at the
@@ -433,7 +442,7 @@ impl MovementInertia {
     /// How many times its own length the first-person landing clip takes after a landing at
     /// `fall_speed` ([`land_stretch`], its part over 1 at the Movement Weight).
     pub fn land_stretch(&self, fall_speed: f32) -> f32 {
-        self.weighted_extra(land_stretch(fall_speed))
+        Self::weighted_extra(land_stretch(fall_speed), self.ground_weight())
     }
 
     /// The ground velocity now (game x, y), units/s.
@@ -553,7 +562,7 @@ impl MovementInertia {
     /// 2026-11-14, "landing compression"]. A hop (about 290 units/s) takes none.
     pub fn land(&mut self, fall_speed: f32) {
         let hard = crate::ease::smoothstep(LANDING_SOFT_SPEED, LANDING_HARD_SPEED, fall_speed);
-        let keep = 1.0 - LANDING_MOST_LOST * hard * self.weight();
+        let keep = 1.0 - LANDING_MOST_LOST * hard * self.ground_weight();
         for s in &mut self.axes {
             s.value *= keep;
             s.rate = 0.0;
@@ -652,6 +661,18 @@ mod tests {
             v = m.step(key, false, dt);
         }
         v
+    }
+
+    /// #9744: a code mod's ground weight works with every switch off, on the body's inertia
+    /// alone; Weapon Handling keeps the settings' weight.
+    #[test]
+    fn a_code_mods_ground_weight_is_the_grounds_alone() {
+        let own = MovementInertia { weapon_handling: true, ..MovementInertia::default() };
+        let by = MovementInertia { by_mod: Some(0.5), ..own.clone() };
+        assert!(!own.ground() && by.ground() && by.eased_crouch() && by.landing_weight());
+        assert_eq!(by.crouch_seconds(true), CROUCH_DOWN_SECONDS * 0.5);
+        assert_eq!((by.aim_seconds(true), by.equip_rate()), (own.aim_seconds(true), own.equip_rate()));
+        assert!(MovementInertia { advanced: false, ..by }.ground());
     }
 
     #[test]

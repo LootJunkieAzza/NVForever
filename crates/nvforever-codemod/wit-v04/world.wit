@@ -1173,6 +1173,57 @@ interface third-person-body {
     set-body-offset: func(offset: option<body-offset>) -> result<_, error>;
 }
 
+// Gated per function (api = "0.4"). Gameplay tier.
+// How the player moves on foot, and a sprint and a ground inertia a mod asks for.
+interface player-gait {
+    use nvforever:api/types@0.1.0.{error};
+
+    record gait-state {
+        // The movement keys or stick after the engine's locks: ahead and to the right,
+        // -1 to 1.
+        ahead: f32,
+        aside: f32,
+        sneaking: bool,
+        aiming: bool,
+        attacking: bool,
+        reloading: bool,
+        swapping-weapon: bool,
+        overencumbered: bool,
+        // Swimming, or over the knees in water.
+        in-water: bool,
+        // A script has the player walk as a toddler.
+        toddler: bool,
+        action-points: f32,
+        action-points-most: f32,
+        // Action Points cost nothing (god mode).
+        action-points-free: bool,
+    }
+
+    enum heartbeat { off, slow, fast }
+
+    record sprint {
+        // How much of a sprint, 0 to 1; the engine eases to it. Over 0 the player sprints:
+        // Action Points do not come back.
+        share: f32,
+        // A full sprint's speed, times the run's (1 to 3).
+        speed: f32,
+        // Spent while the share is over 0, never below none (0 to 1000).
+        action-points-per-second: f32,
+        // How out of breath the view and the gun show the player, 0 to 1, as given.
+        winded: f32,
+        heartbeat: heartbeat,
+    }
+
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-gait-state: func() -> result<option<gait-state>, error>;
+    // Requires `physics.write`. Kept until the mod sets another or none, which eases the
+    // sprint out. The engine's own Sprint stands aside meanwhile. The latest mod has it.
+    set-sprint: func(sprint: option<sprint>) -> result<_, error>;
+    // Requires `physics.write`. The engine's ground inertia (eased starts, stops, crouch and
+    // landings) at this weight, 0.25 to 1; none: as the player's settings have it.
+    set-ground-weight: func(weight: option<f32>) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1196,6 +1247,7 @@ world code-mod-host-v04 {
     import dialogue-v04;
     import third-person-camera;
     import third-person-body;
+    import player-gait;
     import events-v04;
 }
 
@@ -1221,6 +1273,7 @@ world code-mod-v04 {
     import dialogue-v04;
     import third-person-camera;
     import third-person-body;
+    import player-gait;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

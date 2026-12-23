@@ -9,8 +9,9 @@ use nvforever_codemod::v02::weather_sky::Rgb;
 use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
     anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
-    procedural_gfx, radio_audio, third_person_body, third_person_camera, vfx_render_v04,
-    world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset, CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
+    procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset,
+    CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
     DialogueCloseReason, DialogueLayout, DialogueSceneSpec, DialogueStageSpec, EventV04,
     EventV04Kind, FractureStage, HeightfieldSpec, HttpHeader, HttpMethod, HttpRequestSpec,
@@ -204,6 +205,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_dialogue_v04(lua, &nvf)?;
     install_third_person_camera(lua, &nvf)?;
     install_third_person_body(lua, &nvf)?;
+    install_player_gait(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1233,6 +1235,77 @@ fn install_third_person_body(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("third_person_body", m)?;
+    Ok(())
+}
+
+/// `nvf.player_gait` (#9744): `state()`, `set_sprint(sprint or nil)` and
+/// `set_ground_weight(weight or nil)`.
+fn install_player_gait(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match player_gait::get_gait_state() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(g)) => {
+                let t = lua.create_table()?;
+                t.set("ahead", g.ahead)?;
+                t.set("aside", g.aside)?;
+                t.set("sneaking", g.sneaking)?;
+                t.set("aiming", g.aiming)?;
+                t.set("attacking", g.attacking)?;
+                t.set("reloading", g.reloading)?;
+                t.set("swapping_weapon", g.swapping_weapon)?;
+                t.set("overencumbered", g.overencumbered)?;
+                t.set("in_water", g.in_water)?;
+                t.set("toddler", g.toddler)?;
+                t.set("action_points", g.action_points)?;
+                t.set("action_points_most", g.action_points_most)?;
+                t.set("action_points_free", g.action_points_free)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_sprint",
+        lua.create_function(|lua, sprint: Option<Table>| {
+            let sprint = sprint
+                .map(|t| {
+                    let part = |key: &str, or: f32| {
+                        Ok::<_, Error>(opt_f32(&t, key)?.unwrap_or(or))
+                    };
+                    Ok::<_, Error>(player_gait::Sprint {
+                        share: part("share", 0.0)?,
+                        speed: part("speed", 1.0)?,
+                        action_points_per_second: part("action_points_per_second", 0.0)?,
+                        winded: part("winded", 0.0)?,
+                        heartbeat: match t.get::<Option<String>>("heartbeat")?.as_deref() {
+                            None | Some("off") => player_gait::Heartbeat::Off,
+                            Some("slow") => player_gait::Heartbeat::Slow,
+                            Some("fast") => player_gait::Heartbeat::Fast,
+                            Some(_) => {
+                                return Err(Error::runtime("heartbeat must be off, slow or fast"))
+                            }
+                        },
+                    })
+                })
+                .transpose()?;
+            match player_gait::set_sprint(sprint) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "set_ground_weight",
+        lua.create_function(|lua, weight: Option<f32>| {
+            match player_gait::set_ground_weight(weight) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("player_gait", m)?;
     Ok(())
 }
 

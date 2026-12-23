@@ -111,6 +111,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
             "spatial-query-ext",
             "third-person-camera",
             "third-person-body",
+            "player-gait",
         ],
     ),
     v01(
@@ -141,7 +142,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "physics.write",
         "Change movement and physics",
-        &["physics-movement", "player-facing", "render-ext"],
+        &["physics-movement", "player-facing", "render-ext", "player-gait"],
     ),
     v02(
         "input.bind",
@@ -430,6 +431,7 @@ const V04_GATED: &[&str] = &[
     "dialogue-v04",
     "third-person-camera",
     "third-person-body",
+    "player-gait",
     "events-v04",
 ];
 
@@ -624,6 +626,11 @@ pub(crate) fn import_any_permissions(
             _ => &["anim.rig"],
         },
         "dialogue-v04" => &["dialogue.scene"],
+        "player-gait" => match function {
+            Some("get-gait-state") => &["game.read"],
+            Some("set-sprint" | "set-ground-weight") => &["physics.write"],
+            _ => &["game.read", "physics.write"],
+        },
         "third-person-body" => match function {
             Some("get-body-state") => &["game.read"],
             Some("set-body-offset") => &["input.bind"],

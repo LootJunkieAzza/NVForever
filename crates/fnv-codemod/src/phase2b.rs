@@ -613,6 +613,63 @@ impl BodyOffset {
     }
 }
 
+/// How the player moves on foot, as `player-gait.get-gait-state` gives it (API 0.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GaitState {
+    pub ahead: f32,
+    pub aside: f32,
+    pub sneaking: bool,
+    pub aiming: bool,
+    pub attacking: bool,
+    pub reloading: bool,
+    pub swapping_weapon: bool,
+    pub overencumbered: bool,
+    pub in_water: bool,
+    pub toddler: bool,
+    pub action_points: f32,
+    pub action_points_most: f32,
+    pub action_points_free: bool,
+}
+
+/// The heartbeat a mod's sprint plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SprintHeartbeat {
+    #[default]
+    Off,
+    Slow,
+    Fast,
+}
+
+/// The sprint a mod asks for (`player-gait.set-sprint`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GaitSprint {
+    pub share: f32,
+    pub speed: f32,
+    pub action_points_per_second: f32,
+    pub winded: f32,
+    pub heartbeat: SprintHeartbeat,
+}
+
+impl GaitSprint {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        let all = [self.share, self.speed, self.action_points_per_second, self.winded];
+        if all.iter().any(|v| !v.is_finite()) {
+            return Err("sprint: every number must be finite");
+        }
+        Ok(GaitSprint {
+            share: self.share.clamp(0.0, 1.0),
+            speed: self.speed.clamp(1.0, 3.0),
+            action_points_per_second: self.action_points_per_second.clamp(0.0, 1000.0),
+            winded: self.winded.clamp(0.0, 1.0),
+            heartbeat: self.heartbeat,
+        })
+    }
+}
+
+/// The least a mod's ground weight may be (`player-gait.set-ground-weight`); the most is 1.
+pub const LEAST_GROUND_WEIGHT: f32 = 0.25;
+
 /// Committed Phase 2B mutations delivered to [`Phase2bHost`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase2bCommand {
@@ -626,6 +683,16 @@ pub enum Phase2bCommand {
     HoldFacing {
         owner: OwnerScope,
         yaw: Option<f32>,
+    },
+    /// Sprint as the mod asks (`Some`), or no longer (`None`) (`player-gait`, 0.4).
+    SetGaitSprint {
+        owner: OwnerScope,
+        sprint: Option<GaitSprint>,
+    },
+    /// The ground inertia at a weight (`Some`), or as the settings have it (`None`).
+    SetGroundWeight {
+        owner: OwnerScope,
+        weight: Option<f32>,
     },
     /// Lay an offset over the third-person body (`Some`), or give it back (`None`)
     /// (`third-person-body`, 0.4).
@@ -883,6 +950,11 @@ pub trait Phase2bHost: Send + Sync {
         None
     }
 
+    /// How the player moves on foot (`player-gait`, API 0.4); `None` with no player.
+    fn gait_state(&self) -> Option<GaitState> {
+        None
+    }
+
     /// This frame's controller state for `pad-input` (API 0.3, #8003).
     fn pad_snapshot(&self) -> PadSnapshot {
         PadSnapshot::default()
@@ -983,6 +1055,7 @@ struct RecordingState {
     pad: PadSnapshot,
     camera: Option<CameraState>,
     body: Option<BodyState>,
+    gait: Option<GaitState>,
     actors_in_radius: Vec<u32>,
     refs_in_radius: Vec<u32>,
     navmesh_path: Vec<[f32; 3]>,
@@ -1001,6 +1074,10 @@ impl RecordingPhase2bHost {
 
     pub fn set_body_state(&self, body: Option<BodyState>) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).body = body;
+    }
+
+    pub fn set_gait_state(&self, gait: Option<GaitState>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).gait = gait;
     }
 
     pub fn set_velocity_fixture(&self, v: [f32; 3]) {
@@ -1212,6 +1289,10 @@ impl Phase2bHost for RecordingPhase2bHost {
 
     fn body_state(&self) -> Option<BodyState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).body
+    }
+
+    fn gait_state(&self) -> Option<GaitState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).gait
     }
 
     fn pad_snapshot(&self) -> PadSnapshot {
