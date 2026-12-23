@@ -2023,41 +2023,6 @@ fn a_follow_up_waits_for_the_menu_the_lines_end_script_opened() {
     }
 }
 
-/// #9764: a barter menu asked for by the merchant's begin script opens once the line has been
-/// said, not over it, and after it closes the choices come with no second menu.
-#[test]
-fn a_barter_menu_from_a_begin_script_waits_for_the_line() {
-    use fnv_game::game::menus;
-    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
-        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
-    }]);
-    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
-    let barter = f.data.infos[&FormId(0xF82)].end;
-    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().begin = barter;
-    let mut g = game(&f);
-    g.start_dialogue(actor(), None).unwrap();
-    listen(&mut g);
-    pick(&mut g, T_ASK);
-    let count = |g: &Game, over: bool| g.events.iter().filter(|e| match &e.kind {
-        EventKind::LineStarted { info, .. } => !over && *info == FormId(B_ASK),
-        EventKind::LineEnded { info, .. } => over && *info == FormId(B_ASK),
-        _ => false,
-    }).count();
-    assert_eq!((count(&g, false), g.menu), (1, None), "the line starts without a menu over it");
-    for _ in 0..20_000 {
-        if g.menu.is_some() {
-            break;
-        }
-        g.tick();
-    }
-    assert_eq!((g.menu, count(&g, true), g.barter_requests.len()), (Some(menus::BARTER), 1, 1));
-    assert_eq!(g.close_menu(), Some(menus::BARTER));
-    g.barter_requests.clear();
-    listen(&mut g);
-    assert_eq!((g.menu, count(&g, false), g.barter_requests.len()), (None, 1, 0), "said once, one menu");
-    assert_eq!(offered(&g), vec![T_TOP2, T_TOP, T_ADDED, T_SKILL, GOODBYE]);
-}
-
 /// The conversation that was holding for a menu is gone when the player leaves it: nothing is
 /// said afterwards.
 #[test]
