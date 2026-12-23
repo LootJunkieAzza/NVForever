@@ -863,7 +863,10 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   the target rows and tabs) [design: #6529 review; `fnv_ui::input::top_hit`]. A no-`target`
   hotrect drawn over an explicit target (MCM's Scale buttons at depth 17 over the rows
   beneath) does not contain it, so the depth decides and the button takes the pointer
-  [#6529 peer review]. A no-`target` hotrect fills in where no explicit target lies. One behaviour this changes: on
+  [design: #6529 peer review]. A no-`target` hotrect fills in where no explicit target lies.
+  The rule works inside one menu only: the pointer is resolved from one menu's candidates
+  (`fnv_ui::input::top_hit`), and a menu opened later is over an earlier one whatever their
+  depths. One behaviour this changes: on
   main a `_PCButton_<key>` could pulse any `<hotrect>` without `target`; now a `<clipwindow>`
   hotrect without `target` cannot be pulsed. No known menu binds a key to a window, so this
   only matters if one does. A target hotrect's children stay targets of it however the
