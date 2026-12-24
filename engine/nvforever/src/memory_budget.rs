@@ -78,9 +78,11 @@
 //! ([`TravelWatch`]): checks every [`TRAVEL_CHECK_SECS`] until the loading screen is down
 //! and [`TRAVEL_WATCH_SECS`] have passed, a tight travel's press held all along and its
 //! loading screen no bar to a step of [`next_shed`], which then comes at the first check over
-//! [`SHED_SHARE`] and every [`TIGHT_SHED_WAIT_SECS`] ([`shed_due`]: the crash logs of #7877
-//! read "almost full" 1-3 s before the stop, so at the usual pace a load got one step at
-//! most). A tight travel lets go of the distant land's meshes too
+//! [`SHED_SHARE`] and again after [`TIGHT_SHED_WAIT_SECS`] ([`shed_due`]: the crash logs of
+//! #7877 read "almost full" 1-3 s before the stop, so at the usual pace a load got one step at
+//! most). That next step comes only while the load still climbs or is over the whole budget
+//! ([`Load::Climbing`]); once the use is under the load's peak it waits [`SHED_WAIT_SECS`],
+//! so a step whose memory is coming back is not followed by one too many. A tight travel lets go of the distant land's meshes too
 //! (`lod::LodState::let_go_meshes`): behind an interior nothing else drops them. At the end one line says the use, the
 //! load's peak and what it added, which the next travel's plan takes. With no reading of
 //! this process's use (no extension and no amdgpu fdinfo, an integrated GPU), nothing
@@ -298,11 +300,34 @@ fn shed_checks(tight_travel: bool) -> u32 {
     if tight_travel { 1 } else { SHED_AFTER_CHECKS }
 }
 
+/// The load a step would be taken in ([`shed_due`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// None, or a travel's with room.
+    No,
+    /// A tight travel's, its use at the load's highest or over the whole budget.
+    Climbing,
+    /// A tight travel's, its use under the load's peak and the budget.
+    Easing,
+}
+
+impl Load {
+    /// From a tight travel's peak so far (this check's use in it), MB; `None`: no such load.
+    pub fn of(tight_peak_mb: Option<u64>, used_mb: u64, budget_mb: u64) -> Load {
+        match tight_peak_mb {
+            None => Load::No,
+            Some(peak) if used_mb >= peak || used_mb >= budget_mb => Load::Climbing,
+            Some(_) => Load::Easing,
+        }
+    }
+}
+
 /// Whether a step is due after `over_checks` checks in a row over [`SHED_SHARE`], the last
-/// step taken at `shed_at` (real seconds).
-pub fn shed_due(over_checks: u32, shed_at: Option<f64>, now: f64, tight_travel: bool) -> bool {
-    let wait = if tight_travel { TIGHT_SHED_WAIT_SECS } else { SHED_WAIT_SECS };
-    over_checks >= shed_checks(tight_travel) && shed_at.is_none_or(|t| now - t >= wait)
+/// step taken at `shed_at` (real seconds). [design, #9827: a run lowered ALCS at 96 % 2 s
+/// after the shadow maps, under the load's 105 % peak, where one step had been enough]
+pub fn shed_due(over_checks: u32, shed_at: Option<f64>, now: f64, load: Load) -> bool {
+    let wait = if load == Load::Climbing { TIGHT_SHED_WAIT_SECS } else { SHED_WAIT_SECS };
+    over_checks >= shed_checks(load != Load::No) && shed_at.is_none_or(|t| now - t >= wait)
 }
 
 /// Take the next step of [`next_shed`] in `world`, if there is one, as the settings
@@ -763,6 +788,11 @@ impl TravelWatch {
     /// pressed and a loading screen does not hold back a step that gives memory back.
     pub fn tight(&self) -> bool {
         self.at.is_some_and(|w| w.tight)
+    }
+
+    /// A tight travel's highest use so far, MB.
+    pub fn tight_peak_mb(&self) -> Option<u64> {
+        self.at.filter(|w| w.tight).map(|w| w.peak_mb)
     }
 
     /// No check has run since the travel: the next one is due at once.
@@ -1264,6 +1294,7 @@ fn watch_use(
     let ram = read_ram();
     budget.vram_use_mb = gpu.map(|(b, used)| (used, b));
     let tight_travel = budget.travel.tight();
+    let peak_before = budget.travel.tight_peak_mb();
     if let Some(end) = budget.travel.check(now, gpu.map(|(_, used)| used), loading_now) {
         let b = gpu.map_or(budget.vram_mb.unwrap_or(0), |(b, _)| b);
         let held = gpu.map_or("?".to_string(), |(_, used)| used.to_string());
@@ -1303,7 +1334,7 @@ fn watch_use(
             info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
         }
         budget.over_checks = if share > SHED_SHARE && (!loading_now || tight_travel) { budget.over_checks + 1 } else { 0 };
-        if shed_due(budget.over_checks, budget.shed_at, now, tight_travel) {
+        if shed_due(budget.over_checks, budget.shed_at, now, Load::of(peak_before.map(|p| p.max(used)), used, b)) {
             budget.shed_at = Some(now);
             // The tight travel's wording is its own; the usual one is what the smoke tests read.
             let checks = if tight_travel { "at the first check of a tight travel's load".to_string() } else { format!("at {SHED_AFTER_CHECKS} checks in a row") };
@@ -1688,27 +1719,52 @@ mod tests {
     }
 
     /// #7877: while a tight travel's load is watched a step comes at the first check over the
-    /// share and again 2 s later; otherwise after two checks and 10 s, as before.
+    /// share and, while the load climbs, again 2 s later; otherwise after 10 s, as before.
     #[test]
-    fn a_tight_travels_load_sheds_at_once_and_faster() {
-        assert!(!shed_due(0, None, 50.0, true), "not over: nothing is lowered");
-        assert!(shed_due(1, None, 50.0, true));
-        assert!(!shed_due(1, Some(49.0), 50.0, true), "the step before may not be back yet");
-        assert!(shed_due(1, Some(48.0), 50.0, true));
-        assert!(!shed_due(1, None, 50.0, false), "in play one check is a moment's peak");
-        assert!(shed_due(2, None, 50.0, false));
-        assert!(!shed_due(5, Some(41.0), 50.0, false));
-        assert!(shed_due(5, Some(40.0), 50.0, false));
-        // The three steps of a card with an upscaler on, over the share from the first
-        // check on, come within 4 s of a tight load, not 20.
-        let (mut at, mut taken, mut now) = (None, 0, 0.0);
-        while taken < 3 {
-            if shed_due(1, at, now, true) {
-                (at, taken) = (Some(now), taken + 1);
+    fn a_tight_travels_load_sheds_at_once_and_faster_while_it_climbs() {
+        use Load::{Climbing, Easing, No};
+        assert!(!shed_due(0, None, 50.0, Climbing), "not over: nothing is lowered");
+        assert!(shed_due(1, None, 50.0, Climbing) && shed_due(1, None, 50.0, Easing));
+        assert!(!shed_due(1, Some(49.0), 50.0, Climbing), "the step before may not be back yet");
+        assert!(shed_due(1, Some(48.0), 50.0, Climbing));
+        assert!(!shed_due(5, Some(48.0), 50.0, Easing) && shed_due(1, Some(40.0), 50.0, Easing), "the memory comes back: the usual wait");
+        assert!(!shed_due(1, None, 50.0, No), "in play one check is a moment's peak");
+        assert!(shed_due(2, None, 50.0, No));
+        assert!(!shed_due(5, Some(41.0), 50.0, No));
+        assert!(shed_due(5, Some(40.0), 50.0, No));
+        assert_eq!(Load::of(None, 2000, 2056), No);
+        assert_eq!(Load::of(Some(2000), 2000, 2056), Climbing, "at its highest");
+        assert_eq!(Load::of(Some(2165), 2080, 2056), Climbing, "under the peak, still over the budget");
+        assert_eq!(Load::of(Some(2165), 1973, 2056), Easing);
+        // The steps taken by checks 0.5 s apart at these uses, of a 2,056 MB budget.
+        let steps = |uses: &[u64]| {
+            let (mut at, mut taken, mut over, mut peak) = (None, 0, 0, 0);
+            for (i, &used) in uses.iter().enumerate() {
+                let now = i as f64 * TRAVEL_CHECK_SECS;
+                peak = peak.max(used);
+                over = if used as f64 / 2056.0 > SHED_SHARE { over + 1 } else { 0 };
+                if shed_due(over, at, now, Load::of(Some(peak), used, 2056)) {
+                    (at, taken) = (Some(now), taken + 1);
+                }
             }
-            now += TRAVEL_CHECK_SECS;
-        }
-        assert!(at.unwrap() <= 4.0, "{at:?}");
+            taken
+        };
+        // Made up around the run's peak and the use its second step came at.
+        assert_eq!(steps(&[1960, 2100, 2165, 2010, 1973, 1970, 1900, 1700, 1670]), 1, "one step was enough");
+        assert_eq!(steps(&[1960, 2000, 2050, 2100, 2150, 2200, 2250, 2300, 2350]), 3, "still climbing: three steps in 4 s");
+    }
+
+    /// A tight travel's peak is known to the check that ends the watch, a roomy one's never.
+    #[test]
+    fn a_tight_watch_tells_its_peak() {
+        let mut w = TravelWatch::default();
+        assert_eq!(w.tight_peak_mb(), None);
+        w.start(1000, false);
+        assert_eq!(w.tight_peak_mb(), None);
+        w.start(1000, true);
+        w.check(0.0, Some(1500), true);
+        w.check(1.0, Some(1200), true);
+        assert_eq!(w.tight_peak_mb(), Some(1500));
     }
 
     /// #9333: a load's new run is given the steps still in force and the most a travel's load
