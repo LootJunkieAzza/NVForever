@@ -395,7 +395,7 @@ pub(super) fn frame(
     } else if locks.fighting {
         Some("a script disabled fighting")
     } else if drinking {
-        Some(crate::seamless::fade::LockHolder::Drink.why())
+        Some(crate::control::idle_hold_why(idle_hold.as_deref()))
     } else if !same_weapon_out {
         Some("the weapon left the hand")
     } else {
