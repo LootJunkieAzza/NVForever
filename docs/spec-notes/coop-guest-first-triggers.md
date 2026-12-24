@@ -54,6 +54,11 @@ in this rule leaves a place as it was, and does not move the host's story or pla
   one out, and OnTrigger runs once a frame, so a host who comes to where a guest already stands
   does not set the trigger off again. One who comes after everybody left sets it off again, as
   a single player's return does; such scripts keep a variable or disable themselves.
+- A guest who goes down in the trigger, loses its link for a moment or is behind a loading
+  screen is still in it, though its actor counts as dead or absent in the host's world then:
+  no Leave, and no second Enter once it is up or back. Where it is then decides as ever.
+- A guest is in a trigger only in the trigger's own worldspace or interior: the host has the
+  cells round every player loaded at once, and two places can share coordinates.
 - A guest whose cell unloads behind it, or whose game ends, leaves the trigger with its Leave,
   as the host's player does (#2449).
 
