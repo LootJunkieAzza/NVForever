@@ -1,0 +1,20 @@
+[[scenario]]
+name = "gpu-shed-carried-over-a-load"
+source = "[design] #9333: a load of a save starts a new run, which is given what the run before had lowered to give GPU memory back (--gpu-memory-carry, engine/nvforever/src/memory_budget.rs, handoff.rs) and lowers it again before its first picture, instead of loading at the rows' full values first"
+note = "gpu-sheds-over-budget's budget and rows, with load-handoff's save and load after the first step; the new run reads the same settings aid, so its rows go up again later in the run and are not judged"
+areas = ["renderer", "save"]
+paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/handoff.rs"]
+env = { NVFOREVER_HOME = "gpu-shed-carry-home", NVF_PLAY_TEST_VRAM_MB = "1150", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:4", NVF_PLAY_TEST_SETTINGS = "3.3:shadow-resolution=4096", NVF_PLAY_TEST_CONSOLE = "20:save gpu-shed-carry;22:load gpu-shed-carry", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--sun-shadows", "--size", "1920x1080", "--msaa", "2"]
+run_seconds = 90
+# The old run ends by handing over, not at run_seconds; the new one by its test aid.
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { re = 'memory budget: carried over from the run before the load: shadow resolution lowered to 2048', count = 1, label = "the new run is given the step and takes it" },
+]
+order = [[
+  { re = 'at 2 checks in a row: shadow resolution lowered to 2048 to give memory back', label = "the first run's step" },
+  { re = 'load: handing over to a new run with --load .*gpu-shed-carry\.nvfsave', label = "the load" },
+  { re = 'memory budget: carried over from the run before the load: shadow resolution lowered to 2048', label = "the new run starts with it" },
+]]
+forbid = ["Caught rendering error", "Mismatched pop_error_scope"]

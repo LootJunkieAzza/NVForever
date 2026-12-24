@@ -840,6 +840,14 @@ soak commits about 5 GB, which on an 8 GB machine still leaves about a quarter f
 start logs `memory budget: RAM …, GPU budget …`; each change logs `near a budget, caches
 pressed` or `back under the budgets`, with both uses.
 
+Near the GPU budget [design, #7877, #9333; the rules are in `memory_budget.rs`]: over 95 %
+the game lowers its costliest settings one step at a time, at the first check and every 2 s
+while a travel expected to be tight loads, else after two checks and every 10 s. A load of a
+save starts a new process, which is given the steps still in force and the most a travel's
+load added (`--gpu-memory-carry`). A mesh buffer grows to at most about 1/32 of the budget
+(64 to 512 MiB), because it is copied to grow. Each minute's use is kept for a player's
+report and logged every five minutes.
+
 Test aids: `NVF_PLAY_TEST_VRAM_MB` and `NVF_PLAY_TEST_RAM_MB` cap what was read (the RAM
 cap takes its difference off the free RAM). Smoke: `memory-budget-capped` (512 MB: least
 limits, pressed at once during the Goodsprings flight, 1,157 of 512 MB). [observed

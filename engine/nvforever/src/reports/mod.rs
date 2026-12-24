@@ -965,10 +965,7 @@ fn refresh_snapshot(
         "interior": streamer.as_ref().and_then(|s| s.interior).map(|c| format!("{c:08X}")),
         "exterior_loaded": streamer.as_ref().map(|s| s.loaded.len()),
     });
-    let memory = serde_json::json!({
-        "vram_use_mb": memory.as_ref().and_then(|m| m.vram_use_mb),
-        "ram_share": memory.as_ref().and_then(|m| m.ram_share),
-    });
+    let memory = memory.as_ref().map_or(serde_json::Value::Null, |m| m.report());
     // The DT the Pip-Boy shows (#7995), worked out before the world is lent to the snapshot.
     let dt = combat.as_deref().map(|c| nvf_play::combat::shown_dt(c, Some(&mut *script), &mut sim, fnv_sim::FormId::PLAYER_REF));
     let Some(rt) = script.rt.as_mut() else { return };

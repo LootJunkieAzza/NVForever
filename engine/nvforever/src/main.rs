@@ -1160,6 +1160,10 @@ struct Args {
     /// this run's governor to start at (quality_governor.rs, handoff.rs; #8572).
     #[arg(long, requires = "play", hide = true, value_parser = clap::value_parser!(u8).range(0..=2))]
     adaptive_quality_step: Option<u8>,
+    /// With --play: what the run before a load lowered to give GPU memory back, and the most
+    /// a travel's load added there, MB (memory_budget.rs, handoff.rs; #9333).
+    #[arg(long, requires = "play", hide = true, value_parser = |s: &str| memory_budget::Carried::parse(s).ok_or("expected <MB>[,<step>...]"))]
+    gpu_memory_carry: Option<memory_budget::Carried>,
     /// With --play: close message boxes that ask nothing (an OK button only, such as the
     /// add-on packs' start-up boxes) as soon as a script shows them; boxes with a choice
     /// stay open. For testing; the box's text is still logged.
@@ -3705,6 +3709,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if let Some(step) = args.adaptive_quality_step {
             app.insert_resource(quality_governor::Governor::carried(step));
         }
+        // And with what the memory budget had lowered (#9333).
+        if let Some(carried) = args.gpu_memory_carry.clone() {
+            app.insert_resource(carried);
+        }
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
         if !reuse_pilot {
@@ -4150,7 +4158,7 @@ fn restart_args(args: &[String]) -> Vec<String> {
         "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         "--preview-weather",
-        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--handoff-window", "--adaptive-quality-step", "--host", "--join",
+        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--handoff-window", "--adaptive-quality-step", "--gpu-memory-carry", "--host", "--join",
     ];
     let follower = args.iter().any(|arg| arg == "--pilot-follow");
     let mut out = Vec::new();
@@ -4916,7 +4924,7 @@ End)"#, Default::default()).unwrap();
 
     #[test]
     fn a_restart_for_a_load_drops_what_the_save_decides() {
-        let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f", "--handoff-window=borderless,-1920,0,1920x1080", "--adaptive-quality-step=2", "--adaptive-quality-step", "1"].map(String::from).to_vec();
+        let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f", "--handoff-window=borderless,-1920,0,1920x1080", "--gpu-memory-carry=3100,shadows", "--adaptive-quality-step=2", "--adaptive-quality-step", "1"].map(String::from).to_vec();
         assert_eq!(restart_args(&a), ["--data", "D", "--play", "--no-music"]);
     }
 
@@ -4932,6 +4940,15 @@ End)"#, Default::default()).unwrap();
         assert_eq!(parse(&["--play"]).adaptive_quality_step, None);
         assert!(Args::try_parse_from(["nvforever", "--play", "--adaptive-quality-step=3"]).is_err(), "two steps at most");
         assert!(Args::try_parse_from(["nvforever", "--adaptive-quality-step=1"]).is_err(), "a played run only");
+    }
+
+    /// What the memory budget lowered goes to a load's new run the same way (#9333).
+    #[test]
+    fn a_loads_new_run_reads_what_the_memory_budget_lowered() {
+        let c = parse(&["--play", "--load", "autosave", "--gpu-memory-carry=3100,shadows"]).gpu_memory_carry.unwrap();
+        assert_eq!((c.most_growth_mb, c.shed), (Some(3100), vec![crate::memory_budget::Shed::Shadows]));
+        assert_eq!(parse(&["--play"]).gpu_memory_carry, None);
+        assert!(Args::try_parse_from(["nvforever", "--play", "--gpu-memory-carry=3100,other"]).is_err());
     }
 
     #[test]

@@ -66,7 +66,8 @@
 //!
 //! Adaptive quality's step in force goes on in the new run (`--adaptive-quality-step`,
 //! quality_governor.rs, #8572), so the picture does not go back to the rows' full values
-//! after each load and step down again a little later.
+//! after each load and step down again a little later. So do the settings the memory budget
+//! lowered to give GPU memory back (`--gpu-memory-carry`, memory_budget.rs, #9333).
 //!
 //! A timed run (`--run-seconds`) keeps its limit across the hand-over: the new run is given
 //! the seconds left ([`Budget`]), and a run whose time is up ends instead of handing over
@@ -646,7 +647,7 @@ fn ready_file() -> PathBuf {
 pub fn leave(
     (mut asked, mut to_menu, mut refused): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>),
     (writes, hold, run_time): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>, Option<Res<RunTime>>),
-    governor: Option<Res<crate::quality_governor::Governor>>,
+    (governor, memory): (Option<Res<crate::quality_governor::Governor>>, crate::memory_budget::Carrying),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover): (MessageWriter<CoverRequest>, MessageWriter<Uncover>),
     #[cfg(not(target_os = "android"))]
@@ -717,6 +718,7 @@ pub fn leave(
                 args.truncate(args.len() - 2);
                 args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
                 args.extend(crate::quality_governor::carry_args(governor.as_deref()));
+                args.extend(crate::memory_budget::carry_args(&memory));
                 match crate::android::restart(&args) {
                     Ok(()) => { *h = Leaving::HandedOver(None); }
                     Err(error) => { warn!("load: {error}; staying"); uncover.write(Uncover); }
@@ -731,6 +733,8 @@ pub fn leave(
                 args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
                 // Adaptive quality's step goes on in the new run (quality_governor.rs, #8572).
                 args.extend(crate::quality_governor::carry_args(governor.as_deref()));
+                // So does what the memory budget lowered (memory_budget.rs, #9333).
+                args.extend(crate::memory_budget::carry_args(&memory));
                 std::env::current_exe()
                     .map_err(|e| format!("cannot find this program to start it again: {e}"))
                     .and_then(|exe| {

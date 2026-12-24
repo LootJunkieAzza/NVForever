@@ -128,6 +128,18 @@
 //! is raised again in the run. With no step left the log says so once, with what is held
 //! (#5439: with an upscaler and 2048 maps it said nothing).
 //!
+//! **Across a load** [design, #9333]: every load is a new run (handoff.rs), which would start
+//! at the rows' full values, load on top of them and lower them again only once over the
+//! budget. The old run gives the new one the steps still in force (a row the player raised
+//! since is not) and the most a travel's load added ([`carry_args`], [`Carried`],
+//! `--gpu-memory-carry`); the new run lowers the same rows before its first frame draws
+//! ([`apply_carried`]) and says so.
+//!
+//! **By the minute** (#9333: two readings, 92 and 98 %, could be a climb or a plateau): each
+//! minute's use and budget are kept ([`MINUTES_KEPT`]), go into a report's snapshot with the
+//! peak and the steps taken ([`MemoryBudget::report`]), and are logged every
+//! [`MINUTES_A_LINE`] minutes.
+//!
 //! **What is held** ([`say_held`]), when the caches are pressed, memory is almost full or no
 //! step is left: the main world's assets, the texture ledger, and the GPU allocator's own
 //! figures ([`allocator_text`]): what is in use, the blocks it sits in and the largest
@@ -232,6 +244,19 @@ pub enum Shed {
 }
 
 impl Shed {
+    pub const ALL: [Shed; 5] = [Shed::Shadows, Shed::LampsQuality, Shed::LampsPerformance, Shed::Msaa8, Shed::Msaa4];
+
+    /// The step's word in [`CARRY_ARG`] and a report.
+    pub fn word(self) -> &'static str {
+        match self {
+            Shed::Shadows => "shadows",
+            Shed::LampsQuality => "lamps-quality",
+            Shed::LampsPerformance => "lamps-performance",
+            Shed::Msaa8 => "msaa-8x",
+            Shed::Msaa4 => "msaa-4x",
+        }
+    }
+
     /// What the log and the player are told was lowered.
     pub fn what(self) -> &'static str {
         match self {
@@ -284,17 +309,22 @@ pub fn shed_due(over_checks: u32, shed_at: Option<f64>, now: f64, tight_travel: 
 /// page's rows would.
 fn shed_one(world: &mut World) -> Option<Shed> {
     use crate::graphics::{self, ScreenAa};
-    use bevy::render::view::Msaa;
     let side = crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
     let samples_drawn = world.get_resource::<graphics::Graphics>().is_some_and(|g| g.screen_aa == ScreenAa::Off) && !crate::upscaler::temporal_active(world);
     let drawn = world.get_resource::<graphics::MsaaSetting>().map(|m| m.0).filter(|_| samples_drawn);
     let lamps = world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice);
     let step = next_shed(side, lamps, drawn)?;
+    take_step(world, step).then_some(step)
+}
+
+/// Lower the row of `step`; whether it could be.
+fn take_step(world: &mut World, step: Shed) -> bool {
+    use crate::graphics::{self, ScreenAa};
+    use bevy::render::view::Msaa;
     match step {
         Shed::Shadows => graphics::set_shadow_resolution_choice(world, 0),
-        Shed::LampsQuality | Shed::LampsPerformance => {
-            world.insert_resource(crate::light_shadows::LightShadows { choice: lamps - 1 });
-        }
+        Shed::LampsQuality => world.insert_resource(crate::light_shadows::LightShadows { choice: 1 }),
+        Shed::LampsPerformance => world.insert_resource(crate::light_shadows::LightShadows { choice: 0 }),
         // 8x to 4x, then 4x to off: a half-count step lands on 2x, which is not among the
         // sample counts every device guarantees (the WebGPU spec guarantees {1, 4}), so
         // memory_budget's own step must not ask for it — the last multisampling step is off
@@ -302,11 +332,107 @@ fn shed_one(world: &mut World) -> Option<Shed> {
         // still gets it, as its own graphics.rs concern.
         Shed::Msaa8 | Shed::Msaa4 => {
             let to = if step == Shed::Msaa8 { Msaa::Sample4 } else { Msaa::Off };
-            let i = graphics::AA_CHOICES.iter().position(|&(_, a, m)| a == ScreenAa::Off && m == to)?;
+            let Some(i) = graphics::AA_CHOICES.iter().position(|&(_, a, m)| a == ScreenAa::Off && m == to) else { return false };
             graphics::set_aa_choice(world, i);
         }
     }
-    Some(step)
+    true
+}
+
+/// The argument that gives a load's new run what this one learned ([`Carried`]).
+pub const CARRY_ARG: &str = "--gpu-memory-carry";
+
+/// What a load's new run is given (module notes, "Across a load"): the most a travel's load
+/// added, and the steps in force. As an argument: `<MB, 0 for none>[,<step>...]`.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub most_growth_mb: Option<u64>,
+    pub shed: Vec<Shed>,
+}
+
+impl Carried {
+    pub fn parse(text: &str) -> Option<Carried> {
+        let mut parts = text.split(',');
+        let growth = parts.next()?.parse::<u64>().ok()?;
+        let shed = parts.map(|w| Shed::ALL.into_iter().find(|s| s.word() == w)).collect::<Option<Vec<_>>>()?;
+        Some(Carried { most_growth_mb: Some(growth).filter(|&g| g > 0), shed })
+    }
+
+    fn text(&self) -> String {
+        let growth = self.most_growth_mb.unwrap_or(0).to_string();
+        std::iter::once(growth.as_str()).chain(self.shed.iter().map(|s| s.word())).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// The rows the steps lower, as they are now.
+#[derive(Clone, Copy, Debug)]
+struct Rows {
+    shadow_side: usize,
+    lamps: usize,
+    msaa: bevy::render::view::Msaa,
+}
+
+/// Whether the rows are at what `step` lowers them to, or under it.
+fn in_force(step: Shed, rows: Rows) -> bool {
+    match step {
+        Shed::Shadows => rows.shadow_side <= 2048,
+        Shed::LampsQuality => rows.lamps <= 1,
+        Shed::LampsPerformance => rows.lamps == 0,
+        Shed::Msaa8 => rows.msaa.samples() <= 4,
+        Shed::Msaa4 => rows.msaa.samples() <= 1,
+    }
+}
+
+/// What [`carry_args`] reads: the budget, and the rows its steps lower.
+pub type Carrying<'w> = (
+    Option<Res<'w, MemoryBudget>>,
+    Option<Res<'w, bevy::light::DirectionalLightShadowMap>>,
+    Option<Res<'w, crate::light_shadows::LightShadows>>,
+    Option<Res<'w, crate::graphics::MsaaSetting>>,
+);
+
+/// The argument for a load's new run: none with nothing to give.
+pub fn carry_args((budget, map, lamps, msaa): &Carrying) -> Vec<String> {
+    let Some(budget) = budget else { return Vec::new() };
+    let rows = Rows {
+        shadow_side: crate::sky::map_side(map.as_deref()),
+        lamps: lamps.as_ref().map_or(0, |l| l.choice),
+        msaa: msaa.as_ref().map_or(bevy::render::view::Msaa::Off, |m| m.0),
+    };
+    let carried = carried_from(budget, rows);
+    if carried == Carried::default() { Vec::new() } else { vec![format!("{CARRY_ARG}={}", carried.text())] }
+}
+
+fn carried_from(budget: &MemoryBudget, rows: Rows) -> Carried {
+    let shed = budget.shed.iter().copied().filter(|&s| in_force(s, rows)).collect();
+    Carried { most_growth_mb: budget.travel.most_growth_mb.filter(|&g| g > 0), shed }
+}
+
+/// A load's new run, on its first update (after `PostStartup` put the saved rows in): lower
+/// what the run before had lowered, and take the most a travel's load added.
+fn apply_carried(world: &mut World) {
+    use crate::graphics::{self, ScreenAa};
+    let Some(carried) = world.remove_resource::<Carried>() else { return };
+    for &step in &carried.shed {
+        let rows = Rows {
+            shadow_side: crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>()),
+            lamps: world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice),
+            msaa: world.get_resource::<graphics::MsaaSetting>().map_or(bevy::render::view::Msaa::Off, |m| m.0),
+        };
+        // A multisampling step does not pick the anti-aliasing over another kind's row.
+        let other_aa = matches!(step, Shed::Msaa8 | Shed::Msaa4) && world.get_resource::<graphics::Graphics>().is_none_or(|g| g.screen_aa != ScreenAa::Off);
+        if !in_force(step, rows) && !other_aa {
+            take_step(world, step);
+        }
+    }
+    info!(
+        "memory budget: carried over from the run before the load: {}; the most a travel's load added: {}",
+        if carried.shed.is_empty() { "nothing lowered".to_string() } else { carried.shed.iter().map(|s| s.what()).collect::<Vec<_>>().join(", ") },
+        carried.most_growth_mb.map_or("not measured".to_string(), |mb| format!("{mb} MB"))
+    );
+    let mut budget = world.get_resource_or_insert_with(MemoryBudget::default);
+    budget.travel.most_growth_mb = carried.most_growth_mb;
+    budget.shed = carried.shed;
 }
 
 /// Says which blocks to ask for (`large` or `small`), whatever the budget.
@@ -442,17 +568,65 @@ pub struct MemoryBudget {
     pub shed: Vec<Shed>,
     /// No step was left to take, and the log said so (once a run).
     spent: bool,
+    /// The minutes kept so far, those let go of too.
+    minutes_noted: usize,
     /// The step just taken and the use before it (MB), said with the next check's use.
     shed_before: Option<(Shed, u64)>,
     /// A travel's load watched, and the most one added (#7877).
     pub travel: TravelWatch,
+    /// Each minute's use and budget (module notes, "By the minute"), the oldest first.
+    minutes: std::collections::VecDeque<Minute>,
+}
+
+/// The minutes [`MemoryBudget`] keeps: two hours.
+pub const MINUTES_KEPT: usize = 120;
+/// A log line has this many minutes.
+pub const MINUTES_A_LINE: usize = 5;
+
+/// One minute's reading: real seconds since the start, this process's use and the budget, MB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+struct Minute(u64, u64, u64);
+
+impl MemoryBudget {
+    /// A check at `now` read (use, budget) MB: kept when a minute has passed since the last
+    /// one kept. The log's line when it is due.
+    fn note_minute(&mut self, now: f64, used_mb: u64, budget_mb: u64) -> Option<String> {
+        let t = now as u64;
+        if self.minutes.back().is_some_and(|m| t < m.0 + 60) {
+            return None;
+        }
+        self.minutes.push_back(Minute(t, used_mb, budget_mb));
+        if self.minutes.len() > MINUTES_KEPT {
+            self.minutes.pop_front();
+        }
+        self.minutes_noted += 1;
+        if !self.minutes_noted.is_multiple_of(MINUTES_A_LINE) {
+            return None;
+        }
+        let last = self.minutes.iter().skip(self.minutes.len().saturating_sub(MINUTES_A_LINE));
+        let uses: Vec<String> = last.map(|m| m.1.to_string()).collect();
+        Some(format!("{} of {budget_mb} MB, {:.0} % now", uses.join(", "), used_mb as f64 / budget_mb.max(1) as f64 * 100.0))
+    }
+
+    /// For a report's snapshot: `vram_by_minute` ([seconds, use, budget] MB), the peak and the
+    /// steps taken, and whether the caches are pressed.
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "vram_use_mb": self.vram_use_mb,
+            "ram_share": self.ram_share,
+            "vram_by_minute": self.minutes,
+            "vram_peak_mb": self.vram_peak_mb,
+            "vram_lowered": self.shed.iter().map(|s| s.word()).collect::<Vec<_>>(),
+            "caches_pressed": self.pressed,
+        })
+    }
 }
 
 pub struct MemoryBudgetPlugin;
 
 impl Plugin for MemoryBudgetPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MemoryBudget>().add_systems(Startup, read_budgets).add_systems(Update, watch_use).add_systems(Last, say_peak);
+        app.init_resource::<MemoryBudget>().add_systems(Startup, read_budgets).add_systems(Update, (apply_carried.run_if(resource_exists::<Carried>), watch_use).chain()).add_systems(Last, say_peak);
     }
 }
 
@@ -1106,6 +1280,9 @@ fn watch_use(
     let mut shares = Vec::new();
     if let Some((b, used)) = gpu {
         budget.vram_peak_mb = budget.vram_peak_mb.max(used);
+        if let Some(line) = budget.note_minute(now, used, b) {
+            info!("memory budget: this process's GPU use over the last {MINUTES_A_LINE} minutes: {line}");
+        }
         // The bound on unused textures follows the budget as other programs take from it.
         if let Some(mut bound) = bound {
             bound.set_if_neq(texture_bound_for(Some(b)));
@@ -1128,7 +1305,8 @@ fn watch_use(
         budget.over_checks = if share > SHED_SHARE && (!loading_now || tight_travel) { budget.over_checks + 1 } else { 0 };
         if shed_due(budget.over_checks, budget.shed_at, now, tight_travel) {
             budget.shed_at = Some(now);
-            let checks = shed_checks(tight_travel);
+            // The tight travel's wording is its own; the usual one is what the smoke tests read.
+            let checks = if tight_travel { "at the first check of a tight travel's load".to_string() } else { format!("at {SHED_AFTER_CHECKS} checks in a row") };
             commands.queue(move |world: &mut World| {
                 let Some(step) = shed_one(world) else {
                     if !std::mem::replace(&mut world.resource_mut::<MemoryBudget>().spent, true) {
@@ -1137,7 +1315,7 @@ fn watch_use(
                     }
                     return;
                 };
-                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {checks} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
+                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) {checks}: {} to give memory back", SHED_SHARE * 100.0, step.what());
                 let mut m = world.resource_mut::<MemoryBudget>();
                 m.shed.push(step);
                 m.shed_before = Some((step, used));
@@ -1531,6 +1709,74 @@ mod tests {
             now += TRAVEL_CHECK_SECS;
         }
         assert!(at.unwrap() <= 4.0, "{at:?}");
+    }
+
+    /// #9333: a load's new run is given the steps still in force and the most a travel's load
+    /// added, and reads them back; a row the player raised since is not lowered again.
+    #[test]
+    fn a_load_carries_the_steps_in_force_and_the_measured_load() {
+        use bevy::render::view::Msaa;
+        let mut b = MemoryBudget { shed: vec![Shed::Shadows, Shed::LampsQuality], ..default() };
+        b.travel.most_growth_mb = Some(3100);
+        let low = Rows { shadow_side: 2048, lamps: 1, msaa: Msaa::Off };
+        let c = carried_from(&b, low);
+        assert_eq!(c.text(), "3100,shadows,lamps-quality");
+        assert_eq!(Carried::parse(&c.text()), Some(c));
+        let raised = carried_from(&b, Rows { shadow_side: 4096, ..low });
+        assert_eq!(raised.shed, [Shed::LampsQuality], "the player put the maps back to 4096");
+        assert_eq!(carried_from(&MemoryBudget::default(), low), Carried::default(), "nothing to give");
+        for s in Shed::ALL {
+            let c = Carried { most_growth_mb: None, shed: vec![s] };
+            assert_eq!(Carried::parse(&c.text()), Some(c));
+        }
+        assert_eq!((Carried::parse("shadows"), Carried::parse("1,other"), Carried::parse("")), (None, None, None));
+        assert!(!in_force(Shed::Msaa8, Rows { msaa: Msaa::Sample8, ..low }) && in_force(Shed::Msaa8, Rows { msaa: Msaa::Sample4, ..low }));
+        assert!(!in_force(Shed::Msaa4, Rows { msaa: Msaa::Sample2, ..low }) && in_force(Shed::Msaa4, low));
+    }
+
+    /// #9333: the new run lowers the rows its saved settings put back, once, and only those.
+    #[test]
+    fn a_loads_new_run_lowers_what_the_run_before_had_lowered() {
+        let mut app = App::new();
+        app.init_resource::<MemoryBudget>()
+            .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
+            .insert_resource(crate::light_shadows::LightShadows { choice: 2 })
+            .insert_resource(Carried { most_growth_mb: Some(3100), shed: vec![Shed::Shadows, Shed::LampsQuality] })
+            .add_systems(Update, apply_carried);
+        app.update();
+        let w = app.world();
+        assert_eq!(w.resource::<bevy::light::DirectionalLightShadowMap>().size, 2048);
+        assert_eq!(w.resource::<crate::light_shadows::LightShadows>().choice, 1);
+        assert_eq!(w.resource::<MemoryBudget>().travel.most_growth_mb, Some(3100));
+        assert_eq!(w.resource::<MemoryBudget>().shed, [Shed::Shadows, Shed::LampsQuality], "and gives them on at the next load");
+        // The player raises a row afterwards: it stays.
+        app.insert_resource(crate::light_shadows::LightShadows { choice: 2 });
+        app.update();
+        assert_eq!(app.world().resource::<crate::light_shadows::LightShadows>().choice, 2);
+        // A row already lower than the step's is not raised.
+        app.insert_resource(crate::light_shadows::LightShadows { choice: 0 }).insert_resource(Carried { most_growth_mb: None, shed: vec![Shed::LampsQuality] });
+        app.update();
+        assert_eq!(app.world().resource::<crate::light_shadows::LightShadows>().choice, 0);
+    }
+
+    /// #9333: a reading a minute is kept, the last two hours, with a line each five.
+    #[test]
+    fn the_use_is_kept_by_the_minute() {
+        let mut b = MemoryBudget::default();
+        assert_eq!(b.note_minute(2.0, 1000, 10_000), None);
+        assert_eq!(b.note_minute(4.0, 9000, 10_000), None, "within the minute: not kept");
+        for i in 1..4u64 {
+            assert_eq!(b.note_minute(2.0 + 60.0 * i as f64, 1000 + i, 10_000), None);
+        }
+        assert_eq!(b.note_minute(242.0, 5000, 10_000).as_deref(), Some("1000, 1001, 1002, 1003, 5000 of 10000 MB, 50 % now"));
+        b.shed.push(Shed::Shadows);
+        let r = b.report();
+        assert_eq!(r["vram_by_minute"][4], serde_json::json!([242, 5000, 10_000]));
+        assert_eq!(r["vram_lowered"], serde_json::json!(["shadows"]));
+        for i in 5..400u64 {
+            b.note_minute(2.0 + 60.0 * i as f64, i, 10_000);
+        }
+        assert_eq!((b.minutes.len(), b.minutes.back().map(|m| m.1)), (MINUTES_KEPT, Some(399)));
     }
 
     /// #7877: a mesh slab's largest size follows the budget, and stays Bevy's where there
