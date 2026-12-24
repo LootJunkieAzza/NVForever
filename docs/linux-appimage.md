@@ -73,10 +73,21 @@ The AppImage has no update information for AppImageUpdate, AppImageLauncher or G
 AppImageLauncher moves an AppImage it integrates into `~/Applications`: a shortcut made
 before that points at the old place.
 
+Nightly builds have no AppImage, so the launcher's Stable / Nightly switch is off here. The
+`.tar.gz` has it. Both use the same settings, load order and mods; a nightly's saves are kept
+apart as always.
+
+## Add Source links
+
+The launcher makes itself the program that opens `nvforever://` links (a website's **Add
+Source** button). From the AppImage that is the file itself, so start it once after moving or
+renaming it. An AppImage in `/tmp` is not registered.
+
 ## Saves, settings and mods
 
 They are not in the AppImage. The AppImage and the `.tar.gz` share one home:
-`~/.local/share/nvforever` (or `$XDG_DATA_HOME/nvforever`, or `NVFOREVER_HOME`). Moving from
+`~/.local/share/nvforever` (or `$XDG_DATA_HOME/nvforever`, or the folder chosen under **Home
+folder** on the launcher's Game folder page, or `NVFOREVER_HOME`). Moving from
 the `.tar.gz` to the AppImage needs nothing. If the home's `NVForever.ini` names a game
 program (`Exe=` under `[Launcher]`, the launcher's NVForever.ini card) from another build,
 that one starts. The launcher says so; empty the box to play the AppImage's own version.

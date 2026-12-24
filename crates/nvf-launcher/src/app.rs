@@ -10149,6 +10149,9 @@ fn megabytes(b: u64) -> String {
     format!("{:.1} MB", b as f64 / 1_048_576.0)
 }
 
+/// Why the Stable / Nightly switch is off in the AppImage (docs/linux-appimage.md).
+const APPIMAGE_NO_NIGHTLY: &str = "Nightly builds have no AppImage. The .tar.gz from the release page has the switch; both use the same settings and mods.";
+
 /// The NIGHTLY mark beside the version (docs/design/nightly-channel.md §7).
 fn nightly_badge(ui: &mut egui::Ui, size: f32) {
     Frame::new().fill(theme::p().gold).corner_radius(theme::p().radius(3)).inner_margin(Margin::symmetric(5, 1)).show(ui, |ui| {
@@ -10188,7 +10191,9 @@ impl App {
             });
         });
         if let Err(e) = &here {
-            ui.label(RichText::new(format!("Switching builds: {e}")).small().color(theme::p().weak));
+            // The AppImage says why it does not switch; why it does not update stands below.
+            let why = self.appimage.as_ref().map_or_else(|| e.clone(), |_| APPIMAGE_NO_NIGHTLY.to_string());
+            ui.label(RichText::new(format!("Switching builds: {why}")).small().color(theme::p().weak));
         }
         if this == Channel::Stable && nightly_installed {
             let b = ui.add_enabled(!busy, theme::button(theme::Kind::Regular, "Remove Nightly"));

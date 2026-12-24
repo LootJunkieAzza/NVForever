@@ -9,8 +9,8 @@ reviewer on 2026-12-09 (decisions R1-R15 below).
 `NVForever-x86_64.AppImage` is the Linux `.tar.gz`'s programs, unchanged, in an AppImage
 type-2 file: the runtime (a small static ELF program) followed by a squashfs image of the
 tree below [documented: docs.appimage.org, reference/format and reference/appdir]. The
-release workflow's `appimage` job builds it with `tools/release/appimage.sh` from the
-`package` job's tarball (release.yml).
+release workflow's `appimage` job (release.yml) builds it with `tools/release/appimage.sh` from
+the tarball that build.yml's `package` job packed.
 
 ```
 AppRun                                         tools/release/appimage/AppRun
@@ -24,10 +24,11 @@ usr/share/icons/hicolor/{64x64,256x256}/apps/<id>.png
 ```
 
 No library is bundled. The AppImage needs what the tarball needs: glibc 2.39 (the release's
-floor, release.yml) and the libraries the programs link, checked at build time against an
-allowed list from `readelf -d` (`ALLOWED_NEEDED` in appimage.sh). As of v0.9.2 they are libc,
+floor, build.yml's "Linux glibc floor" step) and the libraries the programs link, checked at
+build time against an allowed list from `readelf -d` (`ALLOWED_NEEDED` in appimage.sh), for
+every ELF file in the tarball. They are libc,
 libm, libgcc_s, the loader, libssl/libcrypto 3, libasound, libudev and libwayland-client
-[observed 2026-12-09, readelf on the v0.9.2 tarball]. An AppImage therefore runs on no more
+[observed 2026-12-24, readelf on the v0.10.2 tarball; the same as in v0.9.2]. An AppImage therefore runs on no more
 systems than the tarball; it adds one file to start, a fixed path for shortcuts, and desktop
 metadata for tools that integrate AppImages (R1).
 
@@ -41,16 +42,18 @@ metadata for tools that integrate AppImages (R1).
 - appimagetool runs as its own AppImage, unpacked afresh into the scratch folder from the
   sha256-checked file on every run (a tree left by an earlier run is never used, so a new pin
   never runs the old tool), no FUSE on the build machine, and so with its own `mksquashfs`
-  and `desktop-file-validate`. The host needs `file` and
+  and `desktop-file-validate`. The host needs `file`, `readelf` and
   `appstreamcli` (the job installs `file appstream`).
 - `-n`: appimagetool's own AppStream check is off; the script runs
   `appstreamcli validate-tree --no-net` itself (any warning fails) and checks that the
   metainfo file is named after the desktop file, a rule `-n` also switches off.
 - `--comp zstd`, `--runtime-file` the pinned runtime, `VERSION` from the tag (no `v`). The
-  tag is checked first against `TAG_RE` (`v0.1.0` … `v0.9.2`, `v1.0.0-rc.1`), since it goes
+  tag is checked first against `TAG_RE` (`v0.1.0` … `v0.10.2`, `v1.0.0-rc.1`), since it goes
   into `sed`, the metainfo and the desktop file.
-- Besides `NEEDED`, no shipped ELF file may carry a `RUNPATH` or `RPATH` entry outside
-  `$ORIGIN` (none does today [observed: no crate sets an rpath]).
+- Besides `NEEDED`, no shipped ELF file may carry a `RUNPATH` or `RPATH` entry that leaves
+  `$ORIGIN` (none does today [observed: no crate sets an rpath]). An entry with `..` is
+  refused, and so is an empty one (`$ORIGIN:`): glibc then loads a library from the folder the
+  program is started from [observed 2026-12-24, a test program with that RUNPATH].
 - No update information is embedded: the launcher is the one updater (R3).
 - The runtime is built into the file, so its notices go into the AppImage's
   `THIRD-PARTY-LICENSES.txt`: MIT, with static musl, libfuse3 (LGPL-2.1), squashfuse, zstd,
@@ -64,8 +67,8 @@ a message when it cannot be found). The runtime runs `<mount>/AppRun`, so a norm
 `APPIMAGE` and `ARGV0` are kept only when `APPDIR` resolves to it; otherwise they were
 inherited (a shell started from another AppImage) and are dropped. AppRun then exports
 `APPDIR` resolved, so the programs' checks compare like with like. `wrapper` is cleared
-first, so nothing in the environment picks the program run, and a program missing from the
-tree stops AppRun with a message. Which program starts (R14):
+first, so nothing in the environment picks the program run, and a program or wrapper missing
+from the tree stops AppRun with a message. Which program starts (R14):
 
 | Opened as | Starts |
 |---|---|
@@ -103,8 +106,16 @@ covered.
   says to download the new file from its Release page button (R2). The page is the
   release's own (`html_url` from the release list), never `/releases/latest`, which leaves
   pre-releases out (news.rs).
-- The DLSS card's **Open dlss folder** is hidden: the folder would be in the read-only mount
-  (install-layout.md).
+- The DLSS card needs nothing of its own: the DLSS folder is an error off Windows, so there is
+  no **Open dlss folder** button (install-layout.md).
+- **Add Source** links (`nvforever://`, protocol.rs): the launcher registers the AppImage file as
+  the program that opens them, never its own path in the mount, which goes away at exit and
+  could later hold another user's program. A launcher in a mount without a known file registers
+  nothing. As with two release folders, the launcher started last is the one links open.
+- The Stable / Nightly switch is off and says why: a nightly is installed beside the launcher
+  (nightly-channel.md), which the mount cannot take, and nightly.yml publishes no AppImage. When
+  a `.tar.gz` launcher has written `Channel=Nightly` in the shared INI, the AppImage's launcher
+  has no nightly beside it to hand over to, so it opens itself, Stable.
 - `[Launcher] Exe=` naming a program outside the AppImage: the launcher's NVForever.ini card
   says another NVForever build starts (R15). Saving a program inside the running AppImage's
   mount is refused: the mount path goes away when the AppImage closes, and is readable in
@@ -133,12 +144,14 @@ all in the home (`cache/gpu-budget.txt`, `cache/launcher-news.json`,
 
 ## CI
 
-- ci.yml `appimage` (when the AppImage's files or the workflows change): builds an AppImage
+- ci.yml `appimage` (when the AppImage's files or its workflows change, on a ready pull request
+  or a push to main; a draft builds nothing, #9641): builds an AppImage
   from a stub tarball with the real script and starts it unpacked
   (tools/release/tests/test_appimage.py with `NVF_APPIMAGE_BUILD=1`); part of the required
-  `ci` check. A mounted start runs as well, `continue-on-error` until the runner's FUSE has
+  `ci` check. It downloads its two tools, so on main it runs for its own files only: an outage
+  there must not turn every push red. A mounted start runs as well, `continue-on-error` until the runner's FUSE has
   a record.
-- release.yml `appimage`, after `package`; `publish` waits for it but publishes without it
+- release.yml `appimage`, after `build`; `publish` waits for it but publishes without it
   when it failed. A `dry_run` input builds everything and publishes nothing (no release, no
   tag): a test run must not publish, since every launcher is offered the newest release,
   pre-releases included (R13).

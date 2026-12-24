@@ -10,8 +10,8 @@
 # (fails closed: a re-uploaded file stops the build), into $NVF_APPIMAGE_TOOLS (default: a
 # folder under the out dir). appimagetool runs as its own AppImage, extracted afresh into the
 # scratch folder on every run, so the build needs no FUSE; it brings its own mksquashfs and
-# desktop-file-validate. The host needs `file`
-# and, for the AppStream check this script runs itself, `appstreamcli`.
+# desktop-file-validate. The host needs `file`, `readelf` and, for the AppStream check this
+# script runs itself, `appstreamcli`.
 set -euo pipefail
 
 APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -28,15 +28,45 @@ TAG_RE='^v?[0-9]+(\.[0-9]+)*(-[A-Za-z0-9.]+)?$'
 
 die() { echo "appimage.sh: $*" >&2; exit 1; }
 
+# The release tag in a tarball's name, empty when it has another name.
+tag_of() {
+    local name=$1 suffix=-x86_64-unknown-linux-gnu.tar.gz
+    if [[ $name == NVForever-v*"$suffix" ]]; then
+        name=${name#NVForever-}
+        printf '%s\n' "${name%"$suffix"}"
+    fi
+}
+
+# Whether every entry of a RUNPATH or RPATH stays in the tree: it starts with $ORIGIN and does
+# not climb with "..". An empty entry (a colon at either end, two together) is the folder the
+# program is started from [observed 2026-12-24: glibc loads a library from there with the
+# RUNPATH `$ORIGIN:`].
+own_paths() {
+    local rest=$1: entry
+    while [ -n "$rest" ]; do
+        entry=${rest%%:*}
+        rest=${rest#*:}
+        case /$entry/ in
+            */../*) return 1 ;;
+            '/$ORIGIN/'* | '/${ORIGIN}/'*) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# Sourced by its tests: the functions only.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 [ $# -ge 2 ] || die "usage: $0 <linux tarball> <out dir> [<tag>]"
 tarball=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
-tag=${3:-$(basename "$tarball" | sed -n 's/^NVForever-\(v[^-]*\(-[^x][^-]*\)*\)-x86_64-unknown-linux-gnu\.tar\.gz$/\1/p')}
+tag=${3:-$(tag_of "$(basename "$tarball")")}
 [ -n "$tag" ] || die "no tag: pass it as the third argument"
 [[ $tag =~ $TAG_RE ]] || die "the tag \"$tag\" is not a release tag (TAG_RE)"
 here=$(cd "$(dirname "$0")" && pwd)
 tools=${NVF_APPIMAGE_TOOLS:-$out/appimage-tools}
+command -v readelf >/dev/null || die "the host needs readelf (package binutils)"
 command -v file >/dev/null || die "the host needs file (appimagetool calls it)"
 command -v appstreamcli >/dev/null || die "the host needs appstreamcli (package appstream)"
 
@@ -98,32 +128,27 @@ squashfuse (BSD-2-Clause), zstd (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT); 
 sources are at the projects' own repositories, at the versions the runtime's build names.
 EOF
 
-# Only the allowed libraries may come from the system.
+# Every shipped ELF file takes only the allowed libraries from the system (NEEDED) and looks for
+# none outside its own folder tree (RUNPATH, RPATH; none is set today).
 bad=0
-for p in nvforever nvforever-launcher nvf-viewer fnvtool; do
-    while read -r so; do
-        if ! [[ $so =~ $ALLOWED_NEEDED ]]; then
-            echo "appimage.sh: $p needs $so, not in the allowed list" >&2
-            bad=1
-        fi
-    done < <(readelf -d "$lib/$p" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
-done
-[ $bad = 0 ] || die "a program needs a library the AppImage does not allow (ALLOWED_NEEDED)"
-# No shipped ELF file may look for libraries outside its own folder tree: every RUNPATH or
-# RPATH entry starts with $ORIGIN (none is set today).
 while IFS= read -r -d '' f; do
     readelf -h "$f" >/dev/null 2>&1 || continue
-    while read -r paths; do
-        IFS=: read -r -a entries <<<"$paths"
-        for e in "${entries[@]}"; do
-            case $e in
-                '$ORIGIN' | '$ORIGIN/'* | '${ORIGIN}' | '${ORIGIN}/'*) ;;
-                *) echo "appimage.sh: ${f#"$lib/"} has the RUNPATH/RPATH entry \"$e\", outside \$ORIGIN" >&2; bad=1 ;;
-            esac
-        done
-    done < <(readelf -d "$f" | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p')
+    name=${f#"$lib/"}
+    dynamic=$(readelf -d "$f") || die "readelf cannot read $name"
+    while IFS= read -r so; do
+        if ! [[ $so =~ $ALLOWED_NEEDED ]]; then
+            echo "appimage.sh: $name needs $so, not in the allowed list" >&2
+            bad=1
+        fi
+    done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"$dynamic")
+    while IFS= read -r paths; do
+        if ! own_paths "$paths"; then
+            echo "appimage.sh: $name has the RUNPATH/RPATH \"$paths\", which leaves \$ORIGIN" >&2
+            bad=1
+        fi
+    done < <(sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p' <<<"$dynamic")
 done < <(find "$lib" -type f -print0)
-[ $bad = 0 ] || die "a shipped program looks for libraries outside the AppImage (RUNPATH/RPATH)"
+[ $bad = 0 ] || die "a shipped program needs a library from outside what the AppImage allows (above)"
 
 # The metadata, checked here and not by appimagetool (-n): any warning fails the build, and
 # no network is used. The metainfo file must be named after the desktop file.

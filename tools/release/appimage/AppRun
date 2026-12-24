@@ -64,9 +64,9 @@ say() {
     fi
 }
 
-# The programs are built on Ubuntu 24.04 and need its glibc or newer (release.yml's floor),
-# and take a few libraries from the system (asound, udev, wayland-client, OpenSSL 3): say which is missing
-# rather than let the loader fail where nobody sees it.
+# The programs are built on Ubuntu 24.04 and need its glibc or newer (build.yml's "Linux glibc
+# floor" step), and take a few libraries from the system (asound, udev, wayland-client,
+# OpenSSL 3): say which is missing rather than let the loader fail where nobody sees it.
 check_host() {
     have=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
     if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$glibc_floor" "$have" | sort -V | head -n 1)" != "$glibc_floor" ]; then
@@ -91,10 +91,12 @@ run() {
         viewer) bin="$lib/nvf-viewer"; wrapper="$lib/nvf-viewer.sh" ;;
         fnvtool) bin="$lib/fnvtool" ;;
     esac
-    if [ ! -x "$bin" ]; then
-        say "$bin is missing: this is not a whole NVForever AppImage. Download it again from the release page."
-        exit 1
-    fi
+    for part in "$bin" ${wrapper:+"$wrapper"}; do
+        if [ ! -x "$part" ]; then
+            say "$part is missing: this is not a whole NVForever AppImage. Download it again from the release page."
+            exit 1
+        fi
+    done
     check_host "$bin"
     # The wrappers pass the schemas shipped beside the programs.
     exec "${wrapper:-$bin}" "$@"

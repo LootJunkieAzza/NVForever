@@ -196,6 +196,24 @@ class AppRunTest(unittest.TestCase):
         self.assertEqual(r.stdout, "")
         self.assertIn("fnvtool is missing", r.stderr)
 
+    def test_a_missing_wrapper_stops_with_a_message(self):
+        # The game and the viewer start through their wrapper: without it the shell's own error
+        # would reach nobody who started from a menu.
+        for flag, name in [("--game", "nvforever.sh"), ("--viewer", "nvf-viewer.sh")]:
+            wrapper = self.tree / "usr" / "lib" / "nvforever" / name
+            wrapper.chmod(0o644)
+            r = self.run_apprun(flag, appdir=False)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), name)
+            self.assertIn(f"{name} is missing", r.stderr)
+            self.assertIn(f"{name} is missing", self.log.read_text())
+
+    def test_a_link_from_the_browser_reaches_the_launcher(self):
+        # The launcher registers the AppImage file with these arguments (nvf-launcher's
+        # protocol.rs, `desktop`).
+        file = "/home/p/Apps/NVForever-x86_64.AppImage"
+        r = self.run_apprun("--add-source", "nvforever://add-source?github=a/b", argv0=file, appimage=file)
+        self.assertEqual(r.stdout.strip(), "nvforever-launcher --add-source nvforever://add-source?github=a/b")
+
 
 class MetadataTest(unittest.TestCase):
     def test_desktop_file_and_metainfo_share_the_id(self):
@@ -216,13 +234,13 @@ class MetadataTest(unittest.TestCase):
             self.assertEqual(len(pin), 64, name)
 
     def test_the_tag_rule_takes_every_release_tag_and_nothing_else(self):
-        # The tag goes into sed and appimagetool's VERSION (D3): the repo's tags v0.1.0..v0.9.2
+        # The tag goes into sed and appimagetool's VERSION (D3): the repo's tags v0.1.0..v0.10.2
         # pass, anything with sed or shell syntax does not. Bash's =~ is POSIX ERE, which this
         # pattern writes the same way as Python's re.
         script = (ROOT / "tools" / "release" / "appimage.sh").read_text()
         rule = re.search(r"^TAG_RE='(.*)'$", script, re.M).group(1)
         good = ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "v0.5.1", "v0.6.0", "v0.7.0", "v0.8.0",
-                "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2", "v1.0.0-rc.1", "0.0.1"]
+                "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2", "v0.10.0", "v0.10.1", "v0.10.2", "v1.0.0-rc.1", "0.0.1"]
         for tag in good:
             self.assertRegex(tag, rule)
         for tag in ["v1/e", "v1.0;id", "v1.0.0/x/e", "v1 0", "", "v1.0-", "vx"]:
@@ -238,6 +256,34 @@ class MetadataTest(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("is not a release tag", r.stderr)
             self.assertEqual(list((Path(t) / "out").iterdir()), [])
+
+
+@unittest.skipUnless(LINUX and shutil.which("bash"), "appimage.sh is a bash script")
+class ScriptTest(unittest.TestCase):
+    """The functions of appimage.sh, which only defines them when it is sourced."""
+
+    def call(self, function: str, argument: str) -> subprocess.CompletedProcess:
+        script = str(ROOT / "tools" / "release" / "appimage.sh")
+        return subprocess.run(["bash", "-c", 'source "$1"; "$2" "$3"', "-", script, function, argument],
+                              capture_output=True, text=True)
+
+    def test_run_paths_that_leave_the_tree_are_refused(self):
+        for good in ["$ORIGIN", "$ORIGIN/lib", "${ORIGIN}", "${ORIGIN}/lib", "$ORIGIN:$ORIGIN/lib", "$ORIGIN/..lib"]:
+            self.assertEqual(self.call("own_paths", good).returncode, 0, good)
+        # An empty entry is the folder the program is started from, and ".." leaves the tree.
+        for bad in ["", ":", "$ORIGIN:", ":$ORIGIN", "$ORIGIN::$ORIGIN/lib", "$ORIGIN/..", "$ORIGIN/../lib",
+                    "$ORIGIN/lib/../../x", "$ORIGIN:$ORIGIN/..", "$ORIGINAL", "/usr/lib", "$ORIGIN:/usr/lib", "lib", "."]:
+            r = self.call("own_paths", bad)
+            self.assertEqual((r.returncode, r.stderr), (1, ""), bad)
+
+    def test_the_tag_comes_from_the_tarballs_name(self):
+        end = "-x86_64-unknown-linux-gnu.tar.gz"
+        for tag in ["v0.10.2", "v1.0.0-rc.1", "v1.0.0-x.1", "v1.0.0-beta-x2"]:
+            r = self.call("tag_of", f"NVForever-{tag}{end}")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, tag), r.stderr)
+        for other in ["x.tar.gz", f"NVForever-20261224.1{end}", f"Other-v1.0.0{end}", "NVForever-v1.0.0-x86_64-pc-windows-msvc.zip"]:
+            r = self.call("tag_of", other)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), other)
 
 
 @unittest.skipUnless(LINUX and os.environ.get("NVF_APPIMAGE_BUILD") == "1", "set NVF_APPIMAGE_BUILD=1 (downloads the pinned tools)")
