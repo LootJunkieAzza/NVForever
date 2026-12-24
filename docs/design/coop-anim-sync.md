@@ -87,11 +87,15 @@ them, as short records on an optional kind 32 lane ([coop-net-core](coop-net-cor
 - The throw and the lying state come in either order. Told first, the throw waits up to a
   second for the fall and goes with it. Told after the fall began, it is given to the whole
   body. A copy whose fall had its throw, or that has lain longer than that second, is pushed
-  as the host pushes a body that lies.
-- A throw knocks nobody down, and is not for the dead. Lost, or told by nobody (a host without
+  as the host pushes a body that lies. A throw still waiting when the NPC is seen to get up
+  is dropped: it was of the fall that is over.
+- A throw knocks nobody down, and is not for the dead: an actor that one script pushes and
+  kills (`PushActorAway`, then `KillActor`) is thrown as it dies on the host only, as before
+  there was a throw to tell. Lost, or told by nobody (a host without
   the tag), the copy falls where it stands and gets up at the host's place, as before. Where it
   comes to rest is always the host's; the two falls may differ a little.
-- People a blast kills are not thrown, in single player neither.
+- This engine gives no throw to somebody a blast kills, in single player or in co-op, so there
+  is none to tell.
 
 ## Not covered
 

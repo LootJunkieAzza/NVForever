@@ -866,8 +866,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, send_uses.after(voice::pump).before(matches::near))
             // Like send_uses, consume pickup notices outside a lobby too, so the first
             // shared frame cannot claim an item picked up in single player.
-            .add_systems(Update, late_throws.after(follow_npcs).run_if(coop_runs))
             .add_systems(Update, loot::tick.after(replication::replicate).before(follow_looks))
+            .add_systems(Update, late_throws.after(follow_npcs).run_if(coop_runs))
             .add_systems(Update, traps::traps.after(replication::replicate).run_if(coop_runs))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)).run_if(coop_runs))
@@ -4640,7 +4640,7 @@ fn follow_npcs(
     // Knockdowns: lying here while the host's lies, getting up when the host's does
     // ([`follow_knockdowns`]).
     let knocked = follow_knockdowns(g, &coop.npcs);
-    acts::throw_fallen(g, &mut coop.npcs, knocked.iter().filter(|(_, down)| *down).map(|(id, _)| *id), now);
+    acts::throw_fallen(g, &mut coop.npcs, &knocked, now);
     for (id, down) in knocked {
         if down {
             info!("co-op: {} is knocked down in the host's world: down here too", g.data.name(id));
@@ -4668,8 +4668,9 @@ fn late_throws(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMu
             }
         }
     });
-    for (id, v) in thrown {
-        info!("co-op: {} is thrown at ({:.0}, {:.0}, {:.0}) units/s in the host's world: here too, its body lying already", rt.game.data.name(id), v[0], v[1], v[2]);
+    for (id, v, whole) in thrown {
+        let how = if whole { "thrown" } else { "pushed again" };
+        info!("knockout: {:08X} {how} at ({:.0}, {:.0}, {:.0}) units/s (told after the fall)", id.0, v[0], v[1], v[2]);
     }
 }
 
@@ -7258,8 +7259,8 @@ mod tests {
 
     /// One frame of the guest's knock-downs and throws. Returned: the bodies thrown whole.
     fn throws_frame(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, now: f32, has_body: bool) -> Vec<[f32; 3]> {
-        let fell = follow_knockdowns(g, npcs);
-        acts::throw_fallen(g, npcs, fell.iter().filter(|(_, down)| *down).map(|(id, _)| *id), now);
+        let knocked = follow_knockdowns(g, npcs);
+        acts::throw_fallen(g, npcs, &knocked, now);
         let mut whole = Vec::new();
         acts::throw_lying(g, npcs, now, |r, v| {
             assert_eq!(r, EDE);
@@ -7336,8 +7337,26 @@ mod tests {
         assert!(throws_frame(&mut g, &mut npcs, 3.5, true).is_empty() && lying(&g, EDE));
         assert_eq!(g.take_shove(id), None);
         // Nobody by that reference here.
-        acts::throw_fallen(&mut g, &mut HashMap::new(), [id].into_iter(), 0.0);
+        acts::throw_fallen(&mut g, &mut HashMap::new(), &[(id, true), (id, false)], 0.0);
         assert!(acts::throw_lying(&mut g, &mut HashMap::new(), 0.0, |_, _| panic!("no such copy")).is_empty());
+    }
+
+    /// A throw still waiting for its body when the host's NPC gets up is of the fall that is
+    /// over: the next one, a moment later, does not have it.
+    #[test]
+    fn a_throw_left_from_the_fall_before_is_not_the_next_ones() {
+        let (mut g, mut npcs) = (bare_game(), HashMap::new());
+        hear(&mut npcs, 0.0, npc_flag::KNOCKED, None);
+        throws_frame(&mut g, &mut npcs, 0.0, false);
+        hear(&mut npcs, 2.0, npc_flag::KNOCKED, Some(1));
+        throws_frame(&mut g, &mut npcs, 2.0, false);
+        assert!(npcs[&EDE].acts.throw_waits(), "no body here yet");
+        hear(&mut npcs, 2.2, 0, None);
+        throws_frame(&mut g, &mut npcs, 2.2, false);
+        assert!(!npcs[&EDE].acts.throw_waits());
+        hear(&mut npcs, 2.4, npc_flag::KNOCKED, None);
+        assert!(throws_frame(&mut g, &mut npcs, 2.4, true).is_empty() && lying(&g, EDE));
+        assert_eq!(g.take_shove(FormId(EDE)), None);
     }
 
     /// A hovering robot's height reaches the guest as the host draws it: the host sends

@@ -271,17 +271,25 @@ impl CopyActs {
     }
 }
 
-/// How long something told waits for its weapon to be out, and a throw for its body to lie,
-/// seconds [design: an attack shown later than this answers nothing on the screen].
+/// How long something told waits for its weapon to be out, seconds [design: an attack shown
+/// later than this answers nothing on the screen]. A throw waits as long for its body to lie,
+/// and one told within this of the start of a fall is still that fall's [design: the throw and
+/// the lying state are sent together, so a second covers a slow or lost packet].
 pub(super) const WAIT: f32 = 1.0;
 
-/// Throw those of the host's NPCs that begin to fall here (`fell`: `follow_knockdowns` laid
-/// them down just now) and whose throw was told already: the knockdown's own shove, which the
-/// fall takes (`knockouts.rs`), as on the host.
-pub(super) fn throw_fallen(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, fell: impl Iterator<Item = FormId>, now: f32) {
-    for id in fell {
+/// Throw those of the host's NPCs that begin to fall here and whose throw was told already:
+/// the knockdown's own shove, which the fall takes (`knockouts.rs`), as on the host.
+/// `knocked`: whom `follow_knockdowns` laid down (`true`) and got up just now. A throw told
+/// before the one getting up was seen to is of the fall that is over, and goes; one told with
+/// it may be of a new knockdown and waits on.
+pub(super) fn throw_fallen(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, knocked: &[(FormId, bool)], now: f32) {
+    for (id, down) in knocked {
         let Some(acts) = npcs.get_mut(&id.0).map(|t| &mut t.acts) else { continue };
-        let Some(k) = g.extra.get_mut(&id).and_then(|e| e.knocked_out.as_mut()) else { continue };
+        if !down {
+            acts.throw = acts.throw.filter(|(_, at)| *at >= now);
+            continue;
+        }
+        let Some(k) = g.extra.get_mut(id).and_then(|e| e.knocked_out.as_mut()) else { continue };
         if let Some((v, _)) = acts.throw.take().filter(|(_, at)| now - at < WAIT) {
             k.shove = Some(v);
             acts.threw = Some(k.at);
@@ -294,8 +302,9 @@ pub(super) fn throw_fallen(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTr
 /// when the fall had its throw or began longer ago than one waits. A throw knocks nobody
 /// down: it waits up to [`WAIT`] for the lying state, or for the body, and lapses then; the
 /// dead are not thrown. `body`: whether that reference has a body here, thrown whole with the
-/// velocity if one is given. Returned: whom it threw, and how fast.
-pub(super) fn throw_lying(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, now: f32, mut body: impl FnMut(u32, Option<[f32; 3]>) -> bool) -> Vec<(FormId, [f32; 3])> {
+/// velocity if one is given. Returned: whom it threw, how fast, and whether
+/// the whole body (else a push on one lying).
+pub(super) fn throw_lying(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, now: f32, mut body: impl FnMut(u32, Option<[f32; 3]>) -> bool) -> Vec<(FormId, [f32; 3], bool)> {
     let mut thrown = Vec::new();
     for (&r, t) in npcs {
         let Some((v, at)) = t.acts.throw else { continue };
@@ -310,14 +319,15 @@ pub(super) fn throw_lying(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTra
         if !body(r, None) {
             continue;
         }
-        if t.acts.threw == Some(k.at) || time - k.at >= f64::from(WAIT) {
+        let again = t.acts.threw == Some(k.at) || time - k.at >= f64::from(WAIT);
+        if again {
             k.shove = Some(v);
         } else if !body(r, Some(v)) {
             continue;
         }
         t.acts.threw = Some(k.at);
         t.acts.throw = None;
-        thrown.push((id, v));
+        thrown.push((id, v, !again));
     }
     thrown
 }
