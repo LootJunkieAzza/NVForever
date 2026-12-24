@@ -62,7 +62,8 @@
 //!   [design: the skeleton's nodes are the ones spawned]. Without either, from the eyes. A
 //!   creature with no weapon drawn in its hands fights with such an embedded gun when its
 //!   skeleton has the gun's node (before 2026-10-24 embedded guns were never fired: the
-//!   sentry bot only struck) [design: which of several; the first equipped or carried].
+//!   sentry bot only struck) [design: which of several,
+//!   by its target's distance: [`embedded_gun`], #7143].
 //!   A round gravity bends (a Securitron's grenade launcher) goes up on the low arc
 //!   that lands it on that point ([`gun_shot`]; combat-rules.md "An NPC's lobbed shot").
 //!   Inside its spread: the documented actor
@@ -207,6 +208,7 @@ use crate::limbs::ActorRig;
 use crate::locomotion::{Dying, Flinch, Locomotion};
 use crate::ragdoll::Corpse;
 use crate::body_weapons::{BodyMelee, BodyWeapon};
+use fnv_combat::body_weapon;
 use crate::weapons::{HeldWeapon, Muzzle, WeaponHold};
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
@@ -1736,15 +1738,41 @@ fn pace(two_handed_drawn: bool, penalty: f32) -> f32 {
 
 /// The embedded gun (WEAP Embedded Weapon, a projectile) among `me`'s items whose NNAM
 /// node is in its skeleton (`names`) and which its weapon list lets it fight with
-/// (`Game::may_fight_with`, #6656): the one it shoots with.
-fn embedded_gun(c: &Combat, g: &fnv_game::Game, me: FormId, names: &[Option<String>]) -> Option<FormId> {
+/// (`Game::may_fight_with`, #6656): the one it shoots with at a target `distance` away,
+/// `current` in use (#7143). A creature with body arms (`body_weapons.rs`: every one whose
+/// skeleton has its weapons' stances, the securitrons' too) has a gun drawn by the same
+/// rule and does not come here.
+fn embedded_gun(c: &Combat, g: &fnv_game::Game, me: FormId, names: &[Option<String>], style: Option<&fnv_game::data::CombatStyleDef>, distance: f32, current: Option<FormId>) -> Option<FormId> {
     let usable = |id: &FormId| {
         c.forms.weapons.get(id).is_some_and(|ws| ws.embedded && is_gun(c, ws, *id) && ws.embedded_node.as_deref().is_some_and(|n| embedded_node_index(names, n).is_some())) && g.may_fight_with(me, *id)
     };
     let world = &g.world;
     let equipped = world.equipment(me).unwrap_or_default();
     let carried: Vec<FormId> = world.peek(me).and_then(|s| s.inventory.as_ref()).map(|inv| inv.iter().map(|(id, _)| id).collect()).unwrap_or_default();
-    equipped.into_iter().chain(carried).find(usable)
+    let guns: Vec<FormId> = equipped.into_iter().chain(carried).filter(usable).collect();
+    // SetPreventWeaponSwitch: the gun in use stays (`Game::prevent_weapon_switch`).
+    if let Some(gun) = current.filter(|w| guns.contains(w) && g.prevent_weapon_switch(me)) {
+        return Some(gun);
+    }
+    let arms: Vec<(FormId, body_weapon::Arm)> = guns
+        .into_iter()
+        .filter_map(|id| {
+            let ws = c.forms.weapons.get(&id)?;
+            let blast = if style.is_some_and(|s| s.ignore_damaging_self) { 0.0 } else { gun_reach_of(c, id, ws, 1.0).blast };
+            Some((id, body_weapon::gun_arm(ws, blast, style.map_or(1.0, |s| s.range_mult.1))))
+        })
+        .collect();
+    embedded_choice(arms, distance, current)
+}
+
+/// Of the embedded `guns`, equipped first, then as carried, the one for a target
+/// `distance` away (`fnv_combat::body_weapon::choose`); the first of equals.
+fn embedded_choice(mut guns: Vec<(FormId, body_weapon::Arm)>, distance: f32, current: Option<FormId>) -> Option<FormId> {
+    // The rule takes the last of equals.
+    guns.reverse();
+    let arms: Vec<body_weapon::Arm> = guns.iter().map(|g| g.1).collect();
+    let current = guns.iter().position(|g| Some(g.0) == current);
+    body_weapon::choose(&arms, distance, current).map(|i| guns[i].0)
 }
 
 /// The index of the skeleton node named `node` (an embedded weapon's NNAM), matched
@@ -2124,7 +2152,8 @@ pub(crate) fn fight(
             let ranged_only = style.is_some_and(|s| s.weapon_restrictions == 2);
             // A creature with nothing in its hands fights with an embedded gun whose node its
             // skeleton has (WEAP NNAM; module notes).
-            let held = weapons.get(&id).copied().or_else(|| rigs.get(&id).and_then(|rig| embedded_gun(c, g, me, &rig.skel.names)));
+            let in_use = f.fighters.get(&id).and_then(|x| if let Arm::Gun(w) = x.arm { Some(w) } else { None });
+            let held = weapons.get(&id).copied().or_else(|| rigs.get(&id).and_then(|rig| embedded_gun(c, g, me, &rig.skel.names, style, flat(feet, tfeet), in_use)));
             let arm = arm_of(c, g, held, me, scale, melee_only, rigs.get(&id).map(|r| r.skeleton.as_str()));
             // Its strength, and its target's, for the threat ratios.
             let (health, full) = g.health_now_and_full(me);
@@ -4363,6 +4392,26 @@ mod tests {
         assert_eq!(embedded_node_index(&names, "ProjectileNode_RGatling"), Some(2));
         assert_eq!(embedded_node_index(&names, "projectilenode_rgatling"), Some(2));
         assert_eq!(embedded_node_index(&names, "ProjectileNode_HeadLaser"), None);
+    }
+
+    /// #7143: made-up guns; the rule itself is tested in `fnv_combat::body_weapon`.
+    #[test]
+    fn an_embedded_gun_is_chosen_by_distance() {
+        let gun = |min_range: f32, max_range: f32, dps: f32| body_weapon::Arm { melee: false, min_range, max_range, blast: 0.0, dps, usable: true };
+        let (launcher, short) = (FormId(1), FormId(2));
+        let guns = vec![(launcher, gun(950.0, 2000.0, 20.0)), (short, gun(0.0, 1000.0, 100.0))];
+        // The first equipped or carried no longer wins at every distance.
+        assert_eq!(embedded_choice(guns.clone(), 200.0, None), Some(short));
+        assert_eq!(embedded_choice(guns.clone(), 1300.0, None), Some(launcher));
+        // The gun in use is kept at the edge of its band.
+        assert_eq!(embedded_choice(guns.clone(), 1100.0, Some(short)), Some(short));
+        assert_eq!(embedded_choice(guns.clone(), 900.0, Some(launcher)), Some(launcher));
+        // Equal guns: the first; one gun: that one at any distance, as before.
+        assert_eq!(embedded_choice(vec![(launcher, gun(0.0, 1000.0, 5.0)), (short, gun(0.0, 1000.0, 5.0))], 300.0, None), Some(launcher));
+        for d in [10.0, 1300.0, 9000.0] {
+            assert_eq!(embedded_choice(guns[..1].to_vec(), d, None), Some(launcher), "at {d}");
+        }
+        assert_eq!(embedded_choice(Vec::new(), 300.0, None), None);
     }
 
     #[test]

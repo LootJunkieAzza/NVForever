@@ -17,6 +17,13 @@
 //!   fire within its 1000-unit blast and never took up its minigun again, observed
 //!   2026-11-05, #1621]. A fresh choice wants the target beyond the blast by
 //!   [`KEEP_SLACK`]; the arm in use is kept down to the blast itself, never within it.
+//! - A gun's Max Range is taken times its creature's combat style's Ranged Weapon Max
+//!   Range Mult ([`max_range`], #7143): the style's multipliers "modify the
+//!   minimum/maximum range value on the combatant's weapon when doing range calculations"
+//!   [documented: GECK wiki Combat Style], and `npc_combat` fires and closes in by that
+//!   range. The Min Range is taken as it is [design: with the Strip securitrons' 0.2 a
+//!   launcher would suit near targets, where the original's never fired it; what the
+//!   observer's table says for and against: docs/spec-notes/creature-weapon-list.md §5].
 //! - The arm in use is kept while the target stays within its band widened by
 //!   [`KEEP_SLACK`], so a target on the edge does not make it switch back and forth.
 //! - Otherwise: a melee arm when one suits; else the gun that suits with the most damage
@@ -28,12 +35,15 @@
 //!   with none left there is no choice. A combat style's Ranged Only leaves the melee
 //!   arms out while a gun can be used ([`restrict_ranged`]).
 
+use crate::data::WeaponStats;
+
 /// One arm as the choice sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Arm {
     /// A blow (a melee weapon, or the creature's own attack) rather than a shot.
     pub melee: bool,
-    /// WEAP DNAM Min Range and Max Range, units (0: no limit); unused for melee.
+    /// WEAP DNAM Min Range, and Max Range by its combat style ([`max_range`]), units (0:
+    /// no limit); unused for melee.
     pub min_range: f32,
     pub max_range: f32,
     /// Its projectile's explosion radius, units: it suits no target nearer (module
@@ -84,6 +94,25 @@ pub fn damage_per_second(base_damage: i32, projectiles: u32, shots_per_sec: f32,
         1.0
     };
     base_damage.max(0) as f32 * projectiles.max(1) as f32 * rate
+}
+
+/// Gun `ws`'s Max Range in a fight: its DNAM Max Range times the combat style's Ranged
+/// Weapon Max Range Mult (`style_mult`; 0 or less counts as 1, as `npc_combat` reads it),
+/// not for a weapon flagged Range - Fixed (docs/spec-notes/weapon-data-fields.md §2); 0
+/// stays "no limit".
+pub fn max_range(ws: &WeaponStats, style_mult: f32) -> f32 {
+    if style_mult > 0.0 && !ws.has_flag("Range - Fixed") {
+        ws.max_range * style_mult
+    } else {
+        ws.max_range
+    }
+}
+
+/// Gun `ws` as an arm: `blast` its projectile's explosion radius (0 when its creature's
+/// combat style ignores damaging itself), `style_mult` as [`max_range`] takes it.
+pub fn gun_arm(ws: &WeaponStats, blast: f32, style_mult: f32) -> Arm {
+    let dps = damage_per_second(ws.base_damage, ws.projectile_count, ws.attack_shots_per_sec, ws.fire_rate);
+    Arm { melee: false, min_range: ws.min_range, max_range: max_range(ws, style_mult), blast, dps, usable: true }
 }
 
 /// Whether arm `a` suits a target `d` units away, its band widened by `slack`.
@@ -207,6 +236,48 @@ mod tests {
     /// FalloutNV.esm].
     fn gutsy() -> Vec<Arm> {
         vec![gun(512.0, 1024.0, damage_per_second(60, 1, 2.5, 1.0)), gun(128.0, 600.0, damage_per_second(6, 1, 8.0, 8.0))]
+    }
+
+    /// #7143. Made-up guns, not the records' values (the securitron guns' ranges are not
+    /// written down in the repository): a launcher that reaches 2000 with a blast, and a
+    /// quicker short gun.
+    fn short_and_launcher(style_mult: f32) -> Vec<Arm> {
+        let short = WeaponStats { max_range: 1000.0, base_damage: 10, attack_shots_per_sec: 10.0, ..WeaponStats::default() };
+        let launcher = WeaponStats { min_range: 950.0, max_range: 2000.0, base_damage: 20, attack_shots_per_sec: 1.0, ..WeaponStats::default() };
+        vec![gun_arm(&short, 0.0, style_mult), gun_arm(&launcher, 300.0, style_mult)]
+    }
+
+    #[test]
+    fn a_launcher_is_for_a_target_beyond_the_short_guns_range() {
+        let a = short_and_launcher(1.0);
+        for (d, want) in [(200.0, 0), (800.0, 0), (1100.0, 1), (1300.0, 1), (2000.0, 1)] {
+            assert_eq!(choose(&a, d, None), Some(want), "at {d}");
+        }
+        // Closing in with the launcher, it takes up the short gun and keeps to it.
+        assert_eq!(choose(&a, 780.0, Some(1)), Some(0));
+        assert_eq!(choose(&a, 1100.0, Some(0)), Some(0));
+    }
+
+    #[test]
+    fn a_styles_max_range_mult_scales_the_choice() {
+        // A style that lengthens the ranges carries the short gun further; the launcher
+        // still suits beyond that.
+        let long = short_and_launcher(1.25);
+        assert_eq!(choose(&long, 1200.0, None), Some(0));
+        assert_eq!(choose(&long, 1300.0, None), Some(1));
+        // A style that halves the ranges leaves no gun chosen where it holds its fire.
+        let short = short_and_launcher(0.5);
+        assert_eq!(short[1].max_range, 1000.0);
+        assert!(!suits(&short[1], 1300.0, KEEP_SLACK));
+    }
+
+    #[test]
+    fn the_max_range_mult_leaves_fixed_and_unlimited_ranges() {
+        let w = WeaponStats { max_range: 600.0, ..WeaponStats::default() };
+        assert_eq!(max_range(&w, 1.5), 900.0);
+        assert_eq!(max_range(&w, 0.0), 600.0);
+        assert_eq!(max_range(&WeaponStats { flags: vec!["Range - Fixed".into()], ..w }, 1.5), 600.0);
+        assert_eq!(max_range(&WeaponStats::default(), 1.5), 0.0);
     }
 
     #[test]

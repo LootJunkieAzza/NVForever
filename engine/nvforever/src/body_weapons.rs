@@ -27,7 +27,8 @@
 //!   is drawn. With ITR's SetPreventWeaponSwitch (`Game::prevent_weapon_switch`) the
 //!   drawn arm stays and a spent gun reloads; the first arm is still chosen. A gun whose projectile explodes suits no target within its blast (the
 //!   rule's `Arm::blast`, `npc_combat` holding fire there), unless the creature's combat
-//!   style has Ignore Damaging Self: a sentry bot keeps its minigun inside its missile
+//!   style has Ignore Damaging Self (its Ranged Weapon Max Range Mult scales the guns' Max
+//!   Range too, #7143): a sentry bot keeps its minigun inside its missile
 //!   launcher's 1000 units (#1621). Its first choice in a fight is made at once (the arm drawn before the fight
 //!   was chosen for [`FIRST_DISTANCE`]), so a Mister Handy that fights at its target's
 //!   feet takes up its saw rather than stepping back with its flamer; and a creature with
@@ -370,10 +371,9 @@ fn attach(
                 *stats.no_stance.entry(format!("{folder} {prefix}")).or_default() += 1;
                 continue;
             };
-            let dps = body_weapon::damage_per_second(ws.base_damage, ws.projectile_count, ws.attack_shots_per_sec, ws.fire_rate);
             let name = ws.edid.clone().unwrap_or_else(|| item.to_string());
             let blast = if gun { gun_reach_of(&combat, item, ws, 1.0).blast } else { 0.0 };
-            arms.push(BodyArm { weapon: Some(item), name, stance: Some(stance), limb: ws.embedded_limb, blast, rule: Arm { melee: !gun, min_range: ws.min_range, max_range: ws.max_range, blast, dps, usable: true } });
+            arms.push(BodyArm { weapon: Some(item), name, stance: Some(stance), limb: ws.embedded_limb, blast, rule: Arm { melee: !gun, ..body_weapon::gun_arm(ws, blast, 1.0) } });
         }
         commands.entity(e).insert(BodyChecked);
         if arms.is_empty() {
@@ -434,6 +434,7 @@ fn switch(
     mut fighters: ResMut<Fighters>,
     mut script: Option<ResMut<ScriptState>>,
     mut sim: ResMut<SimState>,
+    combat: Option<Res<Combat>>,
     mut stats: ResMut<BodyStats>,
     mut armed: Query<Armed, Without<Dying>>,
 ) {
@@ -451,14 +452,14 @@ fn switch(
         // ignores damaging itself; a Ranged Only style leaves the melee arms out while a
         // gun can be used (#2351).
         let limbs: Vec<Option<u16>> = body.arms.iter().map(|a| a.limb).collect();
-        let (usable, ignores_self, ranged_only, held_fast): (Vec<bool>, bool, bool, bool) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        let (usable, ignores_self, ranged_only, held_fast, range_mult): (Vec<bool>, bool, bool, bool, f32) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             Some(rt) => with_world(rt, &mut sim, |rt| {
                 let usable = limbs.iter().map(|l| l.is_none_or(|code| !rt.game.is_crippled(FormId(id), code))).collect();
                 let style = rt.game.combat_style(FormId(id));
                 let held_fast = rt.game.prevent_weapon_switch(FormId(id));
-                (usable, style.as_ref().is_some_and(|s| s.ignore_damaging_self), style.as_ref().is_some_and(|s| s.weapon_restrictions == 2), held_fast)
+                (usable, style.as_ref().is_some_and(|s| s.ignore_damaging_self), style.as_ref().is_some_and(|s| s.weapon_restrictions == 2), held_fast, style.as_ref().map_or(1.0, |s| s.range_mult.1))
             }),
-            None => (vec![true; limbs.len()], false, false, false),
+            None => (vec![true; limbs.len()], false, false, false, 1.0),
         };
         // SetPreventWeaponSwitch: the arm it has drawn stays, a spent gun reloads instead
         // of handing on its turn (`Game::prevent_weapon_switch`, #7379); a creature with
@@ -474,6 +475,9 @@ fn switch(
             }
             a.rule.usable = u;
             a.rule.blast = if ignores_self { 0.0 } else { a.blast };
+            if let Some(ws) = a.weapon.and_then(|w| combat.as_deref()?.forms.weapons.get(&w)) {
+                a.rule.max_range = body_weapon::max_range(ws, range_mult);
+            }
         }
         let mut rules: Vec<Arm> = body.arms.iter().map(|a| a.rule).collect();
         if ranged_only {

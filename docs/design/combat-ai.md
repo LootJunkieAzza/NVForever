@@ -2163,6 +2163,14 @@ bloatfly and protectron folders also keep stance clips there.
   per second; at most one switch every 1.5 s, the new arm's equip clip played before it
   attacks. Mister Handy: saw within 192, flamer beyond. Mister Gutsy: flamer within 512,
   plasma gun beyond 600, and between the two the one in use.
+- **The combat style's Max Range multiplier** (#7143): a gun's Max Range in this choice is
+  multiplied by its style's Ranged Weapon Max Range Mult, as the reach it fires and closes
+  in by already was (§16) [documented: GECK wiki Combat Style], not for a Range - Fixed
+  weapon. Before, a style that shortens the ranges could choose a launcher where it then
+  held its fire. The Min Range multiplier is left out [design]. A creature without its
+  weapons' stances (`npc_combat::embedded_gun`) chooses by the same rule instead of taking
+  its first gun. How this stands against the securitrons watched in the original, and the
+  row it misses: spec-notes/creature-weapon-list.md §5.
 - **A gun suits no target within its own blast** [design, #1621]: a gun whose projectile
   explodes counts its explosion radius as one more Min Range (a fresh choice wants the
   target 15 % beyond it, the arm in use keeps to the radius itself), unless the
