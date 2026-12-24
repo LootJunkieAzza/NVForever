@@ -36,6 +36,8 @@ struct Yard {
     unstuck: HashMap<u32, Unstuck>,
     rounds: LeafRounds,
     refusals: SkipRefusals,
+    /// Creatures that only wander (`PhysMover::wandering`).
+    wandering: HashSet<u32>,
     now: f32,
 }
 
@@ -100,7 +102,7 @@ fn yard(solid: &[Box3], gate: Option<Box3>, points: &[[f32; 3]], stop: Option<us
     let way = [points[1][0] - points[0][0], points[1][1] - points[0][1]];
     let mut walker = Walker::new(SPACE, points[0], fnv_nav::follow::heading_of(way), 100.0);
     walker.follower = Some(Follower::new(Path { legs: vec![leg], length: 0.0, expanded: 0, start_snap: 0.0, goal_snap: 0.0 }));
-    Yard { phys, doors, nav, walker, unstuck: HashMap::new(), rounds: Default::default(), refusals: Default::default(), now: 0.0 }
+    Yard { phys, doors, nav, walker, unstuck: HashMap::new(), rounds: Default::default(), refusals: Default::default(), wandering: HashSet::new(), now: 0.0 }
 }
 
 impl Yard {
@@ -123,6 +125,7 @@ impl Yard {
             fighting: &fighting,
             searching: &searching,
             creatures_fighting: &creatures,
+            wandering: &self.wandering,
         };
         let event = mover.walk(NPC, &mut self.walker, &self.nav, DT);
         self.now += DT;
@@ -249,6 +252,26 @@ fn another_actor_in_the_way_is_not_gone_round_as_a_leaf() {
     for _ in 0..150 {
         y.frame();
         assert!(y.rounds.walks.is_empty());
+    }
+}
+
+/// #9290: a roof 138 over the end of the way lets the character under and not the body of a
+/// creature drawn 146 tall. Wandering there, its walk ends before the last stretch, which
+/// the navmesh walker would take it along; any other walk, and a body with room, goes on.
+#[test]
+fn a_creature_does_not_wander_in_where_its_body_has_no_room() {
+    let way = [[0.0, 300.0, 0.0], [0.0, -300.0, 0.0]];
+    let roof = |under: f32| -> Box3 { ([0.0, -400.0, under + 20.0], [300.0, 150.0, 20.0]) };
+    for (under, height, wanders, refused) in [(138.0, 146.0, true, true), (138.0, 146.0, false, false), (138.0, 120.0, true, false), (160.0, 146.0, true, false)] {
+        let mut y = yard(&[roof(under)], None, &way, None);
+        y.phys.actor_heights.insert(NPC.0, height);
+        y.wandering.extend(wanders.then_some(NPC.0));
+        let end = (0..1200).find_map(|_| Some(y.frame()).filter(|e| matches!(e, None | Some(WalkEvent::Arrived))));
+        let case = format!("roof {under}, body {height}, wanders {wanders}: {end:?} at {:?}", y.walker.feet);
+        // `None`: handed to the navmesh walker for the last stretch.
+        assert_eq!(end, Some(refused.then_some(WalkEvent::Arrived)), "{case}");
+        assert!((flat(y.walker.feet, way[1]) - super::super::LAST_STRETCH).abs() < 5.0, "{case}");
+        assert_eq!(y.walker.follower.is_none(), refused, "{case}");
     }
 }
 
