@@ -636,6 +636,15 @@ chooses as any actor does. Not observed, and so not built: whether a flagged act
 ran a package while loaded drops it when its cell unloads (we keep it, unchanged until
 the cell loads again) [hypothesis]; what an EvaluatePackage a script calls on such an
 actor does (we choose, as for any actor) [design].
+**A flagged actor does not walk while unloaded** [observed: capture `o50v_neil_walk_9782`,
+save nvfgsout, 2026-12-23, #9782]: Neil (`NeilREF` 0x000E61A3, base flagged) with
+`NeilState` 1 read `GetIsCurrentPackage` 1 for his run to the village
+(`BMNeilHeadToVillagePackage` 0x000E853B) and stood at (-10505, 12532) to the unit, from
+9.53 to 12.23 on the game clock, while the player was at the village marker 13,500 units
+away, at Goodsprings, and at the village again. When the player came back to him he set
+off at once and ran the route while the player kept near, to (-1757, 16466), where a
+message box paused the game and the reading. Not observed yet: one whose cell unloads while he is already
+walking [hypothesis: he stops too].
 
 **Procedures**: a package runs procedures (`GetCurrentAIProcedure`, 0 TRAVEL … 45 SANDBOX,
 46 USE_IDLE_MARKER, 48 SITTING …): a Travel package runs TRAVEL while moving, then WAIT

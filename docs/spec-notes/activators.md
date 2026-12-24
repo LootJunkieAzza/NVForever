@@ -597,7 +597,8 @@ controller type, with the models, bases and references whose sequences have one:
 - Owned water (#5911): a drink from a water activator whose own owner is someone other
   than the player is a crime and its prompt is red; the player's own faction owning it
   (the Kings' valve after paying Tapper) makes it free. Only a drink's prompt is red;
-  other owned activators are not marked. With the pace below, a hold of Activate counts
+  other owned activators are not marked, though the original marks an owned bed too
+  (#9607, crime-karma.md §3.8). With the pace below, a hold of Activate counts
   one crime, not one per sip [hypothesis]; a new press is a new hold. The rule, the
   observations and what is hypothesis are in crime-karma.md §3.8; observer check
   5911-owned-water-valve asks the original the open parts.

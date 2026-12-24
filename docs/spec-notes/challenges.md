@@ -127,6 +127,19 @@ Every count is the player's; others' deeds count nothing [design].
   Pip-Boy perk illustration `interface\icons\pipboyimages\perks\perk_challenge.dds`
   (256 × 256, not in `InterfaceShared.tai`), which overflowed the corner bracket
   (issue #3433).
+- **The original's corner notice** [observed: capture `o50s_challenge_notice_9477`, save
+  nvftest, 2026-12-23, #9477; the same in `o49e_quest_or_challenge_9041`, 2026-12-22]: two
+  lines beside the smiling Vault Boy, the challenge's name and its count some spaces apart,
+  and under them the CHAL description:
+
+      <name>   3/5
+      <description>
+
+  That was CHAL 0x0015EAE6 (quests completed). CHAL 0x0015EB3E (stimpaks used)
+  shows the same after the twentieth stimpak, with 20/100. The completing step shows the
+  same box with the full count (5/5) and the description, with no word of completion and no second
+  message. Both are recurring challenges; one that ends for good was not completed.
+  NVForever's two texts above differ: no description, and its own words at completion.
 - Log: `challenge: <name> <p>/<t>` for each step (damage challenges only at an interval),
   `challenge: <name> <t>/<t>, completed`, `challenge notice: <text>`.
 - Saved: `PlayerState::challenges` (progress, the part step, completed, times, unlocked,
