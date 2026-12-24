@@ -198,9 +198,9 @@ pub(super) fn scpt(id: u32, edid: &str, kind: u16, vars: &[(u32, &str, u8)], sou
 }
 
 /// A start-game-enabled quest with its script, run every frame (delay 0.01).
-pub(super) fn qust(id: FormId, edid: &str, script: u32) -> Vec<u8> {
+pub(super) fn qust(id: u32, edid: &str, script: u32) -> Vec<u8> {
     let data = [vec![1u8, 0, 0, 0], 0.01f32.to_le_bytes().to_vec()].concat();
-    record(b"QUST", id.0 & 0xFF_FFFF, &[sub(b"EDID", z(edid)), sub(b"SCRI", script.to_le_bytes().to_vec()), sub(b"DATA", data)])
+    record(b"QUST", id, &[sub(b"EDID", z(edid)), sub(b"SCRI", script.to_le_bytes().to_vec()), sub(b"DATA", data)])
 }
 
 fn plugins() -> [fnv_esm::Plugin; 2] {
@@ -213,7 +213,7 @@ fn plugins() -> [fnv_esm::Plugin; 2] {
         scpt(JSON_LOOP, "McmRegressJsonLoop", 0, &[], JSON_SOURCE),
     ]
     .concat();
-    let quests = [qust(MCM_QUEST, "MCM", MCM_SCRIPT), qust(MOD_QUEST, "McmRegressMod", MOD_SCRIPT)].concat();
+    let quests = [qust(MCM_QUEST.0 & 0xFF_FFFF, "MCM", MCM_SCRIPT), qust(MOD_QUEST.0 & 0xFF_FFFF, "McmRegressMod", MOD_SCRIPT)].concat();
     let bytes = [
         tes4(),
         top(b"GLOB", &glob),

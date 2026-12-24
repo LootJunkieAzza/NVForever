@@ -15,7 +15,6 @@ use crate::script::{with_world, ScriptState};
 use crate::tiles::mods::{self as mods, ModsPage};
 use fnv_game::game::GameSnapshot;
 use fnv_game::ui_loading;
-use fnv_sim::FormId;
 use fnv_ui::input::{no_measure, Input};
 use fnv_ui::MemSource;
 
@@ -72,7 +71,7 @@ fn build(name: &str) -> Vec<u8> {
                 let quest = f.get("quest").is_some_and(|q| q.as_bool().unwrap());
                 scpt(n("id"), s("edid"), u16::from(quest), &vars, &source)
             }
-            b"QUST" => qust(FormId(n("id")), s("edid"), n("script")),
+            b"QUST" => qust(n("id"), s("edid"), n("script")),
             other => panic!("{name}: {other:?}"),
         };
         match groups.iter_mut().find(|g| g.0 == sig) {
