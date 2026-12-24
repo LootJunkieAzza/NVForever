@@ -346,7 +346,7 @@ impl GameRule for Party {
             Some(Msg::Terminal { reference: 0, .. } | Msg::Terminal { menu: 0, .. }) => Verdict::Drop(Reason::Bounds),
             Some(Msg::Terminal { .. }) => Verdict::Accept,
             Some(Msg::Items { .. } | Msg::Stats { .. } | Msg::Pick { .. } | Msg::Leave { .. } | Msg::Button { .. }) => Verdict::Accept,
-            Some(Msg::Reply { .. } | Msg::MenuReply { .. }) => Verdict::Drop(Reason::HostOnly),
+            Some(Msg::Reply { .. } | Msg::MenuReply { .. } | Msg::Traits { .. }) => Verdict::Drop(Reason::HostOnly),
             None => Verdict::Drop(Reason::Rule("party: unreadable")),
         }
     }
@@ -1296,6 +1296,9 @@ mod tests {
         assert_eq!(check(&acts, 1, game::PARTY, 1, terminal(0xB10, 0x911), now), Verdict::Drop(Reason::Rule("party: not for the host")));
         assert_eq!(check(&acts, 1, game::PARTY, 0, terminal(0, 0x911), now), Verdict::Drop(Reason::Bounds));
         assert_eq!(check(&acts, 1, game::PARTY, 0, terminal(0xB10, 0), now), Verdict::Drop(Reason::Bounds));
+        // A guest cannot give itself karma, perks or reputation: the report is the host's to send (#8660).
+        let traits = Msg::Traits { karma: 500.0, perks: vec![(1, 1)], reps: vec![(2, 0.0, 9.0)], source: None }.encode();
+        assert_eq!(check(&acts, 1, game::PARTY, 0, traits, now), Verdict::Drop(Reason::HostOnly));
     }
 
     #[test]

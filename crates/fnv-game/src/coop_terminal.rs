@@ -20,7 +20,8 @@
 //!   (`Game::party_swap`), so an item the script asks for or takes is the guest's, and the change
 //!   is dropped here. A script this one sets off (a stage's, an activated object's) is not
 //!   filtered: that is the host's story, as when the host's player sets it off. A stage's script
-//!   finds the host's own perks and reputation ([`Game::terminal_stage`]) and pays every player;
+//!   finds the host's own perks, karma and reputation ([`Game::terminal_stage`]) and pays every
+//!   player;
 //!   the items it gives go to the guests as hand-outs (`crate::coop_rewards`), and the host's
 //!   items stay as they are.
 //! - **The guest is paid once.** Its own run set the same stage and paid it, and the host's reward
@@ -32,7 +33,9 @@
 //! "the player" attacks the host's; a guest's own quest variables can list an item the host's
 //! world does not, which the host then refuses (logged).
 
+use crate::actor_values::KARMA;
 use crate::coop_party::{Refusal, Request, TALK_REACH};
+use crate::functions::actor::{actor_value, shift_base};
 use crate::functions::Ctx;
 use crate::game::{Game, RunCtx};
 use crate::terminal::{self, Access};
@@ -58,8 +61,13 @@ pub struct TerminalPick {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HostSelf {
     perks: BTreeMap<FormId, u8>,
+    perk_order: Vec<FormId>,
     reputation: BTreeMap<FormId, [f64; 2]>,
     reputation_hidden: BTreeMap<FormId, [f64; 2]>,
+    /// The karma the stages gave: `Game::party_swap` takes it back from the host with the rest.
+    karma: f64,
+    /// A stage ran, so the host's character may have changed.
+    staged: bool,
 }
 
 /// Functions that act on the user or the screen of the game that runs them: RewardXP, AddNote,
@@ -110,7 +118,15 @@ impl Game<'_> {
         let key = self.data.unit(unit).shared_key().clone();
         self.party.acting_at = at;
         let p = &self.player;
-        self.party.host_self = Some(HostSelf { perks: p.perks.clone(), reputation: p.reputation.clone(), reputation_hidden: p.reputation_hidden.clone() });
+        self.party.host_self = Some(HostSelf {
+            perks: p.perks.clone(),
+            perk_order: p.perk_order.clone(),
+            reputation: p.reputation.clone(),
+            reputation_hidden: p.reputation_hidden.clone(),
+            ..HostSelf::default()
+        });
+        let told = self.party.changed.len();
+        let known = self.party.traits.contains_key(&guest);
         let (ran, ..) = self.party_swap(guest, items, None, |g| {
             // The guest's notes are not known here: its game listed the item with them.
             if !terminal::listed(g, reference, menu, item, true) {
@@ -123,24 +139,39 @@ impl Game<'_> {
             true
         });
         self.party.acting_at = None;
+        // The guest's own run changed its character: nothing is sent to it (#8660's changes).
+        self.party.changed.truncate(told);
         // With what the stages changed.
-        if let Some(own) = self.party.host_self.take().filter(|_| ran) {
+        if let Some(own) = self.party.host_self.take().filter(|own| own.staged) {
             self.player.perks = own.perks;
-            self.player.reputation = own.reputation;
-            self.player.reputation_hidden = own.reputation_hidden;
+            self.player.perk_order = own.perk_order;
+            // Shared faction standing: the host's reputations stayed in place.
+            if !self.coop_standing.on {
+                self.player.reputation = own.reputation;
+                self.player.reputation_hidden = own.reputation_hidden;
+            }
+            if known && own.karma != 0.0 {
+                let _ = shift_base(self, FormId::PLAYER_REF, KARMA, own.karma);
+            }
         }
         ran.then_some(()).ok_or(Refusal::NotAvailable)
     }
 
     /// `SetStage` from a script. From a guest's terminal script the stage is the host's story: it
-    /// runs with the host's own perks, skills and reputation back in place, so what it changes of
+    /// runs with the host's own perks, skills, karma and reputation back in place, so what it changes of
     /// them stays. The items are the guest's still: the host's never change.
     pub(crate) fn terminal_stage(&mut self, quest: FormId, stage: i32) -> bool {
         let Some(unit) = self.party.terminal_unit.take() else { return self.set_stage(quest, stage) };
         self.swap_host_self();
         let (acting, stats) = (self.party.acting.take(), self.party.stats.take());
         self.party.terminal_staging = true;
+        let karma = actor_value(self, FormId::PLAYER_REF, KARMA).unwrap_or(0.0);
         let set = self.set_stage(quest, stage);
+        let gained = actor_value(self, FormId::PLAYER_REF, KARMA).unwrap_or(karma) - karma;
+        if let Some(own) = self.party.host_self.as_mut() {
+            own.karma += gained;
+            own.staged = true;
+        }
         self.party.terminal_staging = false;
         self.party.acting = acting;
         self.party.stats = stats;
@@ -152,8 +183,12 @@ impl Game<'_> {
     fn swap_host_self(&mut self) {
         let Some(own) = self.party.host_self.as_mut() else { return };
         std::mem::swap(&mut own.perks, &mut self.player.perks);
-        std::mem::swap(&mut own.reputation, &mut self.player.reputation);
-        std::mem::swap(&mut own.reputation_hidden, &mut self.player.reputation_hidden);
+        std::mem::swap(&mut own.perk_order, &mut self.player.perk_order);
+        // Shared faction standing never puts the guest's reputations in place (`Game::party_swap`).
+        if !self.coop_standing.on {
+            std::mem::swap(&mut own.reputation, &mut self.player.reputation);
+            std::mem::swap(&mut own.reputation_hidden, &mut self.player.reputation_hidden);
+        }
     }
 
     /// Whether `menu` is terminal `base` or a sub menu its items lead to.

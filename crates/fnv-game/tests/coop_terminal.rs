@@ -44,6 +44,7 @@ const ADD_REPUTATION: u16 = 0x1239;
 const REMOVE_ITEM: u16 = 0x1052;
 const UNLOCK: u16 = 0x1073;
 const REWARD_XP: u16 = 0x1177;
+const REWARD_KARMA: u16 = 0x1204;
 const ADD_NOTE: u16 = 0x117C;
 
 fn u32b(v: u32) -> Vec<u8> {
@@ -97,11 +98,12 @@ fn plugin_bytes() -> Vec<u8> {
     .concat();
     let int = |n: i32| [vec![b'n'], n.to_le_bytes().to_vec()].concat();
     let give = |slot: u16, n: i32| on(1, st(ADD_ITEM, &[le16(2), vec![b'r'], le16(slot), int(n)].concat()));
-    // Stage 10 pays 40 XP and 25 caps, gives an item and fame, and completes the quest.
+    // Stage 10 pays 40 XP and 25 caps, gives an item, karma and fame, and completes the quest.
     let pay = [
         st(REWARD_XP, &[le16(1), int(40)].concat()),
         give(2, 25),
         give(3, 1),
+        st(REWARD_KARMA, &[le16(1), int(15)].concat()),
         st(ADD_REPUTATION, &[le16(3), vec![b'r'], le16(4), int(1), int(3)].concat()),
     ]
     .concat();
@@ -161,7 +163,7 @@ fn fixture() -> Fixture {
 /// from the terminal.
 fn game(f: &Fixture, x: f32) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig::default());
     g.new_game();
     g.player_entered(Some(FormId(CELL)));
     for door in [R_DOOR, R_DOOR2] {
@@ -275,6 +277,10 @@ fn count(g: &mut Game, item: u32) -> i32 {
     g.world.item_count(FormId::PLAYER_REF, FormId(item)).unwrap()
 }
 
+fn karma(g: &mut Game) -> f64 {
+    fnv_game::functions::actor::actor_value(g, FormId::PLAYER_REF, fnv_game::actor_values::KARMA).unwrap()
+}
+
 /// A guest whose host runs its terminal choices.
 fn guest(f: &Fixture) -> Game<'_> {
     let mut g = game(f, 100.0);
@@ -309,9 +315,11 @@ fn the_host_shares_a_stages_pay_and_keeps_its_own_items() {
     h.coop_rewards.on = true;
     // The guest's character stands in while the script runs; the host's standing moves, not its.
     h.party.traits.insert(1, Traits { reps: BTreeMap::from([(FormId(REP), [0.0, 9.0])]), ..Default::default() });
-    let xp = h.player.xp;
+    let (xp, had) = (h.player.xp, karma(&mut h));
     assert_eq!(h.coop_terminal_choose(1, None, &BTreeMap::new(), pick(STAGE_ITEM.0, STAGE_ITEM.1)), Ok(()));
     assert_eq!(h.player.xp, xp + 40.0, "the host's story pays its player");
+    assert_eq!(karma(&mut h), had + 15.0, "its karma is the host's too");
+    assert!(h.party.changed.is_empty(), "the guest's own run changed its character: {:?}", h.party.changed);
     let fame = h.player.reputation.get(&FormId(REP)).map_or(0.0, |r| r[1]);
     assert!(fame > 0.0 && fame < 9.0, "the host's own standing grew: {fame}");
     assert_eq!((count(&mut h, CAPS), count(&mut h, GIFT)), (0, 0), "its items never change");
@@ -326,6 +334,18 @@ fn the_host_shares_a_stages_pay_and_keeps_its_own_items() {
     assert_eq!(h.coop_terminal_choose(1, None, &BTreeMap::new(), pick(STAGE_ITEM.0, STAGE_ITEM.1)), Ok(()));
     let now = h.frame;
     assert!(h.coop_rewards.due(now + AFTER).is_empty() && h.coop_rewards.gifts.is_empty());
+}
+
+#[test]
+fn a_stage_moves_the_hosts_standing_when_the_party_shares_it() {
+    let f = fixture();
+    let mut h = game(&f, 100.0);
+    h.coop_standing.on = true;
+    h.player.reputation.insert(FormId(REP), [0.0, 2.0]);
+    h.party.traits.insert(1, Traits::default());
+    assert_eq!(h.coop_terminal_choose(1, None, &BTreeMap::new(), pick(STAGE_ITEM.0, STAGE_ITEM.1)), Ok(()));
+    assert!(h.player.reputation[&FormId(REP)][1] > 2.0, "{:?}", h.player.reputation);
+    assert!(h.party.changed.is_empty());
 }
 
 #[test]
