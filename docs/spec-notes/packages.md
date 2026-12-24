@@ -108,6 +108,33 @@ Enumerations and flags:
   any, 0–6 Sunday–Saturday, 7 weekdays, 8 weekends, 9 Monday/Wednesday/Friday,
   10 Tuesday/Thursday; date 0 any, else the day of the month; hour −1 any, else 0–23;
   duration in hours.
+- **A starting hour with duration 0 is valid for that whole hour** (#9863) [observed: capture
+  jobs `p53y_duration_zero_9863` and `p53z_duration_zero_edges_9863`, 2026-12-24, time scale 30,
+  one run for each hour]. Read: JIP's `GetCurrentPackage`, `GameHour`, the position.
+
+  Times from the start of the package's own hour:
+
+  | Package | Taken up when first looked at | Not taken up |
+  |---|---|---|
+  | `VChupacabraNightkinMoveToPen` (0x000B9A27), the Novac nightkin 0x000B9A2D, its quest conditions set true | 32, 54 and 59 minutes in; waiting from an hour and from 12 minutes before, within a game minute of the start | 1, 2, 12 and 30 minutes after the hour's end; an hour before; ten hours after the start |
+  | `EvergreenSuperMutantGladiatorEntrance` (0x0002903D), no conditions, copies placed | 30 and 58 minutes in | 2 minutes after the hour's end; three hours before and after the start; half a day away |
+  | `EvergreenAntSoldierGladiatorEntrance` (0x0002903E), the same | 30 minutes in | 2 minutes after the hour's end; three hours before |
+
+  So it is chosen like a package of duration 1. Once under way it goes on past the hour: the
+  mutant's walk begun 58 minutes in still ran 12 minutes after the hour's end, when the watch
+  ended, and the nightkin's begun 59 minutes in reached the pen 18 minutes after it. One of the
+  two must complete, the other goes on while the player is near (they were); whether one with
+  neither is dropped at the hour's end was not tried.
+  - Taken up 32 and 54 minutes in, the nightkin's package ran its begin script, which makes its
+    own condition false, and was gone by the next reading: the nightkin stood still. At 59 minutes
+    the condition was made true again after 1.5 s, and it walked. At the start of the hour, already
+    loaded, it walked with no such help [hypothesis: just enabled, it was looked at again
+    before the package had really started].
+    Here (`Game::update_package`): a package whose begin script made its own conditions fail
+    goes on until its goal is met, unless another of the list is valid; a condition that
+    fails for any other reason, EvaluatePackage and a script's move drop it. It fits the
+    start of the hour; the two later cases are walked here too, unlike the original
+    [hypothesis: that it is a rule for every such package with a done state].
 - **Package lists**: NPC_ and CREA hold their packages as repeated PKID, in order (not
   sorted). An actor whose template flags include "AI Packages" takes its template's list
   (already read by `fnv-game`, `Game::package_list`).
@@ -1160,7 +1187,9 @@ All commands take `<data_dir> <plugins>... --schema <dir> [--functions <file>]`.
 location and target kinds by type and slot, scheduled packages, conditions, general and
 documented type-specific flags by type, object types, packages that use the actor's
 linked reference, patrol routes and their point counts, forms that do not map, extras,
-the run-time type codes) and `agrees_with_survey`: whether the package count, types,
+the run-time type codes), `starting_hour_duration_0` (the packages with a starting hour
+and a duration of 0, each with the placed actors whose list holds it, and the bases that
+are placed nowhere; #9863) and `agrees_with_survey`: whether the package count, types,
 location kinds, target kinds, scheduled packages and condition count equal the raw
 survey's (`all_agree`; true on the six masters), plus `reader_issues` (none).
 
@@ -1266,8 +1295,9 @@ packages, packages in no list, placed actors whose base lists packages).
   seen 0.4 to 25.6 real seconds after a boundary, §4), whether it runs on real or game
   time (every capture used timescale 30), and how the game treats actors in unloaded
   cells (three switched in one sample).
-- Schedules: a starting hour with duration 0 (12 master packages, which our rule never
-  lets run [hypothesis]) and a duration without a starting hour (358 packages: since
+- Schedules: a starting hour with duration 0 is no longer open: that whole hour (§1,
+  #9863; `fnvtool ai packages` lists the packages and their actors under
+  `starting_hour_duration_0`). Open: a duration without a starting hour (358 packages: since
   2026-10-13 treated as how long the package runs from its choice [hypothesis built on
   the documented SetPackDuration "duration of the actor's current package";
   docs/design/actor-behaviour.md §3]; since 2026-10-19 only once the package's goal was
@@ -1383,6 +1413,11 @@ listed record data the engine ignored. What each piece means, and what is built:
   - Immobile: the AI keeps the creature where it is, as one without movement clips
     (nvforever `residents`, log `ai: <name> cannot move (no movement animations, or
     flagged Immobile)`).
+    Such an actor still chooses packages and carries none out. The clips are those of the
+    body it is drawn with; when that is not known yet and its own record names only the
+    editor's placeholder, it is free to walk, and looked up once more when its body is
+    drawn [design, #9863]. The exit line and the hourly line of `--npc-packages` say
+    `rooted: it cannot move`.
   - Immobile with a Turning Speed (CREA TNAM) of 0: the creature never turns either, not
     for a conversation, a line it says to someone, a script's Look or a combat target,
     and the engine does not draw it aimed at a target (fnv-ai `Ai::fix_heading`,
@@ -1396,7 +1431,8 @@ listed record data the engine ignored. What each piece means, and what is built:
     conversation and in a fight, issues #1543 and #2150.] Whether the original's screen
     enters combat at all is not observed (observer-checks.md).
   - The flags come through a template with "Use Model/Animation" [hypothesis: the
-    Animation tab goes with the model]; Immobile is read off the base record only.
+    Animation tab goes with the model], but Immobile is the creature's own flag, a
+    leveled list's pick standing for it (`Game::is_immobile`, actor-flags.md §11, #9900).
 - Not built: a creature that swims but neither walks nor flies keeping to water (none in
   the masters); "teleported onto" the navmesh for Walks (actors are snapped to the
   nearest triangle when a path starts, as before).

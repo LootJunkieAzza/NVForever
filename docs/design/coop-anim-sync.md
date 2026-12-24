@@ -108,7 +108,10 @@ them, as short records on an optional kind 32 lane ([coop-net-core](coop-net-cor
   for half a second, and the body not carried or looted. A piece shot off on the guest stays
   where it lies, and a body in other pieces than the host's stays as it fell. One drawn dead
   is put in the host's pose at once.
-- A death with no blow (a script's, a poison's) is told nothing more of.
+- A death with no blow on the body (a script's, a poison's, a blast's) is told nothing more
+  of. A blast strikes no one part of the body, and this engine does not throw somebody the
+  blast itself kills, on the host either, so the body drops where it stood in both games. An
+  NPC that a blast knocks down and does not kill is #9904.
 
 ## Not covered
 
