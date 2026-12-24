@@ -136,6 +136,21 @@ talked to (`a_guest_cannot_talk_to_a_dead_vendor`); a hostile vendor and a guest
 disconnects with the barter menu open have no code path of their own to test: the guest's
 game is the one that ends.
 
+### 3.1 A talking activator that talks from its GameMode block
+
+[observed: `fnvtool script decompile`, OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074] The
+Sink's Central Intelligence Unit and light switches set a flag in OnActivate and activate themselves for
+the player in GameMode, which opens their talk. A guest's game runs no world object's GameMode, so the
+talk never came. [design, #9917] After the guest's own use, the script of a talking activator (base TACT)
+of that shape (`Compiled::game_mode_activates_itself`: `Activate` on itself, for the player or bare)
+runs in the guest's game for `PANEL_RUN` seconds, as a control panel's does. An ordinary activator, or a script that
+activates another reference this way, is not granted by this rule.
+
+The talk is a guest's talk: without Party mode only the lines of §2 are offered, no quest line. The unit's
+store is among them: its greeting (INFO 0x01011DB1) offers the question of INFO 0x01011DB8, which offers topic
+0x01011D9C, whose lines open the barter menu [observed: `fnvtool dialogue lines`]. The light switches have
+nothing of §2, so without Party mode their talk opens nothing. Data test: `coop_sink_data.rs`.
+
 ## 4. Not covered here
 
 - Services that change the player's face or name (barber, plastic surgeon, name menu)

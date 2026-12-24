@@ -124,7 +124,10 @@ A hand-out the host's quests gave (an item, a note, a Caravan card) is live for 
 host's world, and recorded with the quest and stage that gave it (`coop_story::HandOut`). When the guest leaves,
 its own save keeps it only if the character claimed that stage (waiting in the ledger or replayed);
 otherwise it is taken back with the rest of the host's story, so the own save never holds the item of a
-stage its own story has not reached. XP and caps are not hand-outs: they stay (experience is never
+stage its own story has not reached. A **note** that is a unique is handed out all the same, as a key is: the
+host's world asks the player who uses a device for it (the Sink's holotapes), and leaving takes an unclaimed one back.
+A note given by a dialogue line belongs to that line's quest, so a claim of the stage the line set in another
+quest does not keep it [design, #9917]. XP and caps are not hand-outs: they stay (experience is never
 lost on leaving) [design].
 
 ### 4.2 Kill credit

@@ -201,6 +201,31 @@ impl Compiled {
         self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body, &hit))
     }
 
+    /// Whether a GameMode block of the script finishes the reference's use by activating the
+    /// reference itself for the player: a call of `Activate` on no named reference, with
+    /// the player as the activator or none (the one who activated it last, GECK wiki
+    /// Activate), and no flag to run OnActivate again. A talking activator whose OnActivate shows a
+    /// message talks this way once the message is closed. Read from the program, never from a name
+    /// (`crate::coop_services`).
+    pub fn game_mode_activates_itself(&self) -> bool {
+        use fnv_script::ir::{Arg, Stmt};
+        use fnv_script::unit::RefSlot;
+        const ACTIVATE: u16 = 0x100D;
+        let player = fnv_sim::FormId::PLAYER_REF.0;
+        let mut found = false;
+        self.program.walk_event(crate::game::event::GAME_MODE, &mut |st| {
+            if let Stmt::Call { call } = st {
+                let by_player = match call.args.first() {
+                    None => true,
+                    Some(Arg::Ref(r)) => self.unit.slot(*r) == Some(RefSlot::Form(player)),
+                    Some(_) => false,
+                };
+                found |= call.opcode == ACTIVATE && call.on.is_none() && by_player && call.args.len() <= 1;
+            }
+        });
+        found
+    }
+
     /// Declared type of a local variable.
     pub fn var_type(&self, index: u16) -> Option<&VarType> {
         self.unit.var(index as u32).map(|v| &v.ty)

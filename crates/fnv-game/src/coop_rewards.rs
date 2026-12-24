@@ -40,6 +40,11 @@
 //! - Caravan cards only if it had none when the batch began (one deck), into its Caravan
 //!   cards as AddCardToPlayer puts them, not its inventory (the card's own script takes the
 //!   card away on the host [observed: buckallobill, in game, FNV 1.4.0.525]; a guest's deck builder listed none [design]);
+//! - a note only if it is not filed yet, also one that only one quest gives and this
+//!   character claimed no stage of (other uniques stay out, `crate::coop_uniques`): the
+//!   host's world asks the player who uses a device for it (the Sink's holotapes,
+//!   OldWorldBlues.esm SCPT 0x0100F075). Leaving takes an unclaimed one out of the guest's
+//!   own save [design, #9917];
 //! - anything else, quest items included, only if it has none of it yet (no second rifle,
 //!   no second key).
 //!
@@ -493,8 +498,12 @@ impl Game<'_> {
             return Ok(0);
         }
         // A unique reward only for a character that claimed a stage of its quest
-        // (coop-shared-progress.md §4.1, `crate::coop_uniques`).
-        if !self.coop_unique_allowed(item) {
+        // (coop-shared-progress.md §4.1, `crate::coop_uniques`). A note always comes, as a key
+        // does: the host's world asks the player who uses a device for it (the Sink's
+        // holotapes), and an unclaimed one is taken out of the guest's own save on leaving
+        // [design, #9917].
+        let kind = self.world.forms.item(item).map(|i| i.kind);
+        if kind != Some(ItemKind::Note) && !self.coop_unique_allowed(item) {
             tracing::info!("co-op: the host's hand-out {}: a unique reward of a quest this character claimed no stage of, so not here", self.data.name(item));
             return Ok(0);
         }
@@ -510,7 +519,6 @@ impl Game<'_> {
         };
         let inv = self.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref());
         let has = inv.map_or(0, |i| i.count(item));
-        let kind = self.world.forms.item(item).map(|i| i.kind);
         let card = kind == Some(ItemKind::CaravanCard) || self.data.caravan_cards.contains_key(&item);
         // The player's cards are its Caravan collection, not items: each card's script runs
         // AddCardToPlayer and takes the card away (docs/spec-notes/caravan.md §2). A guest
@@ -543,9 +551,14 @@ impl Game<'_> {
         // it is not left in the inventory.
         // What is taken here is recorded with the quest and stage that gave it, for the
         // guest's own save to give back unless it claimed that stage
-        // (`crate::coop_story::HandOut`, `Game::coop_story_to_undo`).
+        // (`crate::coop_story::HandOut`, `Game::coop_story_to_undo`). A note reported with no
+        // quest that only one quest gives is that quest's, not the character's own.
+        let (quest, stage) = match gift.quest {
+            None if kind == Some(ItemKind::Note) => (self.coop_uniques().quest_of(item), None),
+            q => (q, gift.stage),
+        };
         let record = |story: &mut crate::coop_story::CoopStory, item: FormId, count: i32, kind: crate::coop_story::HandOutKind| {
-            story.record_hand_out(crate::coop_story::HandOut { item, count, kind, quest: gift.quest, stage: gift.stage });
+            story.record_hand_out(crate::coop_story::HandOut { item, count, kind, quest, stage });
         };
         if kind == Some(ItemKind::Note) {
             self.file_note(item);

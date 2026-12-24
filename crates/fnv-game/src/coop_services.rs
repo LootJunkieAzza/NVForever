@@ -521,7 +521,12 @@ impl Game<'_> {
     /// with the player (`Compiled::game_mode_activates_link_with_player`), has its script
     /// run here for [`PANEL_RUN`] seconds ([`Game::guest_own_refs`]): a guest's game runs
     /// no world reference's script, so the panel never got to open its door for the
-    /// guest (Vault 3, V03ControlPodScript, ACTI 0x000F2DF8). Chosen from the script's
+    /// guest (Vault 3, V03ControlPodScript, ACTI 0x000F2DF8). So has a talking activator
+    /// whose GameMode block then activates itself for the player
+    /// (`Compiled::game_mode_activates_itself`): that activation is its talk, which never
+    /// began for a guest (the Sink's Central Intelligence Unit and light switches,
+    /// OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074, #9917). The talk it opens is held
+    /// to a guest's rules as any other (`Game::open_dialogue`). Chosen from the script's
     /// program, never by name. Does nothing outside a co-op guest's game.
     pub(crate) fn guest_panel_activated(&mut self, target: FormId) {
         if !self.coop_guest {
@@ -529,7 +534,8 @@ impl Game<'_> {
         }
         let Some(script) = self.ref_script(target) else { return };
         let menu = self.party_own_menu_script(script);
-        if !menu && !self.data.script(script).is_some_and(|u| u.game_mode_activates_link_with_player()) {
+        let talks = || self.is_talking_activator(target) && self.data.script(script).is_some_and(|u| u.game_mode_activates_itself());
+        if !menu && !self.data.script(script).is_some_and(|u| u.game_mode_activates_link_with_player()) && !talks() {
             return;
         }
         let run = if menu { MENU_RUN } else { PANEL_RUN };

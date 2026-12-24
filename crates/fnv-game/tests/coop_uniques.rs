@@ -45,6 +45,8 @@ const SOLD: u32 = 0xA08;
 const PACK: u32 = 0xA09;
 /// Given by QA's stage 30, and refilled by its stage 31 (an implant's charge: GRX).
 const CHARGE: u32 = 0xA0A;
+/// A note given by QA's stage 40 only (a holotape a device asks for, #9917).
+const NOTE: u32 = 0xA0B;
 const CAPS: u32 = 0xF;
 const QC: u32 = 0x902;
 const QC_SCRIPT: u32 = 0x912;
@@ -91,6 +93,7 @@ const NAMES: &[(&str, u32, &[u8; 4])] = &[
     ("TSold", SOLD, b"MISC"),
     ("TPack", PACK, b"MISC"),
     ("TCharge", CHARGE, b"MISC"),
+    ("TNote", NOTE, b"NOTE"),
     ("Caps001", CAPS, b"MISC"),
     ("TPackQuest", QC, b"QUST"),
     ("TQuestPerk", QPERK, b"PERK"),
@@ -214,7 +217,7 @@ end
             QA,
             "TQuestA",
             None,
-            &[(10, "player.AddItem TUniqueGun 1\nplayer.AddPerk TQuestPerk\nplayer.AddPerk TPlayablePerk\nplayer.AddSpell TQuestSpell\n"), (20, "player.AddItem TShared 1\n"), (30, "player.AddItem TCharge 5\n"), (31, "player.RemoveItem TCharge 10 1\nplayer.AddItem TCharge 10 1\n")],
+            &[(10, "player.AddItem TUniqueGun 1\nplayer.AddPerk TQuestPerk\nplayer.AddPerk TPlayablePerk\nplayer.AddSpell TQuestSpell\n"), (20, "player.AddItem TShared 1\n"), (30, "player.AddItem TCharge 5\n"), (31, "player.RemoveItem TCharge 10 1\nplayer.AddItem TCharge 10 1\n"), (40, "player.AddItem TNote 1\n")],
         ),
         quest(
             table,
@@ -273,6 +276,7 @@ player.RemovePerk TPlayablePerk 1
         top(b"NPC_", &player),
         top(b"SCPT", &scpt),
         top(b"MISC", &items),
+        top(b"NOTE", &record(b"NOTE", 0, NOTE, &[sub(b"EDID", z("TNote")), sub(b"DATA", vec![1])])),
         top(b"PERK", &perks),
         top(b"SPEL", &spel),
         top(b"CONT", &cont),
@@ -333,6 +337,7 @@ fn only_what_one_quests_scripts_alone_give_is_unique() {
             // The quest script's item, and a dialogue line's of the quest.
             (QB_ITEM, Kind::Item, QB),
             (LINE_ITEM, Kind::Item, QB),
+            (NOTE, Kind::Item, QA),
             (QPERK, Kind::Perk, QA),
             (COMPANION_PERK, Kind::Perk, QD),
             (QSPELL, Kind::Spell, QA),
@@ -589,6 +594,36 @@ fn a_hand_out_stays_in_the_own_save_only_for_the_stage_the_guest_claimed() {
     done.quests.entry(FormId(QA)).or_default().stages_done.insert(10);
     assert_eq!(done.take_coop_gift(&gift(SHARED, 3, 10), &mut last), Ok(0));
     assert!(done.coop_story.is_empty());
+}
+
+/// A note one quest alone gives comes to a guest that claimed nothing of it, as a key does:
+/// the host's world asks the player who uses a device for it (#9917). Leaving takes it out of
+/// the guest's own save, unless its stage was claimed.
+#[test]
+fn a_unique_note_comes_to_every_guest_and_leaves_unless_claimed() {
+    let f = fixture();
+    let note = FormId(NOTE);
+    let saved = |g: &Game| {
+        let mut s = g.snapshot();
+        g.coop_story_to_undo().undo_on(&mut s);
+        s.player.notes.contains(&note)
+    };
+    // As the ledger names it, and as one that names no quest: never the character's own.
+    for (quest, stage) in [(Some(FormId(QA)), Some(40)), (None, None)] {
+        let mut g = game(&f);
+        let mut last = None;
+        assert!(!g.coop_unique_allowed(note), "a unique of a quest it claimed nothing of");
+        let gift = Gift { batch: 1, item: note, count: 1, quest, stage };
+        assert_eq!(g.take_coop_gift(&gift, &mut last), Ok(1), "{quest:?}");
+        assert!(g.player.notes.contains(&note));
+        assert_eq!(g.take_coop_gift(&gift, &mut last), Ok(0), "filed once");
+        assert!(!saved(&g), "{quest:?}: not in its own save");
+        claim(&mut g, QA, 40);
+        assert!(saved(&g), "{quest:?}: claimed, so kept");
+    }
+    // Any other unique still stays out.
+    let mut g = game(&f);
+    assert_eq!(g.take_coop_gift(&Gift { batch: 1, item: FormId(GUN), count: 1, quest: Some(FormId(QA)), stage: Some(10) }, &mut None), Ok(0));
 }
 
 // NEWAPI-BEGIN

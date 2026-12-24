@@ -514,6 +514,13 @@ pub const HOST_STAGES_DONE: usize = 32;
 ///   references are the host's world's; a quest's own script (a mod's settings, the
 ///   guest's own story), a result script and a condition read the guest's own game, so
 ///   a guest's mod settings kept in quest variables stay its own [design].
+/// - **A reference's own variable** is the guest's own copy, but for one case: the
+///   OnActivate block of an object (not an actor) that the guest's player activates by hand
+///   reads the host's, when the host sent that one (`Game::guest_hand_value`). A device
+///   the host unlocked is unlocked for the guest who uses it: the Sink's Central
+///   Intelligence Unit and light switches keep that in a variable of their own [observed:
+///   OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074], so a guest without the
+///   holotape was told they were locked after the host had put it in [design, #9917].
 /// - Nothing is written into the guest's quests: its own game, and its saves, keep them
 ///   [design: `save::KeepSolo`]. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -903,6 +910,7 @@ impl Game<'_> {
     /// The host's quest view and ended quests are forgotten: this game is no guest now.
     pub fn coop_forget_host_quests(&mut self) {
         self.guest_wrote.clear();
+        self.guest_wrote_own.clear();
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
@@ -948,6 +956,56 @@ impl Game<'_> {
     /// host's ([`HostStory`]: a guest's game, a placed reference's script).
     pub fn host_story(&self, inst: Option<crate::game::InstKey>) -> Option<&HostStory> {
         (self.coop_guest && matches!(inst, Some(crate::game::InstKey::Ref { .. }))).then_some(&self.coop_host_story)
+    }
+
+    /// A guest's: the host's value of variable `index` of `own`, for the script of `own`
+    /// itself, while this game's player activates that reference by hand
+    /// ([`Game::guest_hand_run`]). `None`: the guest's own value is read [design]:
+    /// - outside such a run: its other blocks (GameMode, a trigger, a script's `Activate`)
+    ///   work on what this game's own run left, so a flag that says "in use" on the host does
+    ///   not run the guest's screen;
+    /// - for an actor: what one keeps in its variables is between it and the player who
+    ///   spoke to it (a key it gave once), and its talk has its own rules
+    ///   (`crate::coop_party`);
+    /// - for a variable the host did not send: only those another script reads by name are
+    ///   ([`StoryReads`]);
+    /// - where the script itself wrote it in this game, until the host's value is another
+    ///   than it was at that write: a guest's own unlock or switch stays, and a later
+    ///   change of the host's counts;
+    /// - where the host's is still 0 and this game's is not, and was not written here
+    ///   since: a device the guest's own story had unlocked is not locked again by a host
+    ///   who never came to it.
+    pub(crate) fn guest_hand_value(&self, own: &crate::game::InstKey, index: u16) -> Option<fnv_script::vm::Value> {
+        let run = self.guest_hand_run?;
+        if *own != (crate::game::InstKey::Ref { reference: run }) || self.world.placed.get(run).is_none_or(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) {
+            return None;
+        }
+        let host = *self.host_story(Some(*own))?.vars.get(&(run, index))?;
+        let keeps = match self.guest_wrote_own.get(&(run, index)) {
+            Some(then) => *then == host,
+            None => host.num() == 0.0 && self.var(*own, index).num() != 0.0,
+        };
+        (!keeps).then_some(host)
+    }
+
+    /// A guest's: the script of `own` is about to write its variable `index`. What the host's
+    /// value is now is kept beside it ([`Game::guest_hand_value`]); with none heard yet, the
+    /// value this game had before its first write, so a host whose first word is the same has
+    /// changed nothing. Only the variables a host sends are kept.
+    pub(crate) fn guest_writes_own(&mut self, own: &crate::game::InstKey, index: u16) {
+        let crate::game::InstKey::Ref { reference } = *own else { return };
+        if !self.coop_guest || !self.data.story_reads().ref_vars.contains(&(reference, index)) {
+            return;
+        }
+        match self.coop_host_story.vars.get(&(reference, index)).copied() {
+            Some(host) => {
+                self.guest_wrote_own.insert((reference, index), host);
+            }
+            None => {
+                let was = self.var(*own, index);
+                self.guest_wrote_own.entry((reference, index)).or_insert(was);
+            }
+        }
     }
 
     /// Player `slot` (2–4), when the game has one.
