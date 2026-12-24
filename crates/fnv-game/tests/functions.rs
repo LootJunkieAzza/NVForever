@@ -981,8 +981,8 @@ fn crimes_against_a_factions_people_add_infamy() {
     use fnv_game::functions::{crime_infamy, reputations_of};
     let f = fixture();
     let mut g = game(&f);
-    assert_eq!(reputations_of(&g, FormId(F1)), vec![FormId(REP)]);
-    assert_eq!(reputations_of(&g, FormId(CHILD_REF)), vec![FormId(REP)]);
+    assert_eq!(reputations_of(&g, FormId(F1)), vec![(FormId(REP), 1)]);
+    assert_eq!(reputations_of(&g, FormId(CHILD_REF)), vec![(FormId(REP), 1)]);
     assert!(reputations_of(&g, FormId(ADULT_REF)).is_empty());
     assert!(crime_infamy(&mut g, Kind::Theft, FormId(F1), false).is_empty());
     assert_eq!(crime_infamy(&mut g, Kind::Theft, FormId(F1), true), vec![(FormId(REP), 0.0, 2.0)]);
@@ -2911,7 +2911,7 @@ fn fallout_3_functions_cells_screen_and_faces() {
 }
 
 /// A grenade placed in a child's pocket does not go live: it stays an ordinary item
-/// [documented: Fallout Wiki, Fallout 3 Pickpocket; hypothesis for New Vegas]
+/// [hypothesis: observer check 98]
 /// (docs/spec-notes/pickpocket.md §5).
 #[test]
 fn a_planted_explosive_stays_an_item_on_a_child() {
