@@ -40,6 +40,7 @@ fn fixture() -> Fixture {
         glob(0x806, "SRRefRead"),
         glob(0x807, "SRTplRead"),
         glob(0x808, "SRQuestRead"),
+        glob(0x809, "SRSecondGrammar"),
     ]
     .concat();
     let scpt = |fid, edid: &str, vars: &[(u32, &str, u8)]| {
@@ -170,6 +171,9 @@ fn files() -> std::sync::MutexGuard<'static, ()> {
         // A private auxiliary variable (no `_`) the file writes, which a CompileScript'd
         // function reads back (MCM Extender's pattern).
         w("gr_e.txt", "SRSize.AuxVarSetFlt \"*Shared\" 7 -1\r\n");
+        // A file in NVSEScript, the extender's second language: a name, a comment and a
+        // function with no parameters, whose body is what runs.
+        w("gr_f.txt", "name SRSecond;\r\n\r\n// made-up text\r\nfn () {\r\n\tSRSecondGrammar = SRSecondGrammar + 5;\r\n}\r\n");
         let udfs = dir.join("NVSE/user_defined_functions");
         std::fs::create_dir_all(&udfs).unwrap();
         std::fs::write(udfs.join("srprobe.txt"), "Begin Function { }\r\nSetFunctionValue (SRSize.AuxVarGetFlt \"*Shared\" 0)\r\nEnd\r\n").unwrap();
@@ -197,7 +201,7 @@ fn each_prefix_runs_at_its_moment() {
     let mut g = game(&f);
     let runs = g.run_script_runner(Moment::Restart);
     let names: Vec<&str> = runs.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(names, ["GR_a.txt", "gr_b.txt", "gr_broken.txt", "gr_c.txt", "gr_d.txt", "gr_e.txt", "optional\\gr_late.txt"]);
+    assert_eq!(names, ["GR_a.txt", "gr_b.txt", "gr_broken.txt", "gr_c.txt", "gr_d.txt", "gr_e.txt", "gr_f.txt", "optional\\gr_late.txt"]);
     assert_eq!(value(&mut g, "SROrder"), 12.0, "the folder's gr_ files in the order of their names");
     assert_eq!(value(&mut g, "SRLate"), 12.0, "a registered gr_ file runs after them");
     assert_eq!(value(&mut g, "SRSize"), 3.0);
@@ -214,6 +218,17 @@ fn each_prefix_runs_at_its_moment() {
     // ln_ 10 more, gl_top 1, the registered gl_extra 100.
     assert_eq!(value(&mut g, "SRLoads"), 121.0);
     assert_eq!(value(&mut g, "SROrder"), 12.0, "gr_ files run once");
+}
+
+#[test]
+fn a_file_in_nvsescript_runs_its_function_body() {
+    let _guard = files();
+    let f = fixture();
+    let mut g = game(&f);
+    let runs = g.run_script_runner(Moment::Restart);
+    let second = runs.iter().find(|r| r.path == "gr_f.txt").expect("the file in NVSEScript runs");
+    assert!(second.result.is_ok(), "{second:?}");
+    assert_eq!(value(&mut g, "SRSecondGrammar"), 5.0, "its fn () body ran, once");
 }
 
 #[test]

@@ -5728,7 +5728,15 @@ impl<'a> Game<'a> {
     /// on an error (traced as `ScriptError`).
     pub fn run_statements(&mut self, unit: &'a Compiled, ctx: RunCtx) -> bool {
         let errors = self.events.len();
-        self.exec(unit, &unit.program.top, Locals::Temp(BTreeMap::new()), ctx);
+        // A unit with no statements outside its blocks but a Function block (a Script
+        // Runner file in NVSEScript, `fn () { … }`) runs that block [hypothesis: Fallout 4
+        // Power Armor Features ships its Script Runner files so, and they work in the
+        // game; scripts.md, Script Runner].
+        let body = match unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK) {
+            Some(b) if unit.program.top.is_empty() => &b.body,
+            _ => &unit.program.top,
+        };
+        self.exec(unit, body, Locals::Temp(BTreeMap::new()), ctx);
         let key = unit.key();
         !self.events[errors..].iter().any(|e| matches!(&e.kind, EventKind::ScriptError { unit, .. } if *unit == key))
     }

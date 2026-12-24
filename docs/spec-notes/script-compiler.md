@@ -535,6 +535,61 @@ ICE.esp's `rActorRef` is declared nowhere), and Leveled DLC Delay.esm, whose
 Remastered" masters rename `WeapNVDLC01Faderator` and so on, so no master of this load
 order has the name; its bytes name DeadMoney.esm's record by FormID.
 
+A 400-plugin list's units that kept their bytes, and what their sources write (#9365). Each
+unit ships compiled bytes the editor wrote from that source [observed, each rule; decompiled
+with `fnvtool script decompile`, unless tagged otherwise]:
+
+- **A comma after a function's name on a `set` line** comes before its first argument,
+  an optional one too. A `set` line holds no list, so the comma cannot end one, which is
+  the case the rule above guards (`ar_List GetActiveFactions, 2`) [observed: Universal
+  Item Sorter.esp 1.2.5, GetWeaponSkill and its one optional argument on a `set` line].
+- **A `TestExpr` line may declare a variable without parentheses** (`TestExpr array_var a
+  = …`), as an `if` line may [documented: TestExpr, its one parameter is any line; Inline
+  variable declaration; observed: SD_RadiantInfinium.esp, in a function its radiant
+  quests call].
+- **A record renamed after its script was compiled.** When a mod's source names things
+  nothing has, and as many forms of the unit's own reference list (SCRO) were taken by no
+  name, the names, in order of first use, are given those forms in list order, and the
+  unit is compiled again. The second pass is kept only when it has fewer errors; each
+  pairing is a `stale_name` warning. The editor adds a form to the list the first time the
+  source names it and keeps the source as written, and the original runs the bytes, which
+  name the FormID [observed: DMT (Dead Money Tweaks).esm 12.09, two units name a PERK and
+  a QUST by Editor IDs no plugin has, and their reference lists hold the records the esm
+  now names otherwise; hypothesis: the pairing by order, which holds when exactly as many
+  names as unclaimed forms are left, all the second pass accepts]. Plain identifiers only;
+  nothing is paired when the counts differ, nor in the editor-parity compile.
+- **A `set` of a variable the target's script no longer has** (`set Head.var to …`, where
+  `Head` runs a script with no `var`) is left out with a `set_of_a_gone_variable_left_out`
+  warning, and the rest of the unit compiles [design: the editor compiled the line when
+  the variable existed, and the bytes name it by number, so the original writes whichever
+  variable now has that number, or nothing [hypothesis]; refusing the line cost the whole
+  unit its extender calls. Observed: ClaimtheMojaveFPGE.esp 2.03 sets a Functional Post
+  Game Ending quest variable that the quest's 26 variables no longer include;
+  Another-Kick-in-the-Head.esm a variable its own quest's script no longer declares].
+  Until then such a unit kept its bytes (the test `stale_or_nonvisible_remote_names_…`
+  now says `…_leave_the_set_out`, the same four cases). A `set` whose value calls an
+  extender function still keeps them, and the editor-parity compile still refuses it.
+- **Enumeration codes no master compiles** (`crates/fnv-script/data/encodings.json`):
+  `anim_group` 11 `DodgeForward` and 16 `TurnRight`, `form_type` 28 `Door`, read from
+  mods' bytes lined up with their source, as GetIsAlignment's codes were (#2275)
+  [observed: Working Vending Machines Animated.esp (DodgeForward); RC-MalcolmMoleRat.esp
+  and IllyismRideableCreaturesNV.esp (TurnRight, after the masters' TurnLeft 15); Uncut
+  Locked Door Sound.esm (Door, beside the masters' Container 27)]. Before, those calls
+  compiled with "unknown enum name" and looked for a code nothing has.
+- **A variable where an actor value's name goes** is read for its value, the code (the
+  functions take a number there, `Args::code`); a vanilla `if`, `set` or call line that
+  passes one takes the extender's grammar to do it [observed: Vanilla UI Plus.esp and
+  Legendary NPCs and Weapons - Updt.esp pass int variables to GetActorValue,
+  GetPermanentActorValue and DamageActorValue, and their bytes hold, where the code goes,
+  2049 or 2050 and then a reference to that local variable]. Only where an actor value
+  goes, the one kind observed, and a vanilla line switches grammar only when the
+  function's first parameter is the actor value.
+- **`Flee` is ForceFlee** (`observed_spellings`, script-functions.md §4): the bytes hold
+  ForceFlee (0x10F5) where the source says `Flee` [observed: Agonize.esp and
+  HumanizeBrutalize; New Vegas Bounties III writes it too]. Before, the word was unknown
+  and those units ran from their bytes, where the engine cannot read extender
+  expressions.
+
 ### 8.2 NVSEScript, the extender's second language
 
 xNVSE 6.3.6 added a second compiler for a C-like language [documented: NVSEScript; Lambda;
@@ -578,6 +633,21 @@ tagged:
   enumeration) [observed: WeaponModCraftInfo.esp]. The reader takes those types as
   `string_var`, `array_var` and ref; compiled from source, a declared type wins over the
   seeded slot's, at the same index.
+- `bool` declares an integer, a variable or a parameter: it is written `int` (#9365)
+  [observed: FO4PowerArmor.esm (Fallout 4 Power Armor Features) declares `bool`s in six
+  of its NVSEScript units, and the editor's compile gave every one the integer type, as
+  its `int`s (SLSD flags 1); hypothesis: a `bool` is an int at run time, 0 or not 0].
+  Before, the compiler stopped at them ("bool is not a variable type") and the six units
+  kept their bytes. Whether the NVSEScript page lists `bool` is not checked: the wiki
+  refuses this client's requests.
+- A mod's text compiled at run time (a Script Runner file, CompileScript's) in NVSEScript
+  is translated first, as the console's line is (`compile_mod_runtime`); before, the first
+  grammar read it and stopped at its first `//` or `fn ()`. A unit with no statements
+  outside its blocks and a Function block (a Script Runner file written as `fn () { … }`)
+  runs that block when the file runs (`Game::run_statements`) (#9365) [observed: Fallout 4
+  Power Armor Features writes its four Script Runner files so; none ran, so the mod never
+  wrote its MCM page list and MCM Extender showed its menu blank; hypothesis: the original
+  runs the `fn ()` body when it runs the file, as the mod's menu works in the game].
 
 ## 9. Values in the VM (tasks B1, B3, B7, B8)
 

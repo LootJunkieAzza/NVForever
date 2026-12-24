@@ -185,7 +185,9 @@ unknown; do not guess them.
   item in §7.
 - Undocumented spellings seen in shipped source are recorded per function as
   `observed_spellings` (`sifh` = SetIgnoreFriendlyHits, `Gifh`, `setcs`). They are compiler
-  aliases the wiki does not list [observed].
+  aliases the wiki does not list [observed]. One comes from mods' source: `Flee` =
+  ForceFlee, whose bytes hold 0x10F5 where the source says `Flee` [observed: Agonize.esp
+  and HumanizeBrutalize, script-compiler.md §8.1] (#9365).
 - Eight functions are called by shipped scripts but have no wiki page:
   GetShouldAttack (0x1042), StartMisterSandman (0x107C), trapUpdate (0x110C),
   setAllReachable (0x1159), TriggerScreenSplatter (0x1240), SetScreenSplatterFade (0x1243),
