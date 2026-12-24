@@ -1134,6 +1134,247 @@ interface dialogue-v04 {
     close-dialogue-scene: func(scene: u64) -> result<bool, error>;
 }
 
+// Gated per function (api = "0.4"). Gameplay tier.
+// The player's third-person camera: what it is doing, and a spot of the mod's own for it.
+interface third-person-camera {
+    use nvforever:api/types@0.1.0.{error};
+
+    record camera-state {
+        // The camera shows the player from behind in the player's own third-person view:
+        // not first person, a conversation's close-up, a cinematic or the character menus.
+        third-person: bool,
+        // A gun (not fists or a melee weapon) is out and aimed, in either view.
+        aiming: bool,
+        weapon-out: bool,
+        // How far behind the mouse wheel has the camera, game units.
+        wheel-distance: f32,
+        // How far the camera is turned from behind the player, radians (0: behind).
+        orbit-yaw: f32,
+        // A mod's orbit (start-orbit) is on.
+        orbiting: bool,
+    }
+
+    // Where the camera sits: right and up of the player's upper body, game units, as
+    // fOverShoulderPosX and fOverShoulderPosZ, and no farther behind than max-distance.
+    record camera-spot {
+        right: f32,
+        up: f32,
+        max-distance: option<f32>,
+    }
+
+    // The mouse's turn of the camera around the player, as multiples of how far it turns
+    // the view, and the farthest the camera may be from the player, game units.
+    record camera-orbit {
+        turn-across: f32,
+        turn-up-down: f32,
+        max-distance: option<f32>,
+    }
+
+    // What the player does, for a detached camera to go by.
+    record posture {
+        sneaking: bool,
+        weapon-out: bool,
+        // Aiming or blocking.
+        aiming: bool,
+        // The attack control is held with the weapon out.
+        firing: bool,
+        // An idle animation plays on the player: a script's, drinking at a tap, a fidget.
+        idling: bool,
+    }
+
+    // What the body does under a detached camera: it turns to the way it moves and goes
+    // straight ahead; it turns to face where the camera looks, and the camera is behind it
+    // again; or it holds its heading. In the last two the keys move it as the camera sees them.
+    enum body-turn { travel, face, hold }
+
+    record free-camera {
+        body: body-turn,
+        // How quickly it turns to travel and to face: the share of the turn left made each
+        // 60th of a second, 0.02 to 1 (at once).
+        travel-share: f32,
+        face-share: f32,
+        // The body leans into starts, stops and turns as it travels with the weapon away.
+        lean: bool,
+    }
+
+    // Requires `game.read`. None until the player is in the world.
+    get-camera-state: func() -> result<option<camera-state>, error>;
+    // Requires `input.bind`. The third-person camera goes to `spot` and stays until the
+    // mod sets another or none; the game moves it there and back, keeps it out of walls
+    // and centres it while the player circles. The latest mod to set one has it. First
+    // person and conversations are left alone.
+    set-camera-spot: func(spot: option<camera-spot>) -> result<_, error>;
+    // Requires `input.bind`. The look turns the camera around the player instead of the
+    // player, until the mod stops it or the game does: the player moves, leaves third
+    // person or opens a menu, or another camera takes the view. It does not start while
+    // one of those holds; camera-state.orbiting tells. Called again it changes the values.
+    start-orbit: func(orbit: camera-orbit) -> result<_, error>;
+    // Requires `input.bind`. Ends the mod's own orbit, if it is on.
+    stop-orbit: func() -> result<_, error>;
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-posture: func() -> result<option<posture>, error>;
+    // Requires `input.bind`. In third person the look turns the camera around the player, not
+    // the player, and the body does as `body` says; from travel only does the camera come away.
+    // Kept until the mod sets another or none, which turns the player to the camera's way. It
+    // goes before the settings' own detached camera. The latest mod to set one has it.
+    set-free-camera: func(camera: option<free-camera>) -> result<_, error>;
+}
+
+// Gated per function (api = "0.4"). Gameplay tier.
+// The player's body seen from behind: how it moves, and a tilt, turn and trail a mod lays
+// over the pose the game gives it, with the camera's height.
+interface third-person-body {
+    use nvforever:api/types@0.1.0.{error};
+
+    // Speeds in game units a second along the player's heading; angles in radians, turns
+    // positive to the right, tilts positive up.
+    record body-state {
+        // The body shows in third person and is the player's own to move: no furniture,
+        // idle, conversation's close-up, Pip-Boy or script has it.
+        ready: bool,
+        speed-right: f32,
+        speed-ahead: f32,
+        speed-up: f32,
+        airborne: bool,
+        // Movement is asked for and the body moves.
+        moving: bool,
+        // The forward clip leads: not a strafe, not back, no jump.
+        clip-ahead: bool,
+        // The body turns to the way it goes (the detached camera's movement).
+        turns-to-travel: bool,
+        heading: f32,
+        pitch: f32,
+        // How far the camera looks to the right of the heading.
+        look-yaw: f32,
+        aiming: bool,
+        weapon-out: bool,
+        interior: bool,
+        // Footfalls so far; one more is a step.
+        footsteps: u32,
+        // Times the body was put somewhere (a load, a door): its motion starts anew.
+        placements: u32,
+    }
+
+    // Added to the game's pose, about the feet unless said otherwise. All 0: nothing.
+    record body-offset {
+        lean-ahead: f32,
+        lean-right: f32,
+        // The whole body, under the lean.
+        turn: f32,
+        // Moved to the right and ahead, game units.
+        shift-right: f32,
+        shift-ahead: f32,
+        // The upper body from the waist, the chest's tilt.
+        waist-turn: f32,
+        chest-tilt: f32,
+        // The head: a turn that undoes the body's, the look's own turn and its tilt.
+        head-turn: f32,
+        head-look: f32,
+        head-tilt: f32,
+        // The third-person camera, game units up.
+        camera-up: f32,
+    }
+
+    // Requires `game.read`. None until the body is in the world; the first call asks for it.
+    get-body-state: func() -> result<option<body-state>, error>;
+    // Requires `input.bind`. Kept until the mod sets another or none; the game fades it in,
+    // and out while the body is not `ready`. The latest mod to take it has it.
+    // Angles are held to a quarter turn, shifts and the camera to 64 units.
+    set-body-offset: func(offset: option<body-offset>) -> result<_, error>;
+}
+
+// Gated per function (api = "0.4"). Gameplay tier.
+// How the player moves on foot, and a sprint and a ground inertia a mod asks for.
+interface player-gait {
+    use nvforever:api/types@0.1.0.{error};
+
+    record gait-state {
+        // The movement keys or stick after the engine's locks: ahead and to the right,
+        // -1 to 1.
+        ahead: f32,
+        aside: f32,
+        sneaking: bool,
+        aiming: bool,
+        attacking: bool,
+        reloading: bool,
+        swapping-weapon: bool,
+        overencumbered: bool,
+        // Swimming, or over the knees in water.
+        in-water: bool,
+        // A script has the player walk as a toddler.
+        toddler: bool,
+        action-points: f32,
+        action-points-most: f32,
+        // Action Points cost nothing (god mode).
+        action-points-free: bool,
+    }
+
+    enum heartbeat { off, slow, fast }
+
+    record sprint {
+        // How much of a sprint, 0 to 1; the engine eases to it. Over 0 the player sprints:
+        // Action Points do not come back.
+        share: f32,
+        // A full sprint's speed, times the run's (1 to 3).
+        speed: f32,
+        // Spent while the share is over 0, never below none (0 to 1000).
+        action-points-per-second: f32,
+        // How out of breath the view and the gun show the player, 0 to 1, as given.
+        winded: f32,
+        heartbeat: heartbeat,
+    }
+
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-gait-state: func() -> result<option<gait-state>, error>;
+    // Requires `physics.write`. Kept until the mod sets another or none, which eases the
+    // sprint out. The engine's own Sprint stands aside meanwhile. The latest mod has it.
+    set-sprint: func(sprint: option<sprint>) -> result<_, error>;
+    // Requires `physics.write`. The engine's ground inertia (eased starts, stops, crouch and
+    // landings) at this weight, 0.25 to 1; none: as the player's settings have it.
+    set-ground-weight: func(weight: option<f32>) -> result<_, error>;
+}
+
+// Gated per function (api = "0.4"). Gameplay tier.
+// How the first-person view and hands feel: the pace of the weapon in hand, the engine's
+// camera motion and its eased clips.
+interface first-person-feel {
+    use nvforever:api/types@0.1.0.{error};
+
+    record weapon-feel {
+        // Pounds; none with nothing or fists in hand.
+        weapon-weight: option<f32>,
+        // The player's now, with every effect on them.
+        agility: f32,
+        strength: f32,
+        // The game's own pace for these, as a weapon-pace has them.
+        draw: f32,
+        aim-up: f32,
+        aim-down: f32,
+    }
+
+    record weapon-pace {
+        // Drawing and putting away, times the clips' own speed, before the perks (0.1 to 4).
+        draw: f32,
+        // Seconds aiming takes to come up and to go down (0.05 to 3).
+        aim-up: f32,
+        aim-down: f32,
+        // How many times their usual time the hands take to come back from a reload or an
+        // attack (0.1 to 5). Shows with the eased clips only.
+        hands: f32,
+    }
+
+    // Requires `game.read`. None until the player is in the world; the first call asks.
+    get-weapon-feel: func() -> result<option<weapon-feel>, error>;
+    // Requires `physics.write`. Kept until the mod sets another or none, which gives the
+    // pace back to the player's settings. The latest mod to set one has it.
+    set-weapon-pace: func(pace: option<weapon-pace>) -> result<_, error>;
+    // Requires `input.bind`. The engine's first-person head bob, breathing and jolts, on
+    // whatever the settings say; off: as the settings have it. On while any mod asks.
+    set-camera-motion: func(on: bool) -> result<_, error>;
+    // Requires `input.bind`. The engine's eased first-person clips, in the same way.
+    set-clip-smoothing: func(on: bool) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1158,6 +1399,10 @@ world code-mod-host-v04 {
     import vfx-render-v04;
     import anim-ik-v04;
     import dialogue-v04;
+    import third-person-camera;
+    import third-person-body;
+    import player-gait;
+    import first-person-feel;
     import events-v04;
 }
 
@@ -1184,6 +1429,10 @@ world code-mod-v04 {
     import vfx-render-v04;
     import anim-ik-v04;
     import dialogue-v04;
+    import third-person-camera;
+    import third-person-body;
+    import player-gait;
+    import first-person-feel;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

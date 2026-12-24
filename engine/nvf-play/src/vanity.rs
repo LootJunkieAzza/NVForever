@@ -43,6 +43,10 @@
 //!   behind the player and the view stays third person. Toggle POV pressed keeps its own
 //!   hold of the orbit, as when it is pressed at any time.
 //!
+//! **A code mod's orbit** (`third-person-camera.start-orbit`, API 0.4) is the same camera with
+//! the mod's turn and distance: it starts and ends by the same rules, but for the key, which is
+//! the mod's own business. It takes over an orbit the key began ([`KeyOrbit::code_mod`]).
+//!
 //! The rows: the switch `vanity-camera-key`, then `vanity-camera-swing-x`,
 //! `vanity-camera-swing-y` and `vanity-camera-distance`, greyed while it is off (the layout's
 //! `NEEDS`); the Controls row of Vanity Camera is greyed while it is off too ([`key_greyed`]).
@@ -104,6 +108,8 @@ pub struct KeyOrbit {
     pub cap: f32,
     /// The mouse's turn of the orbit across and up and down, as multiples of the look's.
     pub swing: Vec2,
+    /// A code mod's orbit, not the key's.
+    pub code_mod: bool,
 }
 
 /// The Gameplay › Camera rows of the vanity camera on a key (module notes).
@@ -290,8 +296,17 @@ fn idle(
 }
 
 /// The vanity camera on a key (module notes): whether its key works, its start and end, and
-/// its rows while it orbits.
-fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, free: Option<Res<crate::free_cam::FreeCam>>, mut control: ResMut<PlayerControl>, mut vanity: ResMut<Vanity>) {
+/// its rows while it orbits; and a code mod's orbit, on the same rules.
+#[allow(clippy::too_many_arguments)]
+fn key(
+    input: ControlInput,
+    state: Res<State<PlayState>>,
+    rows: Res<VanityKey>,
+    free: Option<Res<crate::free_cam::FreeCam>>,
+    mut control: ResMut<PlayerControl>,
+    mut vanity: ResMut<Vanity>,
+    mut mods: Option<ResMut<crate::codemod_p2b::CameraLayerState>>,
+) {
     let c = &*control;
     let playing = *state.get() == PlayState::Playing;
     // Another camera has the view: the character creator's, a cinematic or a minigame's, the
@@ -302,10 +317,16 @@ fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, 
     // With Orbit Camera on a controller binding of its own, Toggle POV switches the view at
     // once (`crate::control::read_controls`): that is leaving third person, below.
     let orbit_key = if input.bindings.split_moved(Control::OrbitCamera) { Control::OrbitCamera } else { Control::TogglePov };
-    let rows_now = KeyOrbit { cap: rows.distance, swing: rows.swing };
-    if vanity.key.is_some() {
+    let asked = mods.as_ref().and_then(|m| m.orbit());
+    let rows_now = match asked {
+        Some(o) => KeyOrbit { cap: o.max_distance.unwrap_or(f32::INFINITY), swing: Vec2::from(o.turn), code_mod: true },
+        None => KeyOrbit { cap: rows.distance, swing: rows.swing, code_mod: false },
+    };
+    if let Some(on) = vanity.key {
         // (why, whether the orbit is let go here; Toggle POV's press keeps its own hold of it).
-        let end = if input.just_pressed(Control::VanityCamera) {
+        let end = if on.code_mod && asked.is_none() {
+            Some(("the code mod", true))
+        } else if !rows_now.code_mod && input.just_pressed(Control::VanityCamera) {
             Some(("key", true))
         } else if moving {
             Some(("movement", true))
@@ -319,7 +340,7 @@ fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, 
             Some(("another camera", true))
         } else if !c.orbit.held {
             Some(("the orbit let go", false))
-        } else if !rows.on {
+        } else if !rows_now.code_mod && !rows.on {
             Some(("switched off", true))
         } else {
             None
@@ -327,6 +348,9 @@ fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, 
         match end {
             Some((why, release)) => {
                 vanity.key = None;
+                if let Some(m) = mods.as_mut().filter(|_| asked.is_some()) {
+                    m.end_orbit();
+                }
                 if release {
                     control.orbit = control.orbit.released();
                 }
@@ -334,17 +358,21 @@ fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, 
             }
             None => vanity.key = Some(rows_now),
         }
-    } else if vanity.armed && input.just_pressed(Control::VanityCamera) {
-        if moving {
-            info!("vanity: not on (key): moving");
+    } else if asked.is_some() || (vanity.armed && input.just_pressed(Control::VanityCamera)) {
+        let by = if asked.is_some() { "code mod" } else { "key" };
+        if moving || !playing || c.pov != Pov::Third || other {
+            if let Some(m) = mods.as_mut().filter(|_| asked.is_some()) {
+                m.end_orbit();
+            }
+            info!("vanity: not on ({by}): {}", if moving { "moving" } else { "not the player's third-person view" });
             return;
         }
         let o = &mut control.orbit;
         (o.held, o.moved, o.look_after) = (true, true, None);
         vanity.key = Some(rows_now);
         info!(
-            "vanity: on (key): no farther than {:.0} units (the zoom at {:.0}), the mouse swinging it {:.1} x across and {:.1} x up and down",
-            rows.distance, control.distance, rows.swing.x, rows.swing.y
+            "vanity: on ({by}): no farther than {:.0} units (the zoom at {:.0}), the mouse swinging it {:.1} x across and {:.1} x up and down",
+            rows_now.cap, control.distance, rows_now.swing.x, rows_now.swing.y
         );
     }
 }
@@ -383,7 +411,7 @@ mod tests {
     #[test]
     fn the_key_orbit_caps_the_distance_and_swings_only_the_mouse() {
         let off = Vanity::default();
-        let on = Vanity { key: Some(KeyOrbit { cap: 300.0, swing: SWING }), ..default() };
+        let on = Vanity { key: Some(KeyOrbit { cap: 300.0, swing: SWING, code_mod: false }), ..default() };
         assert_eq!((camera_distance(450.0, Some(&off)), camera_distance(450.0, None)), (450.0, 450.0));
         assert_eq!((camera_distance(450.0, Some(&on)), camera_distance(170.0, Some(&on))), (300.0, 170.0));
         let d = Vec2::new(0.25, -0.5);
@@ -469,5 +497,69 @@ mod tests {
         double_tap(&mut app, false);
         app.update();
         assert_eq!(on(&app), (false, true), "Toggle POV's press ends it and keeps the orbit's hold");
+    }
+
+    /// #9744: a code mod's orbit works with the key's switch off, turns and caps as the mod
+    /// asks, and ends on the key's rules or the mod's word, its claim gone with it.
+    #[test]
+    fn a_code_mods_orbit_starts_and_ends_on_the_same_rules() {
+        use crate::codemod_p2b::CameraLayerState;
+        use fnv_codemod::phase2b::CameraOrbit;
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::bindings::Bindings>()
+            .init_resource::<crate::bindings::KeyTaps>()
+            .insert_resource(PlayerControl { pov: Pov::Third, ..default() })
+            .init_resource::<VanityKey>()
+            .init_resource::<Vanity>()
+            .init_resource::<CameraLayerState>()
+            .add_systems(Update, key);
+        let ask = |app: &mut App, owner: &str, orbit| {
+            app.world_mut().resource_mut::<CameraLayerState>().set_orbit(owner, orbit);
+            app.update();
+        };
+        let on = |app: &App| {
+            let w = app.world();
+            (w.resource::<Vanity>().key, w.resource::<PlayerControl>().orbit.held, w.resource::<CameraLayerState>().orbit().is_some())
+        };
+        let orbit = CameraOrbit { turn: [4.0, 2.0], max_distance: Some(250.0) };
+        let is = |cap, x, y| Some(KeyOrbit { cap, swing: Vec2::new(x, y), code_mod: true });
+        ask(&mut app, "cam", Some(orbit));
+        assert_eq!(on(&app), (is(250.0, 4.0, 2.0), true, true));
+        ask(&mut app, "cam", Some(CameraOrbit { turn: [1.0, 1.0], max_distance: None }));
+        assert_eq!(on(&app), (is(f32::INFINITY, 1.0, 1.0), true, true), "asked again: the new values");
+        ask(&mut app, "other", None);
+        assert!(on(&app).2, "another mod does not stop it");
+        ask(&mut app, "cam", None);
+        assert_eq!(on(&app), (None, false, false));
+
+        ask(&mut app, "cam", Some(orbit));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyW);
+        app.update();
+        assert_eq!(on(&app), (None, false, false), "movement ends it");
+        ask(&mut app, "cam", Some(orbit));
+        assert_eq!(on(&app), (None, false, false), "not while moving");
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyW);
+        app.world_mut().resource_mut::<PlayerControl>().pov = Pov::First;
+        ask(&mut app, "cam", Some(orbit));
+        assert_eq!(on(&app), (None, false, false), "not in first person");
+        app.world_mut().resource_mut::<PlayerControl>().pov = Pov::Third;
+
+        // Unloaded, its orbit goes with it.
+        ask(&mut app, "cam", Some(orbit));
+        assert!(on(&app).1);
+        app.world_mut().resource_mut::<CameraLayerState>().retire_owner("cam");
+        app.update();
+        assert_eq!(on(&app), (None, false, false));
+
+        // The key's double tap leaves a mod's orbit alone, also with the key's switch on.
+        app.world_mut().resource_mut::<VanityKey>().on = true;
+        ask(&mut app, "cam", Some(orbit));
+        app.world_mut().resource_mut::<crate::bindings::KeyTaps>().double = crate::pad::resolver::VirtualButton { pressed: true, before: false };
+        app.update();
+        assert_eq!(on(&app), (is(250.0, 4.0, 2.0), true, true));
     }
 }

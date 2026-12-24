@@ -50,6 +50,9 @@ pub struct StanceMotion {
     /// Out of breath after a sprint, 0 (not) to 1 (fully winded): the strength of the view's
     /// and the gun's breathing shake.
     pub winded: f32,
+    /// A full sprint's speed, times the run's, when a code mod sprints the player
+    /// (`player-gait`, API 0.4); `None`: `crate::sprint::SprintTuning`'s.
+    pub sprint_speed: Option<f32>,
 }
 
 /// Why control `c`'s Controls row is greyed now (Sprint with its switch off, or the Global

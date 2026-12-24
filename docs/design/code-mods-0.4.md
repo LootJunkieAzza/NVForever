@@ -359,6 +359,60 @@ lapses whenever `allow_hosts` changes.*
 - **WIT surface (`dialogue-v04`):** `open-dialogue-scene`,
   `set-dialogue-stage`, `close-dialogue-scene`.
 
+## 11.1 The third-person camera (`third-person-camera`) [design]
+
+For the camera features that leave the settings page (#9744, #9752). No new permission:
+`get-camera-state` and `get-posture` are under `game.read`, the others under `input.bind`.
+
+- The state is published once a frame, before the mods run and only while a mod is loaded
+  (`publish_camera_state`, `engine/nvf-play/src/codemod_p2b.rs`).
+- A spot replaces the shoulder `control::place_camera` starts from, so the easing
+  (`ease_spot`), the fade while circling (`orbit_shoulder`) and the walls are the same as
+  for the settings page's holstered and aiming spots. It goes before those, so the two
+  never add up. `input-camera`'s layers still apply on top.
+- One spot per mod, kept in `CameraLayerState` and dropped with the mod; the latest mod to
+  take the camera has it. Bounds: 200 units sideways and up; the engine keeps the least of
+  `max-distance` and the wheel's distance.
+- An orbit is the vanity camera on a key (`engine/nvf-play/src/vanity.rs`) with the mod's
+  values, so both start and end on the same rules. There is one; the latest mod to ask has it.
+- A free camera is the detached camera (`control::detach_camera`, #9799) with the mod's choice of
+  what the body does in place of `free_mode` and its shares in place of the rows'. The mod
+  chooses a frame ahead; the steering, the look and the keys stay in the engine, before the
+  crosshair ray and the shot line of the same frame. It says itself whether the body leans.
+
+## 11.2 The player's third-person body (`third-person-body`) [design]
+
+For third-person body motion, which leaves the settings page for a code mod (#9744). No new
+permission: `get-body-state` is under `game.read`, `set-body-offset` under `input.bind`, as
+the other changes to how the player's own body shows (`input-camera-ext`).
+
+- `player_body::drive_body` publishes the state from the values it poses the body by, once a
+  mod has asked. The offset is kept in `CameraLayerState`, one for the game, dropped with
+  its mod, and applied by `third_motion::ThirdMotion` with a fade of its own.
+- It is a pose layer in the gameplay tier, open to Luau, for cheap additive motion; the
+  motion tier's `pose-control` stays the way to own bones. Bounds: a quarter turn, 64 units.
+
+## 11.3 The player's sprint and ground inertia (`player-gait`) [design]
+
+For the Movement rows, which leave the settings page for a code mod (#9744). No new
+permission: reads under `game.read`, the two orders under `physics.write`, as
+`physics-movement`. The mod owns the rules of a sprint; `nvf_play::sprint::update` eases it,
+spends the Action Points itself (so a sprint needs no `game.write`) and hands it on through
+`StanceMotion`, which the step, the clips and the view already read. The inertia stays the
+engine's (`MovementInertia::by_mod`): it works inside the physics step. Both are kept in
+`CameraLayerState`, dropped with their mod.
+
+## 11.4 The first-person view and hands (`first-person-feel`) [design]
+
+For the First-person feel rows, which leave the settings page for a code mod (#9744, #9797). No
+new permission: the weapon is read under `game.read`, its pace set under `physics.write` (it
+changes how soon the player can shoot), the two looks under `input.bind`, as the camera's. The
+mod works out the pace (the weight classes, the attributes' shares); `MovementInertia` uses it as
+given (`pace_by_mod`). The camera motion and the eased clips stay the engine's: the bob goes by
+the footfalls of the arms' own clip in the same frame and shares its breath with the gun, and the
+fades happen inside the pose, where a mod does not run. Kept in `CameraLayerState`, dropped with
+their mod.
+
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]
 
 Gated by `events` (`api = "0.4"`). Mods subscribe/unsubscribe via
@@ -374,5 +428,7 @@ The bundled Luau script host (`crates/fnv-codemod/assets/luau_host.wasm`)
 implements all `0.1`–`0.3.1` modules (including `coop_net`) plus all non-motion
 `0.4` modules (`radio_audio`, `combat_vats`, `camera_cinematic`,
 `world_destruct`, `procedural_gfx`, `external_bridge`, `world_builder_v04`,
-`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `events_v04`). Motion-tier
+`vfx_render_v04`, `anim_ik_v04`, `dialogue_v04`, `third_person_camera`,
+`third_person_body`, `player_gait`, `first_person_feel`,
+`events_v04`). Motion-tier
 interfaces remain Wasm-only.

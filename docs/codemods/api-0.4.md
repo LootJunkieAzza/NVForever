@@ -36,6 +36,10 @@ checks.
 | `vfx.draw` / `render.material` / `assets.preload` *(0.2+/0.3+/0.3.1+)* | `vfx-render-v04` | Static prop batches, local reflection probes, GPU texture capability queries |
 | `anim.rig` / `combat.vats` *(0.3+/0.4)* | `anim-ik-v04` | `NavGraph` rig locomotion and joint-bound physics/VATS hit proxies |
 | `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
+| `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-camera` | Read the third-person camera (aiming, wheel distance, circling) and give it a spot |
+| `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-body` | Read how the player's third-person body moves and lay a lean, turn and trail over it |
+| `game.read` / `physics.write` *(0.1+/0.2+)* | `player-gait` | Read how the player moves on foot, sprint them and set the ground inertia |
+| `game.read` / `physics.write` / `input.bind` *(0.1+/0.2+)* | `first-person-feel` | Read the weapon in hand, set the pace it is drawn and aimed at, and have the engine's camera motion and eased clips on |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -108,6 +112,10 @@ permissions = ["events", "audio.radio"]
 | `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
 | `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
+| `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
+| `third-person-body` | `nvf.third_person_body` (`state`, `set_offset`) | `v04::third_person_body` |
+| `player-gait` | `nvf.player_gait` (`state`, `set_sprint`, `set_ground_weight`) | `v04::player_gait` |
+| `first-person-feel` | `nvf.first_person_feel` (`state`, `set_weapon_pace`, `set_camera_motion`, `set_clip_smoothing`) | `v04::first_person_feel` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
@@ -245,3 +253,87 @@ are Wasm-only.
   `close-dialogue-scene`.
 - Subscribe to `events-v04::dialogue-choice` and `dialogue-closed`. Modal input
   leases always release cleanly on close, `Esc`, interrupt, or mod unload.
+
+### 11. The third-person camera (`third-person-camera`)
+- `get-camera-state` (`game.read`) tells whether the player's own third-person view shows,
+  whether a gun is aimed or the weapon out, how far behind the mouse wheel has the camera
+  and how far it is turned from behind the player. None until the player is in the world.
+- `set-camera-spot` (`input.bind`) puts the camera right and up of the player's upper body
+  (within 200 units), no farther behind than `max-distance`. Set it when it should change,
+  not every frame: it stays until the mod sets another or none, or is unloaded. The game
+  moves the camera there and back, keeps it out of walls and centres it while the player
+  circles, and leaves first person and conversations alone. With several mods, the latest
+  to take the camera has it; it also goes before the settings page's own spots.
+- `start-orbit` (`input.bind`) lets the look circle the camera around the player instead of
+  turning them: the mouse's turn across and up and down as multiples of the view's (above 0,
+  at most 20), and an optional farthest distance. It lasts until `stop-orbit`, or until the
+  player moves, leaves third person or opens a menu, or another camera takes the view; it
+  does not start while one of those holds. `camera-state.orbiting` tells whether it is on.
+- `get-posture` (`game.read`) tells whether the player sneaks, has the weapon out, aims, holds the
+  attack control with it out, and whether an idle animation plays on them. None on the first call.
+- `set-free-camera` (`input.bind`) detaches the camera (360-degree movement): in third person the
+  look turns the camera, not the player. `body` says what the body does: `travel` turns it to the
+  way it is pushed, as the camera sees it, and it goes straight ahead; `face` turns it to where the
+  camera looks, after which the camera is behind it again; `hold` keeps its heading. Only `travel`
+  takes the camera away from the player's back. The shares say how quickly it turns: how much of
+  the turn left is made each 60th of a second (0.02 to 1). Set it when it should change; it stays
+  until the mod sets another or none, or is unloaded, and goes before the settings' own detached
+  camera. First person, furniture, conversations and cinematics are left alone.
+
+```lua
+function on_event(kind, _data)
+    if kind ~= "tick" then return end
+    local cam = nvf.third_person_camera
+    local now = cam.state()
+    local aiming = now ~= nil and now.aiming
+    if aiming ~= was_aiming then
+        was_aiming = aiming
+        cam.set_spot(if aiming then { right = 35, up = 5, max_distance = 70 } else nil)
+    end
+end
+```
+
+### 12. The player's third-person body (`third-person-body`)
+- `get-body-state` (`game.read`) tells how the body moves: its speed ahead, sideways and up,
+  whether it is in the air, aiming, armed or indoors, where the camera looks off its heading,
+  and counts of footfalls and placements (a load, a door). None on the first call: the game
+  works it out only once a mod has asked. `ready` is false while the body is not the player's to
+  move: first person, furniture, an idle, a conversation's close-up, the Pip-Boy, a script.
+- `set-body-offset` (`input.bind`) lays a lean, turns, a shift and a camera height over the
+  pose the game gives the body. It stays until the mod sets another or none, so a mod that
+  moves the body sets it every tick, and works out its own smoothing. The game fades it in,
+  and out when the mod lets go, is unloaded, or `ready` is false. Leans add to the detached
+  camera's, within 24 degrees in all; NVForever's own third-person body motion stands aside
+  meanwhile. With several mods, the latest to set one has it.
+- While an offset is set, a run to the left plays the run to the right mirrored, as with
+  NVForever's own third-person body motion, so both sides turn the hips alike.
+- A mod sees the frame's movement after the body is posed, so an offset shows a frame later.
+  To pose bones yourself in the same frame, use `pose-control` (Wasm).
+
+### 13. The player's sprint and ground inertia (`player-gait`)
+- `get-gait-state` (`game.read`) tells what a sprint goes by: the movement keys after the
+  engine's locks, sneaking, aiming, attacking, reloading, swapping weapons, over-encumbered,
+  in water, and Action Points. None on the first call: the game works it out only once a mod
+  has asked. `action-points-free` is god mode, where the two amounts are 0.
+- `set-sprint` (`physics.write`) sprints the player: how much (`share`), how fast, what it
+  costs a second, how out of breath they look and which heartbeat plays. The engine eases the
+  share, spends the Action Points (never below none, and none come back meanwhile), and plays
+  the run clips and the sprint's own look. It stays until the mod sets another or none, so set
+  it every tick; when to stop is the mod's to decide, except that nothing sprints without a movement key.
+  NVForever's own Sprint stands aside.
+- `set-ground-weight` (`physics.write`) turns the engine's ground inertia on at a weight from
+  0.25 to 1, whatever the settings say; none gives it back to them.
+- With several mods, the latest to ask has each of the two. Unloading the mod lets go of both.
+
+### 14. The first-person view and hands (`first-person-feel`)
+- `get-weapon-feel` (`game.read`) tells what a weapon's pace goes by: the weight of the weapon in
+  hand (none for fists), the player's Agility and Strength now, and the game's own pace for them.
+  None on the first call.
+- `set-weapon-pace` (`physics.write`) sets how fast the weapon is drawn and put away, the seconds
+  aiming takes to come up and go down, and how long the hands take to come back from a reload or an
+  attack. Used as given, whatever the settings say; the Equip Speed perks still come on top. The
+  latest mod to set one has it, until it sets none or is unloaded.
+- `set-camera-motion` (`input.bind`) has the engine's first-person camera motion on: the head bob,
+  the breathing, out of breath after a run, and a blow's jolt. `set-clip-smoothing` (`input.bind`)
+  has its eased first-person clips on. Both are on while the settings or any mod have them on, so
+  a mod can turn them on but not off for the player.

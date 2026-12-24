@@ -2092,6 +2092,9 @@ struct Motion {
     third: ThirdMotion,
     /// A footfall of the body in view since it was last posed ([`collect_footsteps`]).
     third_step: bool,
+    /// What a code mod was last told of the body (`third-person-body`, API 0.4); its counts
+    /// go on from there.
+    mod_state: nvf_play::codemod_p2a::fnv_codemod::phase2b::BodyState,
     /// Down the sights: how far the upper body is held square to the view, 0–1
     /// ([`turn_upper_body`]).
     third_square: f32,
@@ -2183,6 +2186,7 @@ impl Default for Motion {
             placed_seen: None,
             third: ThirdMotion::default(),
             third_step: false,
+            mod_state: default(),
             third_square: 0.0,
             third_told: None,
             first_body_told: None,
@@ -6393,7 +6397,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, (Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<Res<nvf_play::codemod_p3c::Phase3cBridge>>), Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (posed_by_mod, root_by_mod, first_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::codemod_p4a::PlayerPosedByMod>>, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>, Option<Res<nvf_play::codemod_p4a::PlayerFirstPersonBody>>)),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (posed_by_mod, root_by_mod, first_by_mod, cam_layers, mod_bridge)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::codemod_p4a::PlayerPosedByMod>>, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>, Option<Res<nvf_play::codemod_p4a::PlayerFirstPersonBody>>, Option<Res<nvf_play::codemod_p2b::CameraLayerState>>, Option<Res<nvf_play::codemod_p2b::Phase2bBridge>>)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -6426,6 +6430,16 @@ fn drive_body(
     // A footfall since the body was last posed is used this frame or dropped, never kept
     // through furniture, death or a missing body to arrive after.
     let third_step = std::mem::take(&mut state.motion.third_step);
+    // What a code mod lays over the third-person body (`third-person-body`, API 0.4), and how
+    // the body moves for it, said only once a mod has asked.
+    let mod_offset = cam_layers.as_deref().and_then(|c| c.body_offset());
+    let mod_bridge = mod_bridge.as_deref().filter(|b| b.body_state_asked());
+    if let Some(b) = mod_bridge {
+        state.motion.mod_state.footsteps = state.motion.mod_state.footsteps.wrapping_add(u32::from(third_step));
+        // Every way out below but the end (furniture, death, no body) leaves it not the
+        // player's own.
+        b.publish_body_state(state.body.as_ref().map(|_| nvf_play::codemod_p2a::fnv_codemod::phase2b::BodyState { heading: player.heading, pitch: player.pitch, footsteps: state.motion.mod_state.footsteps, placements: state.motion.mod_state.placements, ..default() }));
+    }
     let Some(body) = state.body.as_mut() else {
         player.body_eye = None;
         view.pivot = None;
@@ -6503,6 +6517,7 @@ fn drive_body(
     m.placed_seen = player.placed;
     if placed {
         m.third.reset();
+        m.mod_state.placements = m.mod_state.placements.wrapping_add(1);
     }
     if dt > 0.0 && !placed {
         // The step's speed, velocity and turn rate, smoothed alike at any frame rate.
@@ -6656,7 +6671,7 @@ fn drive_body(
         view.pivot = eye.map(|e| [o.pos[0], o.pos[1], e.z + 5.0 + lift]);
         m.head.pivot_reset();
         // The third-person body motion stands aside on furniture (lying down too) and fades.
-        m.third.update(&state.third_motion, &ThirdMotionInput { dt, heading: player.heading, pitch: player.pitch, footstep: third_step, ..default() });
+        m.third.update(&state.third_motion, &ThirdMotionInput { dt, heading: player.heading, pitch: player.pitch, footstep: third_step, offset: mod_offset, ..default() });
         anim.ready = false;
         anim.muzzle = None;
         anim.casing = None;
@@ -6824,6 +6839,8 @@ fn drive_body(
     let smooth_with = inertia.as_deref().filter(|i| i.smooth_hands());
     let smooth = smooth_with.is_some();
     let advanced = inertia.as_deref().is_none_or(|i| i.advanced);
+    // Camera Motion: the settings page's, or a code mod's (`first-person-feel`, #9797).
+    let camera_motion = (advanced && state.head_bob) || cam_layers.as_deref().is_some_and(|c| c.camera_motion());
     let is_toddler = toddler.as_deref().is_some_and(|t| t.active);
     if let Some(t) = toddler.as_deref_mut() {
         t.clip_walk_speed = if t.active {
@@ -6859,7 +6876,7 @@ fn drive_body(
         aim_dt,
         stance,
         dirs: direction_weights(forward, right),
-        mirror_left: motion_on && advanced && third_view,
+        mirror_left: ((motion_on && advanced) || mod_offset.is_some()) && third_view,
         fast,
         female: body.female,
         // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
@@ -6935,8 +6952,15 @@ fn drive_body(
     // A code mod that poses the player's body (`pose-control`) leans it itself: the lean
     // into starts, stops and turns stands aside (`nvf_play::codemod_p4a::PlayerPosedByMod`).
     let mut settings = state.third_motion;
+    // A code mod's detached camera says itself whether the body leans (`set-free-camera`).
+    if let Some(free) = cam_layers.as_deref().and_then(|c| c.free_camera()) {
+        settings.accel_lean = free.lean;
+    }
     settings.accel_lean &= !posed_by_mod.as_deref().is_some_and(|m| m.0);
-    let scripted = (settings.on || settings.accel_lean) && script_moves_body(&body.third.animator, &parents, &script_nodes);
+    // A mod that moves the body itself (`third-person-body`) takes the main switch's place, so
+    // the two never add up.
+    settings.on &= mod_offset.is_none();
+    let scripted = (settings.on || settings.accel_lean || mod_offset.is_some() || mod_bridge.is_some()) && script_moves_body(&body.third.animator, &parents, &script_nodes);
     let stood_down = settings.on && scripted;
     if stood_down != m.third_stood_down {
         m.third_stood_down = stood_down;
@@ -6946,34 +6970,53 @@ fn drive_body(
     }
     let pipboy_up = pipboy.is_some() || check.0.kind != nvf_play::pipboy::glance::Check::None;
     let own = !talk.close_up() && idles.held.is_none() && !idles.third.covers() && !pipboy_up && sequences.third.is_empty() && control.portrait.is_none();
-    let body_motion = m.third.update(
-        &settings,
-        &ThirdMotionInput {
-            dt,
-            active: settings.on && advanced && third_view && own && !stood_down,
-            velocity: m.velocity,
-            vertical_speed: vertical,
-            airborne: m.falling,
-            heading: player.heading,
-            pitch: player.pitch,
-            // Where the camera looks off the body's heading (the Detached camera, Toggle POV
-            // circling): the head turns toward it (#7805).
-            look_yaw: control.view_heading(player.heading) - player.heading,
-            aiming: control.aiming,
-            weapon_out: m.hands.phase == WeaponPhase::Drawn,
-            moving: (d.auto_walk > 0.0 || intent.forward != 0.0 || intent.right != 0.0) && m.speed > THIRD_MOVING,
-            interior: location.as_deref().is_some_and(|l| l.interior.is_some()),
-            // The forward clip leads the blend (a diagonal mixes it with a sideways one) and
-            // no jump plays; a strafe, its sideways clip leading, keeps the hips square.
-            diagonal_allowed: !m.falling && frame.dirs.is_some_and(|[(along, ahead), (_, aside)]| along == Dir::Forward && ahead >= aside),
-            // The Detached camera's 360-degree movement already turns the body to the way it
-            // goes, the weapon away or out (not while it holds still for a special idle).
-            turns_to_travel: free_turn.is_some_and(|t| t.mode == nvf_play::control::FreeMode::Travel),
-            running: fast,
-            body_own: third_view && own && !scripted,
-            footstep: third_step,
-        },
-    );
+    let motion = ThirdMotionInput {
+        dt,
+        active: settings.on && advanced && third_view && own && !stood_down,
+        velocity: m.velocity,
+        vertical_speed: vertical,
+        airborne: m.falling,
+        heading: player.heading,
+        pitch: player.pitch,
+        // Where the camera looks off the body's heading (the Detached camera, Toggle POV
+        // circling): the head turns toward it (#7805).
+        look_yaw: control.view_heading(player.heading) - player.heading,
+        aiming: control.aiming,
+        weapon_out: m.hands.phase == WeaponPhase::Drawn,
+        moving: (d.auto_walk > 0.0 || intent.forward != 0.0 || intent.right != 0.0) && m.speed > THIRD_MOVING,
+        interior: location.as_deref().is_some_and(|l| l.interior.is_some()),
+        // The forward clip leads the blend (a diagonal mixes it with a sideways one) and
+        // no jump plays; a strafe, its sideways clip leading, keeps the hips square.
+        diagonal_allowed: !m.falling && frame.dirs.is_some_and(|[(along, ahead), (_, aside)]| along == Dir::Forward && ahead >= aside),
+        // The Detached camera's 360-degree movement already turns the body to the way it
+        // goes, the weapon away or out (not while it holds still for a special idle).
+        turns_to_travel: free_turn.is_some_and(|t| t.mode == nvf_play::control::FreeMode::Travel),
+        running: fast,
+        body_own: third_view && own && !scripted,
+        footstep: third_step,
+        offset: mod_offset,
+    };
+    if let Some(b) = mod_bridge {
+        m.mod_state = nvf_play::codemod_p2a::fnv_codemod::phase2b::BodyState {
+            ready: motion.body_own,
+            speed_right: motion.velocity.x,
+            speed_ahead: motion.velocity.y,
+            speed_up: motion.vertical_speed,
+            airborne: motion.airborne,
+            moving: motion.moving,
+            clip_ahead: motion.diagonal_allowed,
+            turns_to_travel: motion.turns_to_travel,
+            heading: motion.heading,
+            pitch: motion.pitch,
+            look_yaw: motion.look_yaw,
+            aiming: motion.aiming,
+            weapon_out: motion.weapon_out,
+            interior: motion.interior,
+            ..m.mod_state
+        };
+        b.publish_body_state(Some(m.mod_state));
+    }
+    let body_motion = m.third.update(&settings, &motion);
     let body_motion = if third_view { body_motion } else { ThirdMotionPose::NONE };
     let (motion_gain, lean_gain) = (m.third.gain(), m.third.accel_gain());
     if motion_gain > 0.0 || lean_gain > 0.0 {
@@ -7042,7 +7085,7 @@ fn drive_body(
     let kick = if attack_now && matches!(prefix, "1hp" | "2hr" | "2ha" | "2hh" | "2hl") { 0.7 + 0.6 * nvf_play::ease::smoothstep(2.0, 20.0, gun_weight) } else { 0.0 };
     // The blows taken since last frame, as one punch (already in the view's frame).
     let punch = blows.as_deref_mut().map_or(Vec3::ZERO, |b| std::mem::take(&mut b.punch));
-    let punch = if advanced && state.head_bob { punch } else { Vec3::ZERO };
+    let punch = if camera_motion { punch } else { Vec3::ZERO };
     let hard_landings = inertia.as_deref().is_some_and(|i| i.landing_weight());
     // The arms' field of view: the console's `fov` can ask for another first-person field
     // of view; otherwise the settings page's (`--viewmodel-fov`). The sway, tuned at the
@@ -7095,7 +7138,7 @@ fn drive_body(
             } },
             kick: if live { 0.0 } else { kick },
             punch: if live { Vec3::ZERO } else { punch },
-            exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
+            exertion: if camera_motion { m.head.exertion() } else { 0.0 },
             reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
             on: sway_runs(state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
@@ -7118,18 +7161,18 @@ fn drive_body(
             airborne: m.falling,
             velocity: m.velocity,
             vertical,
-            out_of_breath: advanced && state.head_bob,
+            out_of_breath: camera_motion,
             hard_landings,
             // The take-off and landing dip is Movement Inertia's, the rest Camera Motion's.
             landing: hard_landings && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
-            breathing: advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            breathing: camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
             // The view's nudge back from a shot is Advanced Recoil's.
             kick: if soft_recoil { kick } else { 0.0 },
             punch,
-            on: advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            on: camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
             // Sprint's bob and its out of breath, Camera Motion's (`sprint_view.rs`).
             sprint: sprint_share,
-            winded: if advanced && state.head_bob { winded } else { 0.0 },
+            winded: if camera_motion { winded } else { 0.0 },
         });
         at = [at[0] + o.x, at[1] + o.y, at[2] + o.z];
         moved[1] = o != Vec3::ZERO;
@@ -7391,7 +7434,7 @@ fn drive_body(
     // view about its own line, so the crosshair's point and the aim stay.
     let stride = stride_phase.unwrap_or(0.0);
     // None started in a conversation's close-up, whose view is upright ([`TalkZoom::view`]).
-    let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
+    let roll_on = camera_motion && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
     let roll = m.sprint.roll(stride, sprint_share, roll_on, dt) + mod_view.map_or(0.0, |[_, r]| r);
     if roll != 0.0 && player.body_view.is_none() && !third_view {
         player.body_view = Some(crate::sprint_view::rolled_view(player.heading, player.pitch, roll));

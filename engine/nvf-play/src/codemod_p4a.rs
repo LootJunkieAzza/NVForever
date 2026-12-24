@@ -1543,7 +1543,7 @@ pub fn motion_prepare(
         .0
         .as_deref()
         .zip(sprinting.1.as_deref())
-        .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
+        .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, s.sprint_speed.unwrap_or(t.speed)));
     let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person, sprint);
     // Drawn until the put-away clip is over, so a mod keeps the arms on the
     // game's clip for it (the weapon is put away the moment it is asked).

@@ -9,8 +9,9 @@ use nvforever_codemod::v02::weather_sky::Rgb;
 use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
     anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
-    procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04, world_destruct, ActorCue,
-    BatchInstance, BlitOp, CameraKeyframe, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
+    first_person_feel, procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset,
+    CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
     DialogueCloseReason, DialogueLayout, DialogueSceneSpec, DialogueStageSpec, EventV04,
     EventV04Kind, FractureStage, HeightfieldSpec, HttpHeader, HttpMethod, HttpRequestSpec,
@@ -202,6 +203,10 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_vfx_render_v04(lua, &nvf)?;
     install_anim_ik_v04(lua, &nvf)?;
     install_dialogue_v04(lua, &nvf)?;
+    install_third_person_camera(lua, &nvf)?;
+    install_third_person_body(lua, &nvf)?;
+    install_player_gait(lua, &nvf)?;
+    install_first_person_feel(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1097,6 +1102,315 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("dialogue_v04", m)?;
+    Ok(())
+}
+
+/// `nvf.third_person_camera` (#9752): `state()`, `set_spot(spot or nil)`,
+/// `posture()`, `set_free(camera or nil)`, `start_orbit(orbit)`
+/// and `stop_orbit()`.
+fn install_third_person_camera(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match third_person_camera::get_camera_state() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(c)) => {
+                let t = lua.create_table()?;
+                t.set("third_person", c.third_person)?;
+                t.set("aiming", c.aiming)?;
+                t.set("weapon_out", c.weapon_out)?;
+                t.set("wheel_distance", c.wheel_distance)?;
+                t.set("orbit_yaw", c.orbit_yaw)?;
+                t.set("orbiting", c.orbiting)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_spot",
+        lua.create_function(|lua, spot: Option<Table>| {
+            let spot = spot
+                .map(|t| {
+                    let need = |key: &str| {
+                        opt_f32(&t, key)?
+                            .ok_or_else(|| Error::runtime(format!("missing number field {key:?}")))
+                    };
+                    Ok::<_, Error>(CameraSpot {
+                        right: need("right")?,
+                        up: need("up")?,
+                        max_distance: opt_f32(&t, "max_distance")?,
+                    })
+                })
+                .transpose()?;
+            match third_person_camera::set_camera_spot(spot) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "start_orbit",
+        lua.create_function(|lua, t: Table| {
+            let need = |key: &str| {
+                opt_f32(&t, key)?
+                    .ok_or_else(|| Error::runtime(format!("missing number field {key:?}")))
+            };
+            let orbit = CameraOrbit {
+                turn_across: need("turn_across")?,
+                turn_up_down: need("turn_up_down")?,
+                max_distance: opt_f32(&t, "max_distance")?,
+            };
+            match third_person_camera::start_orbit(orbit) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "stop_orbit",
+        lua.create_function(|lua, ()| match third_person_camera::stop_orbit() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "posture",
+        lua.create_function(|lua, ()| match third_person_camera::get_posture() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(p)) => {
+                let t = lua.create_table()?;
+                t.set("sneaking", p.sneaking)?;
+                t.set("weapon_out", p.weapon_out)?;
+                t.set("aiming", p.aiming)?;
+                t.set("firing", p.firing)?;
+                t.set("idling", p.idling)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_free",
+        lua.create_function(|lua, camera: Option<Table>| {
+            use third_person_camera::{BodyTurn, FreeCamera};
+            let camera = camera
+                .map(|t| {
+                    Ok::<_, Error>(FreeCamera {
+                        body: match t.get::<Option<String>>("body")?.as_deref() {
+                            Some("travel") => BodyTurn::Travel,
+                            Some("face") => BodyTurn::Face,
+                            Some("hold") => BodyTurn::Hold,
+                            _ => return Err(Error::runtime("body must be travel, face or hold")),
+                        },
+                        travel_share: opt_f32(&t, "travel_share")?.unwrap_or(0.1),
+                        face_share: opt_f32(&t, "face_share")?.unwrap_or(0.2),
+                        lean: t.get::<Option<bool>>("lean")?.unwrap_or(false),
+                    })
+                })
+                .transpose()?;
+            match third_person_camera::set_free_camera(camera) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("third_person_camera", m)?;
+    Ok(())
+}
+
+/// `nvf.third_person_body` (#9744): `state()` and `set_offset(offset or nil)`; a field left
+/// out of an offset is 0.
+fn install_third_person_body(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match third_person_body::get_body_state() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(b)) => {
+                let t = lua.create_table()?;
+                t.set("ready", b.ready)?;
+                t.set("speed_right", b.speed_right)?;
+                t.set("speed_ahead", b.speed_ahead)?;
+                t.set("speed_up", b.speed_up)?;
+                t.set("airborne", b.airborne)?;
+                t.set("moving", b.moving)?;
+                t.set("clip_ahead", b.clip_ahead)?;
+                t.set("turns_to_travel", b.turns_to_travel)?;
+                t.set("heading", b.heading)?;
+                t.set("pitch", b.pitch)?;
+                t.set("look_yaw", b.look_yaw)?;
+                t.set("aiming", b.aiming)?;
+                t.set("weapon_out", b.weapon_out)?;
+                t.set("interior", b.interior)?;
+                t.set("footsteps", b.footsteps)?;
+                t.set("placements", b.placements)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_offset",
+        lua.create_function(|lua, offset: Option<Table>| {
+            let offset = offset
+                .map(|t| {
+                    let part = |key: &str| Ok::<_, Error>(opt_f32(&t, key)?.unwrap_or(0.0));
+                    Ok::<_, Error>(BodyOffset {
+                        lean_ahead: part("lean_ahead")?,
+                        lean_right: part("lean_right")?,
+                        turn: part("turn")?,
+                        shift_right: part("shift_right")?,
+                        shift_ahead: part("shift_ahead")?,
+                        waist_turn: part("waist_turn")?,
+                        chest_tilt: part("chest_tilt")?,
+                        head_turn: part("head_turn")?,
+                        head_look: part("head_look")?,
+                        head_tilt: part("head_tilt")?,
+                        camera_up: part("camera_up")?,
+                    })
+                })
+                .transpose()?;
+            match third_person_body::set_body_offset(offset) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("third_person_body", m)?;
+    Ok(())
+}
+
+/// `nvf.first_person_feel` (#9744): `state()`, `set_weapon_pace(pace or nil)`,
+/// `set_camera_motion(on)` and `set_clip_smoothing(on)`.
+fn install_first_person_feel(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match first_person_feel::get_weapon_feel() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(f)) => {
+                let t = lua.create_table()?;
+                t.set("weapon_weight", f.weapon_weight)?;
+                t.set("agility", f.agility)?;
+                t.set("strength", f.strength)?;
+                t.set("draw", f.draw)?;
+                t.set("aim_up", f.aim_up)?;
+                t.set("aim_down", f.aim_down)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_weapon_pace",
+        lua.create_function(|lua, pace: Option<Table>| {
+            let pace = pace
+                .map(|t| {
+                    let part = |key: &str| {
+                        opt_f32(&t, key)?
+                            .ok_or_else(|| Error::runtime(format!("weapon pace needs {key}")))
+                    };
+                    Ok::<_, Error>(first_person_feel::WeaponPace {
+                        draw: part("draw")?,
+                        aim_up: part("aim_up")?,
+                        aim_down: part("aim_down")?,
+                        hands: opt_f32(&t, "hands")?.unwrap_or(1.0),
+                    })
+                })
+                .transpose()?;
+            match first_person_feel::set_weapon_pace(pace) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "set_camera_motion",
+        lua.create_function(|lua, on: bool| match first_person_feel::set_camera_motion(on) {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_clip_smoothing",
+        lua.create_function(|lua, on: bool| match first_person_feel::set_clip_smoothing(on) {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    nvf.set("first_person_feel", m)?;
+    Ok(())
+}
+
+/// `nvf.player_gait` (#9744): `state()`, `set_sprint(sprint or nil)` and
+/// `set_ground_weight(weight or nil)`.
+fn install_player_gait(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "state",
+        lua.create_function(|lua, ()| match player_gait::get_gait_state() {
+            Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+            Ok(Some(g)) => {
+                let t = lua.create_table()?;
+                t.set("ahead", g.ahead)?;
+                t.set("aside", g.aside)?;
+                t.set("sneaking", g.sneaking)?;
+                t.set("aiming", g.aiming)?;
+                t.set("attacking", g.attacking)?;
+                t.set("reloading", g.reloading)?;
+                t.set("swapping_weapon", g.swapping_weapon)?;
+                t.set("overencumbered", g.overencumbered)?;
+                t.set("in_water", g.in_water)?;
+                t.set("toddler", g.toddler)?;
+                t.set("action_points", g.action_points)?;
+                t.set("action_points_most", g.action_points_most)?;
+                t.set("action_points_free", g.action_points_free)?;
+                Ok(MultiValue::from_iter([Value::Table(t)]))
+            }
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    m.set(
+        "set_sprint",
+        lua.create_function(|lua, sprint: Option<Table>| {
+            let sprint = sprint
+                .map(|t| {
+                    let part = |key: &str, or: f32| {
+                        Ok::<_, Error>(opt_f32(&t, key)?.unwrap_or(or))
+                    };
+                    Ok::<_, Error>(player_gait::Sprint {
+                        share: part("share", 0.0)?,
+                        speed: part("speed", 1.0)?,
+                        action_points_per_second: part("action_points_per_second", 0.0)?,
+                        winded: part("winded", 0.0)?,
+                        heartbeat: match t.get::<Option<String>>("heartbeat")?.as_deref() {
+                            None | Some("off") => player_gait::Heartbeat::Off,
+                            Some("slow") => player_gait::Heartbeat::Slow,
+                            Some("fast") => player_gait::Heartbeat::Fast,
+                            Some(_) => {
+                                return Err(Error::runtime("heartbeat must be off, slow or fast"))
+                            }
+                        },
+                    })
+                })
+                .transpose()?;
+            match player_gait::set_sprint(sprint) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "set_ground_weight",
+        lua.create_function(|lua, weight: Option<f32>| {
+            match player_gait::set_ground_weight(weight) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("player_gait", m)?;
     Ok(())
 }
 

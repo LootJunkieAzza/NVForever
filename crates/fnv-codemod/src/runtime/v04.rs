@@ -91,9 +91,9 @@ mod wit_v04 {
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
     anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, first_person, greybox, motion_debug, motion_kernels, motion_types, movement_control,
-    physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
-    world_destruct,
+    events_v04, external_bridge, first_person, first_person_feel, greybox, motion_debug, motion_kernels, motion_types,
+    movement_control, physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
+    third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -2620,6 +2620,296 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl Data {
+    /// `first-person-feel`'s orders: each is kept by the engine for this mod.
+    fn feel_command(
+        &mut self,
+        permission: &str,
+        command: impl FnOnce(crate::modifiers::OwnerScope) -> crate::phase2b::Phase2bCommand,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("first-person-feel", permission)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(&owner, command(owner.clone()));
+        Ok(())
+    }
+}
+
+impl first_person_feel::Host for Data {
+    fn get_weapon_feel(&mut self) -> Result<Option<first_person_feel::WeaponFeel>, types::Error> {
+        self.v04_read_stage("first-person-feel", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.weapon_feel()).map(|f| first_person_feel::WeaponFeel {
+            weapon_weight: f.weapon_weight,
+            agility: f.agility,
+            strength: f.strength,
+            draw: f.draw,
+            aim_up: f.aim_up,
+            aim_down: f.aim_down,
+        }))
+    }
+
+    fn set_weapon_pace(
+        &mut self,
+        pace: Option<first_person_feel::WeaponPace>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, WeaponPace};
+        let pace = pace
+            .map(|p| {
+                WeaponPace { draw: p.draw, aim_up: p.aim_up, aim_down: p.aim_down, hands: p.hands }
+                    .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        self.feel_command("physics.write", |owner| Phase2bCommand::SetWeaponPace { owner, pace })
+    }
+
+    fn set_camera_motion(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetCameraMotion {
+            owner,
+            on,
+        })
+    }
+
+    fn set_clip_smoothing(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetClipSmoothing {
+            owner,
+            on,
+        })
+    }
+}
+
+impl player_gait::Host for Data {
+    fn get_gait_state(&mut self) -> Result<Option<player_gait::GaitState>, types::Error> {
+        self.v04_read_stage("player-gait", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.gait_state()).map(|g| player_gait::GaitState {
+            ahead: g.ahead,
+            aside: g.aside,
+            sneaking: g.sneaking,
+            aiming: g.aiming,
+            attacking: g.attacking,
+            reloading: g.reloading,
+            swapping_weapon: g.swapping_weapon,
+            overencumbered: g.overencumbered,
+            in_water: g.in_water,
+            toddler: g.toddler,
+            action_points: g.action_points,
+            action_points_most: g.action_points_most,
+            action_points_free: g.action_points_free,
+        }))
+    }
+
+    fn set_sprint(&mut self, sprint: Option<player_gait::Sprint>) -> Result<(), types::Error> {
+        use crate::phase2b::{GaitSprint, Phase2bCommand, SprintHeartbeat};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        let sprint = sprint
+            .map(|s| {
+                GaitSprint {
+                    share: s.share,
+                    speed: s.speed,
+                    action_points_per_second: s.action_points_per_second,
+                    winded: s.winded,
+                    heartbeat: match s.heartbeat {
+                        player_gait::Heartbeat::Off => SprintHeartbeat::Off,
+                        player_gait::Heartbeat::Slow => SprintHeartbeat::Slow,
+                        player_gait::Heartbeat::Fast => SprintHeartbeat::Fast,
+                    },
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGaitSprint { owner: owner.clone(), sprint },
+        );
+        Ok(())
+    }
+
+    fn set_ground_weight(&mut self, weight: Option<f32>) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, LEAST_GROUND_WEIGHT};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        if weight.is_some_and(|w| !w.is_finite()) {
+            return Err(invalid_arg("ground weight must be finite"));
+        }
+        let weight = weight.map(|w| w.clamp(LEAST_GROUND_WEIGHT, 1.0));
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGroundWeight { owner: owner.clone(), weight },
+        );
+        Ok(())
+    }
+}
+
+impl third_person_body::Host for Data {
+    fn get_body_state(&mut self) -> Result<Option<third_person_body::BodyState>, types::Error> {
+        self.v04_read_stage("third-person-body", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.body_state()).map(|b| third_person_body::BodyState {
+            ready: b.ready,
+            speed_right: b.speed_right,
+            speed_ahead: b.speed_ahead,
+            speed_up: b.speed_up,
+            airborne: b.airborne,
+            moving: b.moving,
+            clip_ahead: b.clip_ahead,
+            turns_to_travel: b.turns_to_travel,
+            heading: b.heading,
+            pitch: b.pitch,
+            look_yaw: b.look_yaw,
+            aiming: b.aiming,
+            weapon_out: b.weapon_out,
+            interior: b.interior,
+            footsteps: b.footsteps,
+            placements: b.placements,
+        }))
+    }
+
+    fn set_body_offset(
+        &mut self,
+        offset: Option<third_person_body::BodyOffset>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-body", "input.bind")?;
+        let offset = offset
+            .map(|o| {
+                crate::phase2b::BodyOffset {
+                    lean_ahead: o.lean_ahead,
+                    lean_right: o.lean_right,
+                    turn: o.turn,
+                    shift_right: o.shift_right,
+                    shift_ahead: o.shift_ahead,
+                    waist_turn: o.waist_turn,
+                    chest_tilt: o.chest_tilt,
+                    head_turn: o.head_turn,
+                    head_look: o.head_look,
+                    head_tilt: o.head_tilt,
+                    camera_up: o.camera_up,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetBodyOffset { owner: owner.clone(), offset },
+        );
+        Ok(())
+    }
+}
+
+impl third_person_camera::Host for Data {
+    fn get_camera_state(
+        &mut self,
+    ) -> Result<Option<third_person_camera::CameraState>, types::Error> {
+        self.v04_read_stage("third-person-camera", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.camera_state()).map(|c| third_person_camera::CameraState {
+            third_person: c.third_person,
+            aiming: c.aiming,
+            weapon_out: c.weapon_out,
+            wheel_distance: c.wheel_distance,
+            orbit_yaw: c.orbit_yaw,
+            orbiting: c.orbiting,
+        }))
+    }
+
+    fn set_camera_spot(
+        &mut self,
+        spot: Option<third_person_camera::CameraSpot>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        let spot = spot.map(|s| crate::phase2b::CameraSpot {
+            right: s.right,
+            up: s.up,
+            max_distance: s.max_distance,
+        });
+        if let Some(s) = &spot {
+            s.validate().map_err(invalid_arg)?;
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetCameraSpot { owner: owner.clone(), spot },
+        );
+        Ok(())
+    }
+
+    fn start_orbit(&mut self, orbit: third_person_camera::CameraOrbit) -> Result<(), types::Error> {
+        let orbit = crate::phase2b::CameraOrbit {
+            turn: [orbit.turn_across, orbit.turn_up_down],
+            max_distance: orbit.max_distance,
+        };
+        self.set_camera_orbit(Some(orbit))
+    }
+
+    fn stop_orbit(&mut self) -> Result<(), types::Error> {
+        self.set_camera_orbit(None)
+    }
+
+    fn get_posture(&mut self) -> Result<Option<third_person_camera::Posture>, types::Error> {
+        self.v04_read_stage("third-person-camera", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.posture()).map(|p| third_person_camera::Posture {
+            sneaking: p.sneaking,
+            weapon_out: p.weapon_out,
+            aiming: p.aiming,
+            firing: p.firing,
+            idling: p.idling,
+        }))
+    }
+
+    fn set_free_camera(
+        &mut self,
+        camera: Option<third_person_camera::FreeCamera>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{BodyTurn, FreeCamera, Phase2bCommand};
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        let camera = camera
+            .map(|c| {
+                FreeCamera {
+                    body: match c.body {
+                        third_person_camera::BodyTurn::Travel => BodyTurn::Travel,
+                        third_person_camera::BodyTurn::Face => BodyTurn::Face,
+                        third_person_camera::BodyTurn::Hold => BodyTurn::Hold,
+                    },
+                    travel_share: c.travel_share,
+                    face_share: c.face_share,
+                    lean: c.lean,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetFreeCamera { owner: owner.clone(), camera },
+        );
+        Ok(())
+    }
+}
+
+impl Data {
+    fn set_camera_orbit(
+        &mut self,
+        orbit: Option<crate::phase2b::CameraOrbit>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        if let Some(o) = &orbit {
+            o.validate().map_err(invalid_arg)?;
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetCameraOrbit { owner: owner.clone(), orbit },
+        );
+        Ok(())
     }
 }
 

@@ -109,6 +109,10 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
             "globals",
             "spatial-query",
             "spatial-query-ext",
+            "third-person-camera",
+            "third-person-body",
+            "player-gait",
+            "first-person-feel",
         ],
     ),
     v01(
@@ -139,12 +143,19 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "physics.write",
         "Change movement and physics",
-        &["physics-movement", "player-facing", "render-ext", "box-queries"],
+        &[
+            "physics-movement",
+            "player-facing",
+            "render-ext",
+            "box-queries",
+            "player-gait",
+            "first-person-feel",
+        ],
     ),
     v02(
         "input.bind",
         "Add controls and camera changes",
-        &["input-camera", "pad-input", "input-camera-ext", "render-ext"],
+        &["input-camera", "pad-input", "input-camera-ext", "render-ext", "third-person-camera", "third-person-body", "first-person-feel"],
     ),
     v02("anim.play", "Play animations", &["animations", "render-ext"]),
     v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay", "render-ext"]),
@@ -426,6 +437,10 @@ const V04_GATED: &[&str] = &[
     "vfx-render-v04",
     "anim-ik-v04",
     "dialogue-v04",
+    "third-person-camera",
+    "third-person-body",
+    "player-gait",
+    "first-person-feel",
     "events-v04",
     "box-queries",
     "greybox",
@@ -623,6 +638,29 @@ pub(crate) fn import_any_permissions(
             _ => &["anim.rig"],
         },
         "dialogue-v04" => &["dialogue.scene"],
+        "first-person-feel" => match function {
+            Some("get-weapon-feel") => &["game.read"],
+            Some("set-weapon-pace") => &["physics.write"],
+            Some("set-camera-motion" | "set-clip-smoothing") => &["input.bind"],
+            _ => &["game.read", "physics.write", "input.bind"],
+        },
+        "player-gait" => match function {
+            Some("get-gait-state") => &["game.read"],
+            Some("set-sprint" | "set-ground-weight") => &["physics.write"],
+            _ => &["game.read", "physics.write"],
+        },
+        "third-person-body" => match function {
+            Some("get-body-state") => &["game.read"],
+            Some("set-body-offset") => &["input.bind"],
+            _ => &["game.read", "input.bind"],
+        },
+        "third-person-camera" => match function {
+            Some("get-camera-state" | "get-posture") => &["game.read"],
+            Some("set-camera-spot" | "start-orbit" | "stop-orbit" | "set-free-camera") => {
+                &["input.bind"]
+            }
+            _ => &["game.read", "input.bind"],
+        },
         "events-v04" => &["events"],
         // As `physics-movement`'s sweeps (Code Mods 0.4 §33).
         "box-queries" => &["physics.write"],
