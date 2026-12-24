@@ -176,8 +176,11 @@ fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<
 // - `OnTriggerEnter player`, `OnHit player`, `OnDeath player`: any player's.
 //
 // The encounter still runs once, in the host's world (a guest's game runs no world
-// scripts), so each fires once per world. `player.HasPerk` and `player.GetItemCount` stay
-// the host's.
+// scripts), so each fires once per world. A trigger volume of one is set off by a guest
+// under the rules for triggers that only set the world up (below), so its message and sound
+// are the player's who walked in (#8260), as is `player.HasPerk` in that run; in an
+// encounter's other blocks, which nobody walks into, they stay the host's.
+// `player.GetItemCount` is the host's everywhere.
 //
 // ---- triggers that ask the player's perks -------------------------------------------
 //
@@ -221,6 +224,7 @@ fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<
 //   whoever walked in reaches the host's player;
 // - what it shows or plays for "the player" goes to the player who walked in
 //   ([`Game::coop_acting`]);
+// - a random encounter's trigger is one of them where its script passes the same tests;
 // - the players are one side: it runs for the first of them in and the last one out
 //   ([`Game::another_player_in`]).
 //
@@ -594,8 +598,10 @@ fn find_coop_encounters(g: &Game) -> BTreeSet<FormId> {
 /// - **the same one step on**: a reference it sets variables of has no script, or one that
 ///   passes these tests too.
 ///
-/// Not a trigger that asks the player's perks ([`find_coop_perk_triggers`]: each player's
-/// own), nor a random encounter's ([`find_coop_encounters`]).
+/// A random encounter's script ([`find_coop_encounters`]) may name the encounters' own quests,
+/// where their scripts are the world's as well, and what those quests name is not the story's
+/// to it. Not a trigger that asks the player's perks ([`find_coop_perk_triggers`]: each
+/// player's own).
 fn find_coop_shared_triggers(g: &Game) -> BTreeSet<FormId> {
     use crate::game::event::{ON_TRIGGER, ON_TRIGGER_ENTER, ON_TRIGGER_LEAVE};
     let data = g.data;
@@ -603,12 +609,20 @@ fn find_coop_shared_triggers(g: &Game) -> BTreeSet<FormId> {
     let placed: BTreeMap<FormId, FormId> = data.scripted_by_cell.values().chain(data.template_scripted_by_cell.values()).flatten().filter_map(|&r| Some((r, g.ref_script(r)?))).collect();
     let scripts: BTreeSet<FormId> = placed.values().copied().collect();
     let facts: BTreeMap<FormId, EncounterFacts> = scripts.into_iter().filter_map(|s| Some((s, encounter_facts(g, data.enabled_script(s)?, days)))).collect();
-    let named = story_named(g, &BTreeSet::new());
+    let none = BTreeSet::new();
+    let named = story_named(g, &none);
+    // The encounters' own quests, and the story's names without theirs.
+    let encounters = g.coop_encounters();
+    let world_quest = |q: &FormId| data.quests.get(q).and_then(|d| d.script).and_then(|s| data.enabled_script(s)).is_none_or(|u| encounter_facts(g, u, days).world_only);
+    let own_quests: BTreeSet<FormId> = facts.iter().filter(|(s, _)| encounters.contains(*s)).flat_map(|(_, f)| f.quests.iter().copied()).filter(world_quest).collect();
+    let named_but_theirs = story_named(g, &own_quests);
+    let named_for = |s: &FormId| if encounters.contains(s) { &named_but_theirs } else { &named };
+    let quests_for = |s: &FormId| if encounters.contains(s) { &own_quests } else { &none };
     let talk = |p: &FormId| g.package_def(p).is_some_and(|d| d.ty == crate::package::PackageType::Dialogue);
     let mut setup: BTreeSet<FormId> = facts
         .iter()
-        .filter(|(_, f)| f.world_only && !f.story && f.quests.is_empty())
-        .filter(|(_, f)| [&f.controls, &f.acts_on, &f.sets_on].into_iter().all(|r| r.is_disjoint(&named)) && !f.packages.iter().any(talk))
+        .filter(|(s, f)| f.world_only && !f.story && f.quests.is_subset(quests_for(s)))
+        .filter(|(s, f)| [&f.controls, &f.acts_on, &f.sets_on].into_iter().all(|r| r.is_disjoint(named_for(s))) && !f.packages.iter().any(talk))
         .map(|(s, _)| *s)
         .collect();
     // A script that sets a variable for one that fails the tests fails them itself, and so
@@ -624,10 +638,10 @@ fn find_coop_shared_triggers(g: &Game) -> BTreeSet<FormId> {
         }
     }
     let has_trigger = |s: FormId| data.enabled_script(s).is_some_and(|u| [ON_TRIGGER_ENTER, ON_TRIGGER, ON_TRIGGER_LEAVE].iter().any(|&b| u.has_block(b)));
-    let link_free = |r: FormId, s: &FormId| !facts.get(s).is_some_and(|f| f.linked) || g.linked_ref(r).is_none_or(|l| !named.contains(&l));
+    let link_free = |r: FormId, s: &FormId| !facts.get(s).is_some_and(|f| f.linked) || g.linked_ref(r).is_none_or(|l| !named_for(s).contains(&l));
     placed
         .into_iter()
-        .filter(|(r, s)| setup.contains(s) && has_trigger(*s) && !g.coop_perk_triggers().contains(s) && !g.coop_encounters().contains(s) && link_free(*r, s))
+        .filter(|(r, s)| setup.contains(s) && has_trigger(*s) && !g.coop_perk_triggers().contains(s) && link_free(*r, s))
         .map(|(r, _)| r)
         .collect()
 }
@@ -1392,10 +1406,10 @@ impl Game<'_> {
 
     /// Whether `actor` can set off trigger `t`: any actor but another player's does.
     /// Another player's sets off a trigger that asks the player's perks, for itself
-    /// ([`Game::coop_perk_trigger`]), and one that only sets the world up, for all
-    /// ([`Game::coop_shared_trigger`]) unless its volume is its model's (`from_model`: a
-    /// trap, which that player's own game springs). Every other trigger waits for the
-    /// host's own player.
+    /// ([`Game::coop_perk_trigger`]), and one that only sets the world up, a random
+    /// encounter's among them, for all ([`Game::coop_shared_trigger`]) unless its volume is
+    /// its model's (`from_model`: a trap, which that player's own game springs). Every other
+    /// trigger waits for the host's own player.
     pub fn trigger_admits(&self, t: FormId, actor: FormId, from_model: bool) -> bool {
         !self.is_coop_actor(actor) || self.coop_perk_trigger(t) || (!from_model && self.coop_shared_trigger(t))
     }
