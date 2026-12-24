@@ -188,10 +188,14 @@ collection is still attempted when writing the text fails.
   The run log's crash line names the module the code was in and the offset in it (its
   file name only: the folder can be the player's), as the Linux line does. A module that
   is a known overlay another program injects to draw over the picture gets a second line
-  naming that program and telling the player to turn its overlay off or exclude
-  `nvforever.exe` from it; the next start repeats that line as a warning [documented:
-  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`, #4958: RTSS's `RTSSHooks64.dll` so
-  far; more as the store shows them].
+  naming that program and telling the player what to do (turn its overlay off or exclude
+  `nvforever.exe` from it; for ReShade, that it is not supported and how to remove it); the
+  next start repeats that line as a warning, and the launcher shows it when the game ends
+  (`crates/nvf-launcher/src/watch.rs` `OVERLAY_MARKER`) [documented:
+  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`: RTSS's `RTSSHooks64.dll` (#4958) and
+  ReShade's `reshade64.dll` (#9767) so far; more as the store shows them]. While the game
+  runs, the log also names each of them once it is loaded, wherever from (`overlay loaded in
+  the game: ReShade, in reshade64.dll. …`, `foreign_modules.rs`).
 
   Code other programs put into the game (#6058): the handler unwinds the crashing
   thread from the exception's context, and when none of its frames are in

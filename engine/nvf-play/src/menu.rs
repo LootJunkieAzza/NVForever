@@ -374,13 +374,16 @@ fn scripts_open_barter(script: Option<ResMut<crate::script::ScriptState>>, termi
 }
 
 /// The container of a merchant's goods: a script's SetMerchantContainer, else its
-/// reference's (`fnv_game::Game::merchant_container`); the merchant itself without one.
+/// reference's (`fnv_game::Game::merchant_container`), else the respawning container it owns
+/// beside it ([`model::owned_shop`], #9777), unless a script took its merchant container
+/// away; the merchant itself without any.
 fn merchant_stock(script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, merchant: FormId) -> FormId {
     let placed = sim.refs.get(merchant).and_then(|p| p.merchant_container);
-    match script.and_then(|s| s.rt.as_mut()) {
-        Some(rt) => crate::script::with_world(rt, sim, |rt| rt.game.merchant_container(merchant)).unwrap_or(merchant),
-        None => placed.unwrap_or(merchant),
-    }
+    let (stock, cleared) = match script.and_then(|s| s.rt.as_mut()) {
+        Some(rt) => crate::script::with_world(rt, sim, |rt| (rt.game.merchant_container(merchant), rt.game.extra.get(&merchant).is_some_and(|e| e.merchant_container_cleared))),
+        None => (placed, false),
+    };
+    stock.or_else(|| if cleared { None } else { model::owned_shop(&sim.world, merchant) }).unwrap_or(merchant)
 }
 
 #[cfg(test)]

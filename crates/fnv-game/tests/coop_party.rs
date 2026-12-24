@@ -49,6 +49,13 @@ const T_FAREWELL: u32 = 0x939;
 const I_FAREWELL: u32 = 0xA0A;
 const T_HIRE: u32 = 0x93A;
 const I_HIRE: u32 = 0xA0B;
+const S_BOX: u32 = 0x950;
+const BOX_BASE: u32 = 0x951;
+const BOX_REF: u32 = 0x351;
+/// A second box whose script does not name the clerk.
+const S_OTHER: u32 = 0x952;
+const OTHER_BASE: u32 = 0x953;
+const OTHER_REF: u32 = 0x353;
 
 const ADD_ITEM: u16 = 0x1002;
 const REMOVE_ITEM: u16 = 0x1052;
@@ -170,11 +177,23 @@ struct Opts {
     /// quest is at stage 10, to a player in the clerk's cell (`GetStage QClerk >= 10`,
     /// `GetInSameCell PlayerRef == 1`, both on the clerk).
     hello_story: bool,
+    /// Two triggers beside the clerk that take the player's controls every frame the player
+    /// is inside, as V22AngelaWilliamsTalkTrigger does (#6807): one while the clerk lives (its
+    /// script names the clerk), one whatever the clerk does.
+    boxes: bool,
     delivery_rewards: bool,
 }
 
+/// A script compiled from its source at load (it declares a string variable, which makes
+/// the build compile it).
+fn source_script(fid: u32, edid: &str, source: &str) -> Vec<u8> {
+    let mut subs = unit(0, &script(&[(0, None, Vec::new())]), &[(1, "sSource", 0)], &[]);
+    subs.push(sub(b"SCTX", format!("scn {edid}\nstring_var sSource\n{source}").into_bytes()));
+    record(b"SCPT", 0, fid, &[vec![sub(b"EDID", z(edid))], subs].concat())
+}
+
 fn plugin_bytes(o: Opts) -> Vec<u8> {
-    let Opts { hello_flags, trade, submenu, hello_needs_key, intercom, no_repair, farewell, companion, hello_story, delivery_rewards } = o;
+    let Opts { hello_flags, trade, submenu, hello_needs_key, intercom, no_repair, farewell, companion, hello_story, boxes, delivery_rewards } = o;
     let misc = |id: u32, edid: &str| record(b"MISC", 0, id, &[sub(b"EDID", z(edid)), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
     let reward = |value: i32| st(0x1204, &[le16(1), vec![b'n'], value.to_le_bytes().to_vec()].concat());
     let mut quest = vec![sub(b"EDID", z("QClerk")), sub(b"DATA", [vec![1u8, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat()), sub(b"INDX", 10i16.to_le_bytes().to_vec()), sub(b"QSDT", vec![0])];
@@ -226,8 +245,20 @@ fn plugin_bytes(o: Opts) -> Vec<u8> {
     let placed = record(b"ACHR", 0, CLERK_REF, &[sub(b"EDID", z("ClerkREF")), sub(b"NAME", u32b(CLERK)), sub(b"DATA", vec![0; 24])]);
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("ClerkCell"))]);
     let intercom_ref = if intercom { record(b"REFR", 0, TACT_REF, &[sub(b"EDID", z("IntercomREF")), sub(b"NAME", u32b(TACT_BASE)), sub(b"DATA", vec![0; 24])]) } else { Vec::new() };
+    let acti = |id: u32, edid: &str, script: u32| record(b"ACTI", 0, id, &[sub(b"EDID", z(edid)), sub(b"SCRI", u32b(script))]);
+    let box_ref = |id: u32, edid: &str, base: u32| record(b"REFR", 0, id, &[sub(b"EDID", z(edid)), sub(b"NAME", u32b(base)), sub(b"DATA", vec![0; 24])]);
+    let (box_refs, box_forms) = if boxes {
+        let scripts = [
+            source_script(S_BOX, "ClerkBoxScript", "begin OnTrigger player\nif ClerkREF.GetDead == 0\nDisablePlayerControls\nendif\nend\n"),
+            source_script(S_OTHER, "OtherBoxScript", "begin OnTrigger player\nDisablePlayerControls\nend\n"),
+        ];
+        let bases = [acti(BOX_BASE, "ClerkBox", S_BOX), acti(OTHER_BASE, "OtherBox", S_OTHER)];
+        ([box_ref(BOX_REF, "ClerkBoxREF", BOX_BASE), box_ref(OTHER_REF, "OtherBoxREF", OTHER_BASE)].concat(), [top(b"SCPT", &scripts.concat()), top(b"ACTI", &bases.concat())].concat())
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let tact = if intercom { top(b"TACT", &record(b"TACT", 0, TACT_BASE, &[sub(b"EDID", z("Intercom"))])) } else { Vec::new() };
-    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[placed, intercom_ref].concat()));
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[placed, intercom_ref, box_refs].concat()));
     [
         tes4(),
         top(b"MISC", &[misc(KEY, "TestKey"), misc(CASH, "TestCash")].concat()),
@@ -235,6 +266,7 @@ fn plugin_bytes(o: Opts) -> Vec<u8> {
         top(b"NPC_", &npc),
         top(b"QUST", &qust),
         tact,
+        box_forms,
         top(b"DIAL", &dial),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
     ]
@@ -265,7 +297,8 @@ fn fixture_opts(o: Opts) -> Fixture {
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
-    assert!(data.issues.is_empty(), "{:?}", data.issues);
+    // The boxes' scripts are compiled from their source, which is counted.
+    assert!(o.boxes || data.issues.is_empty(), "{:?}", data.issues);
     Fixture { data, forms, refs }
 }
 
@@ -1378,4 +1411,52 @@ fn a_story_greeting_waits_for_the_hosts_quest_and_says_which_condition_held_it()
 /// The greeting's FormID as the refusal's log line writes it.
 fn hello_id() -> String {
     FormId(I_HELLO).to_string()
+}
+
+/// One frame of the player standing in `trigger`: its OnTrigger block runs unless the
+/// trigger waits for a conversation, as nvf-play's `script_trigger::update` does. Returns
+/// whether it took the player's movement.
+fn stands_in(g: &mut Game, trigger: u32) -> bool {
+    g.player.clear_all_control_locks();
+    if !g.trigger_waits_for_talk(FormId(trigger)) {
+        g.ref_event(FormId(trigger), fnv_game::game::event::ON_TRIGGER, Some(fnv_script::vm::Value::Ref(FormId::PLAYER_REF.0)), Some(FormId::PLAYER_REF));
+    }
+    g.controls_locked()[0]
+}
+
+/// #6807, a co-op host in Camp McCarran: the trigger that holds the player until the clerk's
+/// greeting took the controls again behind the open conversation, whose lines had already
+/// given them back, and nothing gave them back after it. While this player talks no trigger
+/// takes its frame's run, as in single player, where the game stands still behind the talk.
+#[test]
+fn a_trigger_does_not_take_the_controls_again_behind_the_players_own_talk() {
+    let f = fixture_opts(Opts { boxes: true, ..Opts::default() });
+    let mut g = game(&f, false);
+    assert!(stands_in(&mut g, BOX_REF) && stands_in(&mut g, OTHER_REF), "outside a conversation both hold the player");
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    assert!(stands_in(&mut g, BOX_REF) && stands_in(&mut g, OTHER_REF), "a co-op game changes nothing outside a conversation");
+    g.start_dialogue(clerk(), None).unwrap();
+    assert!(!stands_in(&mut g, BOX_REF) && !stands_in(&mut g, OTHER_REF), "the conversation is open");
+    assert!(g.end_dialogue());
+    assert!(stands_in(&mut g, BOX_REF) && stands_in(&mut g, OTHER_REF), "it is over: the scripts run again");
+}
+
+/// The same trigger with a guest in the conversation and the host's own player in the box:
+/// only the trigger whose script names the guest's speaker waits; every other one runs.
+#[test]
+fn only_a_trigger_that_names_the_speaker_waits_for_a_guests_talk() {
+    let f = fixture_opts(Opts { boxes: true, ..Opts::default() });
+    let (mut host, guest) = host_with_guest(&f, 50.0);
+    host.coop_game = true;
+    host.world_runs_in_menu = true;
+    assert!(stands_in(&mut host, BOX_REF));
+    choices(&open(&mut host, guest, &[]));
+    assert!(!stands_in(&mut host, BOX_REF), "the clerk talks to the guest");
+    assert!(stands_in(&mut host, OTHER_REF), "a trigger that does not ask about the clerk goes on");
+    assert!(host.party_leave(1));
+    assert!(stands_in(&mut host, BOX_REF), "the guest's talk is over");
+    // Another player's talk heard over the wire (no Party mode) counts the same.
+    host.coop_talking.insert(clerk());
+    assert!(!stands_in(&mut host, BOX_REF) && stands_in(&mut host, OTHER_REF));
 }

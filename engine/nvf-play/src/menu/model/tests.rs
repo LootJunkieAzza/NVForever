@@ -870,6 +870,43 @@ fn barter_merchant_pays_from_its_own_caps_when_its_stock_has_none() {
     assert_eq!(count(&mut w, OWNED_BOX_REF, CAPS), own);
 }
 
+/// The container a merchant without a merchant container trades from (#9777, Contreras and
+/// Doctor Kemp): one it owns in place that respawns; not a box that does not respawn, one a
+/// script gave it, one that was moved in, another's, or a disabled one. It sells its goods,
+/// pays from its caps and keeps what it buys there.
+#[test]
+fn a_merchant_without_a_container_trades_from_its_own_respawning_one() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let (can, shop) = (FormId(CAN_REF), FormId(OWNED_BOX_REF));
+    assert_eq!(owned_shop(&w, can), None, "its box does not respawn");
+    w.set_container_respawns(FormId(BOX), true);
+    assert_eq!(owned_shop(&w, can), Some(shop));
+    assert_eq!(owned_shop(&w, FormId(CHIP_LOOSE_REF)), None, "another's");
+    // Only an owner the plugin gives, that still is the owner.
+    w.get(FormId(BOX_REF)).unwrap().extra.owner = Some(FormId(CAN));
+    assert_eq!(owned_shop(&w, can), Some(shop), "a box given to it at run time is not the one");
+    w.get(shop).unwrap().extra.owner = None;
+    assert_eq!(owned_shop(&w, can), None);
+    w.get(shop).unwrap().extra.owner = Some(FormId(CAN));
+    w.get(FormId(MOVED_BOX_REF)).unwrap().cell = Some(FormId(CELL));
+    assert_eq!(owned_shop(&w, can), Some(shop), "nor one moved in");
+
+    w.add_item(PLAYER, FormId(CAPS), 100).unwrap();
+    let mut m = MenuModel::open_barter(&mut w, can, shop, FormId(CAPS), 100.0, 0).unwrap();
+    assert!(names(m.list(Side::Container)).contains(&("tin can", 2)));
+    assert_eq!(m.trade.as_ref().unwrap().purse[Side::Container as usize], 200, "the box's caps");
+    select(&mut m, Side::Container, "tin can");
+    m.apply(&mut w, Command::One);
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    assert_eq!((count(&mut w, OWNED_BOX_REF, CAN), count(&mut w, OWNED_BOX_REF, PISTOL)), (1, 1), "{:?}", m.status);
+
+    w.set_enabled(shop, false).unwrap();
+    assert_eq!(owned_shop(&w, can), None, "disabled");
+}
+
 /// A merchant also sells the goods of the containers in its cell that a faction of it
 /// with Allow Sell owns, or that it owns and a script moved there from the cell they were
 /// authored in (#6167: Gun Runners' Arsenal's vendor chests); bought from its stock

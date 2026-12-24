@@ -1283,6 +1283,40 @@ pub fn owned_loose(world: &World<'_>, merchant: FormId) -> Vec<FormId> {
         .collect()
 }
 
+/// The container that holds the goods of a merchant without a merchant container (#9777):
+/// in the merchant's cell, owned by it (its base or its reference) in the plugin and still,
+/// still where the plugin placed it, enabled, and of a base with the Respawns flag; the
+/// lowest FormID of several. The merchant trades from it as from a merchant container: it
+/// sells what is in it, pays from its caps and puts what it buys there [hypothesis: observer
+/// check 9777-vendor-without-merchant-container].
+///
+/// Two of the 97 speakers with a ShowBarterMenu line in FalloutNV.esm have no XMRC and own
+/// such a container: Contreras (`SupplyOfficerContrerasREF` 0x000E5517) with 0x000E5516, and
+/// Doctor Kemp (0x000F3BD5) with `DoctorKempStoreREF` 0x000F3BD6. Both containers have the
+/// vendors' container script and hold the vendors' caps; the five other masters have none
+/// [observed: a parse of the owner's plugins, 2026-12-23]. A merchant with a merchant
+/// container (Blake) never gets here, so its boxes stay theft-only (#6193).
+pub fn owned_shop(world: &World<'_>, merchant: FormId) -> Option<FormId> {
+    let placed = world.placed;
+    let (cell, base) = match world.peek(merchant) {
+        Some(s) => (s.cell?, s.base),
+        None => placed.get(merchant).and_then(|p| Some((p.cell?, p.base)))?,
+    };
+    let owns = |o: Option<FormId>| o.is_some_and(|o| o == base || o == merchant);
+    placed
+        .by_cell
+        .get(&cell)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|&r| {
+            let Some(p) = placed.get(r) else { return false };
+            let (item, here, owner) = world.peek(r).map_or((p.base, true, p.owner), |s| (s.base, s.cell == Some(cell) && !s.deleted(), s.extra.owner));
+            r != merchant && here && owns(p.owner) && owns(owner) && world.container_respawns(item) && world.is_enabled(r).unwrap_or(false)
+        })
+        .min()
+}
+
 /// The containers besides its stock whose goods a merchant sells (#6167): container
 /// references now in the merchant's cell, enabled and not deleted, the stock and the
 /// merchant themselves left out, that are

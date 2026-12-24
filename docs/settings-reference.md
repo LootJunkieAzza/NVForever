@@ -566,6 +566,11 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 
 - On the page: The window's size, or in full screen the monitor's (its own size:
   borderless). A new one goes back after 20 seconds unless you keep it.
+- In full: A size below the monitor's own switches the monitor to it on Windows and X11. On
+  macOS, in a Wayland window and on AMD graphics in Windows (Vulkan; the switch can freeze the
+  game there, #8608) full screen stays borderless at the monitor's size and the scene is drawn
+  at the chosen size and stretched; an upscaler that is on decides the size it draws at
+  instead. On AMD in Windows the row's note says so.
 - Command-line switches: `--size`
 - Registered in `engine/nvforever/src/settings.rs`
 

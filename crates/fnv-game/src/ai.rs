@@ -642,6 +642,39 @@ impl<'a> Game<'a> {
         self.dialogue.as_ref().is_some_and(|c| self.talker(c.actor).0 == who) || self.in_another_players_talk(actor)
     }
 
+    /// Whether `trigger`'s OnTrigger block for the player waits for a co-op conversation to
+    /// close, the player still standing in it. In single player no trigger block runs behind
+    /// a conversation, the game standing still; in co-op the world runs on
+    /// ([`Game::world_runs_in_menu`]), so what stands still then is
+    /// - every trigger's per-frame block for the player while this player talks; and
+    /// - while another player talks, the block of a trigger whose script names that speaker.
+    ///
+    /// [design: co-op only; observed: a co-op host's log, 0.10.0, issue #6807: Angela
+    /// Williams's greeting (INFO 0x000F1B05) gave the controls back, and 18 ms later, the
+    /// conversation still open, V22AngelaWilliamsTalkTrigger (SCPT 0x0017B776) took them
+    /// again, her Dialogue package being current until the conversation closes
+    /// ([`Game::let_go_talked_package`]); nothing gave them back after it.] The player
+    /// entering or leaving a trigger still runs its blocks.
+    pub fn trigger_waits_for_talk(&self, trigger: FormId) -> bool {
+        if !self.coop_game {
+            return false;
+        }
+        if self.dialogue.is_some() && self.party.guest.is_none() {
+            return true;
+        }
+        if self.coop_talking.is_empty() && !self.party_talks_open() {
+            return false;
+        }
+        let Some(unit) = self.ref_script(trigger).and_then(|s| self.data.enabled_script(s)) else { return false };
+        unit.unit.refs.iter().any(|slot| match slot {
+            fnv_script::unit::RefSlot::Form(f) => {
+                let f = FormId(*f);
+                f != FormId::PLAYER_REF && (self.in_player_conversation(f) || self.party_talks_with(f))
+            }
+            _ => false,
+        })
+    }
+
     /// A package change asked of `actor` while a co-op conversation holds it: noted, to be
     /// taken up by [`Game::release_conversation_packages`]. Returns whether it was held.
     pub(crate) fn hold_for_talk(&mut self, actor: FormId, asked: Option<FormId>) -> bool {
