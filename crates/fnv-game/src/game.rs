@@ -7532,6 +7532,8 @@ impl<'a> Game<'a> {
             return false;
         }
         self.script_run_begins();
+        // The script that killed the player runs on while the player is down.
+        self.scripted_death_goes_on(key, crate::resurrect::per_frame(event));
         let mut ran = false;
         let message_mode = event == event::MENU_MODE
             && matches!(subject, Some(Value::Num(code)) if code == f64::from(menus::MESSAGE));
@@ -7555,7 +7557,7 @@ impl<'a> Game<'a> {
                     continue;
                 }
                 resume = self.jip.waits.remove(&key).map(|w| w.at);
-                self.scripted_death_goes_on(key);
+                self.scripted_death_goes_on(key, false);
             }
             self.instance(key, Some(script));
             self.cover_block(|| unit.key(), i);

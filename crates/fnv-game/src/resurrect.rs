@@ -86,9 +86,11 @@
 //!   kill is undone: the same state is kept again when the run that killed is over, and what
 //!   differs from that copy at the revive was changed later, by others, and stays. A run
 //!   counts with everything it called, and with what follows its ScriptWait; a wait it is
-//!   still in at the revive is dropped. A variable both changed keeps the later value; one
-//!   that was only counted up or down (`set n to n - 1`) keeps that step, taken from the
-//!   value before the kill. Items, notes and XP already handed out are not taken back.
+//!   still in at the revive is dropped. The later runs of the same script's per-frame blocks
+//!   while the player is down are its own work too (it may tear down a frame later, or every
+//!   frame); its event blocks are not, others cause them. A variable both changed keeps the
+//!   later value; one that was only counted up or down (`set n to n - 1`) keeps that step,
+//!   taken from the value before the kill. Items, notes and XP already handed out are not taken back.
 //!   The state just before the kill is the state in which the script decided to kill: a
 //!   condition it holds in its own variables (a countdown that ran out, a flag) is back too,
 //!   and a player revived where it fell would be killed again in the script's next run. A
@@ -142,7 +144,8 @@ pub struct ScriptedDeath {
     /// The quest's state and the instance's variables when the run that killed was over;
     /// `None` while it runs.
     after: Option<(QuestState, BTreeMap<u16, Value>)>,
-    /// The instance already had a block in a ScriptWait at the kill.
+    /// The instance already had a block in a ScriptWait at the kill, or when a later run of
+    /// its own began, that is not its own.
     waited: bool,
     /// The run that killed ended on a ScriptWait: it goes on later.
     waits: bool,
@@ -170,6 +173,12 @@ impl ScriptedDeath {
             }
         }
     }
+}
+
+/// Whether `event`'s blocks run every frame.
+pub(crate) fn per_frame(event: u16) -> bool {
+    use crate::game::event::{GAME_MODE, MENU_MODE, SCRIPT_EFFECT_UPDATE};
+    matches!(event, GAME_MODE | MENU_MODE | SCRIPT_EFFECT_UPDATE)
 }
 
 /// `before` takes `now` when it is no longer what it was `after` the script's run.
@@ -497,13 +506,16 @@ impl Game<'_> {
         (quest, vars)
     }
 
-    /// `key`'s script goes on after a ScriptWait: when it is the run that killed the player,
-    /// what it does now is its own work too.
-    pub(crate) fn scripted_death_goes_on(&mut self, key: InstKey) {
-        let Some(mut kept) = self.scripted_death.take_if(|d| d.waits && d.instance.as_ref().is_some_and(|(k, _)| *k == key)) else { return };
+    /// `key`'s script runs on, in a per-frame block or (not `per_frame`) after a ScriptWait:
+    /// when it is the script that killed the player, what it does in this run is its own work
+    /// too. What others changed since its last run is taken in first, so it stays.
+    pub(crate) fn scripted_death_goes_on(&mut self, key: InstKey, per_frame: bool) {
+        let Some(mut kept) = self.scripted_death.take_if(|d| (per_frame || d.waits) && d.instance.as_ref().is_some_and(|(k, _)| *k == key)) else { return };
         let (quest, vars) = self.scripted_death_now(&kept);
         kept.settle(&quest, &vars);
         kept.after = None;
+        // A wait an event block began since is not this run's.
+        kept.waited = !kept.waits && self.jip.waits.contains_key(&key);
         self.scripted_death = Some(kept);
     }
 
@@ -570,13 +582,12 @@ impl Game<'_> {
     /// killed the player, for [`SCRIPTED_DEATH_HOLD`] seconds after the player was brought
     /// back (module notes, "A script's own death"). Forgets the hold once it is over.
     pub(crate) fn scripted_death_holds(&mut self, key: InstKey, event: u16) -> bool {
-        use crate::game::event::{GAME_MODE, MENU_MODE, SCRIPT_EFFECT_UPDATE};
         let Some(&until) = self.scripted_holds.get(&key) else { return false };
         if self.time >= until {
             tracing::info!("resurrect: the script that killed the player ({}) runs again", key.label());
             self.scripted_holds.remove(&key);
             return false;
         }
-        matches!(event, GAME_MODE | MENU_MODE | SCRIPT_EFFECT_UPDATE)
+        per_frame(event)
     }
 }
