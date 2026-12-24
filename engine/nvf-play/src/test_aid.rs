@@ -38,9 +38,12 @@
 //! crossing into a place never drawn is over, however long its pipelines take on the
 //! machine (#7325). `--run-seconds` is lengthened by the crossings too.
 //!
-//! - `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]`: switch these rows of the settings page on at
-//!   the start, once the INI is read, as a click on each row would (`settings: <key> on`);
-//!   a row on already stays on.
+//! - `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]` or `<key>=<choice>`: switch these rows of
+//!   the settings page on at the start, once the INI is read, as a click on each row
+//!   would (`settings: <key> on`), and take a list row's named choice as the page would
+//!   (`settings: <key> <choice>`); a row on or a choice already taken stays as it is. A
+//!   choice holding a comma (e.g. `seamless-door-transition=Fade, door opens a little`)
+//!   may be quoted: `key="Fade, door opens a little"`.
 //!
 //! - `NVF_PLAY_TEST_SHOT_FLATNESS=1`: each of those shots also logs how much of the view is
 //!   one colour and that colour's brightest channel ([`one_colour`]: `<n> % of the view is one
@@ -54,7 +57,8 @@
 //! - `NVF_PLAY_TEST_SHOT_DIFF=1`: each of those shots also logs how far it is from the one before
 //!   and from the one before that ([`picture_difference`]), with the tolerance that gives another
 //!   pair as far apart in time ([`difference_tolerance`]), for a scenario that switches something
-//!   between shots of one still view. Only in tests, debug builds and builds with the `dev-aids`
+//!   between shots of one still view; to three decimals, so a scenario's comparison of the
+//!   printed values is not decided by rounding (#8049). Only in tests, debug builds and builds with the `dev-aids`
 //!   feature (nvforever dev_aids.rs).
 //! - `NVF_PLAY_TEST_SHOTS=<seconds>[:<path.png>][,...]`: save a screenshot at each time,
 //!   to the path given, else as `play-<seconds>s.png` in `NVF_PLAY_TEST_SHOT_DIR`
@@ -89,7 +93,9 @@
 //!   `swap` (Ammo Swap), `aimactor` (turn the view to the nearest actor's aim point: its
 //!   torso, or the middle of its single capsule), `aimflat` (face the nearest actor
 //!   with the view level, as a player looking ahead at a short creature), `aimcorpse` (to the trunk of the
-//!   nearest ragdoll), `aimnpc` (the same, NPCs only),
+//!   nearest ragdoll), `aimmate` (to the nearest other co-op player here, one that is down
+//!   first: where its body lies, else its feet; its stand-in has no hit volume for `aimref`),
+//!   `aimnpc` (the same, NPCs only),
 //!   `aimnpc=<share>` (at that share of the NPC's height, 0 feet to 1 top: the head or
 //!   legs for limb hits; `aimnpc=<share>:<ref>` the same at the placed NPC `<ref>` (FormID hex)
 //!   only, whatever stands nearer; `aimnpc=<share>@<n>` at that height over body part `n`'s centre,
@@ -296,6 +302,8 @@ enum Press {
     AimActor,
     AimFlat,
     AimCorpse,
+    /// `aimmate`: the nearest other co-op player here ([`nearest_mate`]).
+    AimMate,
     AimNpc,
     AimNpcAt(f32),
     /// A share of one named NPC's height (`aimnpc=<share>:<ref>`).
@@ -329,6 +337,7 @@ fn press(rest: &str) -> Result<Press, String> {
         "aimactor" => Press::AimActor,
         "aimflat" => Press::AimFlat,
         "aimcorpse" => Press::AimCorpse,
+        "aimmate" => Press::AimMate,
         "aimnpc" => Press::AimNpc,
         "aimvats" => Press::AimVats,
         _ => {
@@ -353,7 +362,7 @@ fn press(rest: &str) -> Result<Press, String> {
             } else if let Some(Ok((y, p))) = rest.strip_prefix("orbit=").map(look_angles) {
                 Press::Orbit(y, p)
             } else {
-                return Err(format!("{rest:?}: expected sneak, weapon, aim, view, jump, zoom=<units>, orbit=<yaw>:<pitch>, release, fire, reload, swap or aimactor"));
+                return Err(format!("{rest:?}: expected sneak, weapon, aim, view, jump, zoom=<units>, orbit=<yaw>:<pitch>, release, fire, reload, swap, aimactor or aimmate"));
             }
         }
     })
@@ -664,16 +673,74 @@ fn drop_desktop_pads(mut commands: Commands, pads: Query<Entity, (With<Gamepad>,
     }
 }
 
-/// `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]`: switch these rows on at the start, once the
-/// INI is read and before the world is drawn, as a player whose INI has them on: through
-/// `crate::settings::flip`, which logs `settings: <key> on` (module notes).
-fn switch_on_at_start(world: &mut World, keys: &[String]) {
-    for key in keys {
+/// `NVF_PLAY_TEST_START_SETTINGS` items: `<key>` (switch that row on) or `<key>=<choice>`
+/// (take that choice of a list row). Items are comma-separated; a choice holding a comma
+/// is quoted (`key="Fade, door opens a little"`), and unquoted a fragment holding a space
+/// belongs to the choice before it (a row's key never holds one).
+fn start_settings(v: &str) -> Vec<(String, Option<String>)> {
+    let mut fragments: Vec<String> = Vec::new();
+    let mut quoted = false;
+    let mut current = String::new();
+    for ch in v.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                current.push(ch);
+            }
+            ',' if !quoted => fragments.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    fragments.push(current);
+    let mut items: Vec<(String, Option<String>)> = Vec::new();
+    for fragment in fragments {
+        let fragment = fragment.trim();
+        if fragment.is_empty() {
+            continue;
+        }
+        if let Some((key, choice)) = fragment.split_once('=') {
+            let choice = choice.trim().trim_matches('"').trim().to_string();
+            items.push((key.trim().to_string(), Some(choice)));
+        } else if fragment.contains(' ') {
+            match items.last_mut() {
+                Some((_, Some(choice))) => {
+                    choice.push_str(", ");
+                    choice.push_str(fragment);
+                }
+                _ => items.push((fragment.to_string(), None)),
+            }
+        } else {
+            items.push((fragment.to_string(), None));
+        }
+    }
+    items
+}
+
+/// `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]` / `<key>=<choice>[,…]`: switch these rows on
+/// at the start, once the INI is read and before the world is drawn, as a player whose
+/// INI has them on: through `crate::settings::flip`, which logs `settings: <key> on`
+/// (module notes); a `<key>=<choice>` takes the choice through `crate::settings::pick`,
+/// as the page does.
+fn switch_on_at_start(world: &mut World, items: &[(String, Option<String>)]) {
+    for (key, choice) in items {
         let found = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index(key).map(|i| (i, (s.list()[i].get)(world))));
-        match found {
-            None => warn!("test aid NVF_PLAY_TEST_START_SETTINGS: no row {key:?}"),
-            Some((_, true)) => info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is on already"),
-            Some((i, false)) => {
+        match (found, choice) {
+            (None, _) => warn!("test aid NVF_PLAY_TEST_START_SETTINGS: no row {key:?}"),
+            (Some((i, _)), Some(name)) => {
+                let chosen = world.get_resource::<crate::settings::Settings>().and_then(|s| s.choices(i)).map(|c| (c.chosen)(world));
+                match chosen {
+                    None => warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is not a list row that can take a choice"),
+                    Some(already) if already == *name => info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}={name} is taken already"),
+                    Some(_) => {
+                        info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}={name}");
+                        if !crate::settings::pick(world, i, name) {
+                            warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}={name} not taken (not one of its choices, or greyed)");
+                        }
+                    }
+                }
+            }
+            (Some((_, true)), None) => info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is on already"),
+            (Some((i, false)), None) => {
                 info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}");
                 if crate::settings::flip(world, i).is_none() {
                     warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is not a switch that can be flipped (a list, a slider or greyed)");
@@ -870,8 +937,8 @@ pub(crate) fn setup(app: &mut App) {
         leave_out_desktop_input(app);
     }
     if let Ok(v) = std::env::var("NVF_PLAY_TEST_START_SETTINGS") {
-        let keys: Vec<String> = v.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
-        app.add_systems(PostStartup, (move |world: &mut World| switch_on_at_start(world, &keys)).after(crate::settings::apply_stored));
+        let items = start_settings(&v);
+        app.add_systems(PostStartup, (move |world: &mut World| switch_on_at_start(world, &items)).after(crate::settings::apply_stored));
     }
     if crate::pause::WorldAidClock::from_env().waits_ready() {
         app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_READY: the aids wait until the game is fully loaded, then count from 0"))
@@ -984,7 +1051,7 @@ fn keys_and_controls(
     play: Res<crate::PlayWorld>,
     mut sim: ResMut<SimState>,
     mut flashlight: ResMut<crate::flashlight::Flashlight>,
-    (vats, script): (Res<crate::vats_mode::VatsMode>, Option<Res<crate::script::ScriptState>>),
+    (vats, script, mates): (Res<crate::vats_mode::VatsMode>, Option<Res<crate::script::ScriptState>>, Option<Res<crate::coop_mates::SocialMates>>),
 ) {
     let Some(now) = time.world_secs() else { return };
     for m in take_due(&mut aids.moves, now) {
@@ -1024,6 +1091,7 @@ fn keys_and_controls(
                 player.pitch = 0.0;
             }
             Press::AimCorpse => aim_at_nearest_corpse(&phys, &mut player, cross.as_ref()),
+            Press::AimMate => aim_at_nearest_mate(mates.as_deref().map_or(&[][..], |m| &m.mates), &mut player, cross.as_ref()),
             Press::AimNpc => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), None),
             Press::AimNpcAt(h) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Share(h))),
             Press::AimNpcRef(h, r) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| id == r, Some(Aim::Share(h))),
@@ -1127,6 +1195,29 @@ fn aim_at_nearest_corpse(phys: &PhysState, player: &mut Player, cross: Option<&C
     info!("test aid: aiming at the corpse of {id:08X} ({:.0} units away, at ({:.0}, {:.0}, {:.0}))", d2(c).sqrt(), c[0], c[1], c[2]);
 }
 
+/// The other co-op player `aimmate` aims at, and where: of those here and in touch, a down
+/// one first, then the nearest to `eye`; a down one where its body lies
+/// ([`crate::coop_mates::Mate::body`], the point a revive aims at), else its feet.
+pub(crate) fn nearest_mate(mates: &[crate::coop_mates::Mate], eye: [f32; 3]) -> Option<(&crate::coop_mates::Mate, [f32; 3])> {
+    let d2 = |c: [f32; 3]| (c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2);
+    mates
+        .iter()
+        .filter(|m| m.here && !m.lost)
+        .map(|m| (m, if m.down { m.body.unwrap_or(m.feet) } else { m.feet }))
+        .min_by(|a, b| b.0.down.cmp(&a.0.down).then(d2(a.1).total_cmp(&d2(b.1))))
+}
+
+fn aim_at_nearest_mate(mates: &[crate::coop_mates::Mate], player: &mut Player, cross: Option<&Crosshair>) {
+    let eye = player.eye();
+    let Some((m, c)) = nearest_mate(mates, eye) else {
+        warn!("test aid: aimmate: no other player here");
+        return;
+    };
+    (player.heading, player.pitch) = Crosshair::aim_at(cross, eye, c);
+    let d = ((c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2)).sqrt();
+    info!("test aid: aiming at player {} ({}{}) at ({:.0}, {:.0}, {:.0}), {d:.0} units away, from the eye at ({:.0}, {:.0}, {:.0})", m.id, m.name, if m.down { ", down" } else { "" }, c[0], c[1], c[2], eye[0], eye[1], eye[2]);
+}
+
 fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands: Commands) {
     let Some(now) = time.world_secs() else { return };
     for path in take_due(&mut aids.shots, now) {
@@ -1148,7 +1239,9 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
                 for ((was, pixels), which) in last.iter().rev().zip(["the shot before", "two shots before"]) {
                     if *was == shot.0 {
                         let (levels, changed) = picture_difference(pixels, data, was.0 as usize, was.1 as usize);
-                        info!("test aid: {name}: {levels:.2} levels of 255 from {which} (tolerance {:.2}), {changed:.1} % of the view changed", difference_tolerance(levels));
+                        // Three decimals: a scenario compares these printed values, and at two a tie
+                        // decided its strict comparisons (#8049).
+                        info!("test aid: {name}: {levels:.3} levels of 255 from {which} (tolerance {:.3}), {changed:.1} % of the view changed", difference_tolerance(levels));
                     }
                 }
                 if last.len() == 2 {
@@ -1293,7 +1386,7 @@ fn goto_and_look(
     mut aids: ResMut<Aids>,
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
-    locks: Res<crate::control::ControlLocks>,
+    (locks, crossing, idle_hold): (Res<crate::control::ControlLocks>, Option<Res<crate::seamless::fade::Held>>, Option<Res<crate::control::IdleHold>>),
     mut stats: ResMut<crate::control::LockStats>,
     (driven, kill_cam): (Option<Res<crate::player::ViewDriven>>, Option<Res<crate::kill_cam::KillCam>>),
     (state, zoom): (Res<State<crate::PlayState>>, Option<Res<crate::dialogue_zoom::DialogueZoom>>),
@@ -1330,8 +1423,13 @@ fn goto_and_look(
         }
         // The aid stands in for the mouse, which a script's lock holds (control.rs).
         if locks.looking {
-            info!("test aid: look heading {:.1} pitch {:.1} ignored: a script has disabled looking", h.to_degrees(), p.to_degrees());
-            stats.held[crate::control::group::LOOKING] += 1;
+            let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), crate::control::group::LOOKING);
+            if by == crate::seamless::fade::LockHolder::Script {
+                info!("test aid: look heading {:.1} pitch {:.1} ignored: a script has disabled looking", h.to_degrees(), p.to_degrees());
+                stats.held[crate::control::group::LOOKING] += 1;
+            } else {
+                info!("test aid: look heading {:.1} pitch {:.1} ignored: {} (looking)", h.to_degrees(), p.to_degrees(), by.why());
+            }
             continue;
         }
         // As the mouse, held while an animation drives the view (`ViewDriven`).
@@ -1356,6 +1454,41 @@ fn goto_and_look(
 
 #[cfg(test)]
 mod tests {
+    /// `NVF_PLAY_TEST_START_SETTINGS`: a bare key switches a row on, `<key>=<choice>`
+    /// takes a list choice, and a choice holding a comma survives quoted or not.
+    #[test]
+    fn start_settings_reads_switches_and_choices() {
+        let on = |k: &str| (k.to_string(), None::<String>);
+        let pick = |k: &str, v: &str| (k.to_string(), Some(v.to_string()));
+        assert_eq!(start_settings("seamless-doors"), vec![on("seamless-doors")]);
+        assert_eq!(start_settings("seamless-doors,seamless-door-transition=Fade"), vec![on("seamless-doors"), pick("seamless-door-transition", "Fade")]);
+        assert_eq!(start_settings("seamless-doors,seamless-door-transition=Fade, door opens a little"), vec![on("seamless-doors"), pick("seamless-door-transition", "Fade, door opens a little")]);
+        assert_eq!(start_settings("seamless-door-transition=\"Fade, door opens a little\""), vec![pick("seamless-door-transition", "Fade, door opens a little")]);
+        assert_eq!(start_settings(""), Vec::<(String, Option<String>)>::new());
+    }
+
+    #[test]
+    fn aimmate_takes_a_down_player_first_at_its_body_and_skips_the_absent() {
+        use crate::coop_mates::Mate;
+        let mate = |id, feet: [f32; 3], down, body, here, lost| Mate { id, feet, down, body, here, lost, ..Default::default() };
+        let eye = [0.0, 0.0, 120.0];
+        let near_up = mate(2, [50.0, 0.0, 0.0], false, None, true, false);
+        let far_down = mate(1, [200.0, 0.0, 0.0], true, Some([210.0, 30.0, 10.0]), true, false);
+        let mates = [near_up.clone(), far_down];
+        let (m, at) = super::nearest_mate(&mates, eye).unwrap();
+        assert_eq!((m.id, at), (1, [210.0, 30.0, 10.0]));
+        // Down with its body not known yet: its feet.
+        let feet_only = [mate(1, [80.0, 0.0, 0.0], true, None, true, false)];
+        assert_eq!(super::nearest_mate(&feet_only, eye).unwrap().1, [80.0, 0.0, 0.0]);
+        // Up players only: the nearest, at its feet.
+        let ups = [mate(3, [300.0, 0.0, 0.0], false, None, true, false), near_up];
+        assert_eq!(super::nearest_mate(&ups, eye).map(|(m, at)| (m.id, at)), Some((2, [50.0, 0.0, 0.0])));
+        // Elsewhere or out of touch: no one.
+        let gone = [mate(1, [10.0, 0.0, 0.0], true, None, false, false), mate(2, [10.0, 0.0, 0.0], true, None, true, true)];
+        assert!(super::nearest_mate(&gone, eye).is_none());
+        assert!(super::nearest_mate(&[], eye).is_none());
+    }
+
     #[test]
     fn a_flat_view_is_one_colour_and_a_varied_one_is_not() {
         let (w, h) = (64, 40);
@@ -1609,6 +1742,7 @@ mod tests {
         assert_eq!(press("weapon").unwrap(), Press::Weapon);
         assert_eq!(press("fire").unwrap(), Press::Fire);
         assert_eq!(press("aimactor").unwrap(), Press::AimActor);
+        assert_eq!(press("aimmate").unwrap(), Press::AimMate);
         assert_eq!(press("aimflat").unwrap(), Press::AimFlat);
         assert_eq!(press("aimnpc=0.9").unwrap(), Press::AimNpcAt(0.9));
         assert_eq!(press("aimnpc=0.95@0").unwrap(), Press::AimNpcOver(0.95, 0));

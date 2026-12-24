@@ -28,7 +28,8 @@ use crate::player_body::PlayerBody;
 use crate::world::WorldRoot;
 
 pub const MAX_LIGHTS_PER_MOD: usize = 64;
-pub const MAX_SHADOW_CASTING_LIGHTS: usize = 8;
+pub const MAX_SHADOW_CASTING_LIGHTS: usize = 4;
+const MAX_MOD_SHADOWS: usize = 2;
 pub const MAX_CODEMOD_PARTICLES: usize = 1024;
 pub const MAX_CODEMOD_DECALS: usize = 128;
 pub const MAX_BEAMS_PER_MOD_PER_FRAME: usize = 256;
@@ -93,12 +94,17 @@ struct LiveParticle {
 
 struct DecalEntry {
     entity: Entity,
+    material: Handle<ForwardDecalMaterial<StandardMaterial>>,
+    size: f32,
+    alignment: Quat,
+    place: Transform,
     age: f32,
     lifetime_secs: f32,
 }
 
 struct MeshEntry {
     entity: Entity,
+    requested_visibility: Visibility,
 }
 
 #[derive(Resource, Default)]
@@ -128,8 +134,64 @@ impl CodemodVfxState {
         self.meshes.get(&(owner.clone(), token)).map(|e| e.entity)
     }
 
-    fn shadow_light_count(&self) -> usize {
-        self.lights.values().filter(|l| l.casts_shadows).count()
+    pub(crate) fn mesh_visibility(&self, owner: &OwnerScope, token: HandleToken) -> Option<Visibility> {
+        self.meshes.get(&(owner.clone(), token)).map(|e| e.requested_visibility)
+    }
+
+    pub fn mesh_root_by_token(&self, token: HandleToken) -> Option<Entity> {
+        self.meshes
+            .iter()
+            .find(|((_, tok), _)| *tok == token)
+            .map(|(_, entry)| entry.entity)
+    }
+
+    pub fn mesh_root_by_owner_token(
+        &self,
+        mod_id: &str,
+        owner_gen: u64,
+        token: HandleToken,
+    ) -> Option<Entity> {
+        self.meshes
+            .iter()
+            .find(|((owner, tok), _)| {
+                owner.mod_id.as_ref() == mod_id
+                    && owner.generation.0 == owner_gen
+                    && *tok == token
+            })
+            .map(|(_, entry)| entry.entity)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_mesh_root(
+        &mut self,
+        owner: OwnerScope,
+        token: HandleToken,
+        entity: Entity,
+    ) {
+        self.meshes.insert(
+            (owner, token),
+            MeshEntry {
+                entity,
+                requested_visibility: Visibility::Inherited,
+            },
+        );
+    }
+
+    fn allow_shadow(&self, owner: &OwnerScope, token: HandleToken, requested: bool) -> bool {
+        if !requested { return false; }
+        let mut total = 0;
+        let mut owned = 0;
+        for ((o, t), light) in &self.lights {
+            if light.casts_shadows && (o != owner || *t != token) {
+                total += 1;
+                owned += usize::from(o.mod_id == owner.mod_id);
+            }
+        }
+        let allowed = total < MAX_SHADOW_CASTING_LIGHTS && owned < MAX_MOD_SHADOWS;
+        if !allowed && !self.lights.get(&(owner.clone(), token)).is_some_and(|l| l.spec.casts_shadows) {
+            warn!("codemod[{}]: shadow budget full, using an unshadowed light", owner.mod_id);
+        }
+        allowed
     }
 
     fn mod_light_count(&self, mod_id: &str) -> usize {
@@ -814,8 +876,7 @@ pub fn drive_vfx(
                                 continue;
                             }
                         }
-                        let casts_shadows = spec.casts_shadows
-                            && state.shadow_light_count() < MAX_SHADOW_CASTING_LIGHTS;
+                        let casts_shadows = state.allow_shadow(&owner, token, spec.casts_shadows);
                         let entity = spawn_light_entity(&mut commands, &spec, casts_shadows);
                         state.lights.insert(
                             (owner, token),
@@ -829,7 +890,13 @@ pub fn drive_vfx(
                         state.lights_spawned += 1;
                     }
                     Phase2aCommand::UpdateLight { owner, token, spec } => {
+                        let shadow = state.allow_shadow(&owner, token, spec.casts_shadows);
                         if let Some(entry) = state.lights.get_mut(&(owner, token)) {
+                            if entry.casts_shadows != shadow || entry.spec.kind != spec.kind {
+                                commands.entity(entry.entity).try_despawn();
+                                entry.entity = spawn_light_entity(&mut commands, &spec, shadow);
+                                entry.casts_shadows = shadow;
+                            }
                             let world_pos = match &spec.anchor {
                                 VfxAnchor::World(p) => {
                                     let pos = nvf_play::space::to_bevy(*p);
@@ -904,16 +971,22 @@ pub fn drive_vfx(
                                     let v = nvf_play::space::to_bevy(*p);
                                     entry.resolved_pos = v.is_finite().then_some(v);
                                 }
-                                VfxAnchor::Bone { actor, bone, .. } => {
-                                    let same_bone = matches!(
+                                VfxAnchor::Bone {
+                                    actor,
+                                    bone,
+                                    local_offset,
+                                } => {
+                                    let same_bone_anchor = matches!(
                                         &entry.spec.anchor,
                                         VfxAnchor::Bone {
                                             actor: prev_actor,
                                             bone: prev_bone,
-                                            ..
-                                        } if prev_actor == actor && prev_bone == bone
+                                            local_offset: prev_offset,
+                                        } if prev_actor == actor
+                                            && prev_bone == bone
+                                            && prev_offset == local_offset
                                     );
-                                    if !same_bone {
+                                    if !same_bone_anchor {
                                         entry.resolved_pos = None;
                                     }
                                 }
@@ -950,6 +1023,30 @@ pub fn drive_vfx(
                             }
                         }
                     },
+                    Phase2aCommand::UpdateDecal { owner, token, alpha, scale, position, rotation } => {
+                        let Some(entry) = state.decals.get_mut(&(owner, token)) else { continue };
+                        if let Some(alpha) = alpha {
+                            if let Some(mut mat) = decal_mats.get_mut(&entry.material) {
+                                mat.base.base_color.set_alpha(alpha);
+                            }
+                        }
+                        if let Some(pos) = position {
+                            entry.place.translation = Vec3::from_array(pos);
+                        }
+                        if let Some(rad) = rotation {
+                            entry.place.rotation = entry.alignment * Quat::from_rotation_y(rad);
+                        }
+                        if position.is_some() || rotation.is_some() {
+                            commands.entity(entry.entity).try_insert(entry.place);
+                        }
+                        if let Some(scale) = scale {
+                            // Deferred inserts also work in the same batch as the spawn.
+                            let size = (entry.size * scale).min(1e5);
+                            entry.place.scale = Vec3::new(size.max(0.001), 1.0, size.max(0.001));
+                            let visibility = if size == 0.0 { Visibility::Hidden } else { Visibility::Inherited };
+                            commands.entity(entry.entity).try_insert((entry.place, visibility));
+                        }
+                    }
                     Phase2aCommand::SpawnDecal { owner, token, spec } => {
                         if state.decals.len() >= MAX_CODEMOD_DECALS {
                             bridge.report_finished_handle(owner, token);
@@ -998,7 +1095,7 @@ pub fn drive_vfx(
                             commands
                                 .spawn((
                                     ForwardDecal,
-                                    MeshMaterial3d(mat),
+                                    MeshMaterial3d(mat.clone()),
                                     place,
                                     Visibility::default(),
                                     RenderLayers::layer(crate::decals::DECAL_LAYER),
@@ -1009,7 +1106,7 @@ pub fn drive_vfx(
                             commands
                                 .spawn((
                                     ForwardDecal,
-                                    MeshMaterial3d(mat),
+                                    MeshMaterial3d(mat.clone()),
                                     place,
                                     Visibility::default(),
                                     RenderLayers::layer(crate::decals::DECAL_LAYER),
@@ -1020,6 +1117,10 @@ pub fn drive_vfx(
                             (owner, token),
                             DecalEntry {
                                 entity,
+                                material: mat,
+                                size: spec.size,
+                                alignment: Quat::from_rotation_arc(Vec3::Y, normal),
+                                place,
                                 age: 0.0,
                                 lifetime_secs: spec.lifetime_secs,
                             },
@@ -1106,7 +1207,7 @@ pub fn drive_vfx(
                                 continue;
                             }
                         };
-                        state.meshes.insert((owner, token), MeshEntry { entity });
+                        state.meshes.insert((owner, token), MeshEntry { entity, requested_visibility: vis });
                         state.meshes_spawned += 1;
                     }
                     Phase2aCommand::UpdateMeshInstance {
@@ -1122,14 +1223,15 @@ pub fn drive_vfx(
                         {
                             continue;
                         }
-                        if let Some(entry) = state.meshes.get(&(owner, token)) {
+                        if let Some(entry) = state.meshes.get_mut(&(owner, token)) {
                             if let Ok((mut tf, mut vis)) = transforms.get_mut(entry.entity) {
                                 *tf = next_tf;
-                                *vis = if visible {
+                                entry.requested_visibility = if visible {
                                     Visibility::Inherited
                                 } else {
                                     Visibility::Hidden
                                 };
+                                *vis = entry.requested_visibility;
                             }
                         }
                     }
@@ -1495,6 +1597,35 @@ mod tests {
     }
 
     #[test]
+    fn shadow_limits_exclude_the_updated_light_and_count_all_generations() {
+        let mut state = CodemodVfxState::default();
+        let mut light = |name: &str, generation, id, expected| {
+            let owner = owner(name, generation);
+            let token = HandleToken::new(id).unwrap();
+            let allowed = state.allow_shadow(&owner, token, true);
+            assert_eq!(allowed, expected);
+            state.lights.insert((owner, token), LightEntry {
+                entity: Entity::PLACEHOLDER,
+                casts_shadows: allowed,
+                age: 0.0,
+                spec: LightSpec {
+                    kind: LightKind::Spot, anchor: VfxAnchor::World([0.0; 3]),
+                    direction: Some([1.0, 0.0, 0.0]), color: Rgb::new(1.0, 1.0, 1.0),
+                    intensity: 2.0, radius: 40.0, inner_angle: 0.1, outer_angle: 0.4,
+                    casts_shadows: true, flicker_amplitude: 0.0, flicker_hz: 0.0,
+                },
+            });
+        };
+        light("a", 1, 1, true);
+        light("a", 1, 2, true);
+        light("a", 2, 3, false);
+        light("b", 1, 1, true);
+        light("c", 1, 1, true);
+        light("d", 1, 1, false);
+        light("a", 1, 2, true);
+    }
+
+    #[test]
     fn empty_post_layers_take_fast_path() {
         let layers = BTreeMap::new();
         assert!(fold_post_layers(&layers).is_none());
@@ -1779,5 +1910,418 @@ mod tests {
             app.world().resource::<CodemodVfxState>().emitters[&(m, tok)].resolved_pos,
             Some(Vec3::new(1.0, 2.0, 3.0))
         );
+    }
+
+    fn setup_bone_vfx_test_app(
+        actor_ref: u32,
+        bones: &[(&str, Transform)],
+    ) -> (App, Phase2aBridge) {
+        use bevy::time::{TimePlugin, TimeUpdateStrategy};
+        use bevy::transform::TransformPlugin;
+        use nvf_assets::actor::{PreparedSkeleton, spawn_actor};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((TimePlugin, TransformPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                50,
+            )))
+            .init_resource::<Phase2aBridge>()
+            .init_resource::<CodemodVfxState>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<ForwardDecalMaterial<StandardMaterial>>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, drive_vfx)
+            .add_systems(
+                PostUpdate,
+                update_ropes_post_propagate.after(bevy::transform::TransformSystems::Propagate),
+            );
+
+        let world_root = app
+            .world_mut()
+            .spawn((
+                WorldRoot,
+                Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        let mut names = vec![Some("Root".to_owned())];
+        let mut parents = vec![None];
+        let mut locals = vec![Transform::IDENTITY];
+        let mut bind_world = vec![bevy::math::Affine3A::IDENTITY];
+        let mut by_name = HashMap::from([("Root".to_owned(), 0)]);
+        for (idx, (name, tf)) in bones.iter().enumerate() {
+            names.push(Some((*name).to_owned()));
+            parents.push(Some(0));
+            locals.push(*tf);
+            bind_world.push(bevy::math::Affine3A::from_scale_rotation_translation(
+                tf.scale,
+                tf.rotation,
+                tf.translation,
+            ));
+            by_name.insert((*name).to_owned(), idx + 1);
+        }
+        let skel = PreparedSkeleton {
+            names,
+            parents,
+            locals,
+            bind_world,
+            by_name,
+            bbx_half_width: None,
+        };
+        let mut commands = app.world_mut().commands();
+        let spawned = spawn_actor(&mut commands, world_root, Transform::IDENTITY, &skel, &[]);
+        commands.entity(spawned.root).insert(ActorRig {
+            reference: actor_ref,
+            base: 1,
+            body: 1,
+            skeleton: String::new(),
+            skel: Arc::new(skel),
+            nodes: spawned.nodes,
+            base_scale: 1.0,
+        });
+        app.world_mut().flush();
+
+        let bridge = app.world().resource::<Phase2aBridge>().clone();
+        (app, bridge)
+    }
+
+    fn test_bone_emitter_spec(
+        actor: u32,
+        bone: &str,
+        local_offset: [f32; 3],
+        rate: f32,
+    ) -> ParticleEmitterSpec {
+        ParticleEmitterSpec {
+            anchor: VfxAnchor::Bone {
+                actor,
+                bone: bone.into(),
+                local_offset,
+            },
+            velocity: [0.0, 0.0, 0.0],
+            spread_angle: 0.0,
+            rate,
+            lifetime: 10.0,
+            size_start: 2.0,
+            size_end: 1.0,
+            color_start: Rgb::new(1.0, 1.0, 1.0),
+            color_end: Rgb::new(1.0, 1.0, 1.0),
+            alpha: 1.0,
+            gravity: 0.0,
+            texture: None,
+            burst_count: 0,
+            additive: false,
+            emit_radius: 0.0,
+        }
+    }
+
+    #[test]
+    fn bone_emitter_local_offset_change_avoids_stale_origin_particles() {
+        let actor = 0x2000;
+        let bone_pos = [10.0, 20.0, 30.0];
+        let (mut app, bridge) = setup_bone_vfx_test_app(
+            actor,
+            &[("Weapon", Transform::from_translation(Vec3::from_array(bone_pos)))],
+        );
+
+        let m = owner("vfx-offset-test", 1);
+        let tok = HandleToken::new(11).unwrap();
+        let mut spec = test_bone_emitter_spec(actor, "Weapon", [0.0, 0.0, 5.0], 20.0);
+
+        // Frame 1 (first activation): Update does not emit while bone origin is unresolved;
+        // PostUpdate resolves [10, 20, 30] + [0, 0, 5].
+        bridge.apply_action(Phase2aAction::Command(Phase2aCommand::SpawnParticleEmitter {
+            owner: m.clone(),
+            token: tok,
+            spec: spec.clone(),
+        }));
+        app.update();
+        let expected_old = nvf_play::space::to_bevy([10.0, 20.0, 35.0]);
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 0);
+            assert!(state.particles.is_empty());
+            let resolved = state.emitters[&(m.clone(), tok)].resolved_pos.unwrap();
+            assert!((resolved - expected_old).length() < 1e-4, "resolved={resolved:?}");
+        }
+
+        // Frame 2: emission occurs at the resolved [0, 0, 5] offset.
+        app.update();
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 1);
+            assert_eq!(state.particles.len(), 1);
+            let p = &state.particles[0];
+            assert!((p.pos - expected_old).length() < 1e-4, "pos={:?}", p.pos);
+            let tf = app.world().get::<Transform>(p.entity).unwrap();
+            assert!(
+                (tf.translation - expected_old).length() < 1e-4,
+                "tf={:?}",
+                tf.translation
+            );
+        }
+
+        // Frame 3: change ONLY local_offset ([0, 0, 5] -> [0, 0, 25]).
+        // No particle may be born at the stale [0, 0, 5] origin during Update;
+        // PostUpdate resolves the new [0, 0, 25] offset.
+        spec.anchor = VfxAnchor::Bone {
+            actor,
+            bone: "Weapon".into(),
+            local_offset: [0.0, 0.0, 25.0],
+        };
+        bridge.apply_action(Phase2aAction::Command(
+            Phase2aCommand::UpdateParticleEmitter {
+                owner: m.clone(),
+                token: tok,
+                spec: spec.clone(),
+            },
+        ));
+        app.update();
+        let expected_new = nvf_play::space::to_bevy([10.0, 20.0, 55.0]);
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(
+                state.particles_emitted, 1,
+                "must not emit at stale origin on local_offset change"
+            );
+            assert_eq!(state.particles.len(), 1);
+            let resolved = state.emitters[&(m.clone(), tok)].resolved_pos.unwrap();
+            assert!((resolved - expected_new).length() < 1e-4, "resolved={resolved:?}");
+        }
+
+        // Frame 4: subsequent emission occurs at the new [0, 0, 25] offset.
+        app.update();
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 2);
+            assert_eq!(state.particles.len(), 2);
+            let p = &state.particles[1];
+            assert!((p.pos - expected_new).length() < 1e-4, "pos={:?}", p.pos);
+            let tf = app.world().get::<Transform>(p.entity).unwrap();
+            assert!(
+                (tf.translation - expected_new).length() < 1e-4,
+                "tf={:?}",
+                tf.translation
+            );
+        }
+    }
+
+    #[test]
+    fn bone_emitter_rotated_bone_offset_continuity_and_bone_switch() {
+        let actor = 0x2001;
+        let (mut app, bridge) = setup_bone_vfx_test_app(
+            actor,
+            &[
+                (
+                    "Weapon",
+                    Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                ),
+                ("Hand", Transform::from_translation(Vec3::new(100.0, 0.0, 0.0))),
+            ],
+        );
+
+        let m = owner("vfx-rotated-test", 1);
+        let tok = HandleToken::new(12).unwrap();
+        let mut spec = test_bone_emitter_spec(actor, "Weapon", [0.0, 0.0, 5.0], 20.0);
+
+        // Frame 1: first activation defers emission until PostUpdate resolves rotated bone+offset.
+        bridge.apply_action(Phase2aAction::Command(Phase2aCommand::SpawnParticleEmitter {
+            owner: m.clone(),
+            token: tok,
+            spec: spec.clone(),
+        }));
+        app.update();
+        // Rx(+90 deg) in game space maps local [0, 0, 5] -> [0, -5, 0], which in Bevy space is [0, 0, 5].
+        let expected_rot_5 = Vec3::new(0.0, 0.0, 5.0);
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 0);
+            let resolved = state.emitters[&(m.clone(), tok)].resolved_pos.unwrap();
+            assert!((resolved - expected_rot_5).length() < 1e-4, "resolved={resolved:?}");
+        }
+
+        // Frame 2: emits 1 particle at rotated [0, 0, 5].
+        app.update();
+        assert_eq!(app.world().resource::<CodemodVfxState>().particles_emitted, 1);
+
+        // Frame 3: rate/color-only update with unchanged actor, bone, and local_offset
+        // must preserve continuity and emit immediately on the same frame.
+        spec.rate = 40.0;
+        spec.color_start = Rgb::new(0.2, 0.8, 0.4);
+        bridge.apply_action(Phase2aAction::Command(
+            Phase2aCommand::UpdateParticleEmitter {
+                owner: m.clone(),
+                token: tok,
+                spec: spec.clone(),
+            },
+        ));
+        app.update();
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(
+                state.particles_emitted, 3,
+                "rate/color-only update must retain continuity without dropping emission"
+            );
+            for p in &state.particles[1..3] {
+                assert!((p.pos - expected_rot_5).length() < 1e-4, "pos={:?}", p.pos);
+                let tf = app.world().get::<Transform>(p.entity).unwrap();
+                assert!(
+                    (tf.translation - expected_rot_5).length() < 1e-4,
+                    "tf={:?}",
+                    tf.translation
+                );
+            }
+        }
+
+        // Frame 4: local_offset change on the rotated bone clears resolved_pos for that frame.
+        spec.rate = 20.0;
+        spec.anchor = VfxAnchor::Bone {
+            actor,
+            bone: "Weapon".into(),
+            local_offset: [0.0, 0.0, 25.0],
+        };
+        bridge.apply_action(Phase2aAction::Command(
+            Phase2aCommand::UpdateParticleEmitter {
+                owner: m.clone(),
+                token: tok,
+                spec: spec.clone(),
+            },
+        ));
+        app.update();
+        let expected_rot_25 = Vec3::new(0.0, 0.0, 25.0);
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 3);
+            let resolved = state.emitters[&(m.clone(), tok)].resolved_pos.unwrap();
+            assert!(
+                (resolved - expected_rot_25).length() < 1e-4,
+                "resolved={resolved:?}"
+            );
+        }
+
+        // Frame 5: emits at the newly resolved rotated offset [0, 0, 25].
+        app.update();
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 4);
+            let p = &state.particles[3];
+            assert!((p.pos - expected_rot_25).length() < 1e-4, "pos={:?}", p.pos);
+            let tf = app.world().get::<Transform>(p.entity).unwrap();
+            assert!(
+                (tf.translation - expected_rot_25).length() < 1e-4,
+                "tf={:?}",
+                tf.translation
+            );
+        }
+
+        // Frame 6: changing bone behaves identically (no emission on Update, resolves in PostUpdate).
+        spec.anchor = VfxAnchor::Bone {
+            actor,
+            bone: "Hand".into(),
+            local_offset: [0.0, 0.0, 25.0],
+        };
+        bridge.apply_action(Phase2aAction::Command(
+            Phase2aCommand::UpdateParticleEmitter {
+                owner: m.clone(),
+                token: tok,
+                spec,
+            },
+        ));
+        app.update();
+        let expected_hand = nvf_play::space::to_bevy([100.0, 0.0, 25.0]);
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 4);
+            let resolved = state.emitters[&(m, tok)].resolved_pos.unwrap();
+            assert!(
+                (resolved - expected_hand).length() < 1e-4,
+                "resolved={resolved:?}"
+            );
+        }
+
+        // Frame 7: emits at the new bone's resolved position.
+        app.update();
+        {
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(state.particles_emitted, 5);
+            let p = &state.particles[4];
+            assert!((p.pos - expected_hand).length() < 1e-4, "pos={:?}", p.pos);
+            let tf = app.world().get::<Transform>(p.entity).unwrap();
+            assert!(
+                (tf.translation - expected_hand).length() < 1e-4,
+                "tf={:?}",
+                tf.translation
+            );
+        }
+    }
+
+    #[test]
+    fn bone_emitter_signed_zero_offset_preserves_continuity() {
+        let actor = 0x2002;
+        let (mut app, bridge) = setup_bone_vfx_test_app(
+            actor,
+            &[("Weapon", Transform::from_translation(Vec3::new(10.0, 20.0, 30.0)))],
+        );
+
+        let m = owner("vfx-signed-zero-test", 1);
+        let tok = HandleToken::new(13).unwrap();
+        let mut spec = test_bone_emitter_spec(actor, "Weapon", [0.0, 0.0, 5.0], 20.0);
+
+        // Frame 1: resolve initial [0.0, 0.0, 5.0] offset in PostUpdate.
+        bridge.apply_action(Phase2aAction::Command(Phase2aCommand::SpawnParticleEmitter {
+            owner: m.clone(),
+            token: tok,
+            spec: spec.clone(),
+        }));
+        app.update();
+        let expected = nvf_play::space::to_bevy([10.0, 20.0, 35.0]);
+        assert_eq!(app.world().resource::<CodemodVfxState>().particles_emitted, 0);
+
+        // Frame 2: confirm baseline emission at [0.0, 0.0, 5.0].
+        app.update();
+        assert_eq!(app.world().resource::<CodemodVfxState>().particles_emitted, 1);
+
+        // Frames 3..6: alternating signed-zero equivalent offsets must keep resolved_pos
+        // and emit one additional particle at the expected position on every frame.
+        let signed_zero_offsets = [
+            [-0.0, -0.0, 5.0],
+            [0.0, 0.0, 5.0],
+            [-0.0, 0.0, 5.0],
+            [0.0, -0.0, 5.0],
+        ];
+        for (idx, local_offset) in signed_zero_offsets.into_iter().enumerate() {
+            spec.anchor = VfxAnchor::Bone {
+                actor,
+                bone: "Weapon".into(),
+                local_offset,
+            };
+            bridge.apply_action(Phase2aAction::Command(
+                Phase2aCommand::UpdateParticleEmitter {
+                    owner: m.clone(),
+                    token: tok,
+                    spec: spec.clone(),
+                },
+            ));
+            app.update();
+            let expected_count = (idx + 2) as u32;
+            let state = app.world().resource::<CodemodVfxState>();
+            assert_eq!(
+                state.particles_emitted, expected_count,
+                "signed-zero equivalent local_offset {local_offset:?} must not clear resolved_pos or drop emission"
+            );
+            let resolved = state.emitters[&(m.clone(), tok)].resolved_pos.unwrap();
+            assert!((resolved - expected).length() < 1e-4, "resolved={resolved:?}");
+            let p = &state.particles[idx + 1];
+            assert!((p.pos - expected).length() < 1e-4, "pos={:?}", p.pos);
+            let tf = app.world().get::<Transform>(p.entity).unwrap();
+            assert!(
+                (tf.translation - expected).length() < 1e-4,
+                "tf={:?}",
+                tf.translation
+            );
+        }
     }
 }

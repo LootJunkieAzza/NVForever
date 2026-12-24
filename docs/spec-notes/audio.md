@@ -177,7 +177,8 @@ environment: §14.6.
   (sets started, changes of layers, files not played, battles, battle loops, intro and
   outro sounds, script requests, incidental phrases) and `ambient summary: …`.
 - Switches: `--no-music`, `--music-volume`; placed sounds and background loops go with
-  `--no-sound`. The settings page has a Music switch, and its Sound tab the volumes by
+  `--no-sound`. The settings page has a Music switch (Play Music; off, the radios' songs
+  are silent too, radio.md §6, #8455), and its Sound tab the volumes by
   category (`nvf-play/src/audio_out.rs`: Master, Music, Footstep, Voice, Effects,
   Radio, as the original's audio menu [observed: the owner's photo, 2026-10-17]; Footstep
   is the `FST` records, Effects every other effect [hypothesis]).
@@ -532,7 +533,7 @@ type for music.rs (`Game::music_requests`, traced `music_asked`; §13).
 Since a sound's file is read on a worker (§7, #1428), a script's sound can still be
 waiting for its file when the script acts on it again. What the original does in these
 cases is not known; NVForever does this [engineering choice; hypothesis for the
-original] (`fnv-game/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
+original] (`fnv-extender/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
 `play` and `begin`):
 
 - `PlaySound X; StopSound X` in one frame plays nothing: the stop covers the sounds of X
@@ -660,6 +661,20 @@ Added for the owner's list 5 (items 39, 41, 42, 47; their sources in each menu's
 | terminal | cursor or selection moved; entered; password right; wrong | `UIHackingCharScroll`; `UIHackingCharEnter`; `UIHackingPassGood`; `UIHackingPassBad` | [hypothesis] by the records' names (hacking.md) |
 | container | Take All | `UIItemTakeAll`, and the menu closes (owner, list 5 item 60) | |
 
+**Hover sounds keep a gap** [design, #8383]: the selection's sound (`UiEvent::Focus`, in
+every menu: `UIMenuFocus`, the inventory's `UIPipBoyScroll`, the terminal's, the Vigor
+Tester's, Caravan's) and the Pip-Boy's own list scroll and tab hover (`pipboy/sounds.rs`)
+start at most once every 70 ms of real time (`nvf_play::ui_sounds::HOVER_SOUND_GAP`, the
+same constant as the hacking screen's, hacking.md), counted from the last one that started,
+whatever the frame rate; real time because the menus stop the game clock. A single move
+sounds at once; the selection moves at once; a sound asked for within the gap is dropped,
+not played later. Why: a pointer swept over the settings page's rows asked for one each
+frame, and copies asked for within one output block start on the same sample and add up,
+two to five at once, up to +13.7 dB over one copy [observed: issue #8383, measured from a
+player's recording; hypothesis: the block is the output device's buffer, a 46.44 ms
+grid]. 70 ms is longer than `ui_menu_focus.wav` (55 ms) and that block. What the original
+does on a fast sweep is not known (observer check 8383-menu-hover-sound-sweep).
+
 All at the listener. The caps (MISC 0x0000000F `Caps001`) name no sound [observed in the
 run: a trade's caps fall back to `UIItemGenericUp` / `…Down`, §11.3]; `ITMBottlecapsUp`
 and `…Down` exist but nothing links them [observed].
@@ -668,7 +683,8 @@ and `…Down` exist but nothing links them [observed].
 
 Log: `ui sounds: <menu> <event>: <sound>` (moves of the selection at debug), at the end
 `ui sounds summary: …` (sounds played by Editor ID, events by menu, events without a
-sound and why, sounds not found, items held back for Take All). Smoke test in CLAUDE.md
+sound and why, sounds not found, items held back for Take All, hover sounds dropped
+within the gap). Smoke test in CLAUDE.md
 (Chet's barter, the cash register, the inventory, a stimpak, the Wait menu, the pause
 menu's settings) [observed 2026-10-11]: 24 played, 0 not found.
 
@@ -809,7 +825,8 @@ Counts are of FalloutNV.esm alone [observed] unless they say otherwise.
    fades back in over 3 s where it has got to. "Plays its station"
    (`radio::pipboy_holds_music`, `radio::pipboy_line_seen`): on, tuned to a station
    received here, sound on and the player's Radio volume above 0, not at the poker
-   table, the radios not held (the Esc menu, a loading screen), and one of that
+   table, the Pip-Boy not held (the Esc menu, a loading screen but a travel's,
+   radio.md §8), and one of that
    station's lines or songs heard now or within the last 8 s (the gaps between lines, a
    file still being read). Heard means played at a level above 0 after the volumes, the
    Radio While Talking tweak and reception's static; a line at no level, or the
@@ -1362,7 +1379,15 @@ From the ESM audit (docs/handoff/esm-full-audit-2026-10-24.md, gaps 7, 15, 17). 
   two with it are radios (`TopsBruceIsaacRadio`, `TopsLonesomeDrifterRadio`); Dead
   Money, Honest Hearts and Old World Blues set it on none of their 45 [observed]. The
   filter's sound is NVForever's [hypothesis]: a 350–3,200 Hz band, a mild saturation
-  and a 3.5 ms ring, at about the same level (`voice_filter.rs`).
+  and a 3.5 ms ring, at about the same level (`voice_filter.rs`). The flag is one bit
+  and the record holds no strength, so a cloth surgical mask is filtered as a power
+  armour helmet is: Fallout 3's `CG00Dad` (Tale of Two Wastelands) wears ARMO 0x0007CFF0
+  `CG00SurgicalMask`, flagged in FalloutNV.esm and TaleOfTwoWastelands.esm, so all 7 of
+  his birth-scene lines are filtered, as the data asks [observed: #6148, the player
+  report's log]. Whether the original filters a mask more lightly than a helmet (by
+  something outside the record) is open [hypothesis: no evidence either way];
+  observer check `docs/handoff/observer-checks/6148-birth-scene-idle-fade-mask.md`,
+  question 4.
 - **Talking activators are not filtered** (issue #992, observer batch o28, 2026-11-06)
   [observed]:
   - *The files are processed.* The lines said only through an activator (condition

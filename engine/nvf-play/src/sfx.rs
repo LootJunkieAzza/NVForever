@@ -205,13 +205,13 @@ pub struct LoopSound {
 #[derive(Component)]
 struct Looping(FormId);
 
-/// A sound a script played (`fnv_game::nvse_sound`), which StopSound stops.
+/// A sound a script played (`fnv_extender::nvse_sound`), which StopSound stops.
 #[derive(Component)]
 struct ScriptPlayed(FormId);
 
 /// Sounds scripts play, between the rules and this module: what to play (from
 /// `crate::world_sounds`; its id, the SOUN, its place), what StopSound stopped (the SOUN
-/// and the id of the last sound asked for before the stop, `fnv_game::nvse_sound`), and
+/// and the id of the last sound asked for before the stop, `fnv_extender::nvse_sound`), and
 /// the answer for each played sound, its seconds or `None` for one that loops until
 /// stopped.
 #[derive(Resource, Default)]
@@ -219,7 +219,7 @@ pub struct ScriptSounds {
     pub plays: Vec<(u32, FormId, Option<[f32; 3]>)>,
     pub stops: Vec<(FormId, u32)>,
     pub heard: Vec<(u32, Option<f32>)>,
-    /// Sounds made for files (`fnv_game::nvse_jg9`, PlaySoundFromPath and the like): the
+    /// Sounds made for files (`fnv_extender::nvse_jg9`, PlaySoundFromPath and the like): the
     /// id, the Data path and whether it goes round; played as SOUNs from then on.
     pub paths: Vec<(FormId, String, bool)>,
     /// Script sounds (request ids) that fade in, over seconds (PlaySoundFade, a fade time).
@@ -231,7 +231,7 @@ pub struct ScriptSounds {
     pub items_added: Vec<FormId>,
 }
 
-/// A script's sound fading in or out (`fnv_game::nvse_jg9`): seconds in all and so far,
+/// A script's sound fading in or out (`fnv_extender::nvse_jg9`): seconds in all and so far,
 /// and its full volume (read from its player the first frame it has one). One fading out
 /// is gone at its end.
 #[derive(Component, Debug)]
@@ -1019,6 +1019,10 @@ pub struct PcmSound {
 }
 
 impl PcmSound {
+    pub(crate) fn loops_in_decoder(&self) -> bool {
+        self.looped
+    }
+
     /// Inspect the active reverb configured on this sound asset.
     pub fn reverb(&self) -> Option<&RoomSend> {
         self.reverb.as_ref()
@@ -3216,6 +3220,43 @@ mod tests {
         // ADPCM (tag 2) is named, not played as noise.
         assert!(PcmSound::from_wav(&wav(2, 1, 22050, 4, &[1, 2])).unwrap_err().contains("format tag 2"));
         assert!(PcmSound::from_wav(b"OggS").is_err());
+    }
+
+    #[test]
+    fn queued_pcm_wraps_its_smpl_region_then_fades_and_despawns() {
+        use crate::audio_out::{test_output, AudioOut, StopControl};
+
+        // Silent intro and tail expose any whole-file repeat or gap at the wrap.
+        let data: Vec<u8> = [0i16, 8192, -8192, 0].into_iter().flat_map(i16::to_le_bytes).collect();
+        let mut bytes = wav(1, 1, 48000, 16, &data);
+        bytes.extend(smpl(1, 2));
+        let sound = PcmSound::from_wav(&bytes).unwrap().with_controls(None, None, true);
+        let mut app = App::new();
+        app.init_resource::<Assets<PcmSound>>();
+        test_output::<PcmSound>(&mut app);
+        let handle = app.world_mut().resource_mut::<Assets<PcmSound>>().add(sound);
+        let e = app.world_mut().spawn((AudioPlayer(handle), PlaybackSettings::LOOP)).id();
+        app.update();
+
+        let out = app.world().resource::<AudioOut>();
+        out.drain(96 * 20);
+        let samples = out.drain_samples(96 * 20);
+        let peak = samples[0].abs();
+        assert!(peak > 0.0);
+        for &pair in samples.as_chunks::<4>().0 {
+            assert_eq!(pair, [samples[0], samples[0], -samples[0], -samples[0]]);
+        }
+
+        let control = app.world().get::<StopControl>(e).unwrap().clone();
+        stop_sound(&mut app.world_mut().commands(), e, StopReason::Loop);
+        app.world_mut().flush();
+        assert!(control.stopped());
+        assert!(app.world().get::<Retiring>(e).is_some());
+        let fade = app.world().resource::<AudioOut>().drain_samples(96 * 30);
+        assert!(fade.iter().any(|s| s.abs() > 0.0 && s.abs() < peak));
+        assert!(fade[96 * 20..].iter().all(|&s| s == 0.0));
+        app.update();
+        assert!(app.world().get_entity(e).is_err());
     }
 
     /// A `smpl` chunk after the data, as the game's loops have it: one loop, `start`

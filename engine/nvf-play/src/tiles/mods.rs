@@ -36,6 +36,7 @@
 //!   an empty list, and MCM stops at its "No MCM Mods" check [observed: MCM's script source].
 //!   The click waits for the list to have members, at most [`WAIT_FOR`] frames (a list no
 //!   mod fills still gets its click) [design].
+use fnv_extender::traits::*;
 use bevy::prelude::info;
 use fnv_game::game::menus;
 use fnv_ui::Ui;
@@ -324,7 +325,7 @@ fn quest_var(
     name: &str,
 ) -> Option<String> {
     let script = script?;
-    let idx = game.data.script(script)?.var_index(name)?;
+    let idx = game.data.enabled_script(script)?.var_index(name)?;
     Some(format_script_value(game.var(fnv_game::game::InstKey::Quest { quest }, idx)))
 }
 
@@ -357,7 +358,7 @@ pub(crate) fn mcm_open_failure_details(game: &fnv_game::Game<'_>) -> String {
         .and_then(|q| quest_var(game, q, script, "iMenu"))
         .unwrap_or_else(|| "none".to_string());
     let script_disabled = match script {
-        Some(s) => (game.is_script_disabled(s) || game.data.script(s).is_none()).to_string(),
+        Some(s) => (game.is_script_disabled(s) || game.data.enabled_script(s).is_none()).to_string(),
         None => "missing".to_string(),
     };
 
@@ -697,7 +698,7 @@ mod tests {
         assert!(running_msg.contains("script_disabled=false"), "{running_msg}");
 
         // Disabling the MCM quest script via SetScriptDisabled flips script_disabled=true.
-        fnv_game::nvse::call(
+        fnv_extender::nvse::call(
             game,
             &Default::default(),
             "setscriptdisabled",

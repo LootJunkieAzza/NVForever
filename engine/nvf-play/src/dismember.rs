@@ -142,6 +142,12 @@ fn roll(c: &Combat, d: &mut Dismemberment, sim: &mut SimState, rt: &mut Runtime,
         };
         let Some(data) = c.forms.body_parts.get(&data_id) else { continue };
         let Some(part) = data.parts.get(k.part) else { continue };
+        // A creature shot dead whose destruction stage explodes blows up whole instead
+        // (`combat::turret_death`, #8149, #9129).
+        if rt.game.blast_replaces_dismemberment(k.target) {
+            debug!("dismember: {} blew up on death: its parts are not rolled", k.target);
+            continue;
+        }
         if !limb_available(rt, sim, k.target, part.location()) {
             continue;
         }
@@ -222,7 +228,7 @@ mod ondeath_order_tests;
 pub fn scripted_check(c: &Combat, parts: &ActorParts, sim: &SimState, actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool>) -> Option<Check> {
     let data = c.forms.body_parts.get(&parts.data_of(actor.0)?)?;
     let (part, fate) = dismember::scripted(data, location)?;
-    // DismemberLimb's choice (`fnv_game::nvse_jip14`): severed, or exploded.
+    // DismemberLimb's choice (`fnv_extender::nvse_jip14`): severed, or exploded.
     let fate = match explode {
         Some(true) => dismember::Fate::Explode,
         Some(false) => dismember::Fate::Sever,

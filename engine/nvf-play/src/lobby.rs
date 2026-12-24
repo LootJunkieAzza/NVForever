@@ -220,6 +220,9 @@ enum Sink {
     Password,
     JoinPassword,
     Search,
+    /// A text row of the Lobby menu (its place in [`crate::lobby_settings::ROWS`]): the
+    /// Username.
+    Row(usize),
 }
 
 /// Which screen is up.
@@ -462,6 +465,10 @@ pub struct LobbyScreen {
     lobby_tab: LobbyTab,
     rows: Vec<crate::lobby_settings::RowView>,
     set_ask: Option<(String, String)>,
+    /// The text row being typed into (its place in the table) and its text as typed: kept
+    /// at every change ([`Self::set_ask`]), shown as typed until the box is left.
+    field_row: Option<usize>,
+    field: String,
     /// A change of the wheel's loadout asked for (slot, the emote put in it or None to
     /// empty it), made by [`input`] next frame.
     edit: Option<(usize, Option<usize>)>,
@@ -494,6 +501,9 @@ pub struct LobbyScreen {
     list_first: Option<(ListKind, usize)>,
     /// The cursor was last moved by the pointer: the page's window does not follow it.
     hovered: bool,
+    /// The Custom multipliers the lobby's difficulty lock plays at while it is Custom
+    /// ([`lock_custom`]), as of this frame.
+    custom: Option<fnv_game::difficulty::CustomDifficulty>,
 }
 
 /// Which long list a [`List`] is.
@@ -556,6 +566,7 @@ impl LobbyScreen {
 
     fn close(&mut self) {
         self.mode = None;
+        self.field_row = None;
         self.closed = Some(self.frame);
     }
 }
@@ -842,6 +853,15 @@ fn sink(screen: &LobbyScreen, state: &LobbyState) -> Option<Sink> {
         Act::JoinPasswordBox => Some(Sink::JoinPassword),
         Act::SearchBox => Some(Sink::Search),
         Act::CodeBox | Act::Join if typing(screen, state) => Some(Sink::Code),
+        Act::Setting(i) if text_row(i).is_some() => Some(Sink::Row(i)),
+        _ => None,
+    }
+}
+
+/// The most bytes text row `i` of the Lobby menu holds; `None`: it is not a text row.
+fn text_row(i: usize) -> Option<usize> {
+    match crate::lobby_settings::ROWS.get(i)?.kind {
+        crate::lobby_settings::Kind::Text { max } => Some(max),
         _ => None,
     }
 }
@@ -854,15 +874,28 @@ fn text_of(screen: &mut LobbyScreen, to: Sink) -> &mut String {
         Sink::Password => &mut screen.host.password,
         Sink::JoinPassword => &mut screen.join_password,
         Sink::Search => &mut screen.search,
+        Sink::Row(_) => &mut screen.field,
     }
 }
 
 /// Typed characters into `to`: a code or an address (`ip:port`, an IPv6 address in
 /// brackets) in capitals, else any printable text, at most [`MAX_TEXT`] characters.
 fn type_into(screen: &mut LobbyScreen, to: Sink, t: &str) {
+    let row_max = match to {
+        Sink::Row(i) => text_row(i),
+        _ => None,
+    };
     let text = text_of(screen, to);
     for c in t.chars() {
-        if to == Sink::Code {
+        if let Some(max) = row_max {
+            if c.is_control() {
+                continue;
+            }
+            if text.len() + c.len_utf8() > max {
+                break;
+            }
+            text.push(c);
+        } else if to == Sink::Code {
             if (c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '[' | ']')) && text.len() < MAX_TYPED {
                 text.push(c.to_ascii_uppercase());
             }
@@ -880,7 +913,7 @@ fn enter_in(screen: &LobbyScreen, to: Sink) -> Option<Act> {
         Sink::JoinPassword if screen.tab == Tab::Code => Some(Act::Join),
         Sink::JoinPassword => Some(Act::JoinRow),
         Sink::Search => Some(Act::Refresh),
-        Sink::Title | Sink::Password => None,
+        Sink::Title | Sink::Password | Sink::Row(_) => None,
     }
 }
 
@@ -901,7 +934,7 @@ fn input(
     lobby: Option<Res<crate::lobby_settings::LobbySettings>>,
     mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
     (mut loadout, book, mut chat, mates): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>, Option<ResMut<crate::coop_voice::VoiceChat>>, Option<Res<crate::coop_mates::SocialMates>>),
-    (mut wheel, mut moved, hold, mut wheel_px): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>),
+    (mut wheel, mut moved, hold, mut wheel_px, form_over): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>, Option<Res<crate::pause::FormOver>>),
 ) {
     let wheel_steps = wheel_steps(&mut wheel_px, wheel.read().map(|w| if w.unit == bevy::input::mouse::MouseScrollUnit::Line { w.y } else { w.y / 40.0 }).sum());
     let pointer_moved = moved.read().count() > 0;
@@ -956,6 +989,10 @@ fn input(
     let rows = lobby.as_deref().map(|l| crate::lobby_settings::views(l, hosting)).unwrap_or_default();
     if screen.rows != rows {
         screen.rows = rows;
+    }
+    let custom = lobby.as_deref().and_then(lock_custom);
+    if screen.custom != custom {
+        screen.custom = custom;
     }
     let sync = sync.as_deref().cloned().unwrap_or_default();
     if screen.sync != sync {
@@ -1167,7 +1204,7 @@ fn input(
             }
         }
     }
-    if screen.mode.is_none() {
+    if screen.mode.is_none() || form_over.as_deref().is_some_and(|f| f.0) {
         return;
     }
     // The frame it opened in, the keys were the menu's.
@@ -1201,13 +1238,28 @@ fn input(
                     screen.hovered = true;
                 }
                 PointerState::Hovered => {}
+                PointerState::Pressed if matches!(*act, Act::Setting(row) if text_row(row).is_some()) => {
+                    screen.selected = i;
+                }
                 PointerState::Pressed => chosen = Some(*act),
                 PointerState::None => {}
             }
         }
     }
+    let to = sink(&screen, &state);
+    // A text row chosen: typed from its kept text; left: shown from the store again.
+    match to {
+        Some(Sink::Row(i)) if screen.field_row != Some(i) => {
+            screen.field = screen.rows.iter().find(|r| r.row == i).map(|r| r.text.clone()).unwrap_or_default();
+            screen.field_row = Some(i);
+        }
+        Some(Sink::Row(_)) => {}
+        _ if screen.field_row.is_some() => screen.field_row = None,
+        _ => {}
+    }
+    let field_before = screen.field.clone();
     let before = screen.selected;
-    if let Some(to) = sink(&screen, &state) {
+    if let Some(to) = to {
         for k in typed.iter().filter(|k| k.state.is_pressed()) {
             match &k.logical_key {
                 Key::Backspace => {
@@ -1226,6 +1278,12 @@ fn input(
         }
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
         chosen = list.get(screen.selected).copied();
+    }
+    // A text row typed into: kept at once, as a press keeps a switch.
+    if let Some(Sink::Row(i)) = to {
+        if screen.field != field_before {
+            screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), screen.field.clone()));
+        }
     }
     if keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowLeft]) {
         screen.selected = (screen.selected + list.len() - 1) % list.len();
@@ -1301,6 +1359,12 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
         Act::Pane(t) => {
             screen.lobby_tab = t;
             screen.selected = LobbyTab::ALL.iter().position(|x| *x == t).unwrap_or(0);
+        }
+        // A click can reach a box without a preceding hover taking the selection.
+        Act::Setting(i) if text_row(i).is_some() => {
+            if let Some(selected) = acts(screen, state).iter().position(|a| *a == act) {
+                screen.selected = selected;
+            }
         }
         Act::Setting(i) => match screen.rows.iter().find(|r| r.row == i).filter(|r| r.locked.is_none()).and_then(crate::lobby_settings::pressed) {
             Some(text) => screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), text)),
@@ -1720,6 +1784,9 @@ fn row_text(v: &crate::lobby_settings::RowView) -> String {
     let value = match r.kind {
         crate::lobby_settings::Kind::Switch { .. } => on_off(v.text == "1").to_string(),
         crate::lobby_settings::Kind::Choice { .. } => tr_name(&v.text),
+        crate::lobby_settings::Kind::Text { .. } if v.text.trim().is_empty() => tr("(Courier / character name)").to_string(),
+        crate::lobby_settings::Kind::Text { .. } => v.text.clone(),
+        crate::lobby_settings::Kind::Number { .. } => v.text.clone(),
     };
     format!("{}: {}", tr(r.label), value)
 }
@@ -1767,12 +1834,39 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         }
     }
     for r in &rows {
-        if r.locked.is_none() {
+        if r.locked.is_none() && text_row(r.row).is_some() {
+            // A text row is a box; while typed into it shows the text as typed.
+            let typed = (screen.field_row == Some(r.row)).then(|| crate::lobby_settings::RowView { text: screen.field.clone(), ..(*r).clone() });
+            v.push(Input(Act::Setting(r.row), row_text(typed.as_ref().unwrap_or(*r))));
+        } else if r.locked.is_none() {
             v.push(Button(Act::Setting(r.row), row_text(r)));
         } else {
             v.push(Off(row_text(r)));
         }
     }
+}
+
+/// The Custom multipliers the lobby's difficulty lock plays at, while the lock is Custom: the
+/// host's as this guest received them, or this game's own (its Settings, live) while it hosts
+/// or sets the lobby up; `None` for any other lock, or a host's numbers that do not read.
+fn lock_custom(l: &crate::lobby_settings::LobbySettings) -> Option<fnv_game::difficulty::CustomDifficulty> {
+    if l.choice("difficulty-lock") != "Custom" {
+        return None;
+    }
+    match l.host() {
+        Some(_) => l.difficulty_lock().map(|(_, c)| c),
+        None => Some(crate::difficulty::custom()),
+    }
+}
+
+/// The Custom lock's numbers as the Lobby menu shows them, by the Settings page's own names
+/// for its three Custom rows [design: our own words].
+fn custom_text(c: fnv_game::difficulty::CustomDifficulty) -> String {
+    let pct = |m: f64| format!("{:.0}%", m * 100.0);
+    trf(
+        "Custom difficulty, from the host's Settings (Gameplay): {dealt_label} {dealt}, {taken_label} {taken}, {xp_label} {xp}.",
+        &[("dealt_label", &tr("Player damage")), ("dealt", &pct(c.dealt)), ("taken_label", &tr("NPC damage")), ("taken", &pct(c.taken)), ("xp_label", &tr("Kill XP")), ("xp", &pct(c.kill_xp))],
+    )
 }
 
 /// What a Lobby menu button does, said in the note under the buttons while it is chosen.
@@ -1921,6 +2015,10 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
     // (The Emotes, Questlines and confirm screens returned above: this is the Lobby menu.)
     if screen.mode == Some(Mode::Options) {
         v.push(option_note(screen, state));
+        // The Custom lock's numbers, under everything (no button moves when they come or go).
+        if let Some(c) = screen.custom.filter(|_| screen.lobby_tab == LobbyTab::Gameplay) {
+            v.push(Line(custom_text(c), Shade::Dim));
+        }
     }
     v
 }
@@ -3011,8 +3109,35 @@ mod tests {
         assert!(!acts(&host, &state).iter().any(|a| matches!(a, Act::Emotes)));
     }
 
-    /// The menu's three tabs and what is on each, for the host (everything editable but the
-    /// guest's own switch) and for a guest (only its progression switch and its emotes).
+    /// The Username row: a box chosen and typed into, cut to the wire's name limit.
+    #[test]
+    fn the_username_row_is_a_box_typed_like_the_join_code() {
+        use crate::lobby_settings::{LobbySettings, ROWS};
+        let state = LobbyState::default();
+        let mut screen = opened(Mode::Options);
+        screen.rows = view_of(&LobbySettings::default(), false);
+        screen.lobby_tab = LobbyTab::Social;
+        let name = ROWS.iter().position(|r| r.key == "username").unwrap();
+        // Clicking without a preceding hover must focus the box from another row.
+        assert_eq!(sink(&screen, &state), None);
+        run_take(&mut screen, &state, &[Act::Setting(name)]);
+        assert_eq!(sink(&screen, &state), Some(Sink::Row(name)));
+        assert_eq!(screen.set_ask, None);
+        assert!(pieces(&screen, &state).contains(&Piece::Input(Act::Setting(name), "Username: (Courier / character name)".into())));
+        screen.field_row = Some(name);
+        type_into(&mut screen, Sink::Row(name), "Six\u{7}");
+        assert_eq!(screen.field, "Six");
+        assert!(pieces(&screen, &state).contains(&Piece::Input(Act::Setting(name), "Username: Six".into())));
+        type_into(&mut screen, Sink::Row(name), &"\u{e9}".repeat(40));
+        assert!(screen.field.len() <= 32 && screen.field.len() >= 31, "cut to the wire's name limit");
+        screen.field = "x".repeat(31);
+        type_into(&mut screen, Sink::Row(name), "\u{e9}Z");
+        assert_eq!(screen.field, "x".repeat(31), "a paste keeps only the prefix that fits");
+        assert_eq!(enter_in(&screen, Sink::Row(name)), None, "Enter moves on");
+        screen.close();
+        assert_eq!(screen.field_row, None);
+    }
+
     #[test]
     fn mute_is_a_button_per_other_player_on_the_social_tab() {
         use crate::coop_mates::{Mate, SocialMates};
@@ -3075,7 +3200,7 @@ mod tests {
         let tabs = LobbyTab::ALL.map(Act::Pane).to_vec();
         // Gameplay.
         let rows: Vec<&str> = acts(&host, &state).into_iter().map(key).filter(|k| !k.is_empty()).collect();
-        assert_eq!(rows, ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range"]);
+        assert_eq!(rows, ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range", "shared-faction-standing", "shared-loot", "respawn-wait"]);
         assert_eq!(acts(&host, &state)[..3], tabs[..]);
         let p = pieces(&host, &state);
         assert!(p.contains(&Piece::Title("Lobby".into())));
@@ -3091,9 +3216,10 @@ mod tests {
         assert!(pieces(&host, &open).contains(&Piece::Line(GUEST_ONLY.into(), Shade::Dim)));
         // Social: Emotes, and the games options.
         run_take(&mut host, &state, &[tabs[2]]);
-        let list = acts(&host, &state);
+        let list = acts(&host, &open);
         assert!(list.contains(&Act::Emotes));
-        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games", "party-mode"]);
+        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games", "party-mode", "chat-limit"]);
+        assert!(pieces(&host, &open).contains(&Piece::Off("Username: (Courier / character name)".into())));
         // A press asks for the row turned over; the store keeps it next frame.
         let games = ROWS.iter().position(|r| r.key == "extra-coop-games").unwrap();
         run_take(&mut host, &state, &[Act::Setting(games)]);
@@ -3120,7 +3246,7 @@ mod tests {
         run_take(&mut guest, &gs, &[Act::Back]);
         assert!(!guest.lines && guest.mode == Some(Mode::Options));
         run_take(&mut guest, &gs, &[tabs[2]]);
-        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Back]].concat(), "Social: Emotes only; the games options are the host's");
+        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Back]].concat(), "Social: only Emotes during a session");
         let p = pieces(&guest, &gs);
         assert!(p.contains(&Piece::Off("Extra co-op games: On".into())));
         assert!(fits(&p));
@@ -3225,7 +3351,7 @@ mod tests {
 
     /// The Lobby menu's buttons never move with the cursor: on every tab, for host and guest,
     /// the pieces' places are the same whichever button is chosen; the note stands under the
-    /// grid and Back, in a slot kept when it is empty; Social is a two-by-two grid.
+    /// grid and Back, in a slot kept when it is empty.
     #[test]
     fn the_lobby_menus_buttons_keep_still_as_the_cursor_moves() {
         use crate::lobby_settings::LobbySettings;
@@ -3250,16 +3376,17 @@ mod tests {
                 }
             }
         }
-        // Social (host): Emotes, the two games options and Back, two and two; Emotes' note
-        // under them while it is chosen, the slot kept empty while a tab is.
+        // Social (host) keeps Username on its own line and pairs chat length with Back.
         host.lobby_tab = LobbyTab::Social;
         let list = acts(&host, &host_state);
         host.selected = list.iter().position(|a| *a == Act::Emotes).unwrap();
         let p = pieces(&host, &host_state);
-        let grid: Vec<Slot> = slots_of(&p).into_iter().zip(&p).filter(|(_, x)| matches!(x, Piece::Button(..))).map(|(s, _)| s).collect();
-        assert_eq!(grid.len(), 4);
-        assert_eq!((grid[0].y, grid[1].y, grid[2].y, grid[3].y), (grid[0].y, grid[0].y, grid[2].y, grid[2].y), "two rows of two");
-        assert!(grid[2].y > grid[0].y);
+        let grid: Vec<Slot> = slots_of(&p).into_iter().zip(&p).filter(|(_, x)| matches!(x, Piece::Button(..) | Piece::Input(..))).map(|(s, _)| s).collect();
+        assert_eq!(grid.len(), 6);
+        assert!(grid[0].y < grid[1].y && grid[1].y < grid[2].y, "Username has its own line");
+        assert_eq!(grid[2].y, grid[3].y, "the games options share a line");
+        assert!(grid[4].y > grid[3].y, "chat length is below the games options");
+        assert_eq!(grid[4].y, grid[5].y, "chat length and Back share a line");
         assert!(matches!(p.last(), Some(Piece::Note(t, _)) if t.starts_with("Emotes:")), "{p:?}");
         assert!(!p.iter().any(|x| matches!(x, Piece::Line(t, _) if t.starts_with("Emotes:"))), "no note above the grid");
         host.selected = 0;
@@ -3326,5 +3453,31 @@ mod tests {
             browse.selected = i;
             assert_eq!(shown_first(&browse, &list_now(&browse, &bs).unwrap()), 4);
         }
+    }
+
+    /// The Custom lock's numbers: a guest reads the host's `difficulty-lock-custom`, the
+    /// Gameplay tab shows them under the note by the Settings page's names, and no other lock
+    /// shows any.
+    #[test]
+    fn the_custom_lock_shows_the_hosts_numbers() {
+        use crate::lobby_settings::{LobbySettings, CUSTOM_KEY};
+        let mut l = LobbySettings::default();
+        l.set_session(true);
+        l.set_host(Some(vec![("difficulty-lock".into(), "Custom".into()), (CUSTOM_KEY.into(), "1.5,0.75,1".into())]));
+        let c = lock_custom(&l).expect("the host's Custom numbers");
+        let text = custom_text(c);
+        assert_eq!(text, "Custom difficulty, from the host's Settings (Gameplay): Player damage 150%, NPC damage 75%, Kill XP 100%.");
+        l.set_host(Some(vec![("difficulty-lock".into(), "Hard".into())]));
+        assert_eq!(lock_custom(&l), None, "a level lock: no numbers");
+        l.set_host(Some(vec![("difficulty-lock".into(), "Custom".into()), (CUSTOM_KEY.into(), "fast".into())]));
+        assert_eq!(lock_custom(&l), None, "numbers that do not read: none shown");
+        let gs = guest_state();
+        let mut guest = opened(Mode::Options);
+        guest.custom = Some(c);
+        let p = pieces(&guest, &gs);
+        assert!(matches!(p.last(), Some(Piece::Line(t, Shade::Dim)) if *t == text), "{p:?}");
+        assert!(matches!(p[p.len() - 2], Piece::Note(..)), "under the note slot");
+        guest.lobby_tab = LobbyTab::Social;
+        assert!(!pieces(&guest, &gs).iter().any(|x| matches!(x, Piece::Line(t, _) if *t == text)), "Gameplay only");
     }
 }

@@ -20,7 +20,8 @@
 //!   short of it at a distance by its weapon's reach (a shotgun or flamer close, a
 //!   sniper rifle far, a launcher clear of its own blast).
 //! - **When it fires**: only while it detects and sees its target (the latest
-//!   detection of the pair: above 0, in sight), after a reaction time from the moment it
+//!   detection of the pair: above 0, in sight; one it detected in the last 10 s it also
+//!   sees undetected, in plain view: `Game::fighter_sees`, #9213), after a reaction time from the moment it
 //!   first saw it in this fight, with its weapon drawn, and a gun only facing it (within
 //!   [`FIRE_FACING`] of straight ahead; owner's playtest list 5 item 33). A gun keeps its own cycle
 //!   (`fnv_combat::attack::Cycle`: fire rate, magazine, reload) as the player's does;
@@ -166,7 +167,8 @@
 //!   flank places for a group's gunmen, no shot while a friend stands in the line of
 //!   fire, and a step back from a target nearer than [`tactics::BACK_OFF_WITHIN`]
 //!   [design]; a short-reach gun's step back ends short of where it stops closing in
-//!   ([`tactics::back_off_band`], #2351).
+//!   ([`tactics::back_off_band`], #2351); a Foolhardy fighter, a robot or a slow creature
+//!   stands and fires at a melee target instead ([`tactics::stands_ground`], #9221).
 //! - **Moving while it fights**: it stays facing its target and strafes or backs away
 //!   (nvforever `residents`, `Core::aims`), so it fires on the move.
 //!
@@ -192,6 +194,7 @@
 //! Whom it fights is the detection states' (its combat target). Not built: throwing
 //! grenades, ammunition use (module notes: reloading), weapon choice among several.
 
+use fnv_extender::traits::*;
 use crate::attack_anims::{AttackTimes, Move, PlayAttack, Power, PowerClip, SwingPick, DEFAULT_HIT};
 use crate::combat_stance::{self as stance, Temperament};
 use crate::combat_tactics::{self as tactics, Battle, Phase, Tactic};
@@ -215,7 +218,6 @@ use fnv_combat::spread::{self, Stance};
 use fnv_combat::vec::{self, V3};
 use fnv_game::awareness::State;
 use fnv_game::combat_style::{melee_attack_chance, melee_block_chance, Opponent};
-use fnv_game::detection::Band;
 use fnv_sim::FormId;
 use nvf_play::blocking::{ActorBlocks, Block};
 use nvf_play::combat::{ActorFire, ActorStrike, BlockedBlow, Combat, CombatStats};
@@ -426,7 +428,8 @@ impl ReachHide {
     /// is not its own: no way there); or, at most every [`tactics::HIDE_MOVE_GAP`], it was
     /// hurt (`health` lower than last frame), or at its place (`at_spot`) its target has had
     /// a line of fire on it ([`ReachHide::seen`]) for [`tactics::HIDE_SEEN_FOR`]. The place
-    /// given up is not taken again.
+    /// given up is not taken again. Hurt or seen it looks for another at once; with no way
+    /// there, after [`tactics::COVER_RETRY`].
     pub fn leave(&mut self, health: f64, posted: Option<PostKind>, at_spot: bool, clock: f32, dt: f32) -> Option<LeaveWhy> {
         let hurt = health < self.health - 0.5;
         self.health = health;
@@ -448,7 +451,11 @@ impl ReachHide {
         if self.given_up.len() > REACH_GIVEN_UP {
             self.given_up.remove(0);
         }
-        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, 0.0);
+        // Hurt or seen, it looks for another place at once; with no way there it waits
+        // [`tactics::COVER_RETRY`] first, so a fighter whose places the AI keeps finding no
+        // way to does not search (cover edges, sight rays, a path) every frame (#8764).
+        let search_in = if why == LeaveWhy::NoWay { tactics::COVER_RETRY } else { 0.0 };
+        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, search_in);
         Some(why)
     }
 }
@@ -831,6 +838,10 @@ pub struct Fighters {
     poses: HashMap<u32, Pose>,
     /// Co-op puppets' poses (coop.rs): kept until changed, not cleared each frame.
     puppets: HashMap<u32, Pose>,
+    /// The aim of actors carrying out a weapon use (`use_weapon`, #8274), set anew each
+    /// frame by its shooter: `fight` leaves them alone and gives them no pose, and
+    /// without one `attack_anims` neither aims them nor plays their shots.
+    users: HashMap<u32, Pose>,
     /// The blows each fighter's block took, wrapping: the host sends it with the fighter's
     /// state (`net::NpcState::blocks`), and a guest's copy plays a block hit for each.
     block_hits: HashMap<u32, u8>,
@@ -874,6 +885,24 @@ pub struct PuppetPose {
     pub blocking: bool,
 }
 
+/// The aim of an actor carrying out a weapon use ([`Fighters::set_users`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserPose {
+    /// From its eyes to what it aims at ([`aim_pitch`]).
+    pub pitch: f32,
+    /// The weapon drawn on it.
+    pub weapon: Option<FormId>,
+    pub sights: bool,
+    /// The flat distance to its target, and, for a melee use, where their bodies touch.
+    pub distance: f32,
+    pub contact: Option<f32>,
+}
+
+/// The pitch from `eyes` to `at`, radians, negative looks down.
+pub fn aim_pitch(eyes: V3, at: V3) -> f32 {
+    (at[2] - eyes[2]).atan2((at[0] - eyes[0]).hypot(at[1] - eyes[1]))
+}
+
 impl Fighters {
     /// A co-op puppet aims (and may attack) as a fighter does, or (None) stands down.
     pub fn set_puppet(&mut self, actor: u32, pose: Option<PuppetPose>) {
@@ -887,8 +916,15 @@ impl Fighters {
         }
     }
 
+    /// Who aims for a weapon use this frame (`use_weapon::shoot`), in place of last
+    /// frame's; a fighter's own pose comes first ([`Fighters::pose`]).
+    pub fn set_users(&mut self, aims: impl IntoIterator<Item = (u32, UserPose)>) {
+        self.users.clear();
+        self.users.extend(aims.into_iter().map(|(id, a)| (id, Pose { pitch: a.pitch, weapon: a.weapon, sights: a.sights, distance: a.distance, contact: a.contact, ..Pose::default() })));
+    }
+
     fn pose(&self, actor: u32) -> Option<&Pose> {
-        self.poses.get(&actor).or_else(|| self.puppets.get(&actor))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).or_else(|| self.puppets.get(&actor))
     }
 
     /// The pitch from a fighting actor's eyes to its target's chest, while it fights.
@@ -939,7 +975,7 @@ impl Fighters {
     /// there already): a lunge's clip carries it no further (`attack_anims::carry`,
     /// docs/spec-notes/actors.md §8.13) [design].
     pub fn lunge_room(&self, actor: u32) -> Option<f32> {
-        self.poses.get(&actor).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
     }
 
     /// `actor` takes turns with its body guns or not (`body_weapons`, #2739).
@@ -1192,9 +1228,7 @@ fn pick_people_power(style: Option<&fnv_game::data::CombatStyleDef>, opp: Oppone
 
 /// The power attacks a creature can make: with a crippled leg, none forward, the leap
 /// (a deathclaw's) [observed: FalloutNV.esm MESG `HelpCrippling`, "Legs: … Enemies cannot
-/// perform leaping or charging attacks"; documented: Fallout wiki crippling text, owner
-/// chat 2026-10-18, "leap attacks suffer (deathclaws, for example)"; hypothesis: the
-/// forward power attack is the leap].
+/// perform leaping or charging attacks"; hypothesis: the forward power attack is the leap].
 fn no_leaps(have: &[(Power, f32)], lame: bool) -> Vec<(Power, f32)> {
     have.iter().copied().filter(|(p, _)| !(lame && *p == Power::Forward)).collect()
 }
@@ -1225,6 +1259,21 @@ pub fn closing_speed(own: [f32; 2], target: [f32; 2], to: [f32; 2], cap: f32) ->
     let len = to[0].hypot(to[1]).max(1e-3);
     let along = |v: [f32; 2]| (v[0] * to[0] + v[1] * to[1]) / len;
     along(own).min(cap) - along(target)
+}
+
+/// A gunman that has not seen its target for this long says why in the log [engineering
+/// choice].
+const UNSEEN_LOG_SECONDS: f32 = 2.0;
+
+/// Why a gunman does not see its target (`Game::fighter_sees`), for the log: from the
+/// latest measurement `d` of the pair, and whether the target is `cloaked`.
+fn unseen_reason(d: Option<&fnv_game::detection::Detection>, cloaked: bool) -> String {
+    match d {
+        None => "is not measured".into(),
+        Some(d) if !d.clear => "is behind something".into(),
+        Some(d) if !d.seen => "is outside its field of view".into(),
+        Some(d) => format!("is in plain view but undetected (value {:.1}{})", d.value, if cloaked { ", cloaked" } else { "" }),
+    }
 }
 
 /// How far beyond its strike distance a creature closing in at `closing` units/s may begin
@@ -1627,7 +1676,7 @@ pub(crate) fn shot_stance(aiming: bool, crouched: bool, gait: ShotGait, skill: f
 }
 
 /// An NPC shot's actor spread for its stance ([`shot_stance`]), spread units; none under
-/// SetNoGunWobble (`fnv_game::nvse_jip14`, `wobble_off`).
+/// SetNoGunWobble (`fnv_extender::nvse_jip14`, `wobble_off`).
 pub(crate) fn shot_spread(r: &fnv_combat::tuning::Rules, t: &fnv_combat::tuning::CombatTuning, ws: &WeaponStats, st: &Stance, wobble_off: bool) -> f32 {
     if wobble_off {
         0.0
@@ -1976,6 +2025,12 @@ pub(crate) fn fight(
             if g.ai_off(me) {
                 continue;
             }
+            // SetUnconscious 1 (or knocked out): it does not fight (#7048).
+            // Game::hostility treats an out_cold() actor as a non-combatant, and
+            // SetUnconscious alone does not insert the Dying component (§5.1-5.2).
+            if g.is_out_cold(me) {
+                continue;
+            }
             // A weapon use being carried out fires instead (`use_weapon`), while the
             // shooter acts on it (`weapon_use_holds_fight`).
             let landing = g.weapon_use(me).is_some_and(|w| shooters.as_deref().is_some_and(|s| s.landing(id, w.seq)));
@@ -2249,7 +2304,7 @@ pub(crate) fn fight(
             // Confidence: once hurt, now and then, would it rather flee? At its flee spot,
             // attacked or cornered, does it stand and fight? (module notes)
             let away = (feet[0] - tfeet[0]).hypot(feet[1] - tfeet[1]);
-            let sees_now = g.detection.get(me, target).is_some_and(|d| d.band == Band::Detected && d.seen);
+            let sees_now = g.fighter_sees(me, target);
             fighter.flee_check_in -= dt;
             let gs = g.group_settings();
             let target_name = tactics::who(g, target);
@@ -2420,7 +2475,7 @@ pub(crate) fn fight(
                 g.awareness.engage.remove(&me);
             }
             // Can it see its target? (Test aid: it does, whatever detection says.)
-            let sees = sees_through_walls() || g.detection.get(me, target).is_some_and(|d| d.band == Band::Detected && d.seen);
+            let sees = sees_through_walls() || g.fighter_sees(me, target);
             fighter.seen_for = if sees { fighter.seen_for + dt } else { 0.0 };
             // A wall that stopped its shot (`combat_tactics`): forgotten for a target it
             // no longer sees or no longer fights; with no step aside that clears it, it
@@ -2487,7 +2542,14 @@ pub(crate) fn fight(
             // review): no path to a player on a rock in range is no reason to stop shooting.
             let marked = !fleeing && g.awareness.tactics.out_of_reach.get(&me).is_some_and(|o| o.target == target);
             let no_line = !sees || fighter.tactic.wall.is_some_and(|w| w.step.is_none());
+            let blind_before = fighter.gun_blind_for;
             fighter.gun_blind_for = if no_line { fighter.gun_blind_for + dt } else { 0.0 };
+            // Why a gunman does not fire, once each time it has not seen its target for a
+            // while (#9213; a wall in the way has its own line).
+            if !sees && matches!(arm, Arm::Gun(_)) && blind_before < UNSEEN_LOG_SECONDS && fighter.gun_blind_for >= UNSEEN_LOG_SECONDS {
+                let cloaked = g.detection_pair(me, target).target_invisible;
+                info!("npc combat: {me_name} holds fire: {target_name} {} ({away:.0} units away)", unseen_reason(g.detection.get(me, target), cloaked));
+            }
             let gun_reaches = matches!(arm, Arm::Gun(_)).then(|| GunShot { in_range: range_hold != Some(RangeHold::Far), blind_for: fighter.gun_blind_for });
             let unreachable = hides_out_of_reach(marked, gun_reaches);
             if !unreachable && fighter.reach_hide.take().is_some() {
@@ -2533,7 +2595,7 @@ pub(crate) fn fight(
                                 (!crate::detection::clear_sight(phys.as_deref_mut(), teyes, [spot[0], spot[1], spot[2] + chest])).then_some(spot)
                             })
                             .map(|at| (at, PostKind::Hide))
-                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP).map(|at| (at, PostKind::Withdraw))),
+                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP, &avoid).map(|at| (at, PostKind::Withdraw))),
                             _ => None,
                         };
                         match found {
@@ -2584,6 +2646,34 @@ pub(crate) fn fight(
                         info!("npc combat: {name} leaves its cover (no cover for the next {:.0} s)", tactics::COVER_EVERY);
                     }
                 }
+                // Its target too near (the step back below): a launcher keeps clear of its
+                // own blast (§16); a short-reach gun ends its step back short of where it
+                // stops closing in (#2351).
+                let clearance = gun.map_or(0.0, |r| r.clearance());
+                let (within, until) = tactics::back_off_band(clearance, gun.map(|_| want.0), min_range);
+                let stepping = g.awareness.tactics.posts.get(&me).copied().filter(|p| p.kind == PostKind::BackOff);
+                let near = away < if stepping.is_some() { until } else { within };
+                // A creature with a melee arm strikes instead, unless its style is
+                // Ranged Only (`body_weapons`: it takes up no melee arm then).
+                let strikes = strikes_near.contains(&id) && !ranged_only;
+                // Only from a target it sees (`tactics::steps_back`, #8979).
+                let pressed = tactics::steps_back(near, sees) && !strikes;
+                // Foolhardy, a robot or a slow creature, it stands and fires at a melee
+                // target instead, and goes to no cover or flank either (#9221).
+                let stands = pressed && target_close && {
+                    let creature = g.creature_type(me);
+                    let run = residents.as_deref().filter(|r| r.runs(id)).map(|r| r.alert_speeds(me).run);
+                    let slow = creature == Some(fnv_game::companion_wheel::ROBOT) || creature.is_some() && run.is_some_and(|v| v <= tactics::SLOW_RUN);
+                    tactics::stands_ground(&tactics::Pressed { melee: target_close, foolhardy: g.is_foolhardy(me), slow, away, clearance, stepping: stepping.is_some() })
+                };
+                if stands && !t.stands {
+                    battle.stands += 1;
+                    info!("npc combat: {name} stands and fires at {target_name}, in melee {away:.0} units away: no step back");
+                }
+                t.stands = stands;
+                if stands {
+                    t.cover = None;
+                }
                 // Cover taken from a gunman that no longer fires at it follows its target.
                 if let Some(cv) = t.cover.as_mut() {
                     if cv.from != target.0 && !shooters.iter().any(|(k, _)| *k == cv.from) {
@@ -2593,9 +2683,18 @@ pub(crate) fn fight(
                 }
                 if let Some(cv) = t.cover {
                     let from_chest = shooters.iter().find(|(k, _)| *k == cv.from).map_or(tchest, |(_, p)| *p);
-                    if !cv.edge.faces(from_chest) || (cv.edge.mid[0] - tfeet[0]).hypot(cv.edge.mid[1] - tfeet[1]) > want.1 {
+                    let hidden_from = || if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) };
+                    if let Some(end) = tactics::cover_ends(&cv, from_chest, tfeet, want.1) {
                         t.cover = None;
-                        info!("npc combat: {name} gives up its cover: {} is no longer behind it", if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) });
+                        match end {
+                            tactics::CoverEnd::NotBehind => info!("npc combat: {name} gives up its cover: {} is no longer behind it", hidden_from()),
+                            tactics::CoverEnd::AtCover => {
+                                // The one it hides from, or its target if that is nearer.
+                                let off = |p: [f32; 3]| (cv.edge.mid[0] - p[0]).hypot(cv.edge.mid[1] - p[1]);
+                                let (who, d) = if off(tfeet) < off(from_chest) { (target_name.clone(), off(tfeet)) } else { (hidden_from(), off(from_chest)) };
+                                info!("npc combat: {name} gives up its cover: {who} is at it ({d:.0} units from its edge)");
+                            }
+                        }
                     } else if range_hold == Some(RangeHold::Far) && !matches!(cv.phase, Phase::Going) {
                         // Out of reach from its cover: it leaves it to close in (§16).
                         t.cover = None;
@@ -2604,7 +2703,7 @@ pub(crate) fn fight(
                         info!("npc combat: {name} leaves its cover to close in on {target_name}: beyond its weapon's reach ({shot_distance:.0} units)");
                     }
                 }
-                if t.use_cover && t.cover.is_none() {
+                if t.use_cover && t.cover.is_none() && !stands {
                     t.cover_search_in -= dt;
                     if t.cover_search_in <= 0.0 {
                         t.cover_search_in = tactics::COVER_RETRY;
@@ -2678,29 +2777,19 @@ pub(crate) fn fight(
                     }
                 }
                 // A step back from a target too near, before any cover or flank: it is on top of it.
-                {
-                    // A launcher keeps clear of its own blast (§16); a short-reach gun ends
-                    // its step back short of where it stops closing in (#2351).
-                    let (within, until) = tactics::back_off_band(gun.map_or(0.0, |r| r.clearance()), gun.map(|_| want.0), min_range);
-                    let current = g.awareness.tactics.posts.get(&me).copied().filter(|p| p.kind == PostKind::BackOff);
-                    let near = away < if current.is_some() { until } else { within };
-                    // A creature with a melee arm strikes instead, unless its style is
-                    // Ranged Only (`body_weapons`: it takes up no melee arm then).
-                    let strikes = strikes_near.contains(&id) && !ranged_only;
-                    if near && !barred(t, PostKind::BackOff) && !strikes {
-                        // On to the step it is taking; reached, another one.
-                        let at = match current.filter(|p| (p.at[0] - feet[0]).hypot(p.at[1] - feet[1]) >= tactics::AT_POST) {
-                            Some(p) => p.at,
-                            None => {
-                                if current.is_none() {
-                                    battle.back_offs += 1;
-                                    info!("npc combat: {name} steps back from {target_name}, {away:.0} units away (within {within:.0})");
-                                }
-                                tactics::back_off(feet, tfeet, tactics::BACK_OFF_STEP)
+                if pressed && !stands && !barred(t, PostKind::BackOff) {
+                    // On to the step it is taking; reached, another one.
+                    let at = match stepping.filter(|p| (p.at[0] - feet[0]).hypot(p.at[1] - feet[1]) >= tactics::AT_POST) {
+                        Some(p) => p.at,
+                        None => {
+                            if stepping.is_none() {
+                                battle.back_offs += 1;
+                                info!("npc combat: {name} steps back from {target_name}, {away:.0} units away (within {within:.0})");
                             }
-                        };
-                        want_post = Some(Post { at, kind: PostKind::BackOff, run: false });
-                    }
+                            tactics::back_off(feet, tfeet, tactics::BACK_OFF_STEP)
+                        }
+                    };
+                    want_post = Some(Post { at, kind: PostKind::BackOff, run: false });
                 }
                 // The line of fire: a comrade (or the player, when not its target) in the way;
                 // for the player's teammate, anyone who would not attack the player (#6310).
@@ -2757,7 +2846,7 @@ pub(crate) fn fight(
                 }
                 // Flank places for a group's gunmen not in cover.
                 // Out of reach it closes in straight, not round to a flank (§16).
-                if want_post.is_none() && mates.len() >= 2 && range_hold != Some(RangeHold::Far) && !barred(t, PostKind::Flank) {
+                if want_post.is_none() && !stands && mates.len() >= 2 && range_hold != Some(RangeHold::Far) && !barred(t, PostKind::Flank) {
                     t.flank_in -= dt;
                     let current = g.awareness.tactics.posts.get(&me).copied().filter(|p| p.kind == PostKind::Flank);
                     // Crouched to fire, it keeps the place it has (§14.2).
@@ -2983,6 +3072,15 @@ pub(crate) fn fight(
             // target through every phase of the attack [observed 2026-10-25, observer
             // campaign fiend_facing]. Not while it flees ([`runs_off`]).
             let running_off = runs_off(flight);
+            // One of the Ghost People dodges with a sidestep (§17.1; `Residents::sidesteps`:
+            // its folder has the steps left, right and back) and faces its target for the
+            // dodge, its legs stepping, as a person's do [design, #8449].
+            // The same for its step back from a target too near (a grenade's blast):
+            // turned away to walk, it lost sight of its target and came back.
+            let stepping = fighter.dodge.is_some() || g.awareness.tactics.posts.get(&me).is_some_and(|p| p.kind == PostKind::BackOff);
+            if !person && stepping && sees && residents.as_deref().is_some_and(|r| r.runs(id) && r.sidesteps(me)) {
+                f.locks.insert(id, (target.0, tfeet));
+            }
             // Who the AI does not run stands as it was put (and fires as it stands, above).
             if person && sees && !running_off && !reacting && residents.as_deref().is_some_and(|r| r.runs(id)) {
                 f.locks.insert(id, (target.0, tfeet));
@@ -3162,7 +3260,7 @@ pub(crate) fn fight(
                 && clock >= fighter.recoil_until
                 && fighter.seen_for >= REACTION_SECONDS
                 && hold.is_none_or(|h| h.anim.stage == Stage::Drawn);
-            let pitch = (tchest[2] - eyes[2]).atan2((tchest[0] - eyes[0]).hypot(tchest[1] - eyes[1]));
+            let pitch = aim_pitch(eyes, tchest);
             // Down the sights while it fires at a far target, from the hip near.
             let sight_fov = match &arm {
                 Arm::Gun(w) => c.forms.weapons.get(w).map_or(0.0, |ws| ws.sight_fov),
@@ -3215,7 +3313,10 @@ pub(crate) fn fight(
                     // cannot fall through to a firearm cycle or its pending shots.
                     let previous = f.grenade_at.get(&id).copied();
                     let mut deadline = previous;
-                    let input = ThrowInput { target, clock, ready: ready && !fleeing && person, origin: eyes, target_at: tfeet, gravity };
+                    // People, and of the creatures the Ghost People alone (#8449; owner
+                    // decision 2026-12-19: `fnv_game::ghost_people`); a Ghost holds a
+                    // grenade where its folder has the stance (`outfits::arm_creatures`).
+                    let input = ThrowInput { target, clock, ready: ready && !fleeing && (person || g.is_ghost_people(me)), origin: eyes, target_at: tfeet, gravity };
                     let decision = npc_grenades::plan(
                         &mut deadline,
                         input,
@@ -3672,8 +3773,13 @@ pub(crate) fn fight(
                         if let (Some(s), true) = (style, clock >= fighter.maneuver_until && !fleeing) {
                             let walk = residents.as_deref().map_or(DEFAULT_WALK, |r| r.alert_speeds(me).walk) * g.awareness.pace_of(me);
                             let rolls = [(); 5].map(|_| next_unit(&mut f.maneuver_rng));
-                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, walk, under_attack);
-                            match fnv_game::combat_style::maneuver(s, fatigue, walk, under_attack, !fighter.blows.is_empty(), rolls) {
+                            // The speed its Encumbered Speed Modifier reads: for the
+                            // Ghost People the usual 110 when nothing slows them
+                            // (`Game::dodge_speed`, #8449), for everyone else its
+                            // walking speed as before (owner decision 2026-12-19).
+                            let encumbered = g.dodge_speed(me, walk);
+                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, encumbered, under_attack);
+                            match fnv_game::combat_style::maneuver(s, fatigue, encumbered, under_attack, !fighter.blows.is_empty(), rolls) {
                                 fnv_game::combat_style::Maneuver::Dodge(dir, secs) => match dodge_point(feet, tfeet, dir, walk * secs, want.0) {
                                     Some(at) => {
                                         fighter.maneuver_until = clock + secs;
@@ -3780,7 +3886,7 @@ pub(crate) fn fight(
                         times.swings.remove(&id);
                         let creature = matches!(arm, Arm::Creature(..));
                         fighter.swing = Some(NpcSwing { t: 0.0, clip: None, run, power: power.is_some(), speed, creature });
-                        let swing = SwingPick { next, rolls: [next_unit(&mut f.swing_rng), next_unit(&mut f.swing_rng)] };
+                        let swing = SwingPick { next, rolls: [next_unit(&mut f.swing_rng), next_unit(&mut f.swing_rng)], turn: None };
                         anims.write(PlayAttack { actor: id, weapon, melee: true, sights: false, kind: Move::Attack, power: power.map(|p| p.0), swing: power.is_none().then_some(swing) });
                         f.stats.strikes += 1;
                         f.stats.swing_distances.push(away);
@@ -4283,7 +4389,7 @@ mod tests {
         let feet = [10.0, 20.0, 30.0];
         let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
         let standing_height = ch.params.height;
-        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
         phys.actor_block_radii.insert(id, 10.0);
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
@@ -4341,7 +4447,7 @@ mod tests {
             for (id, feet) in [(person, [0.0; 3]), (creature, [combined + 0.01, 0.0, 0.0])] {
                 let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
                 let standing_height = ch.params.height;
-                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
             }
             phys.actor_block_radii.insert(creature, width);
             let height = phys.npcs[&creature].ch.params.height;
@@ -4357,7 +4463,7 @@ mod tests {
                     let feet = [combined + 0.01, 0.0, 0.0];
                     let ch = phys.world.add_character(creature, fnv_phys::CharacterParams::default(), feet);
                     let standing_height = ch.params.height;
-                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
                     blocks.list.clear();
                 }
                 for offset in [0.0, 15.0] {
@@ -4798,10 +4904,17 @@ mod tests {
         for i in 0..10 {
             assert_eq!(rh.leave(100.0, posted, false, 10.0 + i as f32 * 0.5, 0.5), None);
         }
-        // The AI found no way there: given up at once.
+        // The AI found no way there: given up at once, and the next search waits
+        // COVER_RETRY, not the same frame (#8764).
         let mut rh = hiding(10.0);
         assert_eq!(rh.leave(100.0, None, false, 10.0, 0.1), Some(LeaveWhy::NoWay));
         assert_eq!(rh.given_up, vec![post.at]);
+        assert_eq!(rh.search_in, tactics::COVER_RETRY);
+        // Hurt or seen, it looks for another at once.
+        let mut rh = hiding(10.0);
+        rh.search_in = tactics::COVER_RETRY;
+        assert_eq!(rh.leave(80.0, posted, true, 10.0 + tactics::HIDE_MOVE_GAP, 0.1), Some(LeaveWhy::Hurt));
+        assert_eq!(rh.search_in, 0.0);
         // Without a place, nothing to leave.
         let mut rh = ReachHide::new(100.0, 10.0);
         assert_eq!(rh.leave(10.0, None, false, 20.0, 0.1), None);
@@ -4943,6 +5056,18 @@ mod tests {
         assert_eq!(resume, 1800.0);
         // A blast wider than the reach: it stops at the edge of its reach.
         assert_eq!(gun_reach(1000.0, 1.0, 10_000.0, 1500.0).engage().0, 900.0);
+    }
+
+    /// #9213: the log says why a gunman holds its fire at a target it does not see.
+    #[test]
+    fn a_gunman_that_does_not_see_its_target_says_why() {
+        use fnv_game::detection::Detection;
+        let d = Detection { value: -9.6, seen: true, clear: true, ..Default::default() };
+        assert_eq!(unseen_reason(Some(&d), true), "is in plain view but undetected (value -9.6, cloaked)");
+        assert_eq!(unseen_reason(Some(&d), false), "is in plain view but undetected (value -9.6)");
+        assert_eq!(unseen_reason(Some(&Detection { seen: false, ..d }), true), "is outside its field of view");
+        assert_eq!(unseen_reason(Some(&Detection { seen: false, clear: false, ..d }), true), "is behind something");
+        assert_eq!(unseen_reason(None, false), "is not measured");
     }
 
     /// #2351: a gun's step back (`combat_tactics::back_off_band`) ends no farther than where
