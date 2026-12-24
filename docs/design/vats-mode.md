@@ -414,7 +414,7 @@ giant radscorpion, 9mm pistol, 2026-12-23, #9480; JIP LN's `IsSoundPlaying` aske
 
 Moving the pointer from one body part to another plays **`UIVATSSelectTargetPart`**; moving it
 within a part plays nothing [observed: `o50w_vats_part_sound_9480`, the same scene, one change of
-part (Body to Stinger) and 17 other moves]. So the original has that sound for the change of
+part (body to stinger) and 17 other moves]. So the original has that sound for the change of
 part, where NVForever has it for the mark. `UIVATSLoop` was never reported playing in either job.
 
 They play at the listener (`PlaySound { at: None }`, the UI category), found by Editor ID

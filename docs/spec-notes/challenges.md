@@ -132,12 +132,12 @@ Every count is the player's; others' deeds count nothing [design].
   lines beside the smiling Vault Boy, the challenge's name and its count some spaces apart,
   and under them the CHAL description:
 
-      Questin' Mark   3/5
-      Complete Quests.
+      <name>   3/5
+      <description>
 
-  "Stimpaddict 20/100 / Use stimpaks." shows the same for a challenge with an interval of
-  20 (after the twentieth stimpak). The completing step shows the same box with the full
-  count ("Questin' Mark 5/5", "Complete Quests."), with no word of completion and no second
+  That was CHAL 0x0015EAE6 (quests completed). CHAL 0x0015EB3E (stimpaks used)
+  shows the same after the twentieth stimpak, with 20/100. The completing step shows the
+  same box with the full count (5/5) and the description, with no word of completion and no second
   message. Both are recurring challenges; one that ends for good was not completed.
   NVForever's two texts above differ: no description, and its own words at completion.
 - Log: `challenge: <name> <p>/<t>` for each step (damage challenges only at an interval),

@@ -2224,9 +2224,10 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     | Cowboy | DAM 33 | DAM 16 | DAM 14 | DAM 18 |
     | Cowboy and Grunt | DAM 33 | DAM 20 | DAM 18 | DAM 23 |
 
-    So Calculate Weapon Damage entries with their weapon conditions count (Grunt × 1.25 on
-    its list, not on the revolver; Cowboy × 1.25 on the revolver alone), in DAM and in DPS.
-    DPS rises by less than the 1.25 for the pistol (55 to 67, 1.22), as it would with the
+    So Calculate Weapon Damage entries with their weapon conditions count (Grunt on the
+    weapons of its list, not on the revolver; Cowboy on the revolver alone; each about a quarter
+    more on this card), in DAM and in DPS.
+    DPS rises by a little less for the pistol (55 to 67, 1.22), as it would with the
     critical's share left as it is [hypothesis]. The card follows the
     perk at once, with the Pip-Boy open. NVForever's card leaves perks out
     (`pipboy::items::card_damage`), while its shots count them.

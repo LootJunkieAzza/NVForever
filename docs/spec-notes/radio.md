@@ -225,7 +225,7 @@ conditions are run on.
   quest NVDLC01RadioElijah 0x0100F2BB):
   - Its RadioHello lines are the same signal sound with different links, stored in this
     order [observed: `fnvtool esm decode`, DeadMoney.esm]: 0x01010934 to the first act
-    while NVDLC01MQ01d (0x01013C69, "Return to the Fountain") is not completed; two for the
+    while NVDLC01MQ01d (0x01013C69) is not completed; two for the
     later acts; 0x0101212C to the lines after his trapping (topic 0x01011B12) when
     NVDLC01MQ03 is completed.
   - No other script of DeadMoney.esm, line, stage or package script included, names

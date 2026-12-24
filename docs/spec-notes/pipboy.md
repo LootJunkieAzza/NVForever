@@ -1514,8 +1514,8 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
 - **Misc**: the player's notes (AddNote; `NOTE` records). **The original lists them by when
   they were got, the newest first, and draws a read note grey in its place** [observed:
   capture `o50i_notes_quests_9600`, save nvftest, 2026-12-23, #9600]: six notes added one
-  after another ("Stril Gang Report", "Fine Dining", "War Effort", "Elaine's Letter",
-  "Thanks, baby", "Gun Runner Tariff") stood in the reverse of that order above the older
+  after another (NOTE 0x00164E1E, 0x00162B5B, 0x00163E50, 0x00162B5A, 0x0016665F and
+  0x00163E4F) stood in the reverse of that order above the older
   courier's note (`.042.notes_unread`), and a seventh added later stood on top
   (`.116.notes_late`). The pointer over a row shows the note's text and leaves the row
   bright (`.045.hover2`); a click greys the row at once, under the pointer too, and puts

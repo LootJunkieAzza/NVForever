@@ -148,19 +148,19 @@ angles are degrees unless a name says otherwise.
   `o50e_vats_parts_9449`, save nvfgsout, 9mm pistol, 2026-12-23; the creature seen from the
   front, the side and, for the giant radscorpion, behind and at 45 degrees]. The menu's
   tiles hold every part of the record, but the parts that damage the same actor value get
-  one box on the screen, one name and one chance:
+  one box on the screen, one name and one chance (the parts described in our own words):
 
   | Creature (BPTD) | Parts in the record | Boxes drawn |
   |---|---|---|
-  | Radscorpion, giant and bark too (RadScorpionBodyPart) | 12 | 6: Body, Stinger, Left Claw, Right Claw, Left Legs, Right Legs |
-  | Mole rat (MoleRat) | 6 | 4: Torso, Head, Left Legs, Right Legs |
-  | Gecko (NVGecko) | 6 | 6: Torso, Head, Left Foreleg, Right Foreleg, Left Hindleg, Right Hindleg |
-  | Cazador (NVCazadorBodyPartData) | 14 | 7: Torso, Head, Antenna, Left Wings, Right Wings, Left Legs, Right Legs |
-  | Giant mantis (NVMantis) | 10 | 7: Torso, Head, Antenna, Left Arm, Right Arm, Left Legs, Right Legs |
-  | Mister Gutsy (MRGutsyBodyPartData) | 9 | 5: Body Armor, Tracking Sensor, Combat Inhibitor, Arms, Thruster |
+  | Radscorpion, giant and bark too (RadScorpionBodyPart) | 12 | 6: body, stinger, each claw, the legs of each side |
+  | Mole rat (MoleRat) | 6 | 4: torso, head, the legs of each side |
+  | Gecko (NVGecko) | 6 | 6: torso, head, each of the four legs |
+  | Cazador (NVCazadorBodyPartData) | 14 | 7: torso, head, antennae, the wings of each side, the legs of each side |
+  | Giant mantis (NVMantis) | 10 | 7: torso, head, antennae, each arm, the legs of each side |
+  | Mister Gutsy (MRGutsyBodyPartData) | 9 | 5: body, eyes, inhibitor, arms, thruster |
 
-  - The part type is not the key: a radscorpion's Left Legs are Left Leg 1 to 3 and Left
-    Arm 2, a Gutsy's Tracking Sensor is Head 1, Left Arm 1 and Right Arm 1. Nor is the
+  - The part type is not the key: a radscorpion's legs of the left side have the types Left
+    Leg 1 to 3 and Left Arm 2, a Gutsy's eyes Head 1, Left Arm 1 and Right Arm 1. Nor is the
     VATS target node, which each part has for itself.
   - The parts of one box share the actor value and the name. In all 49 body part records of
     FalloutNV.esm the two make the same groups [observed: `fnvtool esm decode`], so the
@@ -169,7 +169,7 @@ angles are degrees unless a name says otherwise.
   - The chance is the group's: the four legs of a side read the same (6 %, 20 %, 73 %, 78 %
     by the view; once 48 % beside 49 %, read some frames apart). How the group's one
     chance comes from its parts was not measured.
-  - Picking the box lights every part of the group (the cazador's Right Legs,
+  - Picking the box lights every part of the group (the cazador's legs of the right side,
     `.cazador_90`; the Gutsy's three eyes, `.gutsy_180`).
   - Not observed: which leg the shot is aimed at.
 
