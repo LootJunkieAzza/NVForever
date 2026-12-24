@@ -375,3 +375,27 @@ ends. Issue #7762 (superseding #6567).
   that rate limit.
 - **Wire.** One new reliable item, kind 0x17 (`nvf_coop::loot::Loot`); the setting itself needs no
   wire change. Negotiated games require feature 7762 revision 2 (see coop-net-core.md).
+
+## How a staked darts or pool match ends (#5457) [design]
+
+Each game moves only its own player's caps, so every seat has to settle alike.
+
+- **One word for all.** The board's or table's owner keeps the match, decides how its stake ended
+  and says it in its view (`coop_tables::StakeView::end`); every seat pays itself by that
+  (`stake::End::pays`):
+  - *won*: the winners share the pot;
+  - *left*: a player who left loses its stake to the others, in equal parts, rounded down;
+  - *back*: a player is gone without a word, and every player takes its own stake back.
+- **Gone without a word** is a player out of the session after the 120 s wait, or one whose game
+  started again inside it: the new run comes from a save and never paid. The host sees a guest's
+  game start again (`Event::Restarted`) and tells the other guests with an empty table view from
+  that player for everyone. A guest's own message of that kind is refused.
+- **The owner gone.** The seats then go by what the host passed on: the owner said it left (its
+  stake is shared), its game started again or it is out of the session (every stake goes back).
+- **The session over.** Every game takes its own stake back at once, and a guest's autosave
+  waits for it (`leave::holds_for_stake`), so the save has the caps.
+- **A lost link.** While a seated player's link is lost, a staked match takes no throw and no
+  shot, so no pot is won with a stake that may never have been paid. Leaving still works.
+- **The wire.** Required feature 5457 (`engine/nvf-coop/features/staked-match-end.wire`): the stake
+  in a table's view has a new layout, and a build that settles by itself may not share a table.
+- Fillet races keep their own rules.

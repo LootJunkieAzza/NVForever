@@ -115,9 +115,22 @@ pub struct Tables {
     pub around: Vec<u8>,
     /// Those of [`Tables::around`] whose link is lost for now (the session waits for them).
     pub lost: Vec<u8>,
-    /// Seats counted as left because their player is gone from the session without a word
-    /// (`matches::presence`): nobody takes such a player's stake.
+    /// Seats counted as left because their player is gone without a word (`matches::presence`):
+    /// out of the session, or its game started again. Nobody takes such a player's stake.
     pub dropped: Vec<u8>,
+    /// Players whose game started again while a table was open here: the new run knows of no
+    /// match and never paid a stake. The host tells the guests of one another's
+    /// (nvforever `social::pump`), and a guest sees the host's own.
+    pub new_run: Vec<u8>,
+    /// How the staked match at a player's table ended, by its owner's views: the table and
+    /// the end. Kept past the view that said it, which a next one may replace unread.
+    pub ended: HashMap<u8, (u32, crate::stake::End)>,
+    /// The session is over for this game: the host ended it or is gone, or this player was
+    /// removed or left. A link that is only lost for now is not.
+    pub over: bool,
+    /// This player's caps are in a staked match not settled yet: a guest's autosave as the
+    /// session ends waits for them to come back.
+    pub stake_held: bool,
     /// The view last sent and when (real seconds).
     pub(crate) sent: Option<(f32, Option<TableView>)>,
 }

@@ -15,6 +15,10 @@
 //!
 //! Who pays what is each game's: it moves only its own player's caps, so every inventory
 //! agrees without one game touching another's.
+//!
+//! How a staked match ended is decided once, by the game that keeps the match ([`End`]);
+//! every seat's game pays its own player by that word ([`End::pays`]) and never judges for
+//! itself how a player went [design] (#5457).
 
 use fnv_game::caravan::Bet;
 use std::collections::BTreeMap;
@@ -25,6 +29,40 @@ pub struct Seat {
     pub funds: Option<u32>,
     /// Its last offer.
     pub offer: Option<u32>,
+}
+
+/// How a staked match ended [design] (#5457).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// Won by these players: the pot is theirs, in equal parts.
+    Won(Vec<u8>),
+    /// These players left it: they lose their stakes to the others, in equal parts.
+    Left(Vec<u8>),
+    /// A player is gone without a word (its game stopped or started again, its link or the
+    /// session ended). Its own game never paid, or pays itself back, so nobody takes its
+    /// stake: each player takes its own back.
+    Back,
+}
+
+impl End {
+    /// What player `me`'s game pays it out of a match of `n` players at `v` caps each.
+    pub fn pays(&self, me: u8, v: u32, n: u32) -> u32 {
+        match self {
+            End::Won(w) if w.contains(&me) => v.saturating_mul(n) / w.len() as u32,
+            End::Left(gone) if !gone.contains(&me) => left_share(v, n, gone.len() as u32),
+            End::Won(_) | End::Left(_) => 0,
+            End::Back => v,
+        }
+    }
+}
+
+/// What each player still in is paid when `gone` of the `n` left the staked match: its
+/// own stake and an equal part of theirs (rounded down).
+pub fn left_share(v: u32, n: u32, gone: u32) -> u32 {
+    if gone >= n {
+        return 0;
+    }
+    v.saturating_mul(n) / (n - gone)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -169,9 +207,14 @@ impl Stake {
         Bet { bid: self.highest().unwrap_or(0), ante: self.agreed.unwrap_or(self.mine), funds: self.funds, opponent_funds: self.others.values().filter_map(|s| s.funds).min().unwrap_or(0) }
     }
 
+    /// The players at the stake, this one counted.
+    pub fn players(&self) -> u32 {
+        (self.others.len() as u32).saturating_add(1)
+    }
+
     /// What every player puts in together, once agreed.
     pub fn pot(&self) -> u32 {
-        self.agreed.unwrap_or(0).saturating_mul((self.others.len() as u32).saturating_add(1))
+        self.agreed.unwrap_or(0).saturating_mul(self.players())
     }
 }
 
@@ -357,7 +400,27 @@ mod tests {
         assert!(s.raise() || s.mine == u32::MAX);
         s.agreed = Some(u32::MAX);
         assert_eq!(s.pot(), u32::MAX);
-        assert_eq!(crate::minigames::win_share(u32::MAX, 4, false), u32::MAX);
-        assert_eq!(crate::minigames::left_share(u32::MAX, 4, 1), u32::MAX / 3);
+        assert_eq!(End::Won(vec![0]).pays(0, u32::MAX, 4), u32::MAX);
+        assert_eq!(left_share(u32::MAX, 4, 1), u32::MAX / 3);
+    }
+
+    #[test]
+    fn a_win_pays_the_pot_and_a_leaver_loses_its_stake_to_the_rest() {
+        let paid = |e: &End, n: u8, v: u32| (0..n).map(|p| e.pays(p, v, u32::from(n))).collect::<Vec<_>>();
+        assert_eq!(paid(&End::Won(vec![1]), 2, 60), [0, 120]);
+        assert_eq!(paid(&End::Won(vec![1, 3]), 4, 60), [0, 120, 0, 120], "two teams of two");
+        assert_eq!(paid(&End::Left(vec![1]), 2, 60), [120, 0]);
+        assert_eq!(paid(&End::Left(vec![2]), 3, 30), [45, 45, 0]);
+        assert_eq!(End::Left(vec![0, 1]).pays(0, 60, 2), 0);
+    }
+
+    #[test]
+    fn a_player_gone_without_a_word_makes_no_caps_and_loses_none() {
+        // Three or four at 50 with 100 each. The last one's game stopped: back from its
+        // save it still has its 100, for it never paid.
+        for n in [2u8, 3, 4] {
+            let held: u32 = (0..n - 1).map(|p| 100 - 50 + End::Back.pays(p, 50, u32::from(n))).sum::<u32>() + 100;
+            assert_eq!(held, 100 * u32::from(n), "{n} players");
+        }
     }
 }

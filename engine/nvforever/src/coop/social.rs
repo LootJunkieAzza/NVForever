@@ -495,18 +495,33 @@ pub(super) fn host_rules(open: Open) -> Actions {
     a
 }
 
+/// The host's word that player `id`'s game started again: the empty table view, from that
+/// player and for everyone (`nvf_play::coop_tables::matches::take_views`). Only the host says
+/// it: `matches::View` refuses a guest's own.
+fn again_item(id: u8) -> Option<Vec<u8>> {
+    (Action { game: game::VIEW, from: id, table: game::EVERYONE, blob: Vec::new() }).encode()
+}
+
 /// The actions out and in (module notes), and the session [`Tables`] shows.
 pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard: Local<Vec<u8>>, arm: Option<Res<nvf_play::armwrestle_coop::ArmBodies>>) {
     let coop = &mut *coop;
     coop.social_open.set_extra(coop.extra_games);
     coop.social_open.set_arm_table(arm.and_then(|a| a.table));
     let inbox = std::mem::take(&mut coop.actions_in);
+    let new_runs = std::mem::take(&mut coop.new_runs);
     let Some(link) = coop.link.as_ref() else {
-        if tables.on {
-            *tables = Tables::default();
+        // Left, closed or dropped: over for the tables open here too (`Tables::over`).
+        if tables.on || !tables.over {
+            *tables = Tables { over: true, ..Tables::default() };
         }
         return;
     };
+    // The host ended the session or is gone, or this player was removed: the link stays a
+    // while, until the guest's autosave (`leave::guest_leaves`).
+    let over = coop.ended || matches!(coop.leaving, super::leave::Leaving::Ended { .. });
+    if tables.over != over {
+        tables.over = over;
+    }
     let me = link.id();
     let host = link.is_host();
     let names = coop.peers.iter().map(|(&id, p)| (id, label(id, &p.name))).chain(me.map(|id| (id, coop.name.clone()))).collect();
@@ -536,6 +551,18 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
     if !on {
         tables.actions_out.clear();
         return;
+    }
+    // A game that started again, on every game in the session: here, and from the host to
+    // the other guests, ahead of anything the new run sends.
+    for id in new_runs {
+        if let Some(item) = again_item(id).filter(|_| host) {
+            for &guest in coop.peers.keys().filter(|&&g| g != id && g != 0) {
+                if !link.send_reliable(Some(guest), item.clone()) {
+                    warn!("co-op actions: player {}'s stream refused the word of a restarted game (full)", guest + 1);
+                }
+            }
+        }
+        tables.actions_in.push((id, game::EVERYONE, game::VIEW, Vec::new()));
     }
     // The host's own drinking contest messages, noted for its checks before they go.
     super::drink::note_own(&tables);
@@ -622,6 +649,47 @@ mod tests {
         assert_eq!(check(&acts, 2, game::SKIP, game::EVERYONE, offer, now), Verdict::Drop(Reason::Rule("skip: only the host offers")));
         assert_eq!(check(&acts, 2, game::SKIP, 0, SkipMsg::Skip { scene: 3, film: true }.encode(), now), Verdict::Drop(Reason::Rule("skip: only the host offers")));
         assert_eq!(check(&acts, 2, game::SKIP, 0, vec![2, 1], now), Verdict::Drop(Reason::Rule("skip: unreadable")));
+    }
+
+    #[test]
+    fn a_session_that_ended_is_over_for_the_tables_while_the_link_is_still_there() {
+        use nvf_play::coop_tables::matches::joined_end;
+        use nvf_play::stake::End;
+        struct Silent;
+        impl nvf_coop::seam::Transport for Silent {
+            fn send_to(&self, bytes: &[u8], _: std::net::SocketAddr) -> std::io::Result<usize> { Ok(bytes.len()) }
+            fn recv_from(&mut self, _: &mut [u8]) -> std::io::Result<Option<(usize, std::net::SocketAddr)>> { Ok(None) }
+            fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> { Ok("127.0.0.1:0".parse().unwrap()) }
+        }
+        let secret = Box::new(nvf_coop::seam::SharedSecret::new(7).unwrap());
+        let session = nvf_coop::net::Session::join_on(Box::new(Silent), secret, &["127.0.0.1:7777".parse().unwrap()], 0, "A", 9);
+        let mut app = App::new();
+        app.insert_resource(Coop::new("A".into()));
+        app.insert_resource(Tables { on: true, me: Some(1), around: vec![0], ..Tables::default() });
+        app.add_systems(Update, pump);
+        app.world_mut().resource_mut::<Coop>().link = Some(nvf_coop::net::Link::new(session).unwrap());
+        app.update();
+        let end = |app: &App| joined_end(app.world().resource::<Tables>(), 0, 7, false);
+        assert_eq!(end(&app), None, "the link is only not answered now");
+        // The host said goodbye: the guest's autosave comes next, with the link still there.
+        app.world_mut().resource_mut::<Coop>().ended = true;
+        app.update();
+        assert_eq!(end(&app), Some(End::Back), "every stake goes back at once");
+        app.world_mut().resource_mut::<Coop>().ended = false;
+        app.world_mut().resource_mut::<Coop>().leaving = super::super::leave::Leaving::Ended { since: 0.0, asked: false };
+        app.update();
+        assert_eq!(end(&app), Some(End::Back), "and while it saves");
+        // No link at all: left, closed or dropped.
+        app.world_mut().resource_mut::<Coop>().leaving = super::super::leave::Leaving::No;
+        app.world_mut().resource_mut::<Coop>().link = None;
+        app.update();
+        assert!(app.world().resource::<Tables>().over && !app.world().resource::<Tables>().on);
+    }
+
+    #[test]
+    fn the_hosts_word_of_a_restarted_game_reads_back() {
+        let a = Action::decode(&again_item(2).expect("an item")).expect("reads");
+        assert_eq!((a.game, a.from, a.table, a.blob), (game::VIEW, 2, game::EVERYONE, Vec::new()));
     }
 
     const NO_SUCH: Verdict = Verdict::Drop(Reason::Rule("social: no such duel or trade"));
