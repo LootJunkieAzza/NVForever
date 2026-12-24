@@ -182,16 +182,17 @@ angles are degrees unless a name says otherwise.
     between the second and the third.
   - **The part aimed at is the one of the group with the lowest body part type** (`BPND`'s type)
     [hypothesis: it fits every group tried, three creatures; the original's rule was not seen].
-    It is neither the nearest, nor a place in the record's list [observed: captures
+    It is not the nearest and, taken over the groups, neither the first nor the last listed
+    [observed: captures
     `p53q_vats_dog_legs_9449` and `p53s_vats_brahmin_heads_9449`, 2026-12-24, with those
     above; the records by `fnvtool esm decode`]:
 
-    | Group | Shots | Went to | Nearest? | Place in the list | Lowest type? |
-    |---|---|---|---|---|---|
-    | giant radscorpion, near legs | 15 | front leg, 15 | no (from the left the farthest) | last of 4 | yes |
-    | brahmin, the two heads | 13 | right head, 12; one at neither | no (4 of them with the left head 43 to 66 units nearer) | first of 2 | yes |
-    | brahmin, right legs, from its right | 4 | front leg, 3; one unclear | not read | last of 2 | yes |
-    | Military Cyber Dog, a side's legs | 4 | front leg, 4 | no | first of 2 | yes |
+    | Group | Shots | Went to | Nearest? | Lowest type? |
+    |---|---|---|---|---|
+    | giant radscorpion, near legs | 15 | front leg, 15 | no (from the left the farthest) | yes |
+    | brahmin, the two heads | 13 | right head, 12; one at neither | no (4 of them with the left head 43 to 66 units nearer) | yes |
+    | brahmin, right legs, from its right | 4 | front leg, 3; one unclear | not read | yes |
+    | Military Cyber Dog, a side's legs | 4 | front leg, 4 | no | yes |
 
     "The foremost part" fits the legs as well, but not the heads, which are side by side. What
     is aimed at when that part is crippled, gone or hidden was not tried.
