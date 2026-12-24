@@ -364,6 +364,8 @@ end
   are not saved, and go when the mod does.
 - **A solid belongs to no cell or worldspace.** It stands at its coordinates wherever the
   player is, indoors too: remove it when the player leaves the place it is for.
+- **A solid is in this game only.** Co-op does not send it, so the other players see this
+  player stand on nothing and can walk through it.
 
 ```lua
 local below = nvf.box_queries.sweep_box(
