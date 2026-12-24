@@ -394,7 +394,7 @@ fn quest_objects_scripts_hand_out_for_their_quest() {
     }
 }
 
-/// Dead Money's checkpoint: the bunker's `player.RemoveAllItems` into
+/// Dead Money's checkpoint: where the bunker puts the player's items,
 /// NVDLC01PlayerEquipmentContainerRef (SCPT 0x0100C59E) [observed: the data].
 const DM_CHECKPOINT: FormId = FormId(0x0100_EFCC);
 
