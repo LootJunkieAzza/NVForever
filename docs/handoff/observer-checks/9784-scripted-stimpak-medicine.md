@@ -17,4 +17,4 @@ Health` before and in the next frames after each of:
 4. `player.CastImmediateOnSelf NVDLC04AutoInjectStimpak`, with Lonesome Road.
 
 Report the health gained by each. The cast scales if step 2 gives what step 1 gives, and
-does not if it gives the record's 30 at both skills.
+does not if it gives the same amount at both skills.
