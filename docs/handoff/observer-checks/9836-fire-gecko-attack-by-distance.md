@@ -42,10 +42,13 @@ counted.
 | `NVCrLakelurkKing`, from 1,000 (one run) | two ranged attacks, begun at 932 and 719 | 543, 2.2 s after the second | 54-115 |
 | `Gojira`, from 2,000 (one run) | no flame before 319 | never | stands at 317 and only breathes fire (about 26 s) |
 
-Both roboscorpions carry the laser stinger `NVDLC03LaserStingerSmall`, but only the suicide
-one carries ammunition for it (0x00020772, by the list `AmmoSmallEnergyCell75`), and neither
-takes its inventory from its template [observed: OldWorldBlues.esm and FalloutNV.esm,
-`fnvtool esm decode`]; that is probably why only it fires [hypothesis]. Gojira's flame has a
+Both roboscorpions carry the laser stinger `NVDLC03LaserStingerSmall`, whose ammunition is
+0x00020772, and neither takes its inventory from its template. The suicide one has a list of
+that ammunition of its own (`AmmoSmallEnergyCell75`); the melee one has none, but both carry
+the loot list `NVDLC03DeathItemRoboScorpion100`, which can give some by chance [observed:
+OldWorldBlues.esm and FalloutNV.esm, `fnvtool esm decode`]. How much the melee ones held in
+the runs above was not read; whether ammunition is why only the suicide one fires is open
+[hypothesis] (capture job `p53n_stinger_ammo_9851`). Gojira's flame has a
 Max Range far above the other geckos' with the same projectile [observed: the WEAP records].
 
 **Known.** Against a player standing still, `VCrTier4FireGeckoMed` used only its own

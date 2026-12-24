@@ -171,9 +171,20 @@ angles are degrees unless a name says otherwise.
     chance comes from its parts was not measured.
   - Picking the box lights every part of the group (the cazador's legs of the right side,
     `.cazador_90`; the Gutsy's three eyes, `.gutsy_180`).
-  - Not observed: which leg the shot is aimed at (observer check
-    9449-which-leg-a-vats-shot-is-aimed-at). NVForever groups by the actor value and aims at the
-    nearest in sight [design: docs/design/vats-mode.md §17.5].
+  - **A shot at the legs goes to the front leg of that side** [observed: captures
+    `p53i_vats_legs_shots_9449` and `p53m_vats_left_legs_9449`, 2026-12-24, a giant radscorpion
+    seen from either side at about 400 units, plasma pistol, the projectile's direction against
+    the legs' places]. All 15 shots at the legs of the near side went there (10 right, 5 left),
+    wherever the pointer had been on the box's legs; two attacks queued on the box took the same
+    leg. It is not the nearest: from the left the front leg was the farthest of the four. A post
+    or a wagon that stopped 6 of these shots did not change the leg, and the box still read
+    95 %. Of 7 shots at the legs of the far side 6 pointed at the front leg too, and one lay
+    between the second and the third. The front leg is the last
+    of its side in the record, which lists each side from the hindmost leg forward [observed:
+    FalloutNV.esm, `fnvtool esm decode`], so the original may aim at the last part listed with
+    the box's actor value [hypothesis: one creature only].
+    NVForever groups by the actor value and aims at the nearest in sight [design:
+    docs/design/vats-mode.md §17.5].
 
 ### 1.6 ENCH, SPEL
 
