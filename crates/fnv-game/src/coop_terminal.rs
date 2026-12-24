@@ -3,8 +3,8 @@
 //!
 //! A terminal's item runs a result script (`crate::terminal::choose`). Most of those change the
 //! world, not the player: they unlock a linked door, open a safe, switch turrets off, move a
-//! quest [observed: FalloutNV.esm and the add-on masters, TERM result scripts, read with a
-//! record scan: 386 items in 238 terminals, 64 of them call Unlock]. A guest's game ran the
+//! quest [observed: FalloutNV.esm and the add-on masters, TERM result scripts, read with
+//! `fnvtool script decode`: 384 items in 236 terminals, 64 of them call Unlock]. A guest's game ran the
 //! script in its own copy of the world only, so the host never heard of it, and the host's
 //! state then took the change back.
 //!

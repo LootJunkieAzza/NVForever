@@ -328,8 +328,8 @@ The guest's perks stand for the player's only as conditions read them: while a g
 
 A terminal's menu item runs a result script, and most of these change the world: they unlock a
 linked door or safe, switch turrets off, enable or disable references, move a quest [observed:
-FalloutNV.esm and the add-on masters, TERM result scripts, read with a record scan: 386 items in
-238 terminals; 64 call Unlock, e.g. DefaultUnlockTerm's TERM 0x00064B85, 44 SetUnconscious, 28
+FalloutNV.esm and the add-on masters, TERM result scripts, read with `fnvtool script decode`:
+384 items in 236 terminals; 64 call Unlock, e.g. DefaultUnlockTerm's TERM 0x00064B85, 44 SetUnconscious, 28
 SetStage]. A guest's game ran the script in its own copy of the world only, so the host's door
 stayed locked and the host's state then locked the guest's again.
 
@@ -351,7 +351,7 @@ stayed locked and the host's state then locked the guest's again.
    nothing on the host (`Game::terminal_users_own`), and item changes are made on the guest's items and
    dropped. A script it sets off (a stage's, an activated object's) runs whole. A stage it sets runs
    with the host's own perks, karma and reputation (`Game::terminal_stage`; VES34Vault's stage 30 changes a
-   reputation [observed: FalloutNV.esm, QUST stage scripts, read with a record scan]); the items such a
+   reputation [observed: FalloutNV.esm, QUST stage scripts, read with `fnvtool script decode`]); the items such a
    stage gives go to the guests as hand-outs, and the host's own items never change.
 4. **Once**: the items sent with a choice are used up by it, so the same message again does nothing.
 5. **Paid once, sync on or off.** A stage the choice sets runs in both games: the guest's own run pays
@@ -368,7 +368,7 @@ own, as before.
 **Known gaps** [design, a first step]: an actor a terminal tells to attack the player attacks the
 host's player; an item listed by the guest's own quest variables but not by the host's is refused
 (logged as `co-op terminal: ...`); an item a stage gives reaches the guests but not the host's player
-(no stage a terminal sets in the masters gives one [observed: the same scan]).
+(no stage a terminal sets in the masters gives one [observed: the same read]).
 
 Tests: `crates/fnv-game/tests/coop_terminal.rs`, `engine/nvf-play/src/coop_party.rs`,
 `engine/nvforever/src/coop/social.rs`, `engine/nvf-coop/src/net/tests/negotiation.rs`. Needs a
