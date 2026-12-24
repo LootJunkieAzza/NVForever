@@ -342,6 +342,9 @@ thread_local! {
     static PANEL_ALPHA: Cell<u8> = const { Cell::new(255) };
     /// Whether each of them is one even ground, not a backing behind each thing on it.
     static PANELS_EVEN: Cell<bool> = const { Cell::new(false) };
+    /// The alpha of the boxes in the pages and of the buttons over that picture ([`set_items`]).
+    static BOX_ALPHA: Cell<u8> = const { Cell::new(255) };
+    static BUTTON_ALPHA: Cell<u8> = const { Cell::new(255) };
     /// While a panel that outlines its letters is being drawn ([`backed`]).
     #[cfg(feature = "desktop")]
     static OUTLINING: Cell<bool> = const { Cell::new(false) };
@@ -365,6 +368,70 @@ pub fn see_through(fill: Color32) -> Color32 {
     }
 }
 
+/// Sets how solid the boxes in the pages and the buttons on them are over this frame's background
+/// picture ([`box_fill`], [`button_fill`]): 255 leaves them as they are without one.
+#[cfg(feature = "desktop")]
+pub fn set_items(boxes: u8, buttons: u8) {
+    BOX_ALPHA.set(boxes);
+    BUTTON_ALPHA.set(buttons);
+}
+
+/// The fill of a box in a page (a card, a row of a list): `fill`, or see-through over a background picture.
+#[cfg(feature = "desktop")]
+pub fn box_fill(ui: &egui::Ui, fill: Color32) -> Color32 {
+    item_fill(ui, fill, BOX_ALPHA.get())
+}
+
+/// The fill of a button, a tab, a dropdown or a text box: `fill`, or see-through over a background picture.
+#[cfg(feature = "desktop")]
+pub fn button_fill(ui: &egui::Ui, fill: Color32) -> Color32 {
+    item_fill(ui, fill, BUTTON_ALPHA.get())
+}
+
+/// `fill` at `alpha` in a panel over a picture ([`backed`]). Windows, menus, dropdown lists and the
+/// theme editor lie over other words and keep it as it is, as does a fill that is see-through already.
+#[cfg(feature = "desktop")]
+fn item_fill(ui: &egui::Ui, fill: Color32, alpha: u8) -> Color32 {
+    if alpha == 255 || !OUTLINING.get() || !fill.is_opaque() || is_scoped() || ui.layer_id().order != egui::Order::Background {
+        return fill;
+    }
+    crate::readable::panel_fill(fill, alpha)
+}
+
+/// egui's own buttons, dropdowns and text boxes in `ui` get [`button_fill`] as well.
+#[cfg(feature = "desktop")]
+fn thin_widgets(ui: &mut egui::Ui) {
+    if BUTTON_ALPHA.get() == 255 {
+        return;
+    }
+    let v = ui.visuals();
+    let w = &v.widgets;
+    let [inactive, hovered, active, open, field] = [w.inactive.weak_bg_fill, w.hovered.weak_bg_fill, w.active.weak_bg_fill, w.open.weak_bg_fill, v.text_edit_bg_color()].map(|c| button_fill(ui, c));
+    let v = ui.visuals_mut();
+    v.widgets.inactive.weak_bg_fill = inactive;
+    v.widgets.hovered.weak_bg_fill = hovered;
+    v.widgets.active.weak_bg_fill = active;
+    v.widgets.open.weak_bg_fill = open;
+    v.text_edit_bg_color = Some(field);
+}
+
+/// Gives a switched-off button in `shape` the ground of the others back: egui dims all of it by
+/// `dimmed`, and over a picture a thinner ground would only look like a clearer button.
+#[cfg(feature = "desktop")]
+fn undim(shape: &mut egui::Shape, dimmed: f32) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| undim(s, dimmed)),
+        egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => {
+            let p = p();
+            let grounds = [p.button, p.bg, p.selected, p.selection].map(|c| crate::readable::panel_fill(c, BUTTON_ALPHA.get()));
+            if let Some(ground) = grounds.into_iter().find(|c| c.gamma_multiply(dimmed) == r.fill) {
+                r.fill = ground;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A see-through panel's own fill (the window's background, the top, side and bottom bars):
 /// `fill`, or clear while a background picture is drawn, so the picture shows at full strength
 /// wherever the panel draws nothing; what it draws gets a backing ([`backed`]). With even panels it is
@@ -379,7 +446,7 @@ pub fn clear(fill: Color32) -> Color32 {
 }
 
 /// Runs `add` in a see-through panel and, while a background picture is drawn, gives the letters
-/// it drew an outline of `fill` ([`outline`]). Unless the panels are even, it also puts a backing of
+/// it drew an outline of `fill` ([`outline`]), and the boxes and buttons are as solid as [`set_items`] says. Unless the panels are even, it also puts a backing of
 /// `fill` at the frame's alpha ([`see_through`]) behind every shape it drew: text, widgets, lines,
 /// cards, whatever a page adds later; the picture shows untouched between them.
 #[cfg(feature = "desktop")]
@@ -391,15 +458,24 @@ pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::U
     // A panel in this one shares its layer, and this one goes over all of it.
     let within = OUTLINING.replace(true);
     let from = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let (style, dimmed) = (ui.style().clone(), ui.visuals().disabled_alpha());
+    thin_widgets(ui);
     let r = if PANELS_EVEN.get() { add(ui) } else { behind(ui, see_through(fill), add) };
+    ui.set_style(style);
     OUTLINING.set(within);
     if !within {
+        let thin = BUTTON_ALPHA.get() != 255;
         let pixels_per_point = ui.pixels_per_point();
         let mut grounds = Vec::new();
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
             for i in from.0..list.next_idx().0 {
-                list.mutate_shape(egui::layers::ShapeIdx(i), |c| outline(&mut c.shape, c.clip_rect, fill.to_opaque(), pixels_per_point, &mut grounds));
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                    if thin {
+                        undim(&mut c.shape, dimmed);
+                    }
+                    outline(&mut c.shape, c.clip_rect, fill.to_opaque(), pixels_per_point, &mut grounds);
+                });
             }
         });
     }
@@ -426,13 +502,15 @@ fn outline(shape: &mut egui::Shape, clip: egui::Rect, colour: Color32, pixels_pe
     use egui::Shape;
     match shape {
         Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| outline(s, clip, colour, pixels_per_point, grounds)),
-        Shape::Rect(r) if r.fill.is_opaque() => grounds.push(r.rect.intersect(clip)),
+        // 254 is as solid as asked (`item_alpha`), and the eye sees no picture through it.
+        Shape::Rect(r) if r.fill.a() >= 254 => grounds.push(r.rect.intersect(clip)),
         Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => grounds.push(m.calc_bounds().intersect(clip)),
         Shape::Text(text) => {
             let seen = text.visual_bounding_rect().intersect(clip);
             if !seen.is_positive() || grounds.iter().any(|g| g.contains_rect(seen.shrink(1.0))) {
                 return;
             }
+            let colour = outline_colour(text, colour);
             // Whole pixels: egui moves a text to one, and the rings stay even.
             let step = pixels_per_point.round().max(1.0) / pixels_per_point;
             let copy = |(i, (x, y)): (usize, &(f32, f32))| {
@@ -449,6 +527,16 @@ fn outline(shape: &mut egui::Shape, clip: egui::Rect, colour: Color32, pixels_pe
         }
         _ => {}
     }
+}
+
+/// The outline of `text` on a panel of `panel`: that colour, but gold round letters too near to it, as the
+/// dark ones on the open Settings tab are.
+#[cfg(feature = "desktop")]
+fn outline_colour(text: &egui::epaint::TextShape, panel: Color32) -> Color32 {
+    let own = text.galley.job.sections.first().map_or(Color32::PLACEHOLDER, |s| s.format.color);
+    let ink = text.override_text_color.unwrap_or(if own == Color32::PLACEHOLDER { text.fallback_color } else { own }).to_opaque();
+    let gold = p().gold;
+    if contrast(ink, panel) < 3.0 && contrast(ink, gold) > contrast(ink, panel) { gold } else { panel }
 }
 
 /// Runs `add` with `fill`, as it is, behind every shape it drew ([`backed`] without the picture).
@@ -1248,6 +1336,139 @@ mod tests {
         assert!(count("On a haze") > 8 && count("Beside it") > 8, "{drawn:?}");
     }
 
+    /// The filled boxes one frame of `add` draws in a panel over a picture, with the boxes in the page at
+    /// `boxes` and the buttons at `buttons` (255: solid), and the lines round them.
+    #[cfg(feature = "desktop")]
+    fn fills(boxes: u8, buttons: u8, mut add: impl FnMut(&mut egui::Ui)) -> Vec<(Color32, Stroke)> {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = egui::FullOutput::default();
+        // A dropdown's list is measured in one frame and drawn in the next.
+        for time in 0..3 {
+            set_panels(100, true);
+            set_items(boxes, buttons);
+            // A window fades in, too.
+            out = ctx.run_ui(egui::RawInput { time: Some(time as f64), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| backed(ui, p().bg, &mut add));
+            });
+            out.textures_delta.clear();
+        }
+        set_panels(255, false);
+        set_items(255, 255);
+        fn walk(s: &egui::Shape, out: &mut Vec<(Color32, Stroke)>) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.fill, r.stroke)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found
+    }
+
+    #[cfg(feature = "desktop")]
+    fn has(drawn: &[(Color32, Stroke)], fill: Color32) -> bool {
+        drawn.iter().any(|d| d.0 == fill)
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn boxes_and_buttons_are_as_solid_as_asked_over_a_picture() {
+        use crate::readable::panel_fill;
+        let p = CLASSIC;
+        let mut words = String::new();
+        let mut page = |ui: &mut egui::Ui| {
+            egui::Frame::new().fill(box_fill(ui, p.card)).show(ui, |ui| ui.label("Box"));
+            ui.add(button(Kind::Regular, "Button"));
+            ui.add(button(Kind::Tab, "Tab").fill(p.selected));
+            ui.add(selectable(Kind::Regular, true, "On"));
+            ui.add(egui::TextEdit::singleline(&mut words));
+            ui.add(button(Kind::Own, "Gold").fill(p.gold));
+        };
+        let seen = fills(150, 180, &mut page);
+        assert!(has(&seen, panel_fill(p.card, 150)), "{seen:?}");
+        for c in [p.button, p.selected, p.selection, p.bg] {
+            assert!(has(&seen, panel_fill(c, 180)) && !has(&seen, c), "{c:?} {seen:?}");
+        }
+        assert!(has(&seen, p.gold), "gold stays solid: {seen:?}");
+        let solid = fills(255, 255, &mut page);
+        for c in [p.card, p.button, p.selected, p.selection, p.gold] {
+            assert!(has(&solid, c), "{c:?} {solid:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn without_a_picture_boxes_and_buttons_stay_solid() {
+        set_items(100, 100);
+        let ctx = egui::Context::default();
+        let mut got = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| backed(ui, CLASSIC.bg, |ui| got = Some((box_fill(ui, CLASSIC.card), button_fill(ui, CLASSIC.button)))));
+        out.textures_delta.clear();
+        set_items(255, 255);
+        assert_eq!(got, Some((CLASSIC.card, CLASSIC.button)));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_window_and_the_theme_editor_stay_solid_over_a_picture() {
+        let p = CLASSIC;
+        let seen = fills(100, 100, |ui| {
+            egui::Window::new("W").show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(box_fill(ui, p.card)).show(ui, |ui| ui.add(button(Kind::Regular, "Button")));
+            });
+            let ctx = ui.ctx().clone();
+            scoped(&ctx, p, || assert_eq!(box_fill(ui, p.card), p.card));
+        });
+        assert!(has(&seen, p.card) && has(&seen, p.button) && has(&seen, p.panel), "{seen:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn an_opened_dropdown_list_stays_solid_over_a_picture() {
+        let p = CLASSIC;
+        let seen = fills(100, 100, |ui| {
+            let list = egui::ComboBox::from_id_salt("list").selected_text("a").show_ui(ui, |ui| drop(ui.add(selectable(Kind::Regular, true, "a"))));
+            egui::Popup::open_id(ui.ctx(), list.response.id.with("popup"));
+        });
+        assert!(has(&seen, p.selection) && seen.iter().any(|d| d.0.a() == 100), "the list is solid, the dropdown is not: {seen:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_switched_off_button_keeps_the_others_ground_and_only_its_line_dims() {
+        let p = CLASSIC;
+        let ground = crate::readable::panel_fill(p.button, 180);
+        let seen = fills(255, 180, |ui| drop(ui.add_enabled(false, button(Kind::Regular, "Off"))));
+        let (_, line) = seen.iter().find(|d| d.0 == ground).unwrap_or_else(|| panic!("{seen:?}"));
+        assert!(line.color.a() < 255 && line.color.a() > 0, "{line:?}");
+        // A theme from before there was a choice keeps the look it had.
+        assert!(!has(&fills(255, 255, |ui| drop(ui.add_enabled(false, button(Kind::Regular, "Off")))), p.button));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_selected_button_over_a_picture_keeps_a_clear_line() {
+        let p = CLASSIC;
+        for (c, b) in [(p.selection, selectable(Kind::Regular, true, "On")), (p.gold, button(Kind::Tab, "Page").on(true).fill(p.gold).stroke(Stroke::NONE))] {
+            let mut b = Some(b);
+            // `fills` draws three frames; each needs a button of its own.
+            let seen = fills(255, 60, |ui| drop(ui.add(b.take().unwrap_or_else(|| if c == p.gold { button(Kind::Tab, "Page").on(true).fill(p.gold).stroke(Stroke::NONE) } else { selectable(Kind::Regular, true, "On") }))));
+            let (_, line) = seen.iter().find(|d| d.0 == crate::readable::panel_fill(c, 60)).unwrap_or_else(|| panic!("{seen:?}"));
+            assert!(line.width >= 1.0 && line.color.is_opaque() && line.color != p.line, "{line:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn dark_letters_get_a_bright_outline() {
+        // The open tab's: dark on gold, and a dark outline would hide them once the gold is thin.
+        let drawn = texts(100, true, |ui| drop(ui.label(egui::RichText::new("Tab").color(CLASSIC.on_gold))));
+        let (_, round) = drawn.split_last().unwrap();
+        assert!(!round.is_empty() && round.iter().all(|r| r.1 == Some(CLASSIC.gold)), "{round:?}");
+    }
+
     #[cfg(feature = "desktop")]
     #[test]
     fn a_panel_in_a_panel_outlines_its_letters_once() {
@@ -1370,6 +1591,25 @@ impl<'a> ThemedButton<'a> {
         b
     }
 
+    /// The button as solid as buttons are over a background picture ([`button_fill`]); its own
+    /// colours (gold, red) stay. One that is on gets a line of its own, for its ground may be thin.
+    #[cfg(feature = "desktop")]
+    fn thinned(mut self, ui: &egui::Ui) -> Self {
+        if self.kind == Kind::Own || self.frame == Some(false) {
+            return self;
+        }
+        let picked = self.selected == Some(true) || self.marked == Some(true);
+        let Some(fill) = self.fill.or(picked.then(|| ui.visuals().selection.bg_fill)) else { return self };
+        let thin = button_fill(ui, fill);
+        if thin != fill {
+            self.fill = Some(thin);
+            if (picked || self.on) && self.stroke.is_none_or(|s| s.is_empty()) {
+                self.stroke = Some(Stroke::new(1.0, p().gold));
+            }
+        }
+        self
+    }
+
     /// Like `egui::Button::selected`.
     pub fn selected(mut self, on: bool) -> Self {
         self.marked = Some(on);
@@ -1423,7 +1663,7 @@ impl egui::Widget for ThemedButton<'_> {
                 return self.with_look(ui, look, |b, ui| egui::Widget::ui(b, ui));
             }
         }
-        self.plain().ui(ui)
+        self.thinned(ui).plain().ui(ui)
     }
 }
 

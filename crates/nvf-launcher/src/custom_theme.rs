@@ -124,6 +124,10 @@ pub fn part_side(part: usize) -> u32 {
 
 /// The panels' opacity over a new picture, in whole percent.
 pub const DEFAULT_OPACITY: i64 = 40;
+/// The opacity of the boxes in the pages over a new picture: firmer, for they hold long texts.
+const DEFAULT_BOX_OPACITY: i64 = 60;
+/// And of the buttons, which have to look like buttons.
+const DEFAULT_BUTTON_OPACITY: i64 = 70;
 /// The one of a theme file that does not say: what a new picture had when those were written.
 const UNSAID_OPACITY: i64 = 85;
 
@@ -222,7 +226,7 @@ fn object(m: &Map<String, Value>, key: &str) -> Option<Map<String, Value>> {
 }
 
 /// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`, `position_x` and
-/// `position_y`, `panels`, `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
+/// `position_y`, `panels`, `panel_opacity`, `box_opacity` and `button_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
 /// replace or remove it). Kept as the file holds it; unknown keys and values stay.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Picture(pub Map<String, Value>);
@@ -231,7 +235,7 @@ impl Picture {
     /// A picture `file` in the theme's folder, with the default fit and opacity.
     pub fn new(file: &str, copied: bool) -> Picture {
         let mut m = Map::new();
-        put(&mut m, [("file", file.into()), ("fit", Fit::Cover.key().into()), ("panels", Panels::Even.key().into()), ("panel_opacity", DEFAULT_OPACITY.into()), ("copied", copied.into())]);
+        put(&mut m, [("file", file.into()), ("fit", Fit::Cover.key().into()), ("panels", Panels::Even.key().into()), ("panel_opacity", DEFAULT_OPACITY.into()), ("box_opacity", DEFAULT_BOX_OPACITY.into()), ("button_opacity", DEFAULT_BUTTON_OPACITY.into()), ("copied", copied.into())]);
         Picture(m)
     }
 
@@ -301,6 +305,25 @@ impl Picture {
 
     pub fn set_request(&mut self, percent: u8) {
         self.0.insert("panel_opacity".into(), percent.into());
+    }
+
+    /// How solid the boxes in the pages were asked to be, in percent; `None` in a theme that does not
+    /// say (one from before there was a choice): solid.
+    pub fn box_request(&self) -> Option<i64> {
+        self.0.get("box_opacity").and_then(Value::as_i64)
+    }
+
+    pub fn set_box_request(&mut self, percent: u8) {
+        self.0.insert("box_opacity".into(), percent.into());
+    }
+
+    /// The same for the buttons, tabs, dropdowns and text boxes.
+    pub fn button_request(&self) -> Option<i64> {
+        self.0.get("button_opacity").and_then(Value::as_i64)
+    }
+
+    pub fn set_button_request(&mut self, percent: u8) {
+        self.0.insert("button_opacity".into(), percent.into());
     }
 
     /// Whether the launcher copied the file into the folder: only `true` counts.
@@ -1121,6 +1144,22 @@ mod tests {
         assert_eq!(Down::ALL.map(|d| d.share()), [0.0, 0.5, 1.0]);
         assert!(Across::ALL.iter().all(|a| a.label().to_lowercase() == a.key()));
         assert!(Down::ALL.iter().all(|d| d.label().to_lowercase() == d.key()));
+    }
+
+    #[test]
+    fn the_opacity_of_boxes_and_buttons_is_kept_in_the_theme() {
+        let p = Picture::new("background.png", true);
+        assert_eq!((p.request(), p.box_request(), p.button_request()), (40, Some(60), Some(70)));
+        // A theme from before there was a choice does not say, and nothing is written for it.
+        let mut p = Picture(Map::new());
+        assert_eq!((p.box_request(), p.button_request()), (None, None));
+        p.set_file("other.png", true);
+        assert!(!p.0.contains_key("box_opacity") && !p.0.contains_key("button_opacity"));
+        p.set_box_request(25);
+        p.set_button_request(35);
+        assert_eq!((p.0["box_opacity"].as_i64(), p.0["button_opacity"].as_i64()), (Some(25), Some(35)));
+        p.0.insert("box_opacity".into(), "half".into());
+        assert_eq!((p.box_request(), p.0["box_opacity"].as_str()), (None, Some("half")));
     }
 
     #[test]

@@ -390,6 +390,12 @@ pub(super) fn panel_alpha(request: i64, panels: Panels) -> u8 {
     }
 }
 
+/// The alpha the boxes in the pages, or the buttons, are drawn at over a picture: 255 (as without one)
+/// for a theme that does not say, never for one that does.
+fn item_alpha(request: Option<i64>) -> u8 {
+    request.map_or(255, |r| readable::alpha_of(readable::asked_percent(r)).min(254))
+}
+
 impl App {
     /// Once per frame, before anything is drawn: the loader's news, what each slot wants, then
     /// the frame's picture painted under everything and the panels' opacity set.
@@ -418,6 +424,7 @@ impl App {
         // A style has bars and frames of its own, so the theme's picture rests under it.
         if self.styled() {
             theme::set_panels(255, false);
+            theme::set_items(255, 255);
             return;
         }
         let palette = theme::shown();
@@ -428,6 +435,7 @@ impl App {
         let drawn = self.pictures.at(slot).drawn().map(|(t, size, _)| (t.clone(), size));
         let even = settings.as_ref().is_some_and(|s| s.panels().0 == Panels::Even);
         let mut alpha = 255;
+        let mut items = (255, 255);
         if let (Some(settings), Some((texture, size))) = (settings, drawn) {
             let a = panel_alpha(settings.request(), settings.panels().0);
             if a < 255 {
@@ -439,9 +447,11 @@ impl App {
                 let (rect, uv) = pic::place(screen, size, settings.fit().0, settings.at());
                 painter.image(texture.id(), rect, uv, Color32::WHITE);
                 alpha = a;
+                items = (item_alpha(settings.box_request()), item_alpha(settings.button_request()));
             }
         }
         theme::set_panels(alpha, even);
+        theme::set_items(items.0, items.1);
     }
 
     /// The dropdown's note on the theme in use's picture: why it is not shown.
@@ -806,6 +816,14 @@ mod tests {
         // All the way up an even panel hides the picture; backings leave it between the items.
         assert_eq!(panel_alpha(150, Panels::Even), 255);
         assert_eq!(panel_alpha(100, Panels::Items), 254);
+    }
+
+    #[test]
+    fn boxes_and_buttons_are_solid_until_the_theme_says() {
+        assert_eq!(item_alpha(None), 255);
+        assert_eq!((item_alpha(Some(60)), item_alpha(Some(-5))), (153, 0));
+        // Said to be solid is not unsaid: a switched-off button then has the others' ground.
+        assert_eq!(item_alpha(Some(100)), 254);
     }
 
     #[test]

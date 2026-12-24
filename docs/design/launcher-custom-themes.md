@@ -90,7 +90,7 @@ Each phase is its own issue and pull request.
   "hand_picked": ["text"],
   "palette": { "gold": "#7A1FA2", "bg": "#FF69B4", "...": "every Palette field, #RRGGBB" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "copied": true },
+  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "box_opacity": 60, "button_opacity": 70, "copied": true },
   "passed": true
 }
 ```
@@ -107,6 +107,8 @@ Each phase is its own issue and pull request.
   `left`, `centre` or `right` and `position_y` is `top`, `middle` or `bottom`: the part Cover keeps
   (missing or unknown: the middle, and an unknown value is kept); `panel_opacity` is the percent the
   panels are drawn at, 0 to 100 (missing or not a whole number: 85, as before the default was 40);
+  `box_opacity` and `button_opacity` are the same for the boxes in the pages and for the buttons (missing
+  or not a whole number: solid, as before there was a choice);
   `copied` marks a file the launcher
   copied in under its own name (`background.<ext>`, `background-<n>.<ext>`), the only kind it ever
   replaces or deletes. Unknown keys are kept.
@@ -268,14 +270,23 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     fills, and each puts a backing of its own colour behind every shape it draws (`theme::backed`):
     shapes grown by 4 px that then touch share one backing. The picture shows untouched elsewhere: the
     gaps between cards, the sidebar's empty space, round the bars' text, below a short page. Cards,
-    buttons and text boxes are opaque as before. A first version drew the whole window at the floor;
+    buttons and text boxes are as solid as their own sliders say (below). A first version drew the whole window at the floor;
     over a busy picture that was 88-97 % opaque and the picture barely showed (user's call, 2026-12-09).
   - The backings are drawn at the opacity the player asked for, 0 to 100 %, 40 % for a new picture
     (user's call, 2026-12-24; before, the launcher raised it to the floor, and a bright picture barely
     showed). Saved themes get what they asked for too. Nothing hides the picture for readability.
+  - **Boxes and buttons** (user's call, 2026-12-24). **Box opacity** (60 % for a new picture) is the alpha of
+    the cards and list rows (`theme::box_fill`), **Button opacity** (70 %) that of tabs, buttons, dropdowns
+    and text boxes (`theme::button_fill`; `theme::backed` gives it to egui's own widgets). Only what is
+    drawn in a panel gets them: windows, menus, opened lists and the theme editor lie over other words
+    and stay solid, as do gold and red buttons, button pictures, check boxes and sliders. A selected
+    button gets a gold line, for its ground may be thin. egui dims all of a switched-off widget; the
+    ground is given back (`theme::undim`), so that only its words and line are dimmer. With a style worn
+    nothing changes, for the picture rests.
   - **Outline.** While a picture is drawn, every text that `theme::backed` puts straight on a panel gets
     a soft outline in the panel's colour under it (`theme::outline`): the same letters eight times one
-    pixel out and eight times two pixels out, the outer ones at half strength. Text on an opaque
+    pixel out and eight times two pixels out, the outer ones at half strength. Letters too near
+    to that colour (the dark ones on the open, gold Settings tab) get a gold one. Text on an opaque
     ground of its own (a card, a button, a button picture) gets none, and nothing is drawn without a picture.
     Measured as the difference between one page over a white and over a black picture at 0 %, it hides
     94 to 100 % of the picture in the pixels touching the letters (`readable::OUTLINE_ALPHA`).

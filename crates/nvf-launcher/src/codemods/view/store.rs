@@ -879,7 +879,7 @@ fn draw_card(
     painter.rect(
         rect,
         p.radius(6),
-        p.card,
+        theme::box_fill(ui, p.card),
         Stroke::new(
             if lit { 2.0 } else { 1.0 },
             if lit { p.gold } else { p.line },
@@ -888,7 +888,7 @@ fn draw_card(
     );
     let area = rect.shrink(10.0);
     let picture = Rect::from_min_size(area.min, egui::vec2(area.width(), PICTURE_HEIGHT));
-    painter.rect_filled(picture, p.radius(4), p.button);
+    painter.rect_filled(picture, p.radius(4), theme::box_fill(ui, p.button));
     let initial: String = card
         .name
         .chars()

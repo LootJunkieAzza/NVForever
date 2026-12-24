@@ -3375,6 +3375,9 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
         (false, true) => theme::p().button_hover,
         (false, false) => theme::p().button,
     };
+    // Over a picture a switched-off one keeps its ground (`theme::backed` undoes egui's dimming).
+    let thin = if primary { fill } else { theme::button_fill(ui, fill) };
+    let ground = if enabled || thin != fill { thin } else { fill.gamma_multiply(0.5) };
     let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
     let plain = (theme::p().button, theme::p().text);
     let (kind, own) = if primary { (theme::Kind::Play, (theme::p().gold, theme::p().on_gold)) } else { (theme::Kind::Regular, plain) };
@@ -3382,7 +3385,7 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     let pictured = theme::paint_look(ui, kind, rect, &resp, plate, ink);
     let p = ui.painter();
     if !pictured {
-        p.rect(rect, CornerRadius::same(theme::p().radius(4)), fill, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
+        p.rect(rect, CornerRadius::same(theme::p().radius(4)), ground, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
     }
     let icon = (height * 0.15).clamp(5.0, 13.0);
     let gap = (height * 0.06).clamp(3.0, 8.0);
@@ -3882,7 +3885,7 @@ impl App {
     fn setting_row(&mut self, ui: &mut egui::Ui, key: &str, label: &str, note: &str, kind: Option<&menu::Kind>, greyed: Option<&str>) {
         let stored = self.stored.get(key).cloned();
         let value = self.edits.get(key).cloned().or_else(|| stored.clone());
-        Frame::new().fill(theme::p().card).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        Frame::new().fill(theme::box_fill(ui, theme::p().card)).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 // Greyed as the game greys it: shown, its value kept, not changed here.
@@ -6011,7 +6014,7 @@ impl App {
                 let source = self.mod_sources.get(&name).cloned();
                 let tags = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", "));
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
+                    Frame::new().fill(theme::box_fill(ui, fill)).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         ui.horizontal(|ui| {
@@ -6311,12 +6314,14 @@ impl App {
                 let dragged = self.mods_drag == Some(i);
                 let picked = self.plugin_selected.contains(&e.name.to_ascii_lowercase());
                 let fill = if dragged || picked { theme::p().selected } else { theme::p().card };
-                let stroke = if dragged { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
+                // Over a picture the ground of a picked row may be thin, so it gets a line as well.
+                let thin = theme::box_fill(ui, fill) != fill;
+                let stroke = if dragged || (picked && thin) { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
                 let sense = if base { Sense::click() } else { Sense::click_and_drag() };
                 let mut name_rect = egui::Rect::NOTHING;
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-row", i)).sense(sense), |ui| {
                     let hot = !base && (dragged || ui.response().hovered());
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+                    Frame::new().fill(theme::box_fill(ui, fill)).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::hover());

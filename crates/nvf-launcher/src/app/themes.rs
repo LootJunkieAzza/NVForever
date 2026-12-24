@@ -992,13 +992,23 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
                 ui.label(RichText::new(format!("Drawn as {}.", panels.label())).small().color(weak));
             }
         });
-        let mut shown = readable::asked_percent(p.request());
-        ui.horizontal(|ui| {
-            ui.label("Panel opacity");
-            if ui.add(egui::Slider::new(&mut shown, 0..=100).suffix(" %")).changed() {
-                p.set_request(shown);
-            }
-        });
+        let opacity = |ui: &mut egui::Ui, label: &str, tip: &str, asked: i64| {
+            let mut shown = readable::asked_percent(asked);
+            ui.horizontal(|ui| {
+                ui.label(label).on_hover_text(tip);
+                ui.add(egui::Slider::new(&mut shown, 0..=100).suffix(" %")).changed().then_some(shown)
+            }).inner
+        };
+        if let Some(v) = opacity(ui, "Panel opacity", "The page and the bars round it.", p.request()) {
+            p.set_request(v);
+        }
+        if let Some(v) = opacity(ui, "Box opacity", "The boxes in the pages: settings, news, mods.", p.box_request().unwrap_or(100)) {
+            p.set_box_request(v);
+        }
+        if let Some(v) = opacity(ui, "Button opacity", "Tabs, buttons, dropdowns and text boxes. Gold and red buttons and those with a picture stay solid.", p.button_request().unwrap_or(100)) {
+            p.set_button_request(v);
+        }
+        let shown = readable::asked_percent(p.request());
         if readable::weak_over(floor, readable::alpha_of(shown)) {
             ui.label(RichText::new(WEAK).small().color(weak));
         }
@@ -1117,6 +1127,22 @@ mod tests {
         let said = section(&mut draft(Fit::Cover, 90)).join("\n");
         assert!(said.contains("Any picture on your PC works. Only share a theme if you may share its pictures."), "{said}");
         assert!(!said.contains("Lower than") && !said.contains("game's art"), "{said}");
+    }
+
+    #[test]
+    fn panels_boxes_and_buttons_each_have_an_opacity() {
+        let mut ed = draft(Fit::Cover, 40);
+        let said = section(&mut ed);
+        for (label, percent) in [("Panel opacity", "40"), ("Box opacity", "60"), ("Button opacity", "70")] {
+            assert!(said.iter().any(|t| t == label) && said.iter().any(|t| t == percent), "{label} {said:?}");
+        }
+        // Looking at a theme from before there was a choice changes nothing in it.
+        let p = ed.draft.picture.as_mut().unwrap();
+        p.0.remove("box_opacity");
+        p.0.remove("button_opacity");
+        assert_eq!(section(&mut ed).iter().filter(|t| *t == "100").count(), 2);
+        let p = ed.draft.picture.unwrap();
+        assert_eq!((p.box_request(), p.button_request()), (None, None));
     }
 
     #[test]

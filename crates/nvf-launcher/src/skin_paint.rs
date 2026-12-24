@@ -574,7 +574,7 @@ pub fn card_fill(art: &Art) -> (f32, u8) {
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = theme::p();
     let Some(art) = art(ui, "card_frame") else {
-        return egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, add).inner;
+        return egui::Frame::new().fill(theme::box_fill(ui, p.card)).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, add).inner;
     };
     let margin = metrics(ui).map_or(16.0, |m| m.card_margin);
     let slot = ui.painter().add(egui::Shape::Noop);

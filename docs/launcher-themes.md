@@ -94,6 +94,10 @@ the name of a built-in theme.
    40 %. Words drawn over the picture have a soft outline in the panels' colour, like film subtitles, so
    they read at a low opacity too. If the picture and your colours still make them hard to read, the
    editor says "Text may be hard to read over this picture. A higher opacity helps."; the choice is yours.
+   **Box opacity** does the same for the boxes in the pages (a new picture starts at 60 %) and **Button
+   opacity** for tabs, buttons, dropdowns and text boxes (70 %). Gold and red buttons, buttons with a picture
+   of their own, opened lists, dialogs and the theme editor stay solid. A theme made before there were
+   these two keeps solid boxes and buttons until you move a slider.
 6. **Save & Apply** copies the picture into the theme's folder (as `background.png`, `.jpg` or
    `.webp`) and keeps it with the theme. **Remove** takes it off; the launcher's own copy goes to the
    bin when you save.
@@ -188,14 +192,15 @@ says so when it starts). Abbreviated, not a complete file:
   "simple": { "background": "#FF69B4", "accent": "#7A1FA2" },
   "palette": { "bg": "#FF69B4", "text": "#010102", "gold": "#7A1FA2" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "copied": true }
+  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "box_opacity": 60, "button_opacity": 70, "copied": true }
 }
 ```
 
 Colours missing from the file come from the built-in theme in `based_on`. In `picture`, `file` is a
 file in the theme's own folder, `fit` is `cover`, `contain` or `stretch`, `position_x` is `left`, `centre` or
 `right` and `position_y` is `top`, `middle` or `bottom` (for Cover), `panels` is `even` or `items`, and
-`panel_opacity` is the opacity in percent, drawn as asked. `copied` marks a file
+`panel_opacity`, `box_opacity` and `button_opacity` are the opacities in percent, drawn as asked (without
+the last two, boxes and buttons are solid). `copied` marks a file
 the launcher copied there, the only kind it ever replaces or deletes.
 
 ## What themes do not change
