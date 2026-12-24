@@ -224,6 +224,12 @@ pub fn hand_over_to_wanted_channel() -> bool {
         .is_ok()
 }
 
+/// Whether the updater started this launcher, a moment after it replaced the files. The launcher
+/// before it is still open then and may need the version it kept.
+fn after_a_swap(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|a| a == "--updated" || a == "--rolled-back")
+}
+
 /// The test aid `NVF_LAUNCHER_UPDATE=now` (debug builds and tests only, like the other updater
 /// aids): the update dialog's Update now is pressed for the tester, so a whole update (download,
 /// swap, the new launcher started, this one closed) runs without a hand on the window (#5453).
@@ -1366,7 +1372,9 @@ impl App {
         }
         if let Some(update::AppImage::Mounted(f)) = &app.appimage {
             let image = update::ImageFile::new(f);
-            image.tidy(version(), app.game().as_ref());
+            if !after_a_swap(std::env::args().skip(1)) {
+                image.tidy(version(), app.game().as_ref());
+            }
             app.image = Some(image);
         }
         // Started by the updater (update::restart): say what changed.
@@ -11150,6 +11158,8 @@ mod tests {
         assert!(!auto_update(Some("later"), true, args(&[])));
         assert!(!auto_update(Some("now"), true, args(&["--updated"])), "the started launcher does not update again");
         assert!(!auto_update(Some("now"), true, args(&["--rolled-back"])));
+        assert!(after_a_swap(args(&["--updated"])) && after_a_swap(args(&["--rolled-back"])));
+        assert!(!after_a_swap(args(&[])) && !after_a_swap(args(&["--channel"])));
     }
 
     #[test]
