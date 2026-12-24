@@ -5,7 +5,7 @@ use super::*;
 use super::parts::PartAct;
 use super::pictures::{in_folder, part, part_in_folder, Load, PicAct, PicView, Want, LOADING};
 use super::styles::style_rows;
-use crate::custom_theme::{self as custom, Custom, Fit, Panels, ICON_PART, PARTS};
+use crate::custom_theme::{self as custom, Across, Custom, Down, Fit, Panels, ICON_PART, PARTS};
 use crate::readable::{self, Floor};
 use crate::skin::{BuiltIn, Trouble, STYLES};
 use crate::picture_loader::Slot;
@@ -45,6 +45,8 @@ pub(super) struct Themes {
 
 /// The theme editor's state: the theme as edited, unsaved until Save & Apply.
 pub(super) struct Editor {
+    /// Tells this editor from one opened later, for a file dialog's answer.
+    pub(super) id: u64,
     pub(super) draft: Custom,
     /// Its folder on disk; `None` for a theme not saved yet.
     pub(super) saved: Option<String>,
@@ -83,7 +85,14 @@ impl Editor {
     /// made, so the picture state is always set up.
     fn new(draft: Custom, saved: Option<String>) -> Editor {
         let name = draft.name.clone();
-        Editor { draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new(), picks: Default::default(), part_text: Default::default(), scroll_to_picture: false }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Editor { id, draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new(), picks: Default::default(), part_text: Default::default(), scroll_to_picture: false }
+    }
+
+    /// Whether this is the editor `id`.
+    pub(super) fn is(&self, id: u64) -> bool {
+        self.id == id
     }
 
     /// The colours the edits give.
@@ -899,6 +908,9 @@ fn thumbnail(ui: &mut egui::Ui, view: &PicView, scale: impl Fn(f32, f32) -> f32)
     }
 }
 
+/// Said under the opacity slider when words stay hard to read over the picture.
+const WEAK: &str = "Text may be hard to read over this picture. A higher opacity helps.";
+
 /// The editor's Background picture section (Advanced mode).
 fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &Floor) -> Option<PicAct> {
     let mut out = None;
@@ -913,7 +925,6 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
         });
     }
     ui.horizontal_wrapped(|ui| {
-        #[cfg(windows)]
         if ui.add(theme::button(theme::Kind::Regular, "Choose…")).clicked() {
             out = Some(PicAct::Choose);
         }
@@ -952,6 +963,23 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
                 ui.label(RichText::new("Drawn as Cover.").small().color(weak));
             }
         });
+        if fit == Fit::Cover {
+            let (across, down) = p.position();
+            ui.horizontal(|ui| {
+                ui.label("Position").on_hover_text("Which part of the picture stays in view when Cover cuts it.");
+                for a in Across::ALL {
+                    if ui.radio(across == a, a.label()).clicked() {
+                        p.set_across(a);
+                    }
+                }
+                ui.separator();
+                for d in Down::ALL {
+                    if ui.radio(down == d, d.label()).clicked() {
+                        p.set_down(d);
+                    }
+                }
+            });
+        }
         let (panels, known) = p.panels();
         ui.horizontal(|ui| {
             ui.label("Panels");
@@ -964,25 +992,18 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
                 ui.label(RichText::new(format!("Drawn as {}.", panels.label())).small().color(weak));
             }
         });
-        let least = readable::least_percent(floor.alpha);
-        let mut shown = readable::effective_percent(p.request(), floor.alpha);
+        let mut shown = readable::asked_percent(p.request());
         ui.horizontal(|ui| {
             ui.label("Panel opacity");
-            let open = least < 100 && !floor.unreadable;
-            if ui.add_enabled(open, egui::Slider::new(&mut shown, least.min(100)..=100).suffix(" %")).changed() {
+            if ui.add(egui::Slider::new(&mut shown, 0..=100).suffix(" %")).changed() {
                 p.set_request(shown);
             }
         });
-        let line = if floor.unreadable {
-            Reason::Hidden.text().to_string()
-        } else if least >= 100 {
-            Reason::Solid.text().to_string()
-        } else {
-            format!("Lower than {least} % makes text hard to read.")
-        };
-        ui.label(RichText::new(line).small().color(weak));
+        if readable::weak_over(floor, readable::alpha_of(shown)) {
+            ui.label(RichText::new(WEAK).small().color(weak));
+        }
     }
-    ui.label(RichText::new("Use your own pictures; don't use or share the game's art.").small().color(weak));
+    ui.label(RichText::new("Any picture on your PC works. Only share a theme if you may share its pictures.").small().color(weak));
     out
 }
 
@@ -1009,7 +1030,6 @@ fn parts_section(ui: &mut egui::Ui, ed: &mut Editor, views: &[PicView; PARTS]) -
             });
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(open, |ui| {
-                    #[cfg(windows)]
                     if ui.add(theme::button(theme::Kind::Regular, "Choose…").small()).clicked() {
                         out = Some(PartAct::Choose(i));
                     }
@@ -1038,5 +1058,98 @@ fn colour_button(ui: &mut egui::Ui, c: &mut Color32) {
     let mut rgb = [c.r(), c.g(), c.b()];
     if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
         *c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::custom_theme::Picture;
+
+    fn draft(fit: Fit, opacity: u8) -> Editor {
+        let mut t = Custom::new("Pic", "classic", builtin("classic").palette);
+        let mut p = Picture::new("background.png", true);
+        p.set_fit(fit);
+        p.set_request(opacity);
+        t.picture = Some(p);
+        Editor::new(t, None)
+    }
+
+    fn unseen() -> PicView {
+        PicView { load: Load::None, reason: None, thumb: None }
+    }
+
+    /// Every text one frame of `add` draws, and where it stands.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, add: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), s.visual_bounding_rect())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, add);
+        out.textures_delta.clear();
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found
+    }
+
+    /// What the background picture's section says over a picture of any colour.
+    fn section(ed: &mut Editor) -> Vec<String> {
+        let floor = readable::min_panel_alpha_over(&ed.draft.palette, Color32::BLACK, Color32::WHITE);
+        frame(&egui::Context::default(), Vec::new(), |ui| drop(picture_section(ui, ed, &unseen(), &floor))).into_iter().map(|t| t.0).collect()
+    }
+
+    /// Clicks the text `label` that `add` draws; `add` sees the frames of it.
+    fn click(label: &str, mut add: impl FnMut(&mut egui::Ui)) {
+        let ctx = egui::Context::default();
+        let at = frame(&ctx, Vec::new(), &mut add).into_iter().find(|t| t.0 == label).unwrap_or_else(|| panic!("no {label}")).1.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&ctx, vec![egui::Event::PointerMoved(at)], &mut add);
+        frame(&ctx, vec![button(true)], &mut add);
+        frame(&ctx, vec![button(false)], &mut add);
+    }
+
+    #[test]
+    fn any_picture_may_be_used_and_no_opacity_is_refused() {
+        let said = section(&mut draft(Fit::Cover, 90)).join("\n");
+        assert!(said.contains("Any picture on your PC works. Only share a theme if you may share its pictures."), "{said}");
+        assert!(!said.contains("Lower than") && !said.contains("game's art"), "{said}");
+    }
+
+    #[test]
+    fn a_weak_opacity_gets_a_word_of_warning() {
+        let warned = |opacity| section(&mut draft(Fit::Cover, opacity)).iter().any(|t| t == WEAK);
+        assert!(warned(0) && !warned(90));
+    }
+
+    #[test]
+    fn the_position_is_offered_where_cover_cuts() {
+        let offered = |fit| section(&mut draft(fit, 40)).iter().any(|t| t == "Position");
+        assert!(offered(Fit::Cover) && !offered(Fit::Contain) && !offered(Fit::Stretch));
+        let mut ed = draft(Fit::Cover, 40);
+        click("Right", |ui| drop(picture_section(ui, &mut ed, &unseen(), &Floor { alpha: 0, unreadable: false })));
+        assert_eq!(ed.draft.picture.unwrap().position().0, Across::Right);
+    }
+
+    #[test]
+    fn every_picture_can_be_chosen_from_a_dialog() {
+        let mut asked = false;
+        let mut ed = draft(Fit::Cover, 40);
+        click("Choose…", |ui| asked |= matches!(picture_section(ui, &mut ed, &unseen(), &Floor { alpha: 0, unreadable: false }), Some(PicAct::Choose)));
+        assert!(asked);
+        let views: [PicView; PARTS] = std::array::from_fn(|_| unseen());
+        let rows = frame(&egui::Context::default(), Vec::new(), |ui| {
+            parts_section(ui, &mut ed, &views);
+        });
+        assert_eq!(rows.iter().filter(|t| t.0 == "Choose…").count(), PARTS);
+    }
+
+    #[test]
+    fn a_dialogs_answer_is_for_the_editor_that_asked() {
+        let (first, second) = (draft(Fit::Cover, 40), draft(Fit::Cover, 40));
+        assert!(first.is(first.id) && !second.is(first.id));
     }
 }

@@ -225,7 +225,8 @@ pub fn min_panel_alpha_over(p: &Palette, dark: Color32, light: Color32) -> Floor
     }
 }
 
-/// The least whole percent the opacity slider offers: its alpha is never under `floor`.
+/// The least whole percent whose alpha is not under `floor`, for the design doc's table.
+#[cfg(test)]
 pub fn least_percent(floor: u8) -> u8 {
     (floor as u32 * 100).div_ceil(255) as u8
 }
@@ -235,10 +236,23 @@ pub fn alpha_of(percent: u8) -> u8 {
     ((percent.min(100) as u32 * 255 + 50) / 100) as u8
 }
 
-/// The percent drawn for the player's `request` (any integer, as theme.json holds it) over
-/// `floor`: the request, raised to the floor, clamped to 0-100.
-pub fn effective_percent(request: i64, floor: u8) -> u8 {
-    (request.clamp(0, 100) as u8).max(least_percent(floor))
+/// The percent drawn for the player's `request` (any integer, as theme.json holds it).
+pub fn asked_percent(request: i64) -> u8 {
+    request.clamp(0, 100) as u8
+}
+
+/// How much of the picture the outline round a text (`theme::backed`) hides right beside the
+/// letters, out of 255: measured where it hides least (small text at 1.5 zoom, the 5 % of the
+/// pixels touching the letters that show most), as the difference between one page drawn over a
+/// white and over a black picture at 0 %.
+const OUTLINE_ALPHA: u32 = 239;
+
+/// Whether words stay hard to read on a panel drawn at `alpha` whose floor is `floor`, the outline
+/// round them counted.
+pub fn weak_over(floor: &Floor, alpha: u8) -> bool {
+    // The outline has the panel's colour, so the two hide the picture as one more solid panel would.
+    let shown = (255 - alpha as u32) * (255 - OUTLINE_ALPHA) / 255;
+    floor.unreadable || 255 - shown < floor.alpha as u32
 }
 
 // ---- OKLab (Björn Ottosson's published matrices) ----
@@ -616,17 +630,45 @@ mod tests {
     }
 
     #[test]
+    fn the_opacity_is_the_players_own() {
+        for asked in 0..=100i64 {
+            assert_eq!(asked_percent(asked), asked as u8);
+        }
+        assert_eq!((asked_percent(-5), asked_percent(150)), (0, 100));
+    }
+
+    #[test]
+    fn a_weak_opacity_is_named_and_a_readable_one_is_not() {
+        for t in crate::theme::THEMES {
+            let floor = min_panel_alpha(&t.palette);
+            assert!(!weak_over(&floor, floor.alpha), "{}: readable without the outline", t.id);
+            // No panel at all: the outline alone is enough only where the colours allow it.
+            assert_eq!(weak_over(&floor, 0), floor.alpha as u32 > OUTLINE_ALPHA, "{}", t.id);
+            // The outline helps: a panel under the floor is not weak at once.
+            assert!(!weak_over(&floor, floor.alpha - 1), "{}", t.id);
+            // So is the opacity a new picture starts at.
+            assert!(!weak_over(&floor, alpha_of(crate::custom_theme::DEFAULT_OPACITY as u8)), "{}", t.id);
+            // More panel never makes it weaker.
+            let weak: Vec<bool> = (0..=255).map(|a| weak_over(&floor, a)).collect();
+            assert!(weak.windows(2).all(|w| w[0] >= w[1]), "{}", t.id);
+        }
+        assert!(crate::theme::THEMES.iter().any(|t| weak_over(&min_panel_alpha(&t.palette), 0)));
+        // A picture near the panel's own colour needs no panel.
+        let p = crate::theme::THEMES[0].palette;
+        let near = min_panel_alpha_over(&p, opaque(p.bg), opaque(p.bg));
+        assert!(!weak_over(&near, 0), "{near:?}");
+        assert!(weak_over(&Floor { alpha: 255, unreadable: true }, 254), "colours that never read");
+    }
+
+    #[test]
     fn percent_never_draws_under_the_floor() {
         for floor in 0..=255u8 {
             let pct = least_percent(floor);
             assert!(pct <= 100);
             assert!(alpha_of(pct) >= floor, "floor {floor}: {pct}% is {}", alpha_of(pct));
-            assert_eq!(effective_percent(-5, floor), pct);
-            assert_eq!(effective_percent(150, floor), 100);
         }
         assert_eq!(alpha_of(100), 255);
         assert_eq!(alpha_of(0), 0);
-        assert_eq!(effective_percent(85, 0), 85);
     }
 
     #[test]

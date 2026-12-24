@@ -62,7 +62,7 @@ pub struct Custom {
 /// How the background picture fills the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
-    /// Fills the window, cropped around its centre.
+    /// Fills the window, cropped ([`Across`], [`Down`]).
     Cover,
     /// Whole inside the window, the rest in the background colour.
     Contain,
@@ -122,8 +122,10 @@ pub fn part_side(part: usize) -> u32 {
     if part == ICON_PART { ICON_SIDE } else { BUTTON_SIDE }
 }
 
-/// The panels' opacity over a new picture, in whole percent, before the readability floor.
-pub const DEFAULT_OPACITY: i64 = 85;
+/// The panels' opacity over a new picture, in whole percent.
+pub const DEFAULT_OPACITY: i64 = 40;
+/// The one of a theme file that does not say: what a new picture had when those were written.
+const UNSAID_OPACITY: i64 = 85;
 
 /// How the launcher's panels lie over a background picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +161,56 @@ impl Panels {
     }
 }
 
+/// Which part of a picture stays in view, from side to side, when Cover cuts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Across {
+    Left,
+    Centre,
+    Right,
+}
+
+impl Across {
+    pub const ALL: [Across; 3] = [Across::Left, Across::Centre, Across::Right];
+
+    pub fn key(self) -> &'static str {
+        ["left", "centre", "right"][self as usize]
+    }
+
+    pub fn label(self) -> &'static str {
+        ["Left", "Centre", "Right"][self as usize]
+    }
+
+    /// How much of what is cut off goes at the left, 0 to 1.
+    pub fn share(self) -> f32 {
+        self as u8 as f32 / 2.0
+    }
+}
+
+/// [`Across`], from top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Down {
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl Down {
+    pub const ALL: [Down; 3] = [Down::Top, Down::Middle, Down::Bottom];
+
+    pub fn key(self) -> &'static str {
+        ["top", "middle", "bottom"][self as usize]
+    }
+
+    pub fn label(self) -> &'static str {
+        ["Top", "Middle", "Bottom"][self as usize]
+    }
+
+    /// How much of what is cut off goes at the top, 0 to 1.
+    pub fn share(self) -> f32 {
+        self as u8 as f32 / 2.0
+    }
+}
+
 /// Sets `items` in `m`; a key it has keeps its place in the file.
 fn put(m: &mut Map<String, Value>, items: impl IntoIterator<Item = (&'static str, Value)>) {
     m.extend(items.into_iter().map(|(k, v)| (k.to_string(), v)));
@@ -169,8 +221,8 @@ fn object(m: &Map<String, Value>, key: &str) -> Option<Map<String, Value>> {
     m.get(key)?.as_object().cloned()
 }
 
-/// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`, `panels`,
-/// `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
+/// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`, `position_x` and
+/// `position_y`, `panels`, `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
 /// replace or remove it). Kept as the file holds it; unknown keys and values stay.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Picture(pub Map<String, Value>);
@@ -219,10 +271,32 @@ impl Picture {
         self.0.insert("panels".into(), panels.key().into());
     }
 
+    /// Which part of it Cover keeps in view: the middle for a missing or unknown value.
+    pub fn position(&self) -> (Across, Down) {
+        let said = |key| self.0.get(key).and_then(Value::as_str);
+        let across = Across::ALL.into_iter().find(|a| said("position_x") == Some(a.key()));
+        let down = Down::ALL.into_iter().find(|d| said("position_y") == Some(d.key()));
+        (across.unwrap_or(Across::Centre), down.unwrap_or(Down::Middle))
+    }
+
+    /// [`Picture::position`] as shares of what Cover cuts off, 0 to 1 each way.
+    pub fn at(&self) -> eframe::egui::Vec2 {
+        let (across, down) = self.position();
+        eframe::egui::vec2(across.share(), down.share())
+    }
+
+    pub fn set_across(&mut self, across: Across) {
+        self.0.insert("position_x".into(), across.key().into());
+    }
+
+    pub fn set_down(&mut self, down: Down) {
+        self.0.insert("position_y".into(), down.key().into());
+    }
+
     /// The opacity the player asked for, in percent: an integer as written (drawing clamps
-    /// it), or the default for a missing or non-integer value.
+    /// it), or [`UNSAID_OPACITY`] for a missing or non-integer value.
     pub fn request(&self) -> i64 {
-        self.0.get("panel_opacity").and_then(Value::as_i64).unwrap_or(DEFAULT_OPACITY)
+        self.0.get("panel_opacity").and_then(Value::as_i64).unwrap_or(UNSAID_OPACITY)
     }
 
     pub fn set_request(&mut self, percent: u8) {
@@ -1005,7 +1079,8 @@ mod tests {
         v["picture"]["future"] = "kept".into();
         let mut back = Custom::from_json("Pic", &v.to_string()).unwrap();
         let p = back.picture.clone().unwrap();
-        assert_eq!((p.file(), p.fit(), p.request(), p.copied()), (Some("background.png"), (Fit::Cover, true), DEFAULT_OPACITY, true));
+        assert_eq!((p.file(), p.fit(), p.request(), p.copied()), (Some("background.png"), (Fit::Cover, true), 40, true));
+        assert_eq!(p.position(), (Across::Centre, Down::Middle));
         assert!(!back.extra.contains_key("picture"));
         let again: Value = serde_json::from_str(&back.to_json()).unwrap();
         assert_eq!(again["picture"]["future"], "kept");
@@ -1029,6 +1104,26 @@ mod tests {
     }
 
     #[test]
+    fn the_position_is_kept_in_the_theme() {
+        // A theme from before there was a choice stands in the centre, as it did.
+        let mut p = Picture(Map::new());
+        assert_eq!(p.position(), (Across::Centre, Down::Middle));
+        assert!(!p.0.contains_key("position_x") && !p.0.contains_key("position_y"));
+        p.set_across(Across::Right);
+        p.set_down(Down::Top);
+        assert_eq!((p.position(), p.at()), ((Across::Right, Down::Top), eframe::egui::vec2(1.0, 0.0)));
+        assert_eq!((p.0["position_x"].as_str(), p.0["position_y"].as_str()), (Some("right"), Some("top")));
+        // One this launcher does not know: drawn in the middle, and kept until the player picks.
+        p.0.insert("position_x".into(), "golden".into());
+        assert_eq!(p.position(), (Across::Centre, Down::Top));
+        assert_eq!(p.0["position_x"], "golden");
+        assert_eq!(Across::ALL.map(|a| a.share()), [0.0, 0.5, 1.0]);
+        assert_eq!(Down::ALL.map(|d| d.share()), [0.0, 0.5, 1.0]);
+        assert!(Across::ALL.iter().all(|a| a.label().to_lowercase() == a.key()));
+        assert!(Down::ALL.iter().all(|d| d.label().to_lowercase() == d.key()));
+    }
+
+    #[test]
     fn picture_values_not_understood_are_kept() {
         let text = r##"{"version":1,"based_on":"classic","picture":{"file":"a.png","fit":"tile","panel_opacity":150,"copied":"yes"}}"##;
         let t = Custom::from_json("X", text).unwrap();
@@ -1040,7 +1135,7 @@ mod tests {
         assert_eq!((v["picture"]["fit"].as_str(), v["picture"]["panel_opacity"].as_i64(), v["picture"]["copied"].as_str()), (Some("tile"), Some(150), Some("yes")));
         // Non-integer opacity: the default is used and the value written back.
         let t = Custom::from_json("X", r##"{"picture":{"file":"a.png","panel_opacity":50.5}}"##).unwrap();
-        assert_eq!(t.picture.as_ref().unwrap().request(), DEFAULT_OPACITY);
+        assert_eq!(t.picture.as_ref().unwrap().request(), 85);
         assert!(t.to_json().contains("50.5"));
         // A `picture` that is not an object: no picture, kept as it is, and Remove drops it.
         let mut t = Custom::from_json("X", r##"{"picture":"me.png"}"##).unwrap();

@@ -780,6 +780,9 @@ enum PathFor {
     HomeFolder,
     /// The Game page's program row: written to `[Launcher] Exe` at once.
     LauncherExe,
+    /// The theme editor's Choose…: the background picture, or picture `part`, of the editor that
+    /// asked. An answer after it closed is dropped.
+    ThemePicture { editor: u64, part: Option<usize> },
 }
 
 /// What a click on the Home folder row asked for (#6080). Applied after the card is drawn.
@@ -6645,6 +6648,7 @@ impl App {
             PathFor::GameFolder => self.game_edit = path.display().to_string(),
             PathFor::HomeFolder => self.home_pending = Some(home_folder::Pending { to: path, copy: true }),
             PathFor::LauncherExe => self.set_launcher_key("Exe", &path.display().to_string()),
+            PathFor::ThemePicture { editor, part } => self.picture_chosen(editor, part, path),
         }
     }
 

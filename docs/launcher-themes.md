@@ -77,22 +77,23 @@ the name of a built-in theme.
 
 1. In the theme editor pick **Advanced**: **Background picture** is the first section.
 2. Give it a picture, one of these ways:
-   - Windows: **Choose…**.
-   - Anywhere: type or paste the picture's full path in the box and press **Use** (the way on
-     Linux and the Steam Deck, which have no file picker here).
+   - **Choose…** opens the system's file dialog (or a box for the path, where Linux has none).
+   - Type or paste the picture's full path in the box and press **Use**.
    - Drop the picture on the editor.
    - Put the file in the theme's folder (**Open this theme's folder**) and pick it under **In this
      theme's folder**; **Refresh** reads the folder again.
 3. **Fit**: **Cover** fills the window and cuts what sticks out, **Contain** shows the whole picture
    with bars in the background colour, **Stretch** fills the window and changes the picture's shape.
+   With **Cover**, **Position** says which part stays in view: **Left**, **Centre** or **Right**, and
+   **Top**, **Middle** or **Bottom**.
 4. **Panels**: **Even** lets the picture show evenly through the page and the bars. **Behind items** puts
    a backing only behind what the launcher draws, and the picture shows at full strength everywhere
    else: the gaps between cards, the sidebar's empty space, round the text of the top and bottom bars.
    A theme made before there was this choice keeps **Behind items** until you change it.
-5. **Panel opacity** sets how solid the panels are, in both. The line under the slider says how low it can
-   go ("Lower than 80 % makes text hard to read."): the launcher works that out from your colours and
-   from the picture's own darkest and brightest colours, so a dark or plain picture allows a lower
-   opacity than a busy one.
+5. **Panel opacity** sets how solid the panels are, in both, from 0 % to 100 %. A new picture starts at
+   40 %. Words drawn over the picture have a soft outline in the panels' colour, like film subtitles, so
+   they read at a low opacity too. If the picture and your colours still make them hard to read, the
+   editor says "Text may be hard to read over this picture. A higher opacity helps."; the choice is yours.
 6. **Save & Apply** copies the picture into the theme's folder (as `background.png`, `.jpg` or
    `.webp`) and keeps it with the theme. **Remove** takes it off; the launcher's own copy goes to the
    bin when you save.
@@ -103,19 +104,18 @@ the name of a built-in theme.
 - Colours are taken as sRGB: a wide-gamut phone photo may look a little washed out.
 - A picture that cannot be used says why in the editor, and the theme dropdown's tooltip says
   "Background picture not shown." with the reason. The theme's colours are drawn without it.
-- If your colours need solid panels to stay readable, the picture is hidden and the editor says so.
 - The copied file keeps its photo data (camera, date, place where it was taken). Check a picture
   before you share a theme folder.
-- NVForever ships no theme pictures. Use your own: do not use or share art taken from the games
-  (LEGAL.md).
+- Any picture on your PC works. Only share a theme if you may share its pictures. NVForever itself ships
+  no pictures from the games (LEGAL.md).
 
 ## Add button pictures and a window icon
 
 [design: `docs/design/launcher-custom-themes.md` "Pictures", #7134]
 
 In the theme editor's **Advanced** mode, under **Background picture**, **Button pictures and window
-icon** has a row for each picture. Give a row a picture the same ways as the background (**Choose…**
-on Windows, a path and **Use** elsewhere).
+icon** has a row for each picture. Give a row a picture the same ways as the background (**Choose…**,
+or a path and **Use**).
 
 - **Play button**, **Regular buttons** (Open folder, Cancel, Apply and the like) and **Tabs** (the
   sidebar and the Settings tabs) each take a picture. Each can also have a **hover** and a
@@ -133,7 +133,7 @@ on Windows, a path and **Use** elsewhere).
   **Remove** takes one off (removing a button's own picture takes its hover and pressed pictures
   too).
 - PNG, JPEG or WebP, up to 20 MB. Button pictures are shrunk to 1024 pixels on the long side, the
-  icon to 256. Use your own pictures, not art from the games (LEGAL.md).
+  icon to 256.
 
 ## Change, rename or delete a theme
 
@@ -188,13 +188,14 @@ says so when it starts). Abbreviated, not a complete file:
   "simple": { "background": "#FF69B4", "accent": "#7A1FA2" },
   "palette": { "bg": "#FF69B4", "text": "#010102", "gold": "#7A1FA2" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "panels": "even", "panel_opacity": 85, "copied": true }
+  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "copied": true }
 }
 ```
 
 Colours missing from the file come from the built-in theme in `based_on`. In `picture`, `file` is a
-file in the theme's own folder, `fit` is `cover`, `contain` or `stretch`, `panels` is `even` or `items`, and `panel_opacity` is the
-opacity asked for in percent (the launcher never draws below the readable one). `copied` marks a file
+file in the theme's own folder, `fit` is `cover`, `contain` or `stretch`, `position_x` is `left`, `centre` or
+`right` and `position_y` is `top`, `middle` or `bottom` (for Cover), `panels` is `even` or `items`, and
+`panel_opacity` is the opacity in percent, drawn as asked. `copied` marks a file
 the launcher copied there, the only kind it ever replaces or deletes.
 
 ## What themes do not change

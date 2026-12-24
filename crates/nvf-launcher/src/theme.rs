@@ -342,6 +342,9 @@ thread_local! {
     static PANEL_ALPHA: Cell<u8> = const { Cell::new(255) };
     /// Whether each of them is one even ground, not a backing behind each thing on it.
     static PANELS_EVEN: Cell<bool> = const { Cell::new(false) };
+    /// While a panel that outlines its letters is being drawn ([`backed`]).
+    #[cfg(feature = "desktop")]
+    static OUTLINING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sets the see-through panels' alpha for this frame ([`see_through`]), and whether they are `even`
@@ -365,7 +368,7 @@ pub fn see_through(fill: Color32) -> Color32 {
 /// A see-through panel's own fill (the window's background, the top, side and bottom bars):
 /// `fill`, or clear while a background picture is drawn, so the picture shows at full strength
 /// wherever the panel draws nothing; what it draws gets a backing ([`backed`]). With even panels it is
-/// `fill` at the frame's alpha, all over, and nothing on it needs a backing.
+/// `fill` at the frame's alpha, all over, and nothing on it gets a backing.
 #[cfg(feature = "desktop")]
 pub fn clear(fill: Color32) -> Color32 {
     match PANEL_ALPHA.get() {
@@ -375,16 +378,77 @@ pub fn clear(fill: Color32) -> Color32 {
     }
 }
 
-/// Runs `add` in a see-through panel and, while a background picture is drawn, puts a backing
-/// of `fill` at the frame's alpha ([`see_through`]) behind every shape it drew: text, widgets,
-/// lines, cards, whatever a page adds later. The readability floor holds over each backing;
-/// the picture shows untouched between them.
+/// Runs `add` in a see-through panel and, while a background picture is drawn, gives the letters
+/// it drew an outline of `fill` ([`outline`]). Unless the panels are even, it also puts a backing of
+/// `fill` at the frame's alpha ([`see_through`]) behind every shape it drew: text, widgets, lines,
+/// cards, whatever a page adds later; the picture shows untouched between them.
 #[cfg(feature = "desktop")]
 pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    if PANEL_ALPHA.get() == 255 || PANELS_EVEN.get() {
+    if PANEL_ALPHA.get() == 255 {
         return add(ui);
     }
-    behind(ui, see_through(fill), add)
+    let layer = ui.layer_id();
+    // A panel in this one shares its layer, and this one goes over all of it.
+    let within = OUTLINING.replace(true);
+    let from = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let r = if PANELS_EVEN.get() { add(ui) } else { behind(ui, see_through(fill), add) };
+    OUTLINING.set(within);
+    if !within {
+        let pixels_per_point = ui.pixels_per_point();
+        let mut grounds = Vec::new();
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in from.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| outline(&mut c.shape, c.clip_rect, fill.to_opaque(), pixels_per_point, &mut grounds));
+            }
+        });
+    }
+    r
+}
+
+/// Where the copies of a text stand that make its outline, in steps of about a point: a ring close
+/// to the letters, and a fainter one round it so that the outline ends softly.
+#[cfg(feature = "desktop")]
+const OUTLINE: [(f32, f32); 16] = [
+    (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0),
+    (-2.0, -1.0), (-1.0, -2.0), (1.0, -2.0), (2.0, -1.0), (-2.0, 1.0), (-1.0, 2.0), (1.0, 2.0), (2.0, 1.0),
+];
+
+/// How strong the fainter ring's copies are.
+#[cfg(feature = "desktop")]
+const OUTLINE_SOFT: f32 = 0.5;
+
+/// Gives the texts in `shape` an outline of `colour`, as film subtitles have, so that they read over
+/// a picture. `grounds` are the solid boxes and the pictures drawn so far (this adds the shape's own):
+/// a text on one of those has a ground of its own and stays as it is.
+#[cfg(feature = "desktop")]
+fn outline(shape: &mut egui::Shape, clip: egui::Rect, colour: Color32, pixels_per_point: f32, grounds: &mut Vec<egui::Rect>) {
+    use egui::Shape;
+    match shape {
+        Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| outline(s, clip, colour, pixels_per_point, grounds)),
+        Shape::Rect(r) if r.fill.is_opaque() => grounds.push(r.rect.intersect(clip)),
+        Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => grounds.push(m.calc_bounds().intersect(clip)),
+        Shape::Text(text) => {
+            let seen = text.visual_bounding_rect().intersect(clip);
+            if !seen.is_positive() || grounds.iter().any(|g| g.contains_rect(seen.shrink(1.0))) {
+                return;
+            }
+            // Whole pixels: egui moves a text to one, and the rings stay even.
+            let step = pixels_per_point.round().max(1.0) / pixels_per_point;
+            let copy = |(i, (x, y)): (usize, &(f32, f32))| {
+                let mut t = text.clone();
+                t.pos += egui::vec2(*x, *y) * step;
+                t.underline = egui::Stroke::NONE;
+                t.override_text_color = Some(colour);
+                t.opacity_factor *= if i < 8 { 1.0 } else { OUTLINE_SOFT };
+                Shape::Text(t)
+            };
+            let mut shapes: Vec<Shape> = OUTLINE.iter().enumerate().map(copy).collect();
+            shapes.push(Shape::Text(text.clone()));
+            *shape = Shape::Vec(shapes);
+        }
+        _ => {}
+    }
 }
 
 /// Runs `add` with `fill`, as it is, behind every shape it drew ([`backed`] without the picture).
@@ -1089,7 +1153,8 @@ mod tests {
         fn rects(s: &egui::Shape, out: &mut Vec<(egui::Rect, Color32)>, text: &mut egui::Rect) {
             match s {
                 egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
-                egui::Shape::Text(_) => *text = text.union(s.visual_bounding_rect()),
+                // The words themselves, not the outline round them.
+                egui::Shape::Text(t) if t.override_text_color.is_none() => *text = text.union(s.visual_bounding_rect()),
                 egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out, text)),
                 _ => {}
             }
@@ -1122,6 +1187,73 @@ mod tests {
         let grounds: Vec<_> = rects.iter().filter(|(_, c)| *c != Color32::TRANSPARENT).collect();
         assert!(matches!(grounds[..], [(r, c)] if *c == backing && r.height() == 300.0), "{rects:?}");
         assert_eq!(panel_frame(255, true).0, CLASSIC.bg, "no picture, no difference");
+    }
+
+    /// The texts of one frame of a panel drawing what `add` does, in the order they are drawn: each
+    /// one's words, the colour laid over all of it (an outline's) and where it stands.
+    #[cfg(feature = "desktop")]
+    fn texts(alpha: u8, even: bool, add: impl FnMut(&mut egui::Ui)) -> Vec<(String, Option<Color32>, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        set_panels(alpha, even);
+        let mut add = add;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| backed(ui, CLASSIC.bg, &mut add));
+        });
+        set_panels(255, false);
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Option<Color32>, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.override_text_color, t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn letters_over_a_picture_get_an_outline_in_the_panels_colour() {
+        for even in [true, false] {
+            let label = |ui: &mut egui::Ui| drop(ui.label("Words"));
+            // Without a picture they are drawn once, as ever.
+            assert_eq!(texts(255, even, label).len(), 1);
+            let drawn = texts(100, even, label);
+            let (last, round) = drawn.split_last().unwrap();
+            assert_eq!((last.0.as_str(), last.1), ("Words", None), "the words come last, on top");
+            assert!(round.len() >= 8, "{round:?}");
+            for (words, colour, at) in round {
+                let c = colour.expect("an outline has one colour");
+                assert_eq!((words.as_str(), c.to_opaque()), ("Words", CLASSIC.bg));
+                assert!((*at - last.2).length() > 0.5 && (*at - last.2).length() < BACKING_PAD, "{at:?}");
+            }
+            // As far to one side as to the other.
+            let sum = round.iter().fold(egui::Vec2::ZERO, |s, r| s + (r.2 - last.2));
+            assert!(sum.length() < 0.01, "{sum:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn letters_on_a_solid_ground_of_their_own_get_no_outline() {
+        let drawn = texts(100, true, |ui| {
+            egui::Frame::new().fill(CLASSIC.card).show(ui, |ui| ui.label("On a card"));
+            egui::Frame::new().fill(CLASSIC.card.gamma_multiply(0.5)).show(ui, |ui| ui.label("On a haze"));
+            ui.label("Beside it");
+        });
+        let count = |words: &str| drawn.iter().filter(|t| t.0 == words).count();
+        assert_eq!(count("On a card"), 1);
+        assert!(count("On a haze") > 8 && count("Beside it") > 8, "{drawn:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_panel_in_a_panel_outlines_its_letters_once() {
+        let one = texts(100, true, |ui| drop(ui.label("Words"))).len();
+        let two = texts(100, true, |ui| backed(ui, CLASSIC.panel, |ui| drop(ui.label("Words")))).len();
+        assert_eq!(one, two);
     }
 
     #[cfg(feature = "desktop")]

@@ -90,7 +90,7 @@ Each phase is its own issue and pull request.
   "hand_picked": ["text"],
   "palette": { "gold": "#7A1FA2", "bg": "#FF69B4", "...": "every Palette field, #RRGGBB" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "panels": "even", "panel_opacity": 85, "copied": true },
+  "picture": { "file": "background.png", "fit": "cover", "position_x": "centre", "position_y": "middle", "panels": "even", "panel_opacity": 40, "copied": true },
   "passed": true
 }
 ```
@@ -103,8 +103,11 @@ Each phase is its own issue and pull request.
 - `picture` (phase 2): `file` is a bare name in the theme's folder (no separators, `..`, `:`, device
   names, trailing dot or space; extension png, jpg, jpeg or webp); `fit` is `cover`, `contain` or
   `stretch` (an unknown value is drawn as Cover and kept until the player picks one); `panels` is `even` or
-  `items` (missing in a theme from before the choice, or unknown: `items`); `panel_opacity` is
-  the requested percent, kept as asked while the floor is higher; `copied` marks a file the launcher
+  `items` (missing in a theme from before the choice, or unknown: `items`); `position_x` is
+  `left`, `centre` or `right` and `position_y` is `top`, `middle` or `bottom`: the part Cover keeps
+  (missing or unknown: the middle, and an unknown value is kept); `panel_opacity` is the percent the
+  panels are drawn at, 0 to 100 (missing or not a whole number: 85, as before the default was 40);
+  `copied` marks a file the launcher
   copied in under its own name (`background.<ext>`, `background-<n>.<ext>`), the only kind it ever
   replaces or deletes. Unknown keys are kept.
 - `version` is the launcher's theme-format number. An older file gets the colour slots it lacks from its
@@ -254,9 +257,10 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   change); EXIF orientation is applied. Own texture handles, not egui's URI loader.
 - Unsaved pictures are held in memory for Show and written on Save & Apply. Pictures are decoded for the
   theme in use and the one being edited, and freed otherwise.
-- Adding a picture: the Windows file picker on its slot, a typed path elsewhere, drag-and-drop where it
-  works, or Open this theme's folder and pick from the pictures found there.
+- Adding a picture: **Choose…** on its slot (the file dialog the game folder page opens), a typed path,
+  drag-and-drop where it works, or Open this theme's folder and pick from the pictures found there.
 - **Background** (built, #7078): the whole window behind every panel; Cover, Contain or Stretch.
+  Cover keeps the part **Position** names (left, centre, right; top, middle, bottom; the middle by default).
   - **Panels** in the editor says how they lie over the picture. **Even** (the default for a new picture): the
     page and each bar are one panel of their own colour at the backings' alpha, so the picture shows evenly.
     **Behind items** is what follows; themes saved before there was a choice keep it.
@@ -266,7 +270,18 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     gaps between cards, the sidebar's empty space, round the bars' text, below a short page. Cards,
     buttons and text boxes are opaque as before. A first version drew the whole window at the floor;
     over a busy picture that was 88-97 % opaque and the picture barely showed (user's call, 2026-12-09).
-  - The backings are at the floor or the player's higher request. The floor is the least alpha at which
+  - The backings are drawn at the opacity the player asked for, 0 to 100 %, 40 % for a new picture
+    (user's call, 2026-12-24; before, the launcher raised it to the floor, and a bright picture barely
+    showed). Saved themes get what they asked for too. Nothing hides the picture for readability.
+  - **Outline.** While a picture is drawn, every text that `theme::backed` puts straight on a panel gets
+    a soft outline in the panel's colour under it (`theme::outline`): the same letters eight times one
+    pixel out and eight times two pixels out, the outer ones at half strength. Text on an opaque
+    ground of its own (a card, a button, a button picture) gets none, and nothing is drawn without a picture.
+    Measured as the difference between one page over a white and over a black picture at 0 %, it hides
+    94 to 100 % of the picture in the pixels touching the letters (`readable::OUTLINE_ALPHA`).
+  - The floor only decides the warning "Text may be hard to read over this picture. A higher opacity
+    helps." (`readable::weak_over`): shown when panel and outline together hide less than the floor
+    asks, or the colours do not read even on solid panels. The floor is the least alpha at which
     every 4.5:1 pair of the table that sits on `bg` or `panel` (and their scanlined forms) still passes
     over the darkest and the brightest colour the picture can show: the decoder records each
     premultiplied channel's least and greatest value and alpha's (`theme_picture::Range`), and
@@ -275,9 +290,7 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     colour drawn lies between the two, as black and white bound any picture. The floor is never above
     the palette's own over black and white (classic 95 %, mojave 97 %, phosphor 88 %); measured on
     generated pictures: a dark gradient 82 / 89 / 61 %, a mid-grey plasma 94 / 96 / 86 %.
-  - A palette whose floor is 255 hides the picture ("Picture hidden: these colours need solid panels to
-    keep text readable."), one that fails the table hides it too ("Picture hidden: text is hard to
-    read."). The table and `passed` never include the picture.
+  - The table and `passed` never include the picture.
   - Loading: a coordinator thread, a reader per file (10 s without progress fails it), one decode worker
     in `catch_unwind` with a 60 s watchdog, at most four stuck threads. Before decoding, a
     `picture-loading` marker in `<home>` (pid, path, length, modified time) is written; a marker left by

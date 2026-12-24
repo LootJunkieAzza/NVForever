@@ -14,8 +14,7 @@ use eframe::egui::IconData;
 pub(super) enum PartAct {
     /// Use the path typed in picture `.0`'s box.
     Typed(usize),
-    /// Windows' file picker, for picture `.0`.
-    #[cfg(windows)]
+    /// The system's file dialog, for picture `.0`.
     Choose(usize),
     Remove(usize),
 }
@@ -123,7 +122,7 @@ impl App {
 
     /// Uses a picture file the player gave in the editor's draft for picture `i`: in place when
     /// it is in the theme's own folder, else read from where it is and copied on Save.
-    fn use_part(&mut self, i: usize, path: PathBuf) {
+    pub(super) fn use_part(&mut self, i: usize, path: PathBuf) {
         let own = self.own_file(&path);
         let Some(ed) = self.themes.editor.as_mut() else { return };
         let copied = own.is_some() && ed.draft.part_file(i) == own.as_deref() && ed.draft.part_copied(i);
@@ -139,12 +138,7 @@ impl App {
                     self.use_part(i, p);
                 }
             }
-            #[cfg(windows)]
-            PartAct::Choose(i) => {
-                if let Some(p) = super::pictures::choose(crate::custom_theme::part_label(i)) {
-                    self.use_part(i, p);
-                }
-            }
+            PartAct::Choose(i) => self.choose_picture(Some(i)),
             PartAct::Remove(i) => {
                 if let Some(ed) = self.themes.editor.as_mut() {
                     ed.draft.clear_part(i);

@@ -108,8 +108,6 @@ pub(super) struct Pictures {
     skip: Option<Option<(PathBuf, Stamp)>>,
     /// The floor, worked out once per palette and picture colours.
     floor: Option<(Palette, Color32, Color32, Floor)>,
-    /// The texture of the frame drawn, and why the picture of the theme on screen is hidden.
-    pub(super) hidden: Option<Reason>,
     /// The generation of the custom icon the window has (`None`: NVForever's own, which it
     /// opens with).
     icon_sent: Option<u64>,
@@ -382,11 +380,14 @@ pub(super) fn in_folder(folder: &Path, theme: &Custom) -> Option<Result<Want, Re
     Some(pic::check_file(file).map(|()| Want::InFolder(folder.join(file))))
 }
 
-/// The opacity the panels are drawn at over a picture: the player's request raised to the
-/// floor, as a whole percent and as the alpha drawn.
-pub(super) fn opacity(request: i64, floor: &Floor) -> (u8, u8) {
-    let percent = readable::effective_percent(request, floor.alpha);
-    (percent, readable::alpha_of(percent))
+/// The alpha the panels are drawn at over a picture for the opacity the player asked for.
+pub(super) fn panel_alpha(request: i64, panels: Panels) -> u8 {
+    let alpha = readable::alpha_of(readable::asked_percent(request));
+    match panels {
+        Panels::Even => alpha,
+        // 255 stands for no picture, and this one shows between the items however solid they are.
+        Panels::Items => alpha.min(254),
+    }
 }
 
 impl App {
@@ -416,7 +417,6 @@ impl App {
     fn paint_background(&mut self, ctx: &egui::Context) {
         // A style has bars and frames of its own, so the theme's picture rests under it.
         if self.styled() {
-            self.pictures.hidden = None;
             theme::set_panels(255, false);
             return;
         }
@@ -425,43 +425,32 @@ impl App {
         let draft = self.themes.editor.as_ref().and_then(|e| e.draft.picture.as_ref());
         let in_use = self.custom_in_use().and_then(|c| c.picture.as_ref());
         let (settings, slot) = frame_source(showing_draft, draft, in_use);
-        let drawn = self.pictures.at(slot).drawn().map(|(t, size, range)| (t.clone(), size, range));
+        let drawn = self.pictures.at(slot).drawn().map(|(t, size, _)| (t.clone(), size));
         let even = settings.as_ref().is_some_and(|s| s.panels().0 == Panels::Even);
         let mut alpha = 255;
-        let mut hidden = None;
-        if let (Some(settings), Some((texture, size, range))) = (settings, drawn) {
-            let floor = self.pictures.floor(&palette, range, settings.fit().0);
-            let (_, a) = opacity(settings.request(), &floor);
-            if floor.unreadable {
-                hidden = Some(Reason::Hidden);
-            } else if a == 255 {
-                hidden = Some(Reason::Solid);
-            } else {
+        if let (Some(settings), Some((texture, size))) = (settings, drawn) {
+            let a = panel_alpha(settings.request(), settings.panels().0);
+            if a < 255 {
                 let screen = ctx.content_rect();
                 let painter = ctx.layer_painter(egui::LayerId::background());
-                // An opaque backdrop: the floor holds over a picture with see-through parts, and
-                // Contain's bars are the background colour.
+                // An opaque backdrop, for a picture with see-through parts; Contain's bars are the
+                // background colour.
                 painter.rect_filled(screen, 0.0, palette.bg);
-                let (rect, uv) = pic::place(screen, size, settings.fit().0);
+                let (rect, uv) = pic::place(screen, size, settings.fit().0, settings.at());
                 painter.image(texture.id(), rect, uv, Color32::WHITE);
                 alpha = a;
             }
         }
-        self.pictures.hidden = hidden;
         theme::set_panels(alpha, even);
     }
 
-    /// The dropdown's note on the theme in use's picture: why it is not shown, or hidden.
+    /// The dropdown's note on the theme in use's picture: why it is not shown.
     pub(super) fn picture_note(&self) -> Option<String> {
         if self.styled() {
             let has = self.custom_in_use().is_some_and(|c| c.picture.is_some());
             return has.then(|| "The background picture rests while a style is on.".to_string());
         }
-        if let Some(r) = self.pictures.in_use.reason() {
-            return Some(format!("Background picture not shown. {}", r.text()));
-        }
-        let showing_draft = self.themes.editor.as_ref().is_some_and(|e| e.show);
-        self.pictures.hidden.filter(|_| !showing_draft).map(|r| r.text().to_string())
+        self.pictures.in_use.reason().map(|r| format!("Background picture not shown. {}", r.text()))
     }
 
     /// The picture the editor's draft wants.
@@ -478,8 +467,7 @@ impl App {
 pub(super) enum PicAct {
     /// Use the path typed in the box.
     Typed,
-    /// Windows' file picker.
-    #[cfg(windows)]
+    /// The system's file dialog.
     Choose,
     /// A picture already in the theme's folder, by name.
     List(String),
@@ -497,8 +485,14 @@ pub(super) struct PicView {
 
 /// Windows' file picker, for a picture.
 #[cfg(windows)]
-pub(super) fn choose(title: &str) -> Option<PathBuf> {
+fn choose(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).add_filter("Pictures", &pic::EXTENSIONS).pick_file()
+}
+
+/// Off Windows the button opens a file dialog program or the path box instead ([`App::choose_picture`]).
+#[cfg(not(windows))]
+fn choose(_: &str) -> Option<PathBuf> {
+    None
 }
 
 /// A typed picture path: quotes from Windows' "Copy as path" taken off, `~` for the home
@@ -669,6 +663,35 @@ impl App {
         path.map_err(|r| self.editor_said(r.text(), true)).ok()
     }
 
+    /// Asks for the edited theme's background picture, or its picture `part`, with the system's file
+    /// dialog. Off Windows the answer comes later ([`App::picture_chosen`]).
+    pub(super) fn choose_picture(&mut self, part: Option<usize>) {
+        let title = part.map_or("Background picture", custom::part_label);
+        if cfg!(windows) {
+            if let Some(path) = choose(title) {
+                self.use_chosen(part, path);
+            }
+        } else if let Some(ed) = &self.themes.editor {
+            let ask = PathBox::new(title, PathKind::File, PathFor::ThemePicture { editor: ed.id, part });
+            let typed = part.map_or(&ed.path_text, |i| &ed.part_text[i]).clone();
+            self.ask_path(ask.with_text(&typed));
+        }
+    }
+
+    /// The file dialog's answer to [`App::choose_picture`]: dropped when that `editor` is closed.
+    pub(super) fn picture_chosen(&mut self, editor: u64, part: Option<usize>, path: PathBuf) {
+        if self.themes.editor.as_ref().is_some_and(|e| e.is(editor)) {
+            self.use_chosen(part, path);
+        }
+    }
+
+    fn use_chosen(&mut self, part: Option<usize>, path: PathBuf) {
+        match part {
+            Some(i) => self.use_part(i, path),
+            None => self.use_picture(path),
+        }
+    }
+
     pub(super) fn picture_act(&mut self, act: PicAct) {
         match act {
             PicAct::Typed => {
@@ -676,12 +699,7 @@ impl App {
                     self.use_picture(p);
                 }
             }
-            #[cfg(windows)]
-            PicAct::Choose => {
-                if let Some(p) = choose("Background picture") {
-                    self.use_picture(p);
-                }
-            }
+            PicAct::Choose => self.choose_picture(None),
             PicAct::List(name) => self.pick_listed(name),
             PicAct::Remove => {
                 if let Some(ed) = self.themes.editor.as_mut() {
@@ -779,14 +797,15 @@ mod tests {
     }
 
     #[test]
-    fn the_request_is_raised_to_the_floor() {
-        let floor = Floor { alpha: 200, unreadable: false };
-        // 200 / 255 is 78.4 %: the slider starts at 79.
-        assert_eq!(opacity(50, &floor).0, 79);
-        assert!(opacity(50, &floor).1 >= 200);
-        assert_eq!(opacity(90, &floor), (90, 230));
-        assert_eq!(opacity(150, &floor), (100, 255));
-        assert_eq!(opacity(-5, &Floor { alpha: 0, unreadable: false }), (0, 0));
+    fn the_panels_are_as_solid_as_asked() {
+        for panels in Panels::ALL {
+            assert_eq!(panel_alpha(50, panels), 128);
+            assert_eq!(panel_alpha(90, panels), 230);
+            assert_eq!(panel_alpha(-5, panels), 0);
+        }
+        // All the way up an even panel hides the picture; backings leave it between the items.
+        assert_eq!(panel_alpha(150, Panels::Even), 255);
+        assert_eq!(panel_alpha(100, Panels::Items), 254);
     }
 
     #[test]
