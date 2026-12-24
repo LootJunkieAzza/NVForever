@@ -486,7 +486,11 @@ the game through a mod manager (Mod Organizer 2: `--launcher=<MO2>/ModOrganizer.
 --launcher=-p --launcher=<profile> --launcher=run --launcher=<game>/nvse_loader.exe`, with
 the profile's saves folder as `--saves-dir`), and `--save` may be left out when
 `--menu-console` lines load a game. A job starts only after a save has loaded: `coc <cell>`
-alone brings up a world but no job runs [observed: 2026-12-24]. The read-only
+alone brings up a world but no job runs, and `save` in the same list wrote no file [observed:
+2026-12-24]. Tried with a Tale of Two Wastelands profile that day: started that way, a copy of a
+save made without it loaded and its job ran (Fallout3.esm at index 10, TaleOfTwoWastelands.esm at
+16); `coc Vault87a` from there ended the game, cause not found. Such captures need a save made
+with it. The read-only
 trial, to check a new setup:
 ```
 python tools/capture/capture_run.py --game "<FNV folder>" --save nvftest tools/capture/jobs/aa_auto_trial.steps.json
