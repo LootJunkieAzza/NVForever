@@ -662,8 +662,10 @@ fn settle_bets(d: &mut Darts, end: End, rt: Option<&mut crate::script::Runtime>,
     d.bets_done = true;
     d.waiting = None;
     let v = d.held;
-    let n = d.bets.as_ref().map_or(2, |st| st.players());
-    let paid = end.pays(d.me.unwrap_or(0), v, n);
+    let me = d.me.unwrap_or(0);
+    let seats = d.bets.as_ref().map_or_else(|| vec![me], |st| st.seats(me));
+    let end = end.among(&seats);
+    let paid = end.pays(me, v, seats.len() as u32);
     if v > 0 {
         if let Some(rt) = rt.filter(|_| paid > 0) {
             give_caps(rt, sim, i64::from(paid));
@@ -709,8 +711,10 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
         }
         info!("darts: stake: this player has {} caps (sent)", st.funds);
     }
-    for (p, funds, offer) in b.seats.iter().filter(|s| s.0 != me) {
-        st.heard(*p, *funds, *offer, false);
+    if st.open() {
+        for (p, funds, offer) in b.seats.iter().filter(|s| s.0 != me) {
+            st.heard(*p, *funds, *offer, false);
+        }
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
         if !st.offers.contains(&v) || v > st.max() {
@@ -730,9 +734,13 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
             give_caps(rt, sim, -(v as i64));
         }
         (d.bets_taken, d.held, d.stake) = (true, v, v);
+        // The seats are set now: those the owner's view still has, of the players in the
+        // session.
+        st.keep(|p| d.players.contains(&p) && tables.as_deref().is_none_or(|t| t.names.contains_key(&p)));
         // What an earlier match here ended as is not this one's end.
         if let Some(t) = tables {
             t.ended.remove(&owner);
+            t.host_again = false;
         }
         d.status = if v > 0 { trf("Stake agreed: {v} caps each.", &[("v", &v)]) } else { tr("No stake: the match is for nothing.").into() };
         info!("darts: stake agreed: {v} caps each; the player has {} caps", caps(rt, sim));
@@ -1207,7 +1215,7 @@ fn darts_step(
         let quiet = now - d.joined_heard > OWNER_GONE;
         let end = match d.joined {
             Some(owner) => t.map_or(Some(End::Back), |t| crate::coop_tables::joined_end(t, owner, d.board, quiet)),
-            None => t.is_none_or(|t| t.over).then_some(End::Back),
+            None => t.is_none_or(|t| t.over || t.host_again).then_some(End::Back),
         };
         if let Some(end) = end {
             settle_bets(d, end, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
@@ -1500,6 +1508,9 @@ fn darts_step(
                 }
                 let first = d.players.get(1).copied().unwrap_or(0);
                 (d.bets_taken, d.held, d.stake) = (true, v, v);
+                if let Some(t) = tables.as_deref_mut() {
+                    t.host_again = false;
+                }
                 start_match(d, Foe::Player(first), now);
                 d.settled = true;
                 d.status = if v > 0 { trf("Stake agreed: {v} caps each.", &[("v", &v)]) } else { tr("No stake: the match is for nothing.").into() };

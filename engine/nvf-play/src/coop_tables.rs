@@ -122,6 +122,13 @@ pub struct Tables {
     /// match and never paid a stake. The host tells the guests of one another's
     /// (nvforever `social::pump`), and a guest sees the host's own.
     pub new_run: Vec<u8>,
+    /// Each player's newest run the host told of (a count): the host says it again on a stream
+    /// that started again, and one heard before does nothing.
+    pub runs: HashMap<u8, u8>,
+    /// A guest: the host's game started again while a table was open here. What the old run
+    /// was passing on is lost and the new one may number the players anew, so every staked
+    /// match still open is off. Until the next stake is agreed or the table closes.
+    pub host_again: bool,
     /// How the staked match at a player's table ended, by its owner's views: the table and
     /// the end. Kept past the view that said it, which a next one may replace unread.
     pub ended: HashMap<u8, (u32, crate::stake::End)>,

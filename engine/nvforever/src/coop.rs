@@ -550,6 +550,10 @@ pub(crate) struct Coop {
     /// Players whose game started again, for the staked matches (`social::pump` takes them;
     /// `nvf_play::coop_tables::Tables::new_run`).
     new_runs: Vec<u8>,
+    /// How often each player's game started again (a guest: the host's own, as it found it).
+    restarts: BTreeMap<u8, u8>,
+    /// The host: guests whose stream started again, to be told every player's restart again.
+    told_again: Vec<u8>,
     /// A guest's way out while it autosaves ([`leave`]).
     leaving: leave::Leaving,
     /// A guest's way out is done (autosaved, the link stopped) and the main menu is on its
@@ -671,6 +675,8 @@ impl Coop {
             repl_hud: None,
             ended: false,
             new_runs: Vec::new(),
+            restarts: BTreeMap::new(),
+            told_again: Vec::new(),
             leaving: Default::default(),
             parting: false,
             scene: Default::default(),
@@ -2793,6 +2799,11 @@ fn take_events(
             // A guest's restart (`guest_started_over` forgot its sessions above): its new run
             // is in no match (`social::pump` tells every game).
             Event::Restarted { id } => coop.new_runs.push(id),
+            // The host crashed and hosts again: its new run is in no match either.
+            Event::HostNewRun => {
+                info!("co-op: the host's game started again");
+                coop.new_runs.push(0);
+            }
             Event::Joined { id, name } => {
                 let p = coop.peers.entry(id).or_default();
                 if !name.is_empty() {
@@ -3203,6 +3214,7 @@ fn take_events(
                     coop.codemod.rel_resets.push(*id);
                     // A guest's game started again in its slot: its place waits (places.rs).
                     if is_host {
+                        coop.told_again.push(*id);
                         coop.progress.places.started_again(*id);
                     }
                 }

@@ -197,7 +197,13 @@ impl TableStake {
 
     /// What this player (`me`) is paid as the staked game ends `end`.
     fn pays(&self, end: &End, me: Option<u8>) -> u32 {
-        end.pays(me.unwrap_or(0), self.held, self.bets.as_ref().map_or(2, |st| st.players()))
+        end.pays(me.unwrap_or(0), self.held, self.seats(me).len() as u32)
+    }
+
+    /// The staked game's seats, this player's among them.
+    fn seats(&self, me: Option<u8>) -> Vec<u8> {
+        let me = me.unwrap_or(0);
+        self.bets.as_ref().map_or_else(|| vec![me], |st| st.seats(me))
     }
 
     /// What the line under the table says once the staked game ended.
@@ -581,6 +587,7 @@ fn settle_stake(p: &mut Pool, end: End, rt: Option<&mut crate::script::Runtime>,
     }
     p.stakes.done = true;
     p.waiting = None;
+    let end = end.among(&p.stakes.seats(p.me));
     let paid = p.stakes.pays(&end, p.me);
     if p.stakes.held > 0 {
         if let Some(rt) = rt.filter(|_| paid > 0) {
@@ -622,8 +629,10 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
         }
         info!("pool: stake: this player has {} caps (sent)", st.funds);
     }
-    for (x, funds, offer) in b.seats.iter().filter(|s| s.0 != me) {
-        st.heard(*x, *funds, *offer, false);
+    if st.open() {
+        for (x, funds, offer) in b.seats.iter().filter(|s| s.0 != me) {
+            st.heard(*x, *funds, *offer, false);
+        }
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
         if !st.offers.contains(&v) || v > st.max() {
@@ -643,9 +652,12 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
             give_caps(rt, sim, -(v as i64));
         }
         (ts.taken, ts.held) = (true, v);
+        // The seats are set now (as darts).
+        st.keep(|x| p.players.contains(&x) && tables.as_deref().is_none_or(|t| t.names.contains_key(&x)));
         // What an earlier game here ended as is not this one's end.
         if let Some(t) = tables {
             t.ended.remove(&owner);
+            t.host_again = false;
         }
         p.stake = v;
         p.status = if v > 0 { trf("Stake agreed: {v} caps each.", &[("v", &v)]) } else { tr("No stake: the game is for nothing.").into() };
@@ -1061,6 +1073,9 @@ fn step(
                         give_caps(rt, &mut sim, -(v as i64));
                     }
                     (ts.taken, ts.held) = (true, v);
+                    if let Some(t) = tables.as_deref_mut() {
+                        t.host_again = false;
+                    }
                     begin_players(p, &mut files);
                     p.settled = true;
                     p.stake = v;
@@ -1077,7 +1092,7 @@ fn step(
         let quiet = now - p.joined_heard > OWNER_GONE;
         let end = match p.joined {
             Some(owner) => t.map_or(Some(End::Back), |t| crate::coop_tables::joined_end(t, owner, p.table_ref, quiet)),
-            None => t.is_none_or(|t| t.over).then_some(End::Back),
+            None => t.is_none_or(|t| t.over || t.host_again).then_some(End::Back),
         };
         if let Some(end) = end {
             settle_stake(p, end, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);

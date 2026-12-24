@@ -10,7 +10,7 @@
 //! - **darts**: a dart lands within a board's reach and a bit past it (a miss);
 //! - **fillet**: a race's bet within the table's own limits;
 //! - **a table's view** ([`game::VIEW`]): empty (the player left its table) or a view that
-//!   reads as its game's. The empty view for everyone says a player's game started again,
+//!   reads as its game's. A view for everyone says a player's game started again,
 //!   and only the host says that (`social::pump`): a guest's own is refused.
 //!
 //! The table's owner, who plays the match, checks the rest by the game's rules (whose turn
@@ -128,8 +128,10 @@ impl GameRule for View {
         if !extra_on() {
             return OFF;
         }
+        if table == game::EVERYONE {
+            return Verdict::Drop(Reason::Rule("table view: only the host says a game started again"));
+        }
         match read_view(blob) {
-            Some(None) if table == game::EVERYONE => Verdict::Drop(Reason::Rule("table view: only the host says a game started again")),
             Some(None) => Verdict::Accept,
             Some(Some((g, v))) if view_reads(g, v) || (v.is_empty() && is_beat_game(g)) => Verdict::Accept,
             _ => Verdict::Drop(Reason::Rule("table view: not a view of a match game")),
@@ -248,7 +250,8 @@ mod tests {
         let a = rules();
         assert_eq!(check(&a, 1, game::VIEW, 7, Vec::new()), Verdict::Accept, "left");
         let own = Verdict::Drop(Reason::Rule("table view: only the host says a game started again"));
-        assert_eq!(check(&a, 1, game::VIEW, game::EVERYONE, Vec::new()), own, "a player cannot take its stake back by saying so");
+        assert_eq!(check(&a, 1, game::VIEW, game::EVERYONE, Vec::new()), own);
+        assert_eq!(check(&a, 1, game::VIEW, game::EVERYONE, vec![game::DARTS]), own, "a player cannot take its stake back by saying so");
         let bad = Verdict::Drop(Reason::Rule("table view: not a view of a match game"));
         assert_eq!(check(&a, 1, game::VIEW, 7, view_blob(game::BLACKJACK, &[1, 2, 3])), bad, "blackjack rides its own messages");
         assert_eq!(check(&a, 1, game::VIEW, 7, vec![0, 1]), bad);

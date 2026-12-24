@@ -45,6 +45,23 @@ pub enum End {
 }
 
 impl End {
+    /// The end with only the match's `seats` in it, each once. An end that then names nobody,
+    /// or has every seat gone, gives every stake back: the caps paid never come to more than
+    /// the pot, whatever the owner's game sent.
+    pub fn among(self, seats: &[u8]) -> End {
+        let named = |mut who: Vec<u8>| {
+            who.retain(|p| seats.contains(p));
+            who.sort_unstable();
+            who.dedup();
+            who
+        };
+        match self {
+            End::Won(who) => Some(named(who)).filter(|w| !w.is_empty()).map_or(End::Back, End::Won),
+            End::Left(who) => Some(named(who)).filter(|w| !w.is_empty() && w.len() < seats.len()).map_or(End::Back, End::Left),
+            End::Back => End::Back,
+        }
+    }
+
     /// What player `me`'s game pays it out of a match of `n` players at `v` caps each.
     pub fn pays(&self, me: u8, v: u32, n: u32) -> u32 {
         match self {
@@ -205,6 +222,17 @@ impl Stake {
     /// pot, as the NPC game's [`Bet`]; the pot of two players (each game's own stake twice).
     pub fn as_bet(&self) -> Bet {
         Bet { bid: self.highest().unwrap_or(0), ante: self.agreed.unwrap_or(self.mine), funds: self.funds, opponent_funds: self.others.values().filter_map(|s| s.funds).min().unwrap_or(0) }
+    }
+
+    /// The seats of the match as the stake is agreed: a player that left before that, or that
+    /// was never there, has no part in the pot.
+    pub fn keep(&mut self, seat: impl Fn(u8) -> bool) {
+        self.others.retain(|p, _| seat(*p));
+    }
+
+    /// Every seat at the stake, this player's (`me`) first.
+    pub fn seats(&self, me: u8) -> Vec<u8> {
+        std::iter::once(me).chain(self.others.keys().copied().filter(|p| *p != me)).collect()
     }
 
     /// The players at the stake, this one counted.
@@ -412,6 +440,35 @@ mod tests {
         assert_eq!(paid(&End::Left(vec![1]), 2, 60), [120, 0]);
         assert_eq!(paid(&End::Left(vec![2]), 3, 30), [45, 45, 0]);
         assert_eq!(End::Left(vec![0, 1]).pays(0, 60, 2), 0);
+    }
+
+    #[test]
+    fn an_end_counts_each_seat_once_and_nobody_else() {
+        let seats = [0, 1, 2];
+        // Two made-up leavers would have paid each of three seats at 50 its 150.
+        assert_eq!(End::Left(vec![200, 201]).among(&seats), End::Back);
+        assert_eq!(End::Left(vec![1, 1, 200]).among(&seats), End::Left(vec![1]));
+        assert_eq!(End::Left(vec![0, 1, 2]).among(&seats), End::Back, "nobody is left to share");
+        assert_eq!(End::Won(vec![2, 2, 9]).among(&seats), End::Won(vec![2]));
+        assert_eq!(End::Won(vec![9]).among(&seats), End::Back);
+        let ids = [0, 1, 2, 200, 201];
+        for a in ids {
+            for b in ids {
+                for end in [End::Won(vec![a, b]), End::Left(vec![a, b])] {
+                    let end = end.among(&seats);
+                    let paid: u32 = seats.iter().map(|p| end.pays(*p, 50, 3)).sum();
+                    assert!(paid <= 150, "{end:?} pays {paid} out of 150");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_gone_before_the_stake_was_agreed_is_no_part_of_the_pot() {
+        let mut s = Stake::new(false, 0, [0, 2]);
+        assert_eq!(s.seats(1), [1, 0, 2]);
+        s.keep(|p| [0, 1].contains(&p));
+        assert_eq!((s.seats(1), s.players()), (vec![1, 0], 2));
     }
 
     #[test]

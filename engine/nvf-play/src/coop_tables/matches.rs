@@ -98,6 +98,25 @@ impl Tables {
         }
     }
 
+    /// The host says `from`'s game started again (`run`, its count of that player's runs), or
+    /// this guest found the host's own did (`from` 0). `open`: a table is open here.
+    fn started_again(&mut self, from: u8, run: u8, open: bool) {
+        if from == 0 && !self.host {
+            // The new host run counts the players' runs from the start.
+            self.runs.clear();
+            self.host_again |= open;
+        }
+        if self.runs.insert(from, run) == Some(run) {
+            return;
+        }
+        if open && !self.new_run.contains(&from) {
+            info!("co-op matches: {}'s game started again: it is in no match now", self.name(from));
+            self.new_run.push(from);
+        }
+        self.here.remove(&from);
+        self.seen.remove(&from);
+    }
+
     /// Whether `player` was counted as gone without a word ([`Tables::dropped`]), once.
     pub fn take_dropped(&mut self, player: u8) -> bool {
         let was = self.dropped.contains(&player);
@@ -643,18 +662,17 @@ pub(crate) fn take_views(time: Res<Time<Real>>, mut tables: ResMut<Tables>, open
     tables.ended.retain(|_, e| Some(e.0) == at);
     if at.is_none() {
         tables.new_run.clear();
+        tables.host_again = false;
     }
     for (from, table, blob) in tables.take_actions(game::VIEW) {
-        match read_view(&blob) {
-            // For everyone, not for a table: the host says the player's game started again.
-            Some(None) if table == game::EVERYONE => {
-                if at.is_some() && !tables.new_run.contains(&from) {
-                    info!("co-op matches: {}'s game started again: it is in no match now", tables.name(from));
-                    tables.new_run.push(from);
-                }
-                tables.here.remove(&from);
-                tables.seen.remove(&from);
+        // For everyone, not for a table: that player's game started again, its run's number.
+        if table == game::EVERYONE {
+            if let [run] = blob[..] {
+                tables.started_again(from, run, at.is_some());
             }
+            continue;
+        }
+        match read_view(&blob) {
             Some(None) => {
                 // A new run closing the table is not its old run leaving the match.
                 if !tables.left.contains(&(from, table)) && !tables.new_run.contains(&from) {
@@ -700,7 +718,7 @@ pub fn joined_end(t: &Tables, owner: u8, table: u32, quiet: bool) -> Option<End>
         Some(end)
     } else if owner_left(t, owner, table) {
         Some(End::Left(vec![owner]))
-    } else if t.over {
+    } else if t.over || t.host_again {
         Some(End::Back)
     } else {
         (t.new_run.contains(&owner) || quiet && owner_gone(t, owner, table)).then_some(End::Back)
@@ -995,7 +1013,7 @@ mod tests {
         assert!(app.world().resource::<Tables>().actions_in.is_empty(), "both are there");
         // Player 1's game crashed and is back in the session within the wait: around, its
         // link not lost, its last heartbeat still fresh.
-        hear(&mut app, 1, game::EVERYONE, Vec::new());
+        hear(&mut app, 1, game::EVERYONE, vec![1]);
         app.update();
         let mut t = app.world_mut().resource_mut::<Tables>();
         assert_eq!(t.actions_in, vec![(1, 7, game::DARTS, DartsAction::Leave.encode())]);
@@ -1010,9 +1028,49 @@ mod tests {
     fn a_new_run_is_forgotten_while_no_table_is_open() {
         let mut app = app(0, (7, game::DARTS, view(0, vec![0]).encode()));
         app.insert_resource(OpenTable(None));
-        hear(&mut app, 1, game::EVERYONE, Vec::new());
+        hear(&mut app, 1, game::EVERYONE, vec![1]);
         app.update();
         assert!(app.world().resource::<Tables>().new_run.is_empty());
+    }
+
+    #[test]
+    fn a_restart_said_twice_counts_once() {
+        let mut app = app(2, (7, game::DARTS, Vec::new()));
+        hear(&mut app, 1, game::EVERYONE, vec![1]);
+        app.update();
+        assert_eq!(joined_end(app.world().resource::<Tables>(), 1, 7, false), Some(End::Back));
+        // The new run plays at its board, and this guest's stream starts again: the host says
+        // the old restart once more.
+        app.world_mut().resource_mut::<Tables>().new_run.clear();
+        hear(&mut app, 1, 7, staked(None));
+        hear(&mut app, 1, game::EVERYONE, vec![1]);
+        app.update();
+        let t = app.world().resource::<Tables>();
+        assert!(t.new_run.is_empty() && t.seen.contains_key(&1), "its match goes on");
+        // Its next restart is another.
+        hear(&mut app, 1, game::EVERYONE, vec![2]);
+        app.update();
+        assert_eq!(joined_end(app.world().resource::<Tables>(), 1, 7, false), Some(End::Back));
+    }
+
+    #[test]
+    fn a_new_host_run_ends_a_guests_own_board_and_anothers() {
+        // At this guest's own board: the host's seat left without a word, not by its choice.
+        let mut own = app(1, (7, game::DARTS, view(1, vec![1, 0]).encode()));
+        hear(&mut own, 0, 7, view_blob(game::DARTS, &[]));
+        own.update();
+        assert!(!own.world().resource::<Tables>().host_again);
+        hear(&mut own, 0, game::EVERYONE, vec![1]);
+        own.update();
+        let mut t = own.world_mut().resource_mut::<Tables>();
+        assert!(t.host_again, "the owner settles by this first");
+        let dropped = t.take_dropped(0);
+        assert_eq!(seat_end(0, dropped), End::Back, "nobody takes the host's stake");
+        // At another guest's board, the host no part of the match.
+        let mut other = app(2, (7, game::DARTS, Vec::new()));
+        hear(&mut other, 0, game::EVERYONE, vec![1]);
+        other.update();
+        assert_eq!(joined_end(other.world().resource::<Tables>(), 1, 7, false), Some(End::Back));
     }
 
     fn staked(end: Option<End>) -> Vec<u8> {
