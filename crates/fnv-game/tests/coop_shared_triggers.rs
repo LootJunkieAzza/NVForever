@@ -58,6 +58,12 @@ const PLACES: u32 = 20;
 const PACKAGE_ENDS: u32 = 21;
 const READ_BY_STORY: u32 = 22;
 const TELLS_READ: u32 = 23;
+const SHOWS_BOX: u32 = 24;
+const SHOWS_BUTTONS: u32 = 25;
+const SHOWS_COUNT: u32 = 26;
+const BOX: u32 = 0x332;
+const BUTTONS: u32 = 0x333;
+const COUNTS: u32 = 0x334;
 /// Actors: one whose death its script counts for the quest, one brought in with a marker,
 /// one linked from the linked one, and one with a package that ends with a stage.
 const S_COUNTED: u32 = 0x980;
@@ -72,7 +78,7 @@ const R_CHAIN: u32 = 0x3E7;
 const B_MARKER: u32 = 0x3E8;
 
 /// Each trigger's editor ID stem and source. `iRuns` counts its runs, `iOuts` its leaves.
-const TRIGGERS: [(&str, &str); 24] = [
+const TRIGGERS: [(&str, &str); 27] = [
     ("Setup", "begin OnTriggerEnter player\nset iRuns to iRuns + 1\nTestSpawnRef.Enable\nShowMessage TestMessage\nend\nbegin OnTriggerLeave player\nset iOuts to iOuts + 1\nend\n"),
     ("Story", "begin OnTriggerEnter player\nset iRuns to iRuns + 1\nTestSpawnRef.Enable\nSetStage TestQuest 10\nend\n"),
     ("MovesPlayer", "begin OnTriggerEnter player\nset iRuns to iRuns + 1\nplayer.MoveTo TestSpawnRef\nend\n"),
@@ -97,6 +103,9 @@ const TRIGGERS: [(&str, &str); 24] = [
     ("PackageEnds", "begin OnTriggerEnter player\nTestWalkerRef.Enable\nend\n"),
     ("ReadByStory", "begin OnTriggerEnter player\nset iRuns to 1\nend\n"),
     ("TellsRead", "begin OnTriggerEnter player\nset TestReadByStoryRef.iOuts to 1\nend\n"),
+    ("ShowsBox", "begin OnTriggerEnter player\nShowMessage TestBox\nDisable\nend\n"),
+    ("ShowsButtons", "begin OnTriggerEnter player\nShowMessage TestButtons\nDisable\nend\n"),
+    ("ShowsCount", "begin OnTriggerEnter player\nShowMessage TestCounts iRuns\nDisable\nend\n"),
 ];
 
 /// A script compiled from its source at load (it declares a string variable, which makes
@@ -172,6 +181,13 @@ fn plugin_bytes() -> Vec<u8> {
     }
     let quest = record(b"QUST", 0, QUEST, &[sub(b"EDID", z("TestQuest")), sub(b"SCRI", S_QUEST.to_le_bytes().to_vec()), sub(b"DATA", [vec![0, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat())]);
     let message = record(b"MESG", 0, MESSAGE, &[sub(b"EDID", z("TestMessage")), sub(b"DESC", z("...")), sub(b"DNAM", 0u32.to_le_bytes().to_vec()), sub(b"TNAM", 4u32.to_le_bytes().to_vec())]);
+    let more = [
+        record(b"MESG", 0, BOX, &[sub(b"EDID", z("TestBox")), sub(b"DESC", z("...")), sub(b"DNAM", 1u32.to_le_bytes().to_vec())]),
+        record(b"MESG", 0, BUTTONS, &[sub(b"EDID", z("TestButtons")), sub(b"DESC", z("...")), sub(b"DNAM", 0u32.to_le_bytes().to_vec()), sub(b"ITXT", z("Yes")), sub(b"ITXT", z("No"))]),
+        record(b"MESG", 0, COUNTS, &[sub(b"EDID", z("TestCounts")), sub(b"DESC", z("%.0f")), sub(b"DNAM", 0u32.to_le_bytes().to_vec())]),
+    ]
+    .concat();
+    let message = [message, more].concat();
     let counted = npc_with(B_COUNTED, "TestCounted", &[sub(b"SCRI", S_COUNTED.to_le_bytes().to_vec())]);
     let walker = npc_with(B_WALKER, "TestWalker", &[sub(b"PKID", PACKAGE.to_le_bytes().to_vec())]);
     // On its end, SetStage TestQuest 10.
@@ -267,6 +283,9 @@ fn the_triggers_any_player_sets_off_are_picked_by_what_their_scripts_do() {
         (HOLDS_ANY, "nothing here says whom its variable holds"),
         (LINKED_ON, "the end of its chain of links is somebody of the quest's"),
         (READ_BY_STORY, "an actor's script that tells the quest reads it"),
+        (SHOWS_BOX, "a message box does not reach the guest"),
+        (SHOWS_BUTTONS, "nor does a message with buttons"),
+        (SHOWS_COUNT, "nor one with a number to fill in"),
         (TELLS_READ, "it sets a variable of the one that script reads"),
     ] {
         assert!(!found.contains(&FormId(R + i)), "{why}: {found:?}");

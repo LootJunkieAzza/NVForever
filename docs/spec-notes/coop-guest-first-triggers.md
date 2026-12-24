@@ -43,6 +43,9 @@ A script **only sets the world up** when all of it, not the trigger block alone,
   line's result script, and none has a script or a package that moves or reads a quest, acts on
   somebody the story names, or acts on another that does. The same goes for a base it places and a
   package it gives;
+- shows no message that would be lost: a message box, one with buttons and one with variables to
+  fill in are not passed on to a guest, and a trigger that spends itself would never show it
+  again;
 - is itself named by no script that moves or reads a quest, and sets no variable of a reference
   that such a script names: the quest may wait for it.
 
@@ -57,7 +60,8 @@ in this rule leaves a place as it was, and does not move the host's story or pla
   true for it.
 - `player.HasPerk`, `ShowMessage` without buttons and `PlaySound` are those of the player who
   walked in, over the messages the perk triggers already use (`Effect::Shown`,
-  `Effect::Heard`). Nothing on the wire is new.
+  `Effect::Heard`). Nothing on the wire is new. A plain corner message is shown to that player
+  alone: the host does not see it then, nor later if the trigger spends itself.
 - The players are one side. The Enter runs for the first of them in and the Leave for the last
   one out, and OnTrigger runs once a frame, so a host who comes to where a guest already stands
   does not set the trigger off again. One who comes after everybody left sets it off again, as
@@ -85,7 +89,7 @@ in this rule leaves a place as it was, and does not move the host's story or pla
 
 - Random encounters' triggers: #8260.
 - A trigger whose script makes somebody speak (Say, SayTo) waits for the host.
-- A message with buttons, the box flag or format arguments is dropped for a guest, as in a perk
-  trigger.
+- A trigger with a message box, or a message with buttons or variables to fill in, waits for the
+  host. (In a perk trigger such a message is dropped for a guest, as before.)
 - A save made while a guest stands in a trigger: the guest's Leave after the load is not the
   player's.

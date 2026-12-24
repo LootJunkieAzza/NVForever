@@ -220,7 +220,9 @@ fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<
 //   the action reference stays that player's own actor, so nothing the script does to
 //   whoever walked in reaches the host's player;
 // - what it shows or plays for "the player" goes to the player who walked in
-//   ([`Game::coop_acting`]);
+//   ([`Game::coop_acting`]), and to nobody else: the host, who may be far off, does not see
+//   it, and will not if the trigger spends itself. A script with a message that cannot be
+//   passed on (a box, buttons, variables to fill in) waits for the host;
 // - the players are one side: it runs for the first of them in and the last one out
 //   ([`Game::another_player_in`]).
 //
@@ -263,6 +265,8 @@ const IS_ACTION_REF: u16 = 0x1069;
 /// GetSelf and PlaceAtMe (`crate::functions`).
 const GET_SELF: u16 = 0x10CE;
 const PLACE_AT_ME: u16 = 0x1025;
+/// ShowMessage (`crate::functions::misc`).
+const SHOW_MESSAGE: u16 = 0x1059;
 /// What a script may call and still only set the world up ([`EncounterFacts::world_only`]),
 /// besides the functions conditions may use, which only read [documented: GECK wiki,
 /// Condition Functions]. By name, a list of what is known to act on the reference it is
@@ -352,6 +356,8 @@ struct EncounterFacts {
     refs: BTreeSet<FormId>,
     /// The packages it gives.
     packages: BTreeSet<FormId>,
+    /// It shows a message another player would not get ([`message_reaches_a_guest`]).
+    guest_misses: bool,
 }
 
 /// One block's calls and its use of GameDaysPassed.
@@ -371,10 +377,24 @@ struct BlockScan {
     vars_known: BTreeMap<u32, bool>,
     /// The references it keeps in variables.
     kept: Vec<FormId>,
+    /// It shows a message another player would not get.
+    guest_misses: bool,
     /// It holds something this scan does not follow (an extended statement or expression,
     /// undecoded bytes, a variable of a reference held in a variable), sets a global, or
     /// keeps the player in a variable.
     opaque: bool,
+}
+
+/// Whether a ShowMessage call run on another player's behalf reaches that player
+/// (`crate::functions::misc::show_message`): a corner message without buttons, given no
+/// variables to fill in. Any other is dropped there, and so is lost for good where the trigger
+/// spends itself.
+fn message_reaches_a_guest(g: &Game, call: &Call, form: &dyn Fn(RefIndex) -> Option<FormId>) -> bool {
+    let plain = match call.args.first() {
+        Some(Arg::Ref(r)) => form(*r).is_some_and(|m| g.data.messages.get(&m).is_some_and(|d| d.buttons.is_empty()) && g.message_flags(m) & 1 == 0),
+        _ => false,
+    };
+    plain && call.args.iter().skip(1).all(|a| matches!(a, Arg::Int32(_)) || matches!(a, Arg::FormatVars(v) if v.is_empty()))
 }
 
 fn encounter_facts(g: &Game, unit: &Compiled, days: Option<FormId>) -> EncounterFacts {
@@ -389,6 +409,7 @@ fn encounter_facts(g: &Game, unit: &Compiled, days: Option<FormId>) -> Encounter
     let reads = |op: u16| data.table.functions.get(&op).is_some_and(|f| f.condition_index.is_some());
     let world_call = |op: u16| reads(op) || data.table.functions.get(&op).is_some_and(|f| WORLD_CALLS.contains(&f.name.as_str()));
     let note_args = |call: &Call, b: &mut BlockScan| {
+        b.guest_misses |= call.opcode == SHOW_MESSAGE && !message_reaches_a_guest(g, call, &form);
         if !reads(call.opcode) && call.opcode != IS_ACTION_REF {
             let args = call.args.iter().filter_map(|a| if let Arg::Ref(r) = a { Some(*r) } else { None });
             for r in call.on.into_iter().chain(args) {
@@ -490,6 +511,7 @@ fn encounter_facts(g: &Game, unit: &Compiled, days: Option<FormId>) -> Encounter
         f.linked |= b.calls.iter().any(|c| c.0 == GET_LINKED_REF);
         f.acts_on.extend(b.calls.iter().filter(|c| c.1 != player && !reads(c.0)).filter_map(|c| c.1));
         f.acts_on.extend(b.kept.iter().copied());
+        f.guest_misses |= b.guest_misses;
         on_vars.append(&mut b.on_vars);
         for (v, known) in std::mem::take(&mut b.vars_known) {
             *vars_known.entry(v).or_insert(true) &= known;
@@ -705,6 +727,8 @@ fn trigger_reaches(g: &Game, t: FormId, f: &EncounterFacts) -> BTreeSet<FormId> 
 /// - **the world's**: [`EncounterFacts::world_only`];
 /// - **no story's**: it names no quest, calls none of [`STORY_CALLS`], and gives nobody a
 ///   Dialogue package (a talk is the host's to have);
+/// - **no loss**: every message it shows reaches the player who walked in
+///   ([`message_reaches_a_guest`]);
 /// - **the same one step on**: a reference it sets variables of has no script, or one that
 ///   passes these tests too;
 ///
@@ -728,7 +752,7 @@ fn find_coop_shared_triggers(g: &Game) -> BTreeSet<FormId> {
     let talk = |p: &FormId| g.package_def(p).is_some_and(|d| d.ty == crate::package::PackageType::Dialogue);
     let mut setup: BTreeSet<FormId> = facts
         .iter()
-        .filter(|(s, f)| f.world_only && !loud.contains(*s) && !f.packages.iter().any(talk) && f.sets_on.is_disjoint(&story.told))
+        .filter(|(s, f)| f.world_only && !f.guest_misses && !loud.contains(*s) && !f.packages.iter().any(talk) && f.sets_on.is_disjoint(&story.told))
         .filter(|(_, f)| !f.refs.iter().any(|r| story.told_by_package(g, r) || data.script_of_base(*r).is_some_and(|s| loud.contains(&s))))
         .map(|(s, _)| *s)
         .collect();
