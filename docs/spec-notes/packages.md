@@ -108,6 +108,26 @@ Enumerations and flags:
   any, 0–6 Sunday–Saturday, 7 weekdays, 8 weekends, 9 Monday/Wednesday/Friday,
   10 Tuesday/Thursday; date 0 any, else the day of the month; hour −1 any, else 0–23;
   duration in hours.
+- **A starting hour with duration 0 is valid for that whole hour** (#9863) [observed: capture
+  jobs `p53y_duration_zero_9863` and `p53z_duration_zero_edges_9863`, 2026-12-24, time scale 30,
+  one run for each hour]. Read: JIP's `GetCurrentPackage`, `GameHour`, the position.
+
+  | Package | Hour | Taken up when first looked at | Not taken up |
+  |---|---|---|---|
+  | `VChupacabraNightkinMoveToPen` (0x000B9A27), the Novac nightkin 0x000B9A2D, its quest conditions set true | 0 | at 0:32, 0:54 and 0:59; waiting from 23:00 and from 23:48, within a game minute of 0:00 | 1:01, 1:02, 1:12, 1:30, 10:00, 23:00 |
+  | `EvergreenSuperMutantGladiatorEntrance` (0x0002903D), no conditions, copies placed | 12 | 12:30, 12:58 | 0:30, 9:00, 13:02, 15:00 |
+  | `EvergreenAntSoldierGladiatorEntrance` (0x0002903E), the same | 12 | 12:30 | 9:00, 13:02 |
+
+  So it is chosen like a package of duration 1. Once under way it goes on past the hour: the
+  mutant's walk begun at 12:58 still ran at 13:12, when the watch ended, and the nightkin's begun
+  at 0:59 reached the pen at 1:18. The mutant's package has Must Complete, the
+  nightkin's Continue If PC Near (the player was near); whether one with neither is dropped at
+  the hour's end was not tried.
+  - Taken up at 0:32 and 0:54, the nightkin's package ran its begin script, which makes its own
+    condition false, and was gone by the next reading: the nightkin stood still. At 0:59 the
+    condition was made true again after 1.5 s, and it walked. At midnight, already loaded, it
+    walked with no such help [hypothesis: just enabled, it was looked at again before the
+    package had really started].
 - **Package lists**: NPC_ and CREA hold their packages as repeated PKID, in order (not
   sorted). An actor whose template flags include "AI Packages" takes its template's list
   (already read by `fnv-game`, `Game::package_list`).
@@ -1266,8 +1286,8 @@ packages, packages in no list, placed actors whose base lists packages).
   seen 0.4 to 25.6 real seconds after a boundary, §4), whether it runs on real or game
   time (every capture used timescale 30), and how the game treats actors in unloaded
   cells (three switched in one sample).
-- Schedules: a starting hour with duration 0 (12 master packages, which our rule never
-  lets run [hypothesis]) and a duration without a starting hour (358 packages: since
+- Schedules: a starting hour with duration 0 is answered (§1, #9863: valid for that hour). Open:
+  a duration without a starting hour (358 packages: since
   2026-10-13 treated as how long the package runs from its choice [hypothesis built on
   the documented SetPackDuration "duration of the actor's current package";
   docs/design/actor-behaviour.md §3]; since 2026-10-19 only once the package's goal was
