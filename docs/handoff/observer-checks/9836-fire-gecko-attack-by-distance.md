@@ -46,9 +46,23 @@ Both roboscorpions carry the laser stinger `NVDLC03LaserStingerSmall`, whose amm
 0x00020772, and neither takes its inventory from its template. The suicide one has a list of
 that ammunition of its own (`AmmoSmallEnergyCell75`); the melee one has none, but both carry
 the loot list `NVDLC03DeathItemRoboScorpion100`, which can give some by chance [observed:
-OldWorldBlues.esm and FalloutNV.esm, `fnvtool esm decode`]. How much the melee ones held in
-the runs above was not read; whether ammunition is why only the suicide one fires is open
-[hypothesis] (capture job `p53n_stinger_ammo_9851`). Gojira's flame has a
+OldWorldBlues.esm and FalloutNV.esm, `fnvtool esm decode`]. **That ammunition decides
+whether they fire** [observed: capture job `p53n_stinger_ammo_9851`, 2026-12-24, fights begun at
+1,500, two each]:
+
+| Creature | Cells at the start of the fight | On the way in |
+|---|---|---|
+| Melee, as placed | 0 | no shot |
+| Melee, as placed | 29 (from the loot list) | two shots counted, at 1,099 and 895; changed weapon at 502 |
+| Melee, cells taken away | 0 (one had none, one 30) | no shot |
+| Melee, 50 given (both had none) | 50 | two shots counted each, at 1,100 and 897, 1,110 and 915; changed weapon at 491, 504 |
+| Suicide, cells taken away (10, 7) | 0 | no shot; changed weapon at 624, 628 |
+
+The melee one took the stinger in hand within about a second of being given the cells, and
+kept its speed of about 200 units a second while firing. The cells were not used up: the count
+was the same after the fight. So a melee roboscorpion fires when the loot list happened to give
+it cells; the four in the table above never fired and had their other weapon in hand from the
+start, as those without cells here. Gojira's flame has a
 Max Range far above the other geckos' with the same projectile [observed: the WEAP records].
 
 **Known.** Against a player standing still, `VCrTier4FireGeckoMed` used only its own
