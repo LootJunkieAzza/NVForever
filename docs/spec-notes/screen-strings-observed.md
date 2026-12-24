@@ -151,7 +151,7 @@ job is named. "Ours" is NVForever's own fallback in `crates/fnv-ui/src/strings.r
 | DATA, Misc | **`Show Active Quest Notes`**, after a click on it **`Show All Notes`** (`misc_toggle`); `Challenges R)` | Active Notes, All Notes |
 | DATA, Radio | no hint at all with the mouse, tuned or not (`radio_on`, `radio_hover`) | |
 | Barter | `ITEMS` and the trader's name; `Caps 2018`; `Accept A)`, `Exit X)`; the balance `48` over `Caps` in the arrow (`barter_click2`); the card `DAM`, `DPS`, `WG`, `VAL`, `STR`, `CND` as the Pip-Boy's (`barter_330_250`) | |
-| Crafting | **`RECIPES`**; **`Made at ...`**; **`Skill Requirement`**; `Ingredients`; `Accept A)`, `Exit X)`; the card `WG`, `VAL`, `EFFECTS` (`recipe_camp_hover`) | Recipes, Crafted At, Skill Needed, Ingredients |
+| Crafting | **`RECIPES`**; **`Made at ...`** (the three dots are on the screen; the station's name, `Campfire`, is a line of its own under it, smaller and set in, and is absent while no recipe is chosen); **`Skill Requirement`** (under it `Survival (32/50)`); `Ingredients`; `Accept A)`, `Exit X)`; the card `WG`, `VAL`, `EFFECTS` (`recipe_camp_hover`) | Recipes, Crafted At, Skill Needed, Ingredients |
 | Repair by a trader (`ShowRepairMenu`) | **`Repair Services`**; `Repair Skill 100`; `Caps`; `Repair All (171) A)`; `Done E)`; `CND`, `DAM`; `Cost: 2 caps` (`repair_serv_hover`) | Repairs, Repair Skill, Repair All |
 | Lockpicking | **`Lockpick Skill`** 100, **`Bobby Pins`** 26, **`Lock Level`** Easy; `Force Lock [85%] F)`; `Exit E)` (`lock`) | Your Lockpick Skill, Picks Left, Lock Difficulty |
 | Prompt over a bed | `E) Sleep` over `Bed` (`o50m_bed_prompt_9607`, `queen_1`) | **Activate** (`sTargetTypeActivate`, `activate/outcome.rs`) |

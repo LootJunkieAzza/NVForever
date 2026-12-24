@@ -406,13 +406,16 @@ giant radscorpion, 9mm pistol, 2026-12-23, #9480; JIP LN's `IsSoundPlaying` aske
 | Entering (V) | `UIVATSEnter` | the same |
 | Marking a part (left click), 6 of 6 | **`UIVATSMove`** | `UIVATSSelectTargetPart` |
 | Taking a mark back (right click), 3 of 3 | **`UIMenuCancel`** (0x00014BF8) | `UIVATSMove` |
+| Moving to another part, 1 of 1 | **`UIVATSSelectTargetPart`** | see below |
 | Next target (A) | `UIVATSSelectTarget` | `UIVATSSelectTarget` |
 | A mark refused for AP, 3 of 3 | `UIVATSInsufficientAP` | the same |
 | Accepting (E) with marks | `UIVATSReady` and `UIVATSExit` together | `UIVATSReady`; `UIVATSExit` at the end |
 | Leaving with no mark (right click) | `UIVATSExit` and `UIMenuCancel` | `UIVATSExit` |
 
-`UIVATSLoop` was never reported playing. Not settled yet: the sound of moving between body
-parts (a control sound masked `UIVATSSelectTargetPart` until the last six marks).
+Moving the pointer from one body part to another plays **`UIVATSSelectTargetPart`**; moving it
+within a part plays nothing [observed: `o50w_vats_part_sound_9480`, the same scene, one change of
+part (Body to Stinger) and 17 other moves]. So the original has that sound for the change of
+part, where NVForever has it for the mark. `UIVATSLoop` was never reported playing in either job.
 
 They play at the listener (`PlaySound { at: None }`, the UI category), found by Editor ID
 in `Sfx::forms` (no FormID is written in the code). The loop starts on entering and
