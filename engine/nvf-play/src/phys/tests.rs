@@ -1294,14 +1294,19 @@ fn a_body_drawn_larger_than_its_character_needs_room_of_its_own() {
     p.actor_heights.insert(7, 120.0);
     p.actor_block_radii.insert(7, 15.0);
     assert!(p.drawn_body_fits(7, at), "no larger than its character: not refused");
-    p.actor_heights.insert(7, 146.0);
+    p.actor_heights.insert(7, 150.0);
     assert!(!p.drawn_body_fits(7, at), "taller");
     p.actor_heights.insert(7, 100.0);
-    p.actor_block_radii.insert(7, 39.0);
+    p.actor_block_radii.insert(7, 35.0);
     assert!(!p.drawn_body_fits(7, at), "wider");
-    p.actor_heights.insert(7, 146.0);
+    p.actor_heights.insert(7, 150.0);
     let open = [start[0] + 300.0, start[1], p.terrain_z(start[0] + 300.0, start[1]).expect("terrain")];
     assert!(p.drawn_body_fits(7, open), "in the open");
+    // Its own size counts: a roof 140 over the ground at the spot lets the character under.
+    let low = [start[0] - 300.0, start[1], p.terrain_z(start[0] - 300.0, start[1]).expect("terrain")];
+    assert!(p.world.add_static_box(0x900, [low[0], low[1], low[2] + 160.0], [100.0, 100.0, 20.0]));
+    assert!(p.npc_spot(7, low).is_ok(), "the character fits under the roof");
+    assert!(!p.drawn_body_fits(7, low), "its body does not");
     assert!(p.drawn_body_fits(7, [open[0], open[1], open[2] + 1000.0]), "no ground there: not told");
     assert!(p.drawn_body_fits(7, [CELL_SIZE - 10.0, start[1], 50.0]), "not loaded: not told");
     assert!(p.drawn_body_fits(8, at), "no character: not told");

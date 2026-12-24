@@ -255,14 +255,14 @@ fn another_actor_in_the_way_is_not_gone_round_as_a_leaf() {
     }
 }
 
-/// #9290: a roof 138 over the end of the way lets the character under and not the body of a
-/// creature drawn 146 tall. Wandering there, its walk ends before the last stretch, which
+/// #9290: a roof 140 over the end of the way lets the character under and not the body of a
+/// creature drawn 150 tall. Wandering there, its walk ends before the last stretch, which
 /// the navmesh walker would take it along; any other walk, and a body with room, goes on.
 #[test]
 fn a_creature_does_not_wander_in_where_its_body_has_no_room() {
     let way = [[0.0, 300.0, 0.0], [0.0, -300.0, 0.0]];
     let roof = |under: f32| -> Box3 { ([0.0, -400.0, under + 20.0], [300.0, 150.0, 20.0]) };
-    for (under, height, wanders, refused) in [(138.0, 146.0, true, true), (138.0, 146.0, false, false), (138.0, 120.0, true, false), (160.0, 146.0, true, false)] {
+    for (under, height, wanders, refused) in [(140.0, 150.0, true, true), (140.0, 150.0, false, false), (140.0, 120.0, true, false), (170.0, 150.0, true, false)] {
         let mut y = yard(&[roof(under)], None, &way, None);
         y.phys.actor_heights.insert(NPC.0, height);
         y.wandering.extend(wanders.then_some(NPC.0));

@@ -37,18 +37,18 @@ fn world(under: f32) -> (PhysWorld, Character) {
 
 #[test]
 fn a_roof_over_the_character_and_under_the_body_leaves_no_room() {
-    let (mut w, c) = world(138.0);
+    let (mut w, c) = world(140.0);
     let under = [400.0, 0.0, 0.0];
-    assert!(w.character_spot(&c, under).is_ok(), "the character itself fits under 138");
-    assert_eq!(w.body_spot(&c, 39.0, 146.0, under), Err(SpotRefused::NoRoom));
-    assert!(w.body_spot(&c, 39.0, 146.0, [0.0, 0.0, 0.0]).is_ok(), "in the open");
-    assert_eq!(w.body_spot(&c, 39.0, 146.0, [0.0, 0.0, 900.0]), Err(SpotRefused::NoSupport));
+    assert!(w.character_spot(&c, under).is_ok(), "the character itself fits under 140");
+    assert_eq!(w.body_spot(&c, 35.0, 150.0, under), Err(SpotRefused::NoRoom));
+    assert!(w.body_spot(&c, 35.0, 150.0, [0.0, 0.0, 0.0]).is_ok(), "in the open");
+    assert_eq!(w.body_spot(&c, 35.0, 150.0, [0.0, 0.0, 900.0]), Err(SpotRefused::NoSupport));
     // The character is as it was.
     assert_eq!(c.params, CharacterParams::default());
     assert!(w.character_spot(&c, under).is_ok());
     // Room enough under a higher roof.
-    let (mut w, c) = world(160.0);
-    assert!(w.body_spot(&c, 39.0, 146.0, under).is_ok());
+    let (mut w, c) = world(170.0);
+    assert!(w.body_spot(&c, 35.0, 150.0, under).is_ok());
 }
 
 #[test]

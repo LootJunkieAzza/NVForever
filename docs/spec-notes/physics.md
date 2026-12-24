@@ -3405,9 +3405,10 @@ sideways where the original walks straight.
 
 ### 6.8.2 Creatures larger than their character (issue #9290, 2026-12-23)
 
-- **Report** [observed: player report R-GLX7VSG9]: a Mirelurk King (0x0A0BB204, drawn
-  about 146 tall and 78 wide), sandboxing in `AnchorageWM01`, stood in a pocket about 121
-  units high under a cave rock, its body in the rock.
+- **Report** [observed: player report R-GLX7VSG9]: a Mirelurk King (reference 0x0A0BB204,
+  base 0x0A02D3BD), drawn taller and wider than its character, sandboxing in
+  `AnchorageWM01`, stood in a pocket about 121 units high under a cave rock, its body in
+  the rock.
 - **Cause** [observed: the code and the report's numbers; not replayed]: not the size of
   its character. That is the player's, 128.9 tall (§6.8.1), and does not fit under 121
   either, so the character controller cannot have walked it in. The residents hand the last
