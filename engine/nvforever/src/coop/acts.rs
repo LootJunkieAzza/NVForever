@@ -12,6 +12,8 @@
 //! - Whether an NPC swims or is in the air (#6407) is a state, told when it changes and again
 //!   while it lasts ([`MovesSent`]); a guest's copy takes it when it is drawn at that moment
 //!   ([`CopyMoves`]), as its pose is drawn a little behind.
+//! - A knockdown's velocity ([`NpcActs::thrown`]) throws the copy's body once it lies by its
+//!   own state, whichever comes first ([`throw_fallen`], [`throw_lying`]).
 
 use super::*;
 use crate::attack_anims::{Power, SwingPick};
@@ -26,6 +28,8 @@ pub(super) struct NpcActs {
     /// Whether it swims and whether it is in the air, and how often that changed.
     moves: (bool, bool),
     moved: u16,
+    /// Its throws.
+    thrown: u16,
 }
 
 impl NpcActs {
@@ -40,6 +44,12 @@ impl NpcActs {
         };
         *count = count.wrapping_add(1);
         Some(Act { who: Who::Npc(a.actor), count: *count, what })
+    }
+
+    /// Count a knockdown's throw of `actor`, and say it as the guests are told.
+    pub fn thrown(&mut self, actor: u32, velocity: [f32; 3]) -> Act {
+        self.thrown = self.thrown.wrapping_add(1);
+        Act { who: Who::Npc(actor), count: self.thrown, what: nvf_coop::acts::thrown(velocity) }
     }
 
     /// Whether it swims or is in the air now. A swimmer is not in the air.
@@ -178,6 +188,10 @@ pub(super) struct CopyActs {
     /// The host tells this one's acts, so one only counted may still be told.
     lane: bool,
     waiting: VecDeque<Waiting>,
+    /// The newest throw told and not given to its body yet, and when it was told.
+    throw: Option<([f32; 3], f32)>,
+    /// The fall (`KnockOut::at`) that had its throw: a later one is a push on the body.
+    threw: Option<f64>,
 }
 
 /// Whether count `a` is past `b` on the wrapping count.
@@ -205,7 +219,13 @@ impl CopyActs {
             What::Reload { round } => self.waiting.push_back(Waiting { count: 0, since: now, did: Did::Reload(round) }),
             // A state, not an act to play ([`CopyMoves`]).
             What::Moves { .. } => {}
+            What::Thrown { velocity } => self.throw = Some((velocity.map(f32::from), now)),
         }
+    }
+
+    /// A throw waits for its body ([`throw_lying`]).
+    pub fn throw_waits(&self) -> bool {
+        self.throw.is_some()
     }
 
     /// A pose came with this attack count: one or more attacks, and a plain one is played for
@@ -251,9 +271,56 @@ impl CopyActs {
     }
 }
 
-/// How long something told waits for its weapon to be out, seconds [design: an attack shown
-/// later than this answers nothing on the screen].
+/// How long something told waits for its weapon to be out, and a throw for its body to lie,
+/// seconds [design: an attack shown later than this answers nothing on the screen].
 pub(super) const WAIT: f32 = 1.0;
+
+/// Throw those of the host's NPCs that begin to fall here (`fell`: `follow_knockdowns` laid
+/// them down just now) and whose throw was told already: the knockdown's own shove, which the
+/// fall takes (`knockouts.rs`), as on the host.
+pub(super) fn throw_fallen(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, fell: impl Iterator<Item = FormId>, now: f32) {
+    for id in fell {
+        let Some(acts) = npcs.get_mut(&id.0).map(|t| &mut t.acts) else { continue };
+        let Some(k) = g.extra.get_mut(&id).and_then(|e| e.knocked_out.as_mut()) else { continue };
+        if let Some((v, _)) = acts.throw.take().filter(|(_, at)| now - at < WAIT) {
+            k.shove = Some(v);
+            acts.threw = Some(k.at);
+        }
+    }
+}
+
+/// Throw those of the host's NPCs that lie here already when their throw is told: the whole
+/// body when it is this fall's, and as the host pushes one lying ([`fnv_game::unconscious::KnockOut::shove`])
+/// when the fall had its throw or began longer ago than one waits. A throw knocks nobody
+/// down: it waits up to [`WAIT`] for the lying state, or for the body, and lapses then; the
+/// dead are not thrown. `body`: whether that reference has a body here, thrown whole with the
+/// velocity if one is given. Returned: whom it threw, and how fast.
+pub(super) fn throw_lying(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTrack>, now: f32, mut body: impl FnMut(u32, Option<[f32; 3]>) -> bool) -> Vec<(FormId, [f32; 3])> {
+    let mut thrown = Vec::new();
+    for (&r, t) in npcs {
+        let Some((v, at)) = t.acts.throw else { continue };
+        let id = FormId(r);
+        let dead = g.is_dead(id) || t.samples.back().is_some_and(|(_, s)| s.has(npc_flag::DEAD));
+        if dead || now - at >= WAIT {
+            t.acts.throw = None;
+            continue;
+        }
+        let time = g.time;
+        let Some(k) = g.extra.get_mut(&id).and_then(|e| e.knocked_out.as_mut()).filter(|k| k.lying()) else { continue };
+        if !body(r, None) {
+            continue;
+        }
+        if t.acts.threw == Some(k.at) || time - k.at >= f64::from(WAIT) {
+            k.shove = Some(v);
+        } else if !body(r, Some(v)) {
+            continue;
+        }
+        t.acts.threw = Some(k.at);
+        t.acts.throw = None;
+        thrown.push((id, v));
+    }
+    thrown
+}
 
 /// What one guest was told of how one NPC moves.
 #[derive(Clone, Copy, Debug)]
@@ -596,6 +663,14 @@ mod tests {
         assert_eq!(say(true, false), Some((1, What::Moves { swimming: true, in_air: false })));
         assert_eq!(say(false, true), Some((2, What::Moves { swimming: false, in_air: true })));
         assert_eq!(say(false, false), Some((3, What::Moves { swimming: false, in_air: false })));
+    }
+
+    #[test]
+    fn each_throw_of_an_npc_is_counted() {
+        let mut n = NpcActs::default();
+        assert_eq!(n.thrown(7, [272.4, 42.0, 75.0]), Act { who: Who::Npc(7), count: 1, what: What::Thrown { velocity: [272, 42, 75] } });
+        assert_eq!(n.thrown(7, [0.0, 0.0, 300.0]).count, 2);
+        assert_eq!(n.moving(7), None, "it is told of nothing else for it");
     }
 
     #[test]

@@ -90,6 +90,16 @@ pub enum What {
     /// How it moves from now on, until told otherwise: swimming, in the air, or neither
     /// (never both).
     Moves { swimming: bool, in_air: bool },
+    /// A knockdown threw its body, falling or lying already, with this velocity (game units a
+    /// second, game space: [`thrown`]). Whether it lies is its pose's to say.
+    Thrown { velocity: [i16; 3] },
+}
+
+/// A knockdown's velocity as an act: whole units, held within what the wire carries (a
+/// script's push has no limit).
+pub fn thrown(velocity: [f32; 3]) -> What {
+    // A cast from a float saturates, and takes one that is no number to 0.
+    What::Thrown { velocity: velocity.map(|v| v.round() as i16) }
 }
 
 impl What {
@@ -99,6 +109,8 @@ impl What {
             What::Attack(_) => 1,
             What::Reload { .. } => 2,
             What::Moves { .. } => 3,
+            // 4 to 6 are kept for the hit reactions, limps and deaths of #6408 and #6406.
+            What::Thrown { .. } => 7,
         }
     }
 }
@@ -111,7 +123,7 @@ pub struct Act {
     pub what: What,
 }
 
-/// Acts in one packet at most [design: 1 + 64 * 12 bytes, within the 1024 of a lane's body].
+/// Acts in one packet at most [design: 1 + 64 * 15 bytes, within the 1024 of a lane's body].
 pub const PER_PACKET: usize = 64;
 
 /// The guard's rate for a guest's packets, in copies [design: a packet a swing; an unarmed
@@ -145,6 +157,7 @@ pub fn encode(acts: &[Act]) -> Option<Vec<u8>> {
             What::Reload { round } => b.push(u8::from(round)),
             What::Moves { swimming: true, in_air: true } => return None,
             What::Moves { swimming, in_air } => b.push(u8::from(swimming) | u8::from(in_air) << 1),
+            What::Thrown { velocity } => b.extend(velocity.iter().flat_map(|v| v.to_le_bytes())),
         }
         b[at + 1] = (b.len() - at - 2) as u8;
     }
@@ -164,7 +177,7 @@ pub fn decode(b: &[u8]) -> Option<Vec<Act>> {
         let (&[tag, len], rest) = b.split_first_chunk::<2>()?;
         let (body, rest) = rest.split_at_checked(usize::from(len))?;
         b = rest;
-        if !matches!(tag, 1..=3) {
+        if !matches!(tag, 1..=3 | 7) {
             continue;
         }
         let (&[class, i0, i1, i2, i3, c0, c1], what) = body.split_first_chunk::<7>()?;
@@ -178,6 +191,7 @@ pub fn decode(b: &[u8]) -> Option<Vec<Act>> {
             (1, &[kind, swing, turn]) => What::Attack(Some(Attack { kind, swing: Swing::of(swing), turn }).filter(Attack::valid)?),
             (2, &[round @ (0 | 1)]) => What::Reload { round: round == 1 },
             (3, &[m @ 0..=2]) => What::Moves { swimming: m == 1, in_air: m == 2 },
+            (7, &[x0, x1, y0, y1, z0, z1]) => What::Thrown { velocity: [[x0, x1], [y0, y1], [z0, z1]].map(i16::from_le_bytes) },
             _ => return None,
         };
         acts.push(Act { who, count: u16::from_le_bytes([c0, c1]), what });
@@ -255,6 +269,10 @@ mod tests {
         Act { who: Who::Npc(npc), count, what: What::Moves { swimming, in_air } }
     }
 
+    fn throw(npc: u32, count: u16, velocity: [f32; 3]) -> Act {
+        Act { who: Who::Npc(npc), count, what: thrown(velocity) }
+    }
+
     fn all() -> Vec<Act> {
         vec![
             swing(Who::Npc(0x0010_A2B3), 65535),
@@ -266,6 +284,7 @@ mod tests {
             moves(7, 1, true, false),
             moves(7, 2, false, true),
             moves(7, 3, false, false),
+            throw(7, 1, [272.4, -155.0, 75.0]),
         ]
     }
 
@@ -293,6 +312,42 @@ mod tests {
         assert_eq!(decode(&b), Some(vec![swing(Who::Npc(5), 1)]));
         b[2] = 250;
         assert!(decode(&b).is_none(), "a length past the end");
+    }
+
+    /// Whole units, held within the wire's reach; one that is no number throws nowhere. A
+    /// blast on as many as a packet holds fits a lane's body.
+    #[test]
+    fn a_throw_is_rounded_and_held_within_the_wire() {
+        assert_eq!(thrown([272.4, -155.6, 75.0]), What::Thrown { velocity: [272, -156, 75] });
+        assert_eq!(thrown([1e9, f32::NEG_INFINITY, f32::NAN]), What::Thrown { velocity: [i16::MAX, i16::MIN, 0] });
+        let full: Vec<Act> = (0..PER_PACKET as u32).map(|n| throw(n, 1, [1e9, -1e9, 75.0])).collect();
+        let b = encode(&full).unwrap();
+        assert_eq!(b.len(), 961);
+        assert_eq!(decode(&b), Some(full));
+    }
+
+    /// The bytes of a throw, and what a build that does not know it makes of a packet with
+    /// one: it steps over the length told, here as for any tag it does not know.
+    #[test]
+    fn a_build_without_throws_steps_over_one() {
+        let mut b = encode(&[throw(5, 9, [1.0, -1.0, 256.0]), swing(Who::Npc(5), 1)]).unwrap();
+        assert_eq!(b[1..16], [7, 13, 0, 5, 0, 0, 0, 9, 0, 1, 0, 0xFF, 0xFF, 0, 1]);
+        b[1] = 200;
+        assert_eq!(decode(&b), Some(vec![swing(Who::Npc(5), 1)]));
+        // Alone in its packet: nothing heard, and the packet still parses.
+        let mut b = encode(&[throw(5, 9, [1.0; 3])]).unwrap();
+        b[1] = 200;
+        assert_eq!(decode(&b), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_throw_told_three_times_is_taken_once() {
+        let t = Instant::now();
+        let mut r = Receiver::default();
+        let taken: usize = (0..COPIES).map(|_| r.take(vec![throw(7, 1, [1.0; 3])], t).len()).sum();
+        assert_eq!(taken, 1);
+        assert_eq!(r.take(vec![throw(7, 2, [1.0; 3])], t).len(), 1, "the next push");
+        assert!(!check(2, &[Act { who: Who::Player(2), ..throw(7, 1, [1.0; 3]) }]), "a guest tells of none");
     }
 
     #[test]

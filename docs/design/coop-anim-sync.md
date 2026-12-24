@@ -71,6 +71,28 @@ them, as short records on an optional kind 32 lane ([coop-net-core](coop-net-cor
 - The other players' copies already swim and jump by their state (`more_flag::SWIMMING`,
   `flag::AIR`).
 
+## Knockdowns that throw
+
+| Tag | Act | What it says |
+|---|---|---|
+| 7 | thrown | The velocity a knockdown gave the NPC's body, in whole game units a second along each axis |
+
+- Whether an NPC lies is its pose's to say (`npc_flag::KNOCKED`), and each game lets the
+  body fall itself. Without the velocity the copy fell where it stood and slid to the host's
+  place as it got up.
+- The host notes each velocity where the rules lay an actor down (`Game::take_throws`), so a
+  blast, `PushActorAway`, a swinging trap and a perk's knockdown all go the same way, and a
+  push on one that lies already too. It notes nothing without a guest. The players' own bodies
+  are left out.
+- The throw and the lying state come in either order. Told first, the throw waits up to a
+  second for the fall and goes with it. Told after the fall began, it is given to the whole
+  body. A copy whose fall had its throw, or that has lain longer than that second, is pushed
+  as the host pushes a body that lies.
+- A throw knocks nobody down, and is not for the dead. Lost, or told by nobody (a host without
+  the tag), the copy falls where it stands and gets up at the host's place, as before. Where it
+  comes to rest is always the host's; the two falls may differ a little.
+- People a blast kills are not thrown, in single player neither.
+
 ## Not covered
 
 An NPC that fights a guest away from the host (`far_combat.rs`) is not drawn on
