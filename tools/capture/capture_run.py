@@ -18,7 +18,7 @@ on the owner's install [observed 2026-10-08, xnvse-capture.md section 6]; both c
 changed with --menu-console / --quit-console (no plugin rebuild needed). A game set up by
 a mod manager is started through it with --launcher (one word per use: the program, then
 its arguments, the last one the loader); --save may then be left out when --menu-console
-starts the game another way (`coc <cell>`). Manual steps
+loads a game (a job starts only after a save has loaded, so `coc <cell>` alone is not enough). Manual steps
 (Wait menu, doors, container menu) still wait for End; jobs that have them are refused
 unless --attended is given.
 

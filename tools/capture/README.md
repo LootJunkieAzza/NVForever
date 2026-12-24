@@ -484,8 +484,9 @@ for loading and quitting (`load <save>`, `qqq`) worked on the owner's install
 (xnvse-capture.md §6); `--menu-console` / `--quit-console` change them. `--launcher` starts
 the game through a mod manager (Mod Organizer 2: `--launcher=<MO2>/ModOrganizer.exe
 --launcher=-p --launcher=<profile> --launcher=run --launcher=<game>/nvse_loader.exe`, with
-the profile's saves folder as `--saves-dir`), and `--save` may be left out when a
-`--menu-console` line starts the game (`coc <cell>`). The read-only
+the profile's saves folder as `--saves-dir`), and `--save` may be left out when
+`--menu-console` lines load a game. A job starts only after a save has loaded: `coc <cell>`
+alone brings up a world but no job runs [observed: 2026-12-24]. The read-only
 trial, to check a new setup:
 ```
 python tools/capture/capture_run.py --game "<FNV folder>" --save nvftest tools/capture/jobs/aa_auto_trial.steps.json
