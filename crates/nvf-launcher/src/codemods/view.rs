@@ -89,8 +89,8 @@ struct DeveloperPopup {
     refused_f8: bool,
 }
 
-/// Room the heading's row keeps for the spinner and "Checking…" beside the search box.
-const CHECKING_ROOM: f32 = 110.0;
+/// Room the heading's row keeps beside the search box for "Refresh", the spinner and "Checking…".
+const REFRESH_ROOM: f32 = 200.0;
 /// The filter row's fixed widths, so it stays one row in the smallest window.
 const SOURCE_WIDTH: f32 = 116.0;
 const STATUS_WIDTH: f32 = 140.0;
@@ -432,13 +432,25 @@ impl Browser {
             // Beside the tabs, so the filters fit one row in the smallest window.
             if self.selected.is_none() {
                 ui.add_space(12.0);
-                let width = (ui.available_width() - CHECKING_ROOM).min(280.0);
+                let width = (ui.available_width() - REFRESH_ROOM).min(280.0);
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search code mods")
                         .desired_width(width),
                 );
                 skin_paint::text_box(ui, &search);
+            }
+            if let Some(home) = home {
+                if ui
+                    .add_enabled(
+                        self.refresh.is_none() && self.operation.is_none(),
+                        theme::button(theme::Kind::Regular, "Refresh"),
+                    )
+                    .clicked()
+                {
+                    self.open();
+                    self.reload(home, ui.ctx());
+                }
             }
             // In room of its own: the filters and the cards stay where they are when it comes.
             if self.refresh.is_some() || self.operation.is_some() {
@@ -522,16 +534,6 @@ impl Browser {
                 .clicked()
             {
                 self.panel.get_or_insert_with(Panel::default);
-            }
-            if ui
-                .add_enabled(
-                    self.refresh.is_none() && self.operation.is_none(),
-                    theme::button(theme::Kind::Regular, "Refresh"),
-                )
-                .clicked()
-            {
-                self.open();
-                self.reload(home, ui.ctx());
             }
             self.developer_row(ui, home);
         });

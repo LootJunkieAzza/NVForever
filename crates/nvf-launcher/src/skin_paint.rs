@@ -581,7 +581,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     };
     let margin = metrics(ui).map_or(16.0, |m| m.card_margin);
     let slot = ui.painter().add(egui::Shape::Noop);
-    let r = egui::Frame::new().inner_margin(egui::Margin::same(margin as i8)).show(ui, add);
+    let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(margin as i8, (margin - 2.0).max(0.0) as i8)).show(ui, add);
     let (whole, (inset, radius)) = (r.response.rect, card_fill(&art));
     let fill = self::art(ui, "page_scene").map_or(p.card, |scene| panel_fill(p.card, scene_look(ui, &scene).1));
     ui.painter().set(slot, egui::Shape::Vec(vec![egui::Shape::rect_filled(whole.shrink(inset), radius, fill), picture(ui, &art, whole)]));
@@ -706,7 +706,10 @@ pub fn warning(ui: &mut Ui, text: &str) -> egui::Response {
     let margin = egui::Margin { left: side(own.left), top: side(own.top), right: side(own.right), bottom: side(own.bottom) };
     let slot = ui.painter().add(egui::Shape::Noop);
     let r = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        // As wide as its words, so that the button that helps can stand beside it.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let own = ui.painter().layout_no_wrap(text.to_owned(), font, p.text).size().x;
+        ui.set_width(own.ceil().min(ui.available_width()));
         words(ui, "warning_plate", p.card, p.bad, p.text, |ui, ink| ui.label(egui::RichText::new(text).color(ink)))
     });
     ui.painter().set(slot, picture(ui, &art, r.response.rect));
@@ -1283,7 +1286,7 @@ pub(crate) mod tests {
         let want = whole.shrink(inset);
         assert!((fill.rect.min - want.min).length() <= 0.75 && (fill.rect.max - want.max).length() <= 0.75, "{fill:?} under {whole:?}");
         assert!(inset > 0.0 && inset < 8.0 && radius > 0 && radius <= 8, "{inset} {radius}");
-        assert_eq!(inside.get().min - whole.min, vec2(20.0, 20.0), "the style's margin");
+        assert_eq!(inside.get().min - whole.min, vec2(20.0, 18.0), "the style's margin, a little less above, as without a style");
     }
 
     #[test]
@@ -1559,7 +1562,7 @@ pub(crate) mod tests {
             let shapes = frame(&ctx, Some(worn.clone()), |ui| at.set(warning(ui, "not there").rect));
             let plate = meshes(&shapes);
             assert_eq!(plate.len(), 1, "{shapes:?}");
-            assert_eq!(plate[0].width(), 984.0, "as wide as the page");
+            assert!(plate[0].width() < at.get().width() + 100.0, "no wider than its words need: {:?} on {:?}", at.get(), plate[0]);
             assert!(plate[0].shrink(8.0).contains_rect(at.get()), "{:?} on {:?}", at.get(), plate[0]);
             let (ink, alpha) = inks(worn.art("warning_plate").unwrap(), t.palette.card, t.palette.bad, t.palette.text);
             let text = shapes.iter().find_map(|s| if let Shape::Text(t) = s { Some(t.galley.job.sections[0].format.color) } else { None });
@@ -1786,7 +1789,7 @@ pub(crate) mod tests {
         }
         assert!(w.looks.iter().all(|l| l.is_some()));
         assert!(w.looks[2].unwrap().selected.is_some(), "the open page has a picture of its own");
-        assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (88.0, 72.0));
+        assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (64.0, 56.0));
     }
 
     #[test]

@@ -2336,11 +2336,10 @@ impl App {
         let styled = sizes.is_some();
         let panel = egui::Panel::top("top");
         let panel = if let Some(m) = &sizes { panel.exact_size(m.top_bar_height) } else { panel };
-        let margin = if styled { Margin::symmetric(16, 8) } else { Margin::symmetric(12, 6) };
+        let margin = if styled { Margin::symmetric(12, 3) } else { Margin::symmetric(12, 6) };
         skin_paint::bar(root, "top_bar", panel, margin, true, |ui| {
             skin_paint::row(ui, styled, |ui| {
-                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(if styled { 44.0 } else { 36.0 })));
-                // A style's picture has the room for two lines; without one the bar is one line high.
+                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(if styled { 42.0 } else { 36.0 })));
                 let title = |ui: &mut egui::Ui| {
                     let p = theme::p();
                     let name = skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
@@ -2351,10 +2350,14 @@ impl App {
                     skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
                     self.theme_picker(ui);
                 };
+                // A style's picture is made for two lines, the theme's box below the name.
                 if styled {
                     skin_paint::column(ui, true, |ui| {
-                        ui.add_space(2.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         title(ui);
+                        // The box as high as the row, so that the word before it stands in its middle.
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        ui.spacing_mut().button_padding.y = 2.0;
                         ui.horizontal(picker);
                     });
                 } else {
@@ -2514,13 +2517,12 @@ impl App {
         let width = if sizes.is_some() { crate::skin_geometry::SIDE_BAR_WIDTH } else { 180.0 };
         skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(width).resizable(false), Margin::same(margin), false, |ui| {
             skin_paint::list_fade(ui, "side_bar");
-            // Lower buttons in a low window with a style, so that the last ones stay in sight.
+            // Closer together in a low window, so that the last ones stay in sight.
             let each = (ui.available_height() - NAV_LINE) / (nav_pages().len() as f32 + 3.0);
             let gap = (each - NAV_BUTTON).clamp(2.0, 4.0);
-            let height = if sizes.is_some() { (each - gap).clamp(NAV_BUTTON, 38.0) } else { NAV_BUTTON };
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = gap;
-            ui.spacing_mut().interact_size.y = height;
+            ui.spacing_mut().interact_size.y = NAV_BUTTON;
             for (page, name) in nav_pages() {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
@@ -3759,7 +3761,7 @@ impl App {
 
     fn backup_max_picker(&mut self, ui: &mut egui::Ui) {
         let files = self.home.as_ref().map(plugin_backups).unwrap_or_default();
-        egui::ComboBox::from_id_salt("plugin-backup-max").width(48.0).selected_text(self.backup_max.to_string()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("plugin-backup-max").width(36.0).selected_text(self.backup_max.to_string()).show_ui(ui, |ui| {
             for n in BACKUP_MAX {
                 if ui.add(theme::selectable(theme::Kind::Regular,self.backup_max == *n, n.to_string())).clicked() && self.backup_max != *n {
                     let extra = files.len().saturating_sub(*n as usize);
@@ -9489,8 +9491,8 @@ impl App {
         let files = plugin_backups(&home);
         control_row(ui, |ui| {
             // Close together: all of it on one line beside the mod list.
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 7.0;
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 4.0;
             ui.label(RichText::new("Backups").small().color(theme::p().weak)).on_hover_text("The most load-order copies to keep. Not how many exist now.");
             self.backup_max_picker(ui);
             let shown = self.backup_pick.clone().unwrap_or_else(|| if files.is_empty() { "no backups".into() } else { "choose a backup".into() });
@@ -9502,6 +9504,7 @@ impl App {
                     }
                 }
             });
+            ui.spacing_mut().button_padding.x = 7.0;
             if ui.add_enabled(self.backup_pick.is_some(), theme::button(theme::Kind::Regular, "Load backup")).on_hover_text("Writes a profile from this backup. Nothing is linked into Data.").clicked() {
                 self.load_dated_backup();
             }

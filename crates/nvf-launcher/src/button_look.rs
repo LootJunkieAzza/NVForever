@@ -95,12 +95,15 @@ pub fn veil() -> u8 {
 const LABEL_EDGE: f32 = 3.0;
 /// How far a label stays from the frame of a cut picture, in points.
 const LABEL_GAP: f32 = 3.0;
+/// The same in a row whose page set its buttons close together (a padding under [`CLOSE`]).
+const LABEL_GAP_CLOSE: f32 = 1.0;
+const CLOSE: f32 = 8.0;
 /// The most of a style's picture (out of 255) that a backing behind words in the theme's colours may
 /// cover, before the style's own words are used where they need less.
 pub const VEIL: u8 = 110;
 /// The least height of a button in a cut picture, and of a small one: a frame needs room to show.
-pub const CUT_HEIGHT: f32 = 34.0;
-pub const CUT_HEIGHT_SMALL: f32 = 28.0;
+pub const CUT_HEIGHT: f32 = 30.0;
+pub const CUT_HEIGHT_SMALL: f32 = 26.0;
 
 /// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but
 /// [`LABEL_EDGE`] at each side.
@@ -113,7 +116,7 @@ pub fn label_in(slice: &Slice, rect: Rect) -> Rect {
 /// `padding` without it. `None`: they stay as they are (a whole picture is stretched to any size).
 pub fn room(look: &Look, padding: egui::Vec2, small: bool) -> Option<(egui::Vec2, f32)> {
     let slice = look.normal.slice?;
-    let frame = slice.points(slice.insets.left.max(slice.insets.right)) + LABEL_GAP;
+    let frame = slice.margin().left.max(slice.margin().right) + if padding.x < CLOSE { LABEL_GAP_CLOSE } else { LABEL_GAP };
     let height = match (small, padding.y < 2.0) {
         (true, _) => CUT_HEIGHT_SMALL,
         // Its page made it fit a low row.
@@ -793,7 +796,9 @@ mod tests {
         theme::set_palette(theme::builtin("mojave").palette);
         let pic = cut(7, range(20, 20));
         let framed = |pixels: u32, density: u8| {
-            let slice = Slice { size: [200, 120], insets: Insets::new(pixels, 12, pixels, 12), density, ..pic.slice.expect("cut") };
+            let insets = Insets::new(pixels, 12, pixels, 12);
+            // As the loader does for a picture that names no text area.
+            let slice = Slice { size: [200, 120], insets, text: insets, density, ..pic.slice.expect("cut") };
             Some(only(Pic { slice: Some(slice), ..pic }))
         };
         let label = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label"));
@@ -814,10 +819,15 @@ mod tests {
     #[test]
     fn a_cut_picture_is_never_flat() {
         theme::set_palette(theme::builtin("mojave").palette);
-        let look = Some(only(cut(7, range(20, 20))));
+        let framed = only(cut(7, range(20, 20)));
+        let look = Some(framed);
         let small = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label").small());
         let normal = |ui: &mut egui::Ui| ui.add(theme::button(Kind::Regular, "Label"));
-        assert_eq!((sized(look, small).y, sized(look, normal).y), (28.0, 34.0));
+        assert_eq!((sized(look, small).y, sized(look, normal).y), (CUT_HEIGHT_SMALL, CUT_HEIGHT));
+        // Closer to the frame, but still off it, where the page set its buttons close together.
+        let beside = |padding: f32| room(&framed, egui::vec2(padding, 5.0), false).unwrap().0.x;
+        let frame = framed.normal.slice.unwrap().margin().left;
+        assert_eq!((beside(7.0), beside(9.0)), (frame + LABEL_GAP_CLOSE, frame + LABEL_GAP));
         // One that asked for more keeps it; one squeezed into a low row by its page stays low.
         assert_eq!(sized(look, |ui| ui.add(theme::button(Kind::Tab, "Label").min_size(egui::vec2(90.0, 42.0)))).y, 42.0);
         let squeezed = |ui: &mut egui::Ui| {

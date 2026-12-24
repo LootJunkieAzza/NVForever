@@ -13,7 +13,7 @@ pub const ICON_KEYS: [&str; 10] = ["home", "settings", "mods", "code_mods", "gam
 pub const MIN_CONTENT_HEIGHT: f32 = 300.0;
 pub const MIN_CONTENT_WIDTH: f32 = 500.0;
 /// The width of the launcher's side bar, in points.
-pub const SIDE_BAR_WIDTH: f32 = 210.0;
+pub const SIDE_BAR_WIDTH: f32 = 190.0;
 /// Sizes are fitted to the window in steps of this many points, so that they do not flicker while it is dragged.
 pub const SNAP_STEP: f32 = 8.0;
 /// The most repeats along one way; where more would fit, this many are stretched.
