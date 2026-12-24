@@ -38,8 +38,9 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 
 ## Whole-inventory strips and saves
 
-- [observed: `strip_containers_of` in crates/fnv-game/src/coop.rs] Dead Money's bunker
-  and Hidden Valley use player-to-container `RemoveAllItems`. A checkpoint return also
+- [observed: DeadMoney.esm SCPT 0x0100C59E, FalloutNV.esm SCPT 0x0015E57A and INFO 0x000E2849,
+  fnvtool script decompile, 2026-12-24] Dead Money's bunker and Hidden Valley use
+  player-to-container `RemoveAllItems` (`strip_containers_of` finds them). A checkpoint return also
   uses code -1, distinguished by `back`.
 - [observed: pair run p5990-leave, 2026-12-22, build fb6fb410f2] With only the host
   stripped, a guest reached the Villa with its own pistol and slugs, and its game refused
@@ -50,12 +51,14 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   guest applies it before hand-outs heard in the same frame. A game that already holds its
   gear takes nothing for a second strip. The guest's own copy of the bunker script uses the
   same hold and is not counted as the host's story, or its save would return the gear twice.
-- [observed: DeadMoney.esm SCPT 0x01013FB4 and QUST 0x01000FC1] The way out empties the
+- [observed: DeadMoney.esm SCPT 0x01013FB4 and QUST 0x01000FC1, fnvtool script decompile,
+  2026-12-24] The way out empties the
   container into the player after NVDLC01MQ03 stage 100 has taken the collar. [design] The
   host then tells every agreeing guest, since a host that loaded a save has no record of
   who was stripped. A guest that holds gear loses the collar and gets the gear back. One
   that holds nothing gets nothing.
-- [observed: DeadMoney.esm QUST 0x01000FBF stage 5; pair run p5990-leave, 2026-12-22, build
+- [observed: DeadMoney.esm QUST 0x01000FBF stage 5, fnvtool script decompile, 2026-12-24;
+  pair run p5990-leave, 2026-12-22, build
   6456e8f671] The stage also equips the jumpsuit, the collar (NoUnequipFlag 1) and the
   Holorifle on the player. The guest was handed them and wore none. [design] The host tells
   its guests what its scripts put on it and it still wears (`SceneView::worn`, a field the
@@ -83,9 +86,11 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   stage. Not after NVDLC01MQ03 stage 100. The host's story the guest already hears tells it,
   so there is no new message. A guest that joins past the stage with its own items on it was
   never stripped: it keeps them and is lent nothing.
-- [observed: DeadMoney.esm SCPT 0x0100C59E, 0x01013FB4] The trap sets NVDLC01MQ00 stage 100
-  before it strips the player, and the return is in the bunker, outside the add-on's own
-  cells. [design] A guest that joins or loads still stripped gets its own back, as at the way
+- [observed: DeadMoney.esm SCPT 0x0100C59E, fnvtool script decompile, 2026-12-24] The trap sets
+  NVDLC01MQ00 stage 100 before it strips the player. [observed: DeadMoney.esm REFR 0x01013FB3,
+  fnvtool world refs, 2026-12-24] The return trigger (SCPT 0x01013FB4) stands in the bunker's
+  cell, SLBoSBunkerINT, which is FalloutNV.esm's and not the add-on's own.
+  [design] A guest that joins or loads still stripped gets its own back, as at the way
   out, once the host stands outside the add-on's cells and worldspaces and either NVDLC01MQ03
   stage 100 is done, or neither the trap's stage nor NVDLC01MQ01 stage 5 is. The second is not
   for a guest that shared the bunker's stage and not the way out: its own story gives its items
@@ -100,7 +105,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   the replay equips it again as its own story does.
 - [design] Hidden Valley's strip is not told to guests. The player empties that container by
   hand, so no script gives a guest's gear back.
-- [observed: DeadMoney.esm SCPT 0x01001D1D] A lost ending puts the player's weapons into the
+- [observed: DeadMoney.esm SCPT 0x01001D1D, fnvtool script decompile, 2026-12-24] A lost ending puts the player's weapons into the
   bunker's container by type. [design] That does not make the bunker a place with a weapon
   check at its door.
 - [design] Neither direction of a mixed link carries either half of a strip. The guest
