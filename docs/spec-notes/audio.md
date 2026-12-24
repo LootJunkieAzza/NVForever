@@ -177,7 +177,8 @@ environment: §14.6.
   (sets started, changes of layers, files not played, battles, battle loops, intro and
   outro sounds, script requests, incidental phrases) and `ambient summary: …`.
 - Switches: `--no-music`, `--music-volume`; placed sounds and background loops go with
-  `--no-sound`. The settings page has a Music switch, and its Sound tab the volumes by
+  `--no-sound`. The settings page has a Music switch (Play Music; off, the radios' songs
+  are silent too, radio.md §6, #8455), and its Sound tab the volumes by
   category (`nvf-play/src/audio_out.rs`: Master, Music, Footstep, Voice, Effects,
   Radio, as the original's audio menu [observed: the owner's photo, 2026-10-17]; Footstep
   is the `FST` records, Effects every other effect [hypothesis]).
@@ -532,7 +533,7 @@ type for music.rs (`Game::music_requests`, traced `music_asked`; §13).
 Since a sound's file is read on a worker (§7, #1428), a script's sound can still be
 waiting for its file when the script acts on it again. What the original does in these
 cases is not known; NVForever does this [engineering choice; hypothesis for the
-original] (`fnv-game/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
+original] (`fnv-extender/src/nvse_sound.rs` `SoundState::stop`, `nvf-play/src/sfx.rs`
 `play` and `begin`):
 
 - `PlaySound X; StopSound X` in one frame plays nothing: the stop covers the sounds of X
@@ -824,7 +825,8 @@ Counts are of FalloutNV.esm alone [observed] unless they say otherwise.
    fades back in over 3 s where it has got to. "Plays its station"
    (`radio::pipboy_holds_music`, `radio::pipboy_line_seen`): on, tuned to a station
    received here, sound on and the player's Radio volume above 0, not at the poker
-   table, the radios not held (the Esc menu, a loading screen), and one of that
+   table, the Pip-Boy not held (the Esc menu, a loading screen but a travel's,
+   radio.md §8), and one of that
    station's lines or songs heard now or within the last 8 s (the gaps between lines, a
    file still being read). Heard means played at a level above 0 after the volumes, the
    Radio While Talking tweak and reception's static; a line at no level, or the

@@ -88,6 +88,9 @@ For one projectile (or one swing) that hits [documented unless marked]:
      unseen) [owner statement 2026-10-25: "all unseen hits from a sneaking player are
      criticals"; hypothesis: the band is judged as the hit lands, and the sneak taken
      from when the shot left].
+   - So is one on a foe in Combat with the player that has turned its back, though it
+     still knows of the player for 10 s (design/alert.md §2, #9215) [owner statement
+     2026-10-25, as above; the original: observer check 9215-fighter-that-turns-its-back].
    - Explosions are not sneak attacks [hypothesis].
 5. **Body part.** × the part's damage multiplier [design: placed after the documented
    steps].
@@ -644,24 +647,52 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
 - **The world.** Projectiles fly against the physics world (`PhysView`):
   - rays skip the player's capsule and the layers the character passes;
   - actor hit volumes (§7) report the actor;
-  - small-transparent colliders are the layers TRANSPARENT_SMALL and
-    TRANSPARENT_SMALL_ANIM.
+  - shots pass TRANSPARENT_SMALL (26) whatever the projectile: the wire of a barbed wire
+    wall, for the 9mm, 10mm and laser pistols [observed: capture `p50g_ncrcf_shots_9781`,
+    #9781]; other meshes of the layer (yuccas, chain-link fence ends) and thrown or slow
+    projectiles the same [hypothesis]. TRANSPARENT_SMALL_ANIM (28, gate leaves) stops a
+    projectile without the flag below [hypothesis].
   - **The plain Transparent layer (3) lets every shot through** (issue #2340): the
     original's Transparent is a layer where "nothing can pass through except
     projectiles", and Transparent Small is the same except that only projectiles with
     the Pass Through Small Transparent flag pass it [documented: GECK wiki "Collision
     layer", TRANSPARENT and TRANSPARENT SMALL]. So `layers::shot_ignores` holds
-    TRANSPARENT (characters still stop on it), and the small-transparent layers stay
-    under the projectile flag above. The same filter serves the aim ray, VATS mode's line
-    of fire and aim assist, so those pass layer 3 too. A melee swing's rays do not: the
+    TRANSPARENT (characters still stop on it), and TRANSPARENT_SMALL since #9781, where the
+    wiki's line does not hold; only the animated layer is left to the projectile flag. The
+    same filter serves the aim ray, VATS mode's line
+    of fire and aim assist, so those pass layers 3 and 26 too. A melee swing's rays do not: the
     exception is for projectiles, so the player's blows (the fan, the reach across the
     ground, VATS mode's straight blow and the look ahead for an impact) take
     `layers::melee_ignores`, the character's layers and invisible walls as before, and
-    stop on layer 3 (`PhysView::for_melee`). NPC blows land by reach and facing, with no
+    stop on layers 3 and 26 (`PhysView::for_melee`). NPC blows land by reach and facing, with no
     ray through the world, so they are unchanged. Blast cover lines already passed layer 3,
     and so does sight (`detection.rs` `see_through`; the same wiki line: actors see
     through it). Whether the original lets a 9mm through a layer-3 chain link is observer
     check 130 [hypothesis until then: the wiki holds for mesh bodies].
+  - **The original lets shots without the flag through a Transparent Small (26) body**
+    [observed: capture `p50g_ncrcf_shots_9781`, save nvfgsout, 2026-12-24, #9781]. The barbed
+    wire wall at NCRCF (`DLCPittSlaveWall01`, ref 0x000B9A2B) has its frame on layer 1 and
+    its wire on layer 26: five flat sheets, no gaps [documented: `fnvtool nif decode`]. A
+    brahmin with its AI off stood 145 units behind the wall, the player 170 in front, six
+    aimed shots a case (once or twice five were fired); damage, a shot being 16, 22 and 12:
+
+    | Weapon (projectile, none with the flag) | Between posts, two places | At a post | The same three with the wall disabled |
+    |---|---|---|---|
+    | 9mm Pistol (`9mmBulletProjectile`, hitscan) | 112, 112 | 16 | 96, 96, 96 |
+    | 10mm Pistol (`10mmBulletProjectile`, hitscan) | 132, 132 | 22 | 154, 132, 154 |
+    | Laser Pistol (`BeamLaserProjectile`, beam) | 120, 72 | 24 | 84, 84, 84 |
+
+    So the wire took no shot and the post nearly all (the rest is the spread). A ray cast by
+    script stops on the wire, so it does not tell where a shot goes. This goes against the
+    wiki's line on Transparent Small, and against NVForever, which stops all three at the
+    wire. Not tried: Transparent Small Anim (28), another mesh's layer 26 body, thrown and
+    slow projectiles, and what the flag does then.
+  - **The guard tower's rail stops shots in the original too** [observed: the same capture]:
+    from the top of `NVGuardTower01` (ref 0x000B995D) down between the rail's bars at a
+    brahmin in plain sight, at 37 and 48 degrees, 24 shots of the 9mm and the laser did no
+    damage; with the tower disabled and the player held in place, 23 did 72 to 112 a case.
+    Its one layer 1 body is a closed panel from the floor to the rail's top. NVForever has
+    the same body, so it matches.
   - **Reach of the change** [documented: `fnvtool collide objects` over the eleven mesh
     archives of the base game and its add-ons, `fnvtool world refs` over every worldspace
     and the interior cells of FalloutNV.esm with its nine add-on masters, 2026-11-14]:
@@ -711,13 +742,36 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     45, the Strip crowd 45, Violet 170; hand-set Cook-Cook 215 (level 14, Base 180,
     Endurance 8), Doc Mitchell 65, Trudy 75, the Geckoman 70, Ramos 25;
     npc-behaviour-compare.md §9]. Until 2026-10-19 this was Endurance × 5 + level × 5
-    for every NPC, 10 more for most and 75 more for Cook-Cook.
-  - Creature: its DATA Health.
+    for every NPC, 10 more for most and 75 more for Cook-Cook. At runtime the
+    auto-calculated END input is unmodified; the hand-set input includes SetAV and
+    the permanent modifier [observed: [NPC natural Health](npc-natural-health.md),
+    #8400]. This is about the computed base, not when current Health refreshes.
+  - Creature: its DATA Health; for a creature whose ACBS has "PC Level Mult", its DATA
+    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [observed: capture jobs
+    o47a_*_8386, 2026-12-20: ED-E, Rex and Lily at player levels 2, 14, 20, 30 and 50 read
+    exactly DATA Health × their level; fixed-level geckos and rats their DATA Health;
+    observer check 8386-creature-level-health. The earlier lead, #8386: the
+    45 such creatures in FalloutNV.esm hold about a tenth of the fixed-level ones of their
+    kind (the Black Mountain nightkin 18 at levels 14 to 18, the fixed nightkin 175, 250
+    and 360 at levels 6, 9 and 12; BMRoadblock1Mutant 20 at 10 to 16), and one companion
+    guide's figures for Lily (240, 528, 888 at levels 10, 22, 37) are 24 × the level each
+    time; the GECK wiki's Stats Tab - Creatures calls Health "the amount of health the
+    creature has" and names no level; the caravan brahmin (100 at levels 5 to 15, ordinary
+    brahmin 40) fit less well; observer check 8386-creature-level-health]. A Health of 0
+    stays a corpse on spawn. Until #8386 every creature had its DATA Health as it stood,
+    so ED-E had 18 at every level. Health's damage is kept apart from the maximum, so a save
+    from before has a creature at full health at the new full health.
   - Player: `fAVDHealthEnduranceOffset` + Endurance × 20 + (level − 1) × 5 + Base
     Health [hypothesis until captured].
   - The settings' names and values are observed (combat-data.md §3).
   - Level comes from ACBS, or for "PC Level Mult" the player's level × the multiplier
-    within the calculated bounds [documented: Stats Tab pages].
+    within the calculated bounds [documented: Stats Tab pages], **the fraction cut off**,
+    not rounded [observed: capture jobs o47a_lv30, o47a_lv14, o47a_lv50 (2026-12-20): 0.75 ×
+    30, 14 and 50 gave levels 22, 10 and 37 for ED-E, Rex and Lily; at player level 2 each
+    read its record's minimum; observer check 8386-creature-level-health]. `Game::actor_level`
+    cuts it off since #9255 (it rounded to the nearest before); every levelled actor's
+    level, and so its Health and XP, uses it. NPCs with "PC Level Mult" were not read
+    [hypothesis: the same rule, the level code being shared].
   - A template with the "Stats" flag supplies the stats.
 - **A hit** (`Game::hit`):
   - Health's damage part grows (as `DamageAV`).
@@ -1077,7 +1131,7 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
 
 NPCs fighting with a melee weapon or their fists (`nvforever::npc_combat`, `Arm::Melee`).
 Creatures' power attacks are older and unchanged (the radscorpion's sting; npc_combat
-module notes).
+module notes); their pace and damage in the original: §10.2.
 
 - **Whether.** "If an actor decides to do an attack, the Melee Decision will also decide
   whether to do a Power Attack or a normal left or right attack" [documented: GECK wiki
@@ -1145,6 +1199,58 @@ module notes).
   CSSupermutantMelee 50 % (10/30/0/30/30); CSFeralGhoul 10 % (20/40/0/20/20); Legate
   Lanius 45 % by movement (bonuses 15 and 25); FollowersCombatStyleRanged,
   MysteriousStrangerCombat, CSSupermutantGun 70 % by movement.
+
+### 10.2 Creatures' blows on the player: pace and damage
+
+[observed: campaign `creature_blows`, 2026-12-24, Fallout: New Vegas 1.4.0.525, #9452,
+#9454] One creature at a time on the Searchlight Airport runway (save nvfairport) against
+the player, level 1, standing still with nothing worn or held, DT and DR 0, Normal
+difficulty; three fights of 60 s each, no build running on the machine. A blow is
+GetAnimAction entering 2; a hit is a fall of the player's Health. The NVForever columns are
+v0.10.2 (`5a3073b295`), the same bases, three fights of 45 s on flat ground near
+Goodsprings, read from its log [observed in NVForever, 2026-12-24].
+
+| Creature (base) | Gap between blows, median (range), s | Medians of the 3 fights | Usual hit | Damage/s | NVForever gap | NVForever damage/s |
+|---|---|---|---|---|---|---|
+| Mole rat (`VCrTier1MoleRatMed`) | 3.39 (2.37-8.96) | 3.37, 3.89, 3.34 | 30 | 7.7 | 1.20 (0.73-5.03) | 18.5 |
+| Giant rat (`VCrTier1GiantRatMed`) | 2.73 (1.63-7.48) | 2.95, 3.26, 2.09 | 15 | 5.0 | 1.22 (0.83-7.22) | 8.2 |
+| Gecko (`VCrTier2GeckoMed`) | 2.56 (2.03-5.31) | 2.59, 2.50, 2.55 | 30 | 11.8 | 0.68 (0.53-2.48) | 31.3 |
+| Fire gecko (`VCrTier4FireGeckoMed`) | 1.77 (0.54-7.43) | 1.75, 1.78, 1.77 | 65 | 38.8 | flame only, below | 19.9 |
+| Giant radscorpion (`VCrTier3GiantRadscorpionMed`) | 2.44 (1.64-8.77) | 2.38, 2.80, 2.46 | 60 | 24.9 | 1.53 (1.27-5.65) | 38.0 |
+| Cazador (`VCrTier4CazadorMed`) | 1.58 (0.88-6.29) | 1.86, 1.47, 1.56 | 50 | 33.2 | 1.00 (0.87-1.72) | 48.6 |
+| Night stalker (`VCrTier4NightStalkerMed`) | 2.00 (1.38-4.14) | 2.00, 2.00, 1.98 | 70 | 33.5 | 2.02 (1.33-6.50), two fights | 30.3 |
+| Deathclaw (`VCrTier4DeathClawMed`) | 1.63 (0.97-4.45) | 1.65, 1.64, 1.49 | 125 | 79.7 | 1.50 (0.97-1.52) | 107.9 |
+| Super mutant, super sledge (`CrSuperMutant3MeleeA`) | 2.24 (1.64-6.81) | 2.37, 2.24, 2.23 | 45.2 or 49.8 | 23.6 | 1.22 (1.20-1.22) | 47.6 |
+
+- **The pace is not steady.** Between blows comes a pause that varies from blow to blow, up
+  to several seconds, on top of the attack itself (action 2 and 3 together 0.34 s in the
+  median for the gecko, 0.94 for the radscorpion, 0.78 for the mutant). What chooses its
+  length was not found. In NVForever the mutant strikes like a clock, and the mole rat,
+  the giant rat, the gecko and the mutant land 1.7 to 2.7 times as many blows a second as in
+  the original; the night stalker's pace is the same, the deathclaw's nearly.
+- **Damage of a hit.** Every blow that was no critical did the same amount: for a creature
+  with its own attack, its CREA DATA Damage whole. NVForever does the same. The mutant's
+  varied from one spawned mutant to the next (45.2, 49.8; NVForever's did 55.3), never within a
+  fight [hypothesis: the condition of the weapon it is made with].
+- **Criticals.** 51 of the 1,010 hits (5 %) did more, and those 51 are the hits
+  GetHitExtendedFlag calls critical: twice the damage for a creature's own attack, the
+  35 more for the mutant's sledge. NVForever's figures are the same.
+- **No power attack bonus was seen.** No hit without the critical flag was above the usual
+  amount, also from the radscorpion and the deathclaw, whose styles have a power attack
+  chance [hypothesis: that some of these blows were power attacks; the samples do not
+  tell them apart]. It fits NVForever's creatures, whose power attacks add nothing.
+- **DT 10** (mole rat, gecko, radscorpion, mutant): 10 less on each hit, and a critical is
+  doubled first, then loses the 10 (50 for the mole rat). **Very Hard** (mole rat, gecko):
+  every hit twice as hard, criticals too. The pace was about as on Normal with no DT, the
+  mole rat's on Very Hard slower on few blows (4.91 s, 17 gaps).
+- **The fire gecko used its own attack only**: all 105 hits came with no weapon beyond the
+  bare-handed one, 65 a hit, most with the gecko 200 to 240 units away (centre to centre).
+  NVForever's fired `WeapNVFireGeckoFlame` instead in all three fights, bursts of 11.5 a
+  hit, and never struck. Why the original does not use the flame here is not known; a player
+  farther away was not tried.
+- **Seen once in NVForever:** one of its three night stalkers ran up and never struck in
+  45 s; the log's last distance for it is 144 units. Not looked into.
+- Not measured: a player who moves or fights back, several creatures at once, other levels.
 
 ## 11. Explosives and destructible objects (step C7)
 
@@ -1290,18 +1396,34 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
   "floor projectiles like mines do not get triggered"]: cazadors, bloatflies, eyebots and
   Mister Gutsies, ED-E among them, the flag read through a leveled list's pick or a "Use
   Model/Animation" template (`Game::flies`; `functions::sets_off_mine`, #7360).
-- **Fuse** [owner 2026-10-19: the player's Explosives skill sets how long you have, about
-  3 s nominal]: the PROJ timer × (0.35 + 0.65 × the Explosives of whoever set it off ÷
-  100), never below `fMinesDelayMin` [design, #1659]. For the frag mine (timer 3) that is
-  1.05 s at Explosives 0, 1.44 s at 20, 2.03 s at 50 and 3 s at 100.
-  - Why: the curve before, timer × Explosives ÷ 100 [hypothesis: linear], gave a starting
-    character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light: less than a
-    human reaction and a step back, so a mine could not be escaped or disarmed once it
-    beeped. A third of the timer at 0 gives about a second; the skill still adds the rest,
-    up to the whole timer at 100. How the original scales it is not known.
+- **Fuse**: the curve depends on who set the mine off (#6156; `fnv_combat::mine::MineRules::fuse_by`).
+  - **An NPC**: `fMinesDelayMin` + the PROJ timer × its Explosives ÷ 100 [documented: GECK
+    wiki, Projectile, Alt. Trigger > Timer: "If Proximity is > 0, the timer will be modified
+    by the triggering actor's skill in Explosives: FMinesDelayMin + (Timer * Explosives
+    skill / 100)"]. For the frag mine (timer 3, `fMinesDelayMin` 0.2): 0.2 s at Explosives
+    0, 0.65 s at 15, 1.7 s at 50 and 3.2 s at 100.
+  - **A creature**: the same with Explosives 0, so `fMinesDelayMin` alone (0.2 s) [documented:
+    the same page, "the game considers creatures to have no skill score for this"]. This is
+    the mine timer only: elsewhere a creature's Combat Skill stands for its Explosives
+    (`fnv_game::actor_values`). A player report from the original agrees:
+    enemies walking onto a frag mine blew up "nearly instantly regardless of skill level".
+  - **The player** (and a co-op guest's stand-in) [owner 2026-10-19: the player's Explosives
+    skill sets how long you have, about 3 s nominal]: the PROJ timer × (0.35 + 0.65 × the
+    player's Explosives ÷ 100), never below `fMinesDelayMin` [design, #1659; kept for the
+    player only by #6156]. For the frag mine that is 1.05 s at Explosives 0, 1.44 s at 20,
+    2.03 s at 50 and 3 s at 100. Under the documented formula the player would have 0.2 s
+    at 0 and 3.2 s at 100; whether the original's player takes that formula too is
+    observer check 6156-mine-fuse-by-who-sets-it-off.
+  - Why the player's curve: the linear timer × Explosives ÷ 100 [hypothesis] it replaced
+    gave a starting character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light:
+    less than a human reaction and a step back, so a mine could not be escaped or disarmed
+    once it beeped. A third of the timer at 0 gives about a second; the skill adds the rest,
+    up to the whole timer at 100. That reason is about the player's reaction, so it does
+    not apply to NPCs or creatures.
   - The capture `cl_d_mines_live` (simulation.md §1), where a mine went off between 0.5
-    and 1.5 s after the player stepped on it, still fits at Explosives up to 23. That
-    save's Explosives was not recorded.
+    and 1.5 s after the player stepped on it, fits the player's curve at Explosives up to
+    23, and the documented formula at Explosives 10 to 43. That save's Explosives was not
+    recorded.
   - Once started, the fuse burns even if the actor leaves [design], and the light blinks
     and the countdown ticks for all of it.
 - **Tick and light** [owner 2026-10-19: live mines show the red-orange light; it blinks
@@ -1438,6 +1560,22 @@ From the ESM audit (gap 5). Code: `fnv_combat::data::ProjectileStats::lands_as_w
   joints. Without this, the torso's top cap covered the lower head and took head shots
   [observed]. The torso's lower end is not pulled in: pulled, it left a band at the hips
   that no capsule covered [observed].
+- **A model on a creature's head bone** (#9131, nvforever `limbs::model_capsule`,
+  `hitvol::part_capsules`) [hypothesis: the original hits the dome as the head; observer
+  check 9131-protectron-dome-head-hits]: a creature whose head part's bones carry an
+  unskinned model of their own that is drawn (the protectron's glass dome
+  `blowawaydome.nif` on `Bip01 Head`, 60 placed protectrons; dog eyes and the cyberdogs'
+  skull caps; actors.md §10.2) gets one more head capsule, fitted to the box around that
+  model: along the box's longest side through its middle, as wide as the wider of its
+  other two sides, ending with its caps at the box's ends. A torso capsule whose far end
+  points at that capsule (its middle past the torso's middle, within the two radii of
+  the torso's line) is shortened so its cap stops where the model's capsule starts
+  [design]. Before, a protectron's head was 0.065 of its size around the head bone and
+  its torso, as wide as its ragdoll body (18 units), covered the dome: a player's 7 hits
+  on two protectrons were all Torso or Right Arm [observed: player report R-S6NKX678].
+  Only meshes that hang from the head bones themselves count (not those of a skeleton
+  node below them, skinned shapes or hidden ones, so a dome blown away gives none). NPCs
+  are not affected: their head models (hair, hats) are left out.
 - **The player's capsule** (`nvf_play::combat::player_hit_condition`, issue #1345)
   [design]: first and third person use the character controller's feet, height and
   radius, and the player's heading. A hit above 86 % of its height selects the head;
@@ -1796,7 +1934,7 @@ animation.md §9.9.
   §2; the green laser's and pulse gun's alpha fades are shaped as the beam's own short
   life), each material controller on its own cycle (`OwnCycle`), so the beams' looping
   scrolls keep scrolling while the beam shows; a texture offset moves the texture by its
-  value (`uv + offset`, as for placed models, activators.md §2). The game stretches the
+  value, as for placed models (nif.md §6 "Texture scroll direction", #9072). The game stretches the
   beam's model as we do, so the texture and its scroll along the beam stretch with it (a
   500-unit beam shows the same 1.9 repeats as a 2048-unit one, and scrolls 0.24 times as
   fast in units per second); whether the game rescales the UVs to keep the texture's
@@ -1953,10 +2091,11 @@ docs/spec-notes/particles.md.
   own sound (a bullet passing), impact decals (the IPCT's texture set), the animations
   inside impact models (they grow and fade), explosion models, casings hitting the
   ground with a sound.
-- **NPCs' shots** are not built and cannot be on their own: NPCs do not attack yet (no
-  combat packages, detection or combat styles; docs/design/combat.md §8). What a shot
-  shows and sounds like is ready to be used by them: the messages carry places, not
-  the player.
+- **NPCs' shots** are built since: nvforever's `npc_combat` sends `ActorFire`, which
+  `nvf_play::combat::actor_attacks` turns into projectiles by the same rules as the
+  player's, drawn from the weapon's muzzle where it has one
+  (`engine/nvforever/src/npc_combat.rs`, `engine/nvf-play/src/combat.rs`). The messages
+  carry places, not the player.
 
 ## 17. Item condition: wear, armour, broken weapons
 
@@ -1982,7 +2121,14 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   two we use are read by `Rules` like the other settings.
 - **Weapon wear.** Each attack takes `fDamageToWeaponValue` health points, or the
   record's Damage to Weapon Mult in its place when its override flag is set, with the
-  ammunition's Weapon Condition effects applied (`condition::weapon_wear`).
+  ammunition's Weapon Condition effects applied (`condition::weapon_wear`). A script's
+  SetWeaponDegradationMult for the weapon's base takes the place of both (since
+  2026-12-20, #9157; `condition::weapon_wear_with`, `Game::pp_degradation_override`)
+  [documented: the page, it "overrides the fDamageToWeaponValue"; hypothesis: that it
+  also wins over the record's override, and that the ammunition's effects still scale it;
+  docs/handoff/observer-checks/9157-weapon-degradation-mult.md]. It changes how much a
+  weapon wears, not whether an NPC's weapon wears at all, which the record still decides
+  (below) [hypothesis].
   - [documented: GECK wiki SetWeaponDegradationMult (ppNVSE): the record's value
     "overrides the fDamageToWeaponValue when calculating the per shot degradation", and
     its example's 0.5 "will degrade 0.5 per shot".] Until 2026-10-20 ours multiplied the
@@ -2146,9 +2292,32 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     was not read]. The DPS column falls less than DAM (22 of 34 where the condition's
     share is 0.56): the card's DPS is `(DAM + Critical Chance % × critical damage ×
     critical multiplier) × shots a second`, as JohnnyGuitar's `GetCalculatedWeaponDPS`
-    reads (`fnv_game::nvse_gaps`), whose critical part does not fall with condition; a
+    reads (`fnv_extender::nvse_gaps`), whose critical part does not fall with condition; a
     rate of 2.94 a second and 2.19 a shot from criticals fit all four rows [hypothesis:
     fitted, the record's rate and the player's Critical Chance were not read].
+    **The original's card counts the player's damage perks** [observed: capture
+    `o50h_weapon_card_9474`, save nvftest, Guns 100, full condition, 2026-12-23, #9474].
+    Its box shows DAM and DPS in turn at one place, one fading into the other:
+
+    | Perks | .357 revolver | 9mm Pistol | 9mm Submachine Gun | Service Rifle |
+    |---|---|---|---|---|
+    | none | DAM 26, DPS 50 | DAM 16, DPS 55 | DAM 14, DPS 155 | DAM 18, DPS 83 |
+    | Grunt | DPS 50 | DPS 67 | DPS 194 | DAM 23 |
+    | Bloody Mess | DPS 52 | (fading) | DAM 15 | DAM 19 |
+    | Cowboy | DAM 33 | DAM 16 | DAM 14 | DAM 18 |
+    | Cowboy and Grunt | DAM 33 | DAM 20 | DAM 18 | DAM 23 |
+
+    So Calculate Weapon Damage entries with their weapon conditions count (Grunt on the
+    weapons of its list, not on the revolver; Cowboy on the revolver alone; each about a quarter
+    more on this card), in DAM and in DPS.
+    DPS rises by a little less for the pistol (55 to 67, 1.22), as it would with the
+    critical's share left as it is [hypothesis]. The card follows the
+    perk at once, with the Pip-Boy open. NVForever's card counts them by the shots' own rule
+    (`combat::card_perks`, which is `hit_perks` with no target; `pipboy::items::card_damage`):
+    in DAM, and in DPS but for the critical's share. An entry with a condition on the
+    target does not count, as a card has none to answer it [hypothesis]. The barter and
+    container cards show the same figures. The repair list's have a rule of their own, with
+    neither skill nor perks (repair.md), and so do the mod menu's and the weapon wheel's.
   - An NPC's weapons and armour start at the condition its leveled lists give them:
     the COED after an LVLO (the CondNV… lists, e.g. CondNVServiceRiflelLoot: a Service
     Rifle at 30 to 60 %) [documented: GECK wiki Container, "Health %"; observed: the
@@ -2187,7 +2356,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
     12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
     NPCs' armour no longer wears).
-- **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
+- (Repair is built since: [repair](repair.md).) **Not built:** NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's
   lower value; armour worn to zero coming off; the per-class and VATS multipliers.
@@ -2397,3 +2566,41 @@ PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=
 [design] After difficulty, immunity and conversation checks, before health and hit
 processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
 base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.
+
+### Ammo impact scripts (#8295)
+
+An `AMMO` record's `SCRI` field ("Impact Script") attaches a script to hits made with
+that ammunition (for example `.50 MG, Incendiary` `0x0013E444`, whose impact script casts
+a flamer enchantment on the target, `12 Ga Coin Shot`, `Dragon's Breath`, `Pulse Slugs`
+and Lonesome Road's `Healing Ammo`) [observed: 2026-12-19, `fnvtool esm decode` of the
+AMMO records with an `SCRI` field in FalloutNV.esm, GunRunnersArsenal.esm and
+LonesomeRoad.esm, and of their scripts' `SCHR` type: all Effect]. The GRA Dragon's Breath
+script also has a ScriptEffectUpdate block, which this engine does not run (below).
+
+- [documented: GECK wiki, page "Ammo", section Fallout: New Vegas, field "Impact Script"]:
+  - Runs on the actor hit by a projectile fired from a weapon using this ammunition.
+  - Must be an Effect-type script (`ScriptKind::Effect`).
+  - Runs after the weapon's Object Effects and before the ammunition's Ammo Effects.
+  - Does not run when the projectile hits something that is not an actor.
+  - `GetHitAttacker`, `GetHitHealthDamage`, `GetHitLimbDamage`, `GetHitProjectile` and
+    `GetHitWeapon` are available in its `ScriptEffectStart` block and report this hit.
+- [hypothesis]: Only the `ScriptEffectStart` block runs (whether `ScriptEffectUpdate` or
+  `ScriptEffectFinish` run is not documented), and explosion hits (`HitInfo::explosion`)
+  do not run it (the wiki describes the projectile's hit).
+- [design]: `Game::hit` runs the script on live, non-immune actors (not `Game::hit_object`
+  or dead targets) with `self_ref` = target and `action_ref` = attacker, after recording
+  `self.jip.hits` so `GetHit*` report this hit and before `actor::add_damage` (with
+  `hit_effects::apply` already run beforehand in `nvf-play`), using a transient
+  `InstKey::AmmoImpact` instance removed right after `ScriptEffectStart`. This engine
+  applies the Ammo Effects' damage changes before `Game::hit`, so "before the
+  ammunition's Ammo Effects" above is met only in part: the script runs after those
+  damage changes.
+
+### Held projectile weapons without ammunition (#8891)
+
+[design] Use the same thrown and laid animation families as
+`Combat::player_weapon_is_throwable` and `fnv_sim::forms::THROWN_ANIM_TYPES`
+when deciding whether a player's shot spends the weapon itself. An empty set
+of ammunition choices alone cannot distinguish a grenade from a held launcher
+whose special ammunition is unavailable. Keep the latter on the normal empty
+magazine path. This safeguard does not implement junk selection or loading.
