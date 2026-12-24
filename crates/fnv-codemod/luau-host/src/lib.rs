@@ -112,6 +112,9 @@ mod bindings {
             "nvforever:api/anim-ik-v04@0.4.0": nvforever_codemod::v04::anim_ik_v04,
             "nvforever:api/dialogue-v04@0.4.0": nvforever_codemod::v04::dialogue_v04,
             "nvforever:api/events-v04@0.4.0": nvforever_codemod::v04::events_v04,
+            "nvforever:api/box-queries@0.4.0": nvforever_codemod::v04::box_queries,
+            "nvforever:api/greybox@0.4.0": nvforever_codemod::v04::greybox,
+            "nvforever:api/first-person@0.4.0": nvforever_codemod::v04::first_person,
         },
     });
 }

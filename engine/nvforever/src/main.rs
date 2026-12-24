@@ -73,6 +73,7 @@ mod codemod_gltf;
 mod codemod_gltf_pbr;
 mod codemod_gltf_prep;
 mod codemod_content;
+mod codemod_greybox;
 mod codemod_hud;
 mod codemod_probe;
 mod codemod_projectiles;
@@ -1706,6 +1707,7 @@ fn register_codemod_asset_consumers(app: &mut App) {
                 .after(codemod_devtools::CodemodHotReloadEvictSet),
             codemod_content::drive_codemod_content.after(codemod_devtools::CodemodHotReloadEvictSet),
             codemod_vehicles::drive_vehicles.after(codemod_devtools::CodemodHotReloadEvictSet),
+            codemod_greybox::draw_greybox,
         )
             .after(nvf_play::PlaySet::Scripts)
             .run_if(nvf_play::codemods::host_active),
@@ -3024,6 +3026,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<codemod_hud::CodemodHudState>()
     .init_resource::<codemod_projectiles::CodemodProjectileState>()
     .init_resource::<codemod_content::CodemodContentState>()
+    .init_resource::<codemod_greybox::GreyboxVisuals>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
     .add_systems(

@@ -143,3 +143,28 @@ fn a_pass_through_lifts_the_player_as_given_and_holds_them_up() {
     let fell = walk(&mut app, 60);
     assert!(fell[2] < after[2] - 20.0, "back to the game: falls from {} to {}", after[2], fell[2]);
 }
+
+fn heading(app: &App) -> f32 {
+    app.world().resource::<Player>().heading
+}
+
+#[test]
+fn a_mod_moving_the_player_whole_turns_them_by_its_facing() {
+    // `mod-velocity` (`motion-out.facing` with a full movement): the step turns the player.
+    let mut app = walk_scene_with(RootMotionOverride {
+        player_full: Some([1.0, 0.0, 0.0]),
+        player_facing: Some(1.25),
+        ..Default::default()
+    });
+    assert_eq!(heading(&app), 0.0);
+    walk(&mut app, 1);
+    assert!((heading(&app) - 1.25).abs() < 1e-6, "turned to {}", heading(&app));
+    // Each frame's facing is the heading that frame ends at.
+    app.world_mut().resource_mut::<RootMotionOverride>().player_facing = Some(-0.5);
+    walk(&mut app, 1);
+    assert!((heading(&app) + 0.5).abs() < 1e-6, "turned to {}", heading(&app));
+    // No facing given: the heading stays where it was.
+    app.world_mut().resource_mut::<RootMotionOverride>().player_facing = None;
+    walk(&mut app, 3);
+    assert!((heading(&app) + 0.5).abs() < 1e-6, "kept {}", heading(&app));
+}
