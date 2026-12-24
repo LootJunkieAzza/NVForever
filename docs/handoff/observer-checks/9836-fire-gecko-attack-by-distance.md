@@ -29,6 +29,25 @@ away at a walk (the walking trials moved as fast as the running ones):
   can reach the player. On a roof 686 away both changed to their own weapon at 1.4 s, back at
   4.7 s (centaur) and 5.7 s (lakelurk), then kept firing; 449 away neither attacked in 26 s.
 
+Five more, same set-up [observed: capture job `p53k_roboscorpions_9851`, 2026-12-24]. Shots
+counted are a minimum: the last ranged attack before the change of weapon often had none
+counted.
+
+| Creature | On the way in | Changes weapon at | Strikes at |
+|---|---|---|---|
+| `NVDLC03CrRoboScorpionMelee01` (from 1,000 and 2,000, two runs each) | no shot; its other weapon in hand before the fight | never | 69-105 |
+| `NVDLC03CrRoboScorpionSuicide01`, from 2,000 (two runs) | four shots, about one a second, without slowing down (about 250 units a second) | 139, 160 | 69-105 |
+| the same, from 1,000 (two runs) | one ranged attack, begun at 713 and 739 | 196, 215 | 69-113 |
+| `VCrTier3CentaurEvolvedMed`, from 1,000 (one run) | one shot, begun at 822 | 440, 2.7 s after it | 167-175 |
+| `NVCrLakelurkKing`, from 1,000 (one run) | two ranged attacks, begun at 932 and 719 | 543, 2.2 s after the second | 54-115 |
+| `Gojira`, from 2,000 (one run) | no flame before 319 | never | stands at 317 and only breathes fire (about 26 s) |
+
+Both roboscorpions carry the laser stinger `NVDLC03LaserStingerSmall`, but only the suicide
+one carries ammunition for it (0x00020772, by the list `AmmoSmallEnergyCell75`), and neither
+takes its inventory from its template [observed: OldWorldBlues.esm and FalloutNV.esm,
+`fnvtool esm decode`]; that is probably why only it fires [hypothesis]. Gojira's flame has a
+Max Range far above the other geckos' with the same projectile [observed: the WEAP records].
+
 **Known.** Against a player standing still, `VCrTier4FireGeckoMed` used only its own
 attack: 105 hits, most from 200 to 240 units, centre to centre [observed: campaign
 `creature_blows`, 2026-12-24]. How far away the fights began is not noted there.
