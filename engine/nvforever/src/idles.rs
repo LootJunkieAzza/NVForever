@@ -126,6 +126,7 @@
 //! and package idles of actors that are not residents. The props idles hold (ANIO) are
 //! drawn by `anim_objects.rs`.
 
+use fnv_extender::traits::*;
 use crate::limbs::ActorRig;
 use crate::locomotion::Locomotion;
 use crate::residents::Residents;
@@ -136,7 +137,7 @@ use fnv_actor::idle_play::{IdleKeys, IdlePlay};
 use fnv_actor::weapon::Stage;
 use fnv_game::game::Game;
 use fnv_game::idles::{FidgetKind, IdlePicker, IdlePov, IdleRequest, IdleSource, Loops};
-use fnv_game::nvse_knvse::SequenceInfo;
+use fnv_extender::nvse_knvse::SequenceInfo;
 use fnv_game::package::{flags, PackageType};
 use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
@@ -752,7 +753,7 @@ struct WantedSequence {
 /// The sequences scripts played on NPCs (not `me`) that run as idles: every played path
 /// but ActivateAnim's requests (`auto_finish` false), which are layered sequences. Each
 /// path is keyed once (#9316).
-fn wanted_sequences(played: &HashMap<FormId, Vec<String>>, sequences: &HashMap<(FormId, bool, String), fnv_game::nvse_anim::ScriptSequence>, me: FormId) -> Vec<WantedSequence> {
+fn wanted_sequences(played: &HashMap<FormId, Vec<String>>, sequences: &HashMap<(FormId, bool, String), fnv_extender::nvse_anim::ScriptSequence>, me: FormId) -> Vec<WantedSequence> {
     played
         .iter()
         .filter(|(a, _)| **a != me)
@@ -806,7 +807,7 @@ pub fn play_npc_sequences(
     // ActivateAnim's requests (they stay until taken back, `auto_finish` false) are
     // layered sequences driven on `BlendPlayer::script_layers` below, not idles.
     let wanted = wanted_sequences(&game.anim_paths.played, &game.anim_paths.sequences, me);
-    let mut layered: Vec<(FormId, fnv_game::nvse_anim::ScriptSequence)> = game
+    let mut layered: Vec<(FormId, fnv_extender::nvse_anim::ScriptSequence)> = game
         .anim_paths
         .sequences
         .iter()
@@ -1319,7 +1320,7 @@ pub fn drive(
     }
     // Who is in a conversation, and their part in it (talking gestures).
     let talk_parts = game.talk_parts();
-    // Scripts' StopIdle and ForceStopIdle (`fnv_game::nvse_plugins`).
+    // Scripts' StopIdle and ForceStopIdle (`fnv_extender::nvse_plugins`).
     let stops = std::mem::take(&mut game.gaps.idle_stops);
     let pov_stops = std::mem::take(&mut game.gaps.idle_stop_pov);
     // The actors whose fidgets with the weapon away end now (`away_fidget_ends`): the
@@ -1503,7 +1504,7 @@ pub fn drive(
         if game.extra.get(&FormId(actor)).is_some_and(|e| e.dead || e.out_cold()) {
             continue;
         }
-        // A script's SetIdleMarkerAnimation(s) first (`fnv_game::nvse_jg4::idle_marker`),
+        // A script's SetIdleMarkerAnimation(s) first (`fnv_extender::nvse_jg4::idle_marker`),
         // copied out so the game can be changed below; the record's is borrowed.
         let edited = |m: FormId| game.other.idle_markers.get(&m).map(|c| Cow::Owned(c.clone()));
         let of_marker = marker
@@ -2006,7 +2007,7 @@ pub fn drive(
                 st.stats.no_clip += 1;
                 st.stats.foreign_clips += 1;
                 info!("idle: {name} does not play {} ({source:?}): its clip is made for the skeleton in {theirs}, not this actor's", game.data.name(idle));
-                failed(st, "its clip is another creature's");
+                failed(st, "its clip is made for another skeleton");
                 continue;
             }
             let section = game.idle_def(idle).map_or(0, |d| d.section);
@@ -2310,8 +2311,9 @@ fn weapon_out(game: &Game, actor: u32) -> bool {
     game.extra.get(&FormId(actor)).is_some_and(|e| e.weapon_out)
 }
 
-/// The creature folder (`creatures\<name>`) a clip lives in, when it is not the folder
-/// of `skeleton`, the creature skeleton that would play it (#2747).
+/// The folder a clip is made for (`creatures\<name>`, or `characters\_male` for a
+/// person's), when it is not that of `skeleton`, the creature skeleton that would play it
+/// (#2747, #9488, #9545).
 ///
 /// An idle names its clip by path, and a dialogue response can name any idle for its
 /// speaker. Mr. House's lines about Ranger Grant (INFO 0x001418A1) give his penthouse
@@ -2322,17 +2324,26 @@ fn weapon_out(game: &Game, actor: u32) -> bool {
 /// skeleton's own rest pose for those bones; the screen's skeleton has bones of the same
 /// names resting at no turn, so played there the screen swung 90° and tipped. A
 /// creature's clips are made for the skeleton of their folder, so a creature plays only
-/// its own folder's clips [design; the owner: the monitors never move]. People
-/// (`characters\`) and clips outside `creatures\` are not judged here.
+/// its own folder's clips [design; the owner: the monitors never move].
+///
+/// A person's clip is no creature's either: it keys the `Bip01` bones the two skeletons
+/// share by name to a person's pose. Vault 112's robobrain fell on its side with
+/// `LooseNPCGiving` (TTW's INFO 0x0609296B names it for the speaker, #9488) and the Mister
+/// Gutsy Sawbones folded up with `LooseDoctorHealPlayer` (his package
+/// `DoctorHoldPosition`, #9545) [observed: player reports; hypothesis: that the original
+/// plays neither]. In FalloutNV.esm that package is the only one of a creature's with a
+/// person's idle [observed]. What a person plays is not judged here, nor a clip outside
+/// `creatures\` and `characters\`.
 fn foreign_creature_clip(skeleton: &str, clip: &str) -> Option<String> {
-    let creature = |p: &str| -> Option<String> {
+    let folder = |p: &str| -> Option<String> {
         let p = p.to_ascii_lowercase().replace('/', "\\");
         let p = p.strip_prefix("meshes\\").unwrap_or(&p).to_string();
         let mut parts = p.split('\\');
-        (parts.next()? == "creatures").then(|| parts.next().map(|n| format!("creatures\\{n}"))).flatten()
+        let top = parts.next().filter(|t| matches!(*t, "creatures" | "characters"))?;
+        parts.next().map(|n| format!("{top}\\{n}"))
     };
-    let own = creature(&skeleton_folder(skeleton)?)?;
-    let theirs = creature(clip)?;
+    let own = folder(&skeleton_folder(skeleton)?).filter(|f| f.starts_with("creatures\\"))?;
+    let theirs = folder(clip)?;
     (own != theirs).then_some(theirs)
 }
 
@@ -2403,7 +2414,7 @@ mod tests {
 
     #[test]
     fn script_sequences_start_and_stop_as_the_path_comparisons_did() {
-        use fnv_game::nvse_anim::ScriptSequence;
+        use fnv_extender::nvse_anim::ScriptSequence;
         let seq = |path: &str, auto_finish| ScriptSequence { path: path.into(), first: false, serial: 1, priority: 0, weight: 1.0, ease_in: None, ease_out: 0.2, stopped: None, auto_finish, clock_offset: 0.0 };
         let mut played: HashMap<FormId, Vec<String>> = HashMap::new();
         let mut sequences = HashMap::new();
@@ -2458,9 +2469,14 @@ mod tests {
         // The screen's own clips, in a subfolder or not, in any case and either slash.
         assert_eq!(foreign_creature_clip(screen, r"meshes\creatures\nvpenthouemaincomputer\idleanims\specialidle_housetalk01.kf"), None);
         assert_eq!(foreign_creature_clip(screen, "meshes/Creatures/NVPenthoueMainComputer/talking.kf"), None);
-        // People and clips outside creatures\ are not judged.
+        // A person's clip on a robot (#9488, #9545), in any case and either slash.
+        let person = Some(r"characters\_male");
+        assert_eq!(foreign_creature_clip(r"meshes\creatures\robobrain\skeleton.nif", r"meshes\Characters\_Male\IdleAnims\NPCGiving.kf").as_deref(), person);
+        assert_eq!(foreign_creature_clip(r"meshes\Creatures\MisterGutsy\Skeleton.nif", "meshes/characters/_male/idleanims/doctorheal.kf").as_deref(), person);
+        // What a person plays is not judged, nor a clip in neither folder.
         assert_eq!(foreign_creature_clip(r"meshes\characters\_male\skeleton.nif", r"meshes\creatures\nvmrhouse\idleanims\specialidle_talka.kf"), None);
-        assert_eq!(foreign_creature_clip(screen, r"meshes\characters\_male\idleanims\talk.kf"), None);
+        assert_eq!(foreign_creature_clip(r"meshes\characters\_male\skeleton.nif", r"meshes\characters\_male\idleanims\talk.kf"), None);
+        assert_eq!(foreign_creature_clip(screen, r"meshes\mymod\talk.kf"), None);
     }
 
     #[test]
@@ -2475,11 +2491,11 @@ mod tests {
         let mut data = fnv_game::GameData::build(empty.lo,empty.schema,table,&json,&refs);
         let idle = FormId(0x7A00);
         data.idles.insert(idle,fnv_game::data::IdleDef {model:Some("Owned/Loop.kf".into()),..Default::default()});
-        let mut game = Game::new(&data,fnv_sim::World::new(&forms,&refs,Default::default()),Default::default());
+        let mut game = fnv_extender::new_game(&data,fnv_sim::World::new(&forms,&refs,Default::default()),Default::default());
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\loop.kf"));
-        fnv_game::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Stop.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Stop.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\stop.kf"));
-        fnv_game::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Loop.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Loop.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\loop.kf"));
     }
 
@@ -2495,7 +2511,7 @@ mod tests {
         let table = fnv_script::FunctionTable::load(&functions).unwrap();
         let json = serde_json::from_str(&std::fs::read_to_string(functions).unwrap()).unwrap();
         let data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, &refs);
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         const EDE: u32 = 0x0400_4D16;
         assert!(!out_cold(&game, EDE), "standing: it may fidget");
         let e = game.extra.entry(FormId(EDE)).or_default();
@@ -2530,8 +2546,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
-        let XVal::Ref(clone_raw) = fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap().unwrap() else {
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let XVal::Ref(clone_raw) = fnv_extender::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap().unwrap() else {
             panic!("expected clone FormId");
         };
         let clone = FormId(clone_raw);
@@ -2539,13 +2555,13 @@ mod tests {
         assert_eq!(clip_path(&game, clone).as_deref(), Some("meshes\\owned\\orig.kf"));
 
         // Overriding the clone's path does not alter the original's resolved clip path.
-        fnv_game::nvse::call(&mut game, &Default::default(), "setidleanimpath", None, &[XVal::Ref(clone.0), XVal::Str("Owned/Clone.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game, &Default::default(), "setidleanimpath", None, &[XVal::Ref(clone.0), XVal::Str("Owned/Clone.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game, clone).as_deref(), Some("meshes\\owned\\clone.kf"));
         assert_eq!(clip_path(&game, orig).as_deref(), Some("meshes\\owned\\orig.kf"));
 
         // Non-IDLE clone has no definition and no clip path.
         let non_idle = FormId(0x7A02);
-        let XVal::Ref(bad_raw) = fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(non_idle.0), XVal::Num(1.0)]).unwrap().unwrap() else {
+        let XVal::Ref(bad_raw) = fnv_extender::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(non_idle.0), XVal::Num(1.0)]).unwrap().unwrap() else {
             panic!("expected non-idle clone FormId");
         };
         let bad_clone = FormId(bad_raw);
@@ -2715,7 +2731,7 @@ mod tests {
             let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(lo, schema)));
             let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(lo, schema)));
             let data: &'static GameData = Box::leak(Box::new(GameData::build(lo, schema, FunctionTable::load(&path).unwrap(), &json, refs)));
-            Game::new(data, World::new(forms, refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() })
+            fnv_extender::new_game(data, World::new(forms, refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() })
         }
 
         fn add_script_package(g: &mut Game, package: u32) {
@@ -3473,7 +3489,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut game = fnv_game::Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         let npc = FormId(0x2000);
 
         // Vanilla (no active overrides): exact record path.
@@ -3588,7 +3604,7 @@ mod tests {
         let table = fnv_script::FunctionTable::load(&functions).unwrap();
         let json = serde_json::from_str(&std::fs::read_to_string(functions).unwrap()).unwrap();
         let data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, &refs);
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         let actor = 0x2001u32;
 
         // Standing (no furniture): neither on furniture nor transitioning.

@@ -114,7 +114,7 @@ fn fixture() -> Fixture {
 }
 
 fn game(f: &Fixture, coop: bool) -> Game<'_> {
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
     g.set_coop_game(coop);
     g.start_quest(QUEST);
