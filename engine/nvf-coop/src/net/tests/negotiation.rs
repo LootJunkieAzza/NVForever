@@ -971,7 +971,7 @@ fn a_restart_is_told_only_to_a_guest_with_the_feature() {
         let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
         let mut guest = guest(&hub, 2);
         if !guest_has {
-            guest.offer.without_feature(features::RESTART);
+            guest.offer.without(features::RESTART);
         }
         host.set_state(state(1.0));
         guest.set_state(state(2.0));

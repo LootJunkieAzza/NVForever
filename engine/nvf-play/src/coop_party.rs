@@ -1469,7 +1469,7 @@ mod tests {
         guest.update();
         let asked = deliver_messages(&mut guest, 1, &mut host);
         assert!(matches!(asked.last(), Some(Msg::Listeners { refresh: true, lent, .. }) if !lent.is_empty()), "{asked:?}");
-        assert_eq!(lent_at_host(&mut host), []);
+        assert!(lent_at_host(&mut host).is_empty());
         let answer = deliver_messages(&mut host, 0, &mut guest);
         assert!(matches!(&answer[..], [Msg::Reply { reply: Reply { then: Then::Choices { .. }, .. }, .. }]), "answered as ever: {answer:?}");
     }
