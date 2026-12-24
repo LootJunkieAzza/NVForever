@@ -314,7 +314,8 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     under its estimate (0.47-0.89x); a 16-bit PNG, a progressive and a CMYK JPEG of that size are
     refused. Before the shrink buffers were counted the estimate fell short by up to 1.22x.
 - **Buttons** (built, #7134): every button is made through `theme::button` / `theme::selectable`
-  (#7210, `clippy.toml` refuses `egui::Button`), with a `theme::Kind`: `Play` (the big Play button),
+  (#7210, `clippy.toml` refuses `egui::Button`; the other parts of a page: launcher.md, "Adding to the
+  launcher"), with a `theme::Kind`: `Play` (the big Play button),
   `Regular` (Open folder, Cancel, Apply, the smaller big buttons) and `Tab` (the sidebar and the
   Settings tabs) can wear a picture; `Own` (the red danger buttons, the gold Save-style buttons) keeps
   its colours. `big_button`, which paints itself, goes through `theme::paint_look` with `Play` (primary)

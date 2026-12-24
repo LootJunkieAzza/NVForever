@@ -1,6 +1,7 @@
 //! The page's storefront (#8187): a grid of cards, and one mod's details in its place.
 
 use super::*;
+use crate::skin_paint;
 use crate::theme;
 use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
@@ -648,7 +649,7 @@ impl Browser {
             .zip(owned)
             .is_some_and(|(entry, receipt)| changed_listed(receipt, entry));
         ui.horizontal_wrapped(|ui| {
-            ui.heading(entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
+            skin_paint::name(ui, entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
             if switchable {
                 switch_button(ui, &id, on, can_change, &mut asked);
             }
@@ -736,10 +737,10 @@ impl Browser {
                             .unwrap_or("Choose an earlier version…"),
                     )
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.rollback, None, "Current release");
+                        theme::selectable_value(ui, &mut self.rollback, None, "Current release");
                         for old in releases().filter(history) {
-                            ui.selectable_value(
-                                &mut self.rollback,
+                            theme::selectable_value(
+                                ui, &mut self.rollback,
                                 Some(old.info.version.clone()),
                                 &old.info.version,
                             );
@@ -785,7 +786,7 @@ impl Browser {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.heading(&package.name);
+            skin_paint::name(ui, &package.name);
             if package.broken.is_none() {
                 switch_button(ui, id, on, can_change, &mut asked);
             }

@@ -100,7 +100,7 @@ impl<T> PathBox<T> {
             .show(ctx, |ui| {
                 ui.set_min_width(420.0);
                 ui.label(RichText::new("Type or paste the path. A path starting with ~ starts in your home folder.").small().color(theme::p().weak));
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(hint).desired_width(400.0));
+                let edit = ui.add(theme::text_line(&mut self.text).hint_text(hint).desired_width(400.0));
                 if self.focus {
                     edit.request_focus();
                     self.focus = false;

@@ -229,6 +229,9 @@ place. Write `ui.add(theme::button(theme::Kind::Regular, "Label"))`, not `ui.but
 or `egui::Button::new`: the launcher's `clippy.toml` refuses those. A button with colours of
 its own (red danger, gold Save-style) uses `Kind::Own`.
 
+Text boxes, headings, cards, side bar entries and colours have a place of their own too, so that
+every theme and every style dresses them: `docs/design/launcher.md`, "Adding to the launcher".
+
 ## Licence
 
 NVForever is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). By opening a pull

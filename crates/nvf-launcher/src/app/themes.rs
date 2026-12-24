@@ -755,10 +755,10 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
     }
     egui::Grid::new("theme-names").num_columns(2).show(ui, |ui| {
         ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut ed.name).char_limit(custom::MAX_NAME).desired_width(240.0));
+        ui.add(theme::text_line(&mut ed.name).char_limit(custom::MAX_NAME).desired_width(240.0));
         ui.end_row();
         ui.label("Author");
-        ui.add(egui::TextEdit::singleline(&mut ed.draft.author).char_limit(custom::MAX_AUTHOR).desired_width(240.0).hint_text("optional"));
+        ui.add(theme::text_line(&mut ed.draft.author).char_limit(custom::MAX_AUTHOR).desired_width(240.0).hint_text("optional"));
         ui.end_row();
     });
     ui.label(RichText::new(format!("Made from {}. {UPDATES_LINE}", base.name)).small().color(theme::p().weak));
@@ -802,7 +802,7 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
                     colour_button(ui, &mut c);
                     let text = ed.hex.entry(f).or_insert_with(|| custom::hex(before));
                     // A fixed size: a grid cell would squeeze the box below "#RRGGBB".
-                    let r = ui.add_sized([84.0, 22.0], egui::TextEdit::singleline(text).char_limit(7).font(egui::TextStyle::Monospace));
+                    let r = ui.add_sized([84.0, 22.0], theme::text_line(text).char_limit(7).font(egui::TextStyle::Monospace));
                     if r.changed() {
                         if let Some(parsed) = custom::parse_hex(text) {
                             c = parsed;
@@ -873,7 +873,9 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
         ui.label(RichText::new(line).small().color(if *bad { theme::p().bad } else { theme::p().good }));
     }
     ui.horizontal_wrapped(|ui| {
-        ui.toggle_value(&mut ed.show, "Show").on_hover_text("Draw these colours across the launcher while you edit");
+        if ui.add(theme::selectable(theme::Kind::Regular, ed.show, "Show")).on_hover_text("Draw these colours across the launcher while you edit").clicked() {
+            ed.show = !ed.show;
+        }
         if ui.add(theme::button(theme::Kind::Regular, RichText::new("Save & Apply").strong())).clicked() {
             act = Some(Act::Save { anyway: false });
         }
@@ -928,7 +930,7 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
         if ui.add(theme::button(theme::Kind::Regular, "Choose…")).clicked() {
             out = Some(PicAct::Choose);
         }
-        ui.add(egui::TextEdit::singleline(&mut ed.path_text).hint_text("The picture's full path").desired_width(240.0));
+        ui.add(theme::text_line(&mut ed.path_text).hint_text("The picture's full path").desired_width(240.0));
         if ui.add(theme::button(theme::Kind::Regular, "Use")).on_hover_text("PNG, JPEG or WebP; iPhone HEIC photos need converting").clicked() {
             out = Some(PicAct::Typed);
         }
@@ -1043,7 +1045,7 @@ fn parts_section(ui: &mut egui::Ui, ed: &mut Editor, views: &[PicView; PARTS]) -
                     if ui.add(theme::button(theme::Kind::Regular, "Choose…").small()).clicked() {
                         out = Some(PartAct::Choose(i));
                     }
-                    ui.add(egui::TextEdit::singleline(&mut ed.part_text[i]).hint_text("The picture's full path").desired_width(200.0));
+                    ui.add(theme::text_line(&mut ed.part_text[i]).hint_text("The picture's full path").desired_width(200.0));
                     if ui.add(theme::button(theme::Kind::Regular, "Use").small()).on_hover_text("PNG, JPEG or WebP").clicked() {
                         out = Some(PartAct::Typed(i));
                     }

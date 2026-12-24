@@ -1735,7 +1735,7 @@ impl App {
 
     /// The Co-op page: what co-op is, how it is turned on, and Play Co-Op.
     fn coop_page(&mut self, ui: &mut egui::Ui) {
-        skin_paint::heading(ui, theme::heading_text("Co-op"));
+        skin_paint::heading(ui, "Co-op");
         ui.label(RichText::new(COOP_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
         let running = self.child.is_some() || self.bench.is_some();
@@ -1906,7 +1906,7 @@ impl App {
         let ttw = self.ttw_benchmark();
         let suites = crate::bench::suites(ttw);
         let busy = self.child.is_some() || self.bench.is_some();
-        skin_paint::heading(ui, theme::heading_text("Benchmark"));
+        skin_paint::heading(ui, "Benchmark");
         ui.label(RichText::new(BENCH_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
         card(ui, |ui| {
@@ -1921,7 +1921,7 @@ impl App {
                     ui.radio_value(&mut self.bench_mine, false, "Fixed look");
                     ui.add_enabled_ui(!self.bench_mine, |ui| {
                         for p in [crate::bench::Preset::Vanilla, crate::bench::Preset::Enhanced] {
-                            ui.selectable_value(&mut self.bench_preset, p, p.label());
+                            theme::selectable_value(ui, &mut self.bench_preset, p, p.label());
                         }
                     });
                     let tiers = self.bench_tiers();
@@ -2518,7 +2518,7 @@ impl App {
         skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(width).resizable(false), Margin::same(margin), false, |ui| {
             skin_paint::list_fade(ui, "side_bar");
             // Closer together in a low window, so that the last ones stay in sight.
-            let each = (ui.available_height() - NAV_LINE) / (nav_pages().len() as f32 + 3.0);
+            let each = (ui.available_height() - NAV_LINE) / (nav_pages().len() + NAV_LINKS.len()) as f32;
             let gap = (each - NAV_BUTTON).clamp(2.0, 4.0);
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = gap;
@@ -2544,14 +2544,18 @@ impl App {
                 }
             }
             ui.separator();
-            if nav_button(ui, "WEBSITE", false).on_hover_text(news::SITE).clicked() {
-                launch::open_url(news::SITE);
-            }
-            if nav_button(ui, "GITHUB", false).on_hover_text(REPO).clicked() {
-                launch::open_url(REPO);
-            }
-            if nav_button(ui, "INTRODUCTION", self.intro.is_some()).on_hover_text("What NVForever adds and where to find it").clicked() {
-                self.open_intro();
+            for (link, name) in NAV_LINKS {
+                let (on, hover) = match link {
+                    NavLink::Website => (false, news::SITE),
+                    NavLink::GitHub => (false, REPO),
+                    NavLink::Introduction => (self.intro.is_some(), "What NVForever adds and where to find it"),
+                };
+                if nav_button(ui, name, on).on_hover_text(hover).clicked() {
+                    match link {
+                        NavLink::Website | NavLink::GitHub => launch::open_url(hover),
+                        NavLink::Introduction => self.open_intro(),
+                    }
+                }
             }
             });
         });
@@ -3224,15 +3228,13 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let (plate, own, line) = if on { (p.selected, p.gold, p.gold_dim) } else { (p.button, p.text, p.line) };
     // The backing goes with the words: a style's pale words on the theme's pale one cannot be read.
     let (plate, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, p.text)]);
-    let words = theme::heading_text(name);
-    let mut font = crate::fonts::title(15.0);
-    // Beside a style's picture the words stand at the left, and keep clear of it.
+    // Beside a style's picture the words stand at the left, and keep clear of it. They shrink where they
+    // would not fit in one line, with a picture or without.
     let icon = nav_icon(name).and_then(|key| Some((key, skin_paint::icon_room(ui, key, on)?)));
-    if let Some((_, room)) = icon {
-        let pad = ui.spacing().button_padding;
-        let pad = crate::button_look::look_for(ui, theme::Kind::Tab).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
-        font = fit_button_line(ui.painter(), &words, font, ink, ui.available_width() - pad - room - 8.0).1;
-    }
+    let pad = ui.spacing().button_padding;
+    let pad = crate::button_look::look_for(ui, theme::Kind::Tab).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
+    let room = ui.available_width() - pad - icon.map_or(pad, |(_, room)| room + 8.0);
+    let (words, font) = fit_button_line(ui.painter(), &theme::heading_text(name), crate::fonts::title(15.0), ink, room);
     let text = RichText::new(words).font(font).color(ink);
     let b = if icon.is_some() { theme::button(theme::Kind::Tab, (text, egui::Atom::grow())) } else { theme::button(theme::Kind::Tab, text) }
         .on(on)
@@ -3587,7 +3589,7 @@ fn part_text(v: f32) -> String {
 impl App {
     fn home_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let title = ui.heading(theme::heading_text("News"));
+            let title = skin_paint::heading(ui, "News");
             let rest = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let on = self.launcher_flag("News", true);
                 if on && !matches!(self.news_state, NewsState::Loading) && ui.add(theme::button(theme::Kind::Regular, "Refresh").small()).clicked() {
@@ -3676,7 +3678,7 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let title = ui.heading(theme::heading_text("Settings"));
+            let title = skin_paint::heading(ui, "Settings");
             let rest = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let dirty = !self.edits.is_empty();
                 if ui.add_enabled(dirty, gold_button("Save", dirty)).clicked() {
@@ -3780,8 +3782,7 @@ impl App {
     fn exe_row(&mut self, ui: &mut egui::Ui) {
         control_row(ui, |ui| {
             ui.label(RichText::new("Game program").small()).on_hover_text("[Launcher] Exe. Empty uses the program beside the launcher.");
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_size_before_wrap().x - 110.0).max(120.0)));
-            skin_paint::text_box(ui, &edit);
+            ui.add(theme::text_line(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_size_before_wrap().x - 110.0).max(120.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Choose…")).clicked() {
                 if cfg!(windows) {
                     if let Some(f) = pick_file("nvforever") {
@@ -4005,7 +4006,7 @@ impl App {
                         let mut t = v.clone();
                         egui::ComboBox::from_id_salt(key).width(control_w - 8.0).selected_text(t.clone()).show_ui(ui, |ui| {
                             for c in list.iter() {
-                                ui.selectable_value(&mut t, c.to_string(), *c);
+                                theme::selectable_value(ui, &mut t, c.to_string(), *c);
                             }
                         });
                         (t != v).then_some(t)
@@ -4033,8 +4034,7 @@ impl App {
                         }
                         Kind::Text => {
                             let mut t = v.clone();
-                            let edit = ui.add_sized([control_w, 22.0], egui::TextEdit::singleline(&mut t));
-                            skin_paint::text_box(ui, &edit);
+                            let edit = ui.add_sized([control_w, 22.0], theme::text_line(&mut t));
                             edit.changed().then_some(t)
                         }
                         }
@@ -5142,7 +5142,7 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
-            ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
+            ui.add(theme::text_line(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
             let hover = if cfg!(windows) { "Pick a program, a .sh file or an AppImage. Nothing is copied." } else { "Pick a program, a .sh file or an AppImage in a file dialog, or type its path when the system has none. Nothing is copied." };
             if ui.add(theme::button(theme::Kind::Regular, "Add a tool…")).on_hover_text(hover).clicked() {
                 if cfg!(windows) {
@@ -5247,12 +5247,12 @@ impl App {
                 let field = 320.0;
                 egui::Grid::new("tool-edit-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                     ui.label(RichText::new("Name").small().color(theme::p().weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width(field));
+                    ui.add(theme::text_line(&mut self.tool_edit_name).desired_width(field));
                     ui.end_row();
 
                     ui.label(RichText::new("Program").small().color(theme::p().weak));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width(field));
+                        ui.add(theme::text_line(&mut self.tool_edit_path).desired_width(field));
                         if ui.add(theme::button(theme::Kind::Regular, "Locate…")).clicked() {
                             if cfg!(windows) {
                                 if let Some(path) = pick_file("Locate the tool") {
@@ -5268,12 +5268,12 @@ impl App {
                     ui.end_row();
 
                     ui.label(RichText::new("Arguments").small().color(theme::p().weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width(field));
+                    ui.add(theme::text_line(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width(field));
                     ui.end_row();
 
                     ui.label(RichText::new("Start in").small().color(theme::p().weak));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width(field));
+                        ui.add(theme::text_line(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width(field));
                         if ui.add(theme::button(theme::Kind::Regular, "Browse…")).clicked() {
                             if cfg!(windows) {
                                 if let Some(path) = pick_folder("Start the tool in") {
@@ -5998,8 +5998,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 140.0).max(80.0);
-            let find = ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
-            skin_paint::text_box(ui, &find);
+            let find = ui.add(theme::text_line(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
             // Ctrl+F focused it (`mods_page` set the flag this frame).
             if std::mem::take(&mut self.find_focus) {
                 find.request_focus();
@@ -6009,7 +6008,7 @@ impl App {
                 .selected_text(MOD_FILTERS.get(self.mod_filter as usize).copied().unwrap_or(MOD_FILTERS[0]))
                 .show_ui(ui, |ui| {
                     for (id, label) in MOD_FILTERS.iter().enumerate() {
-                        ui.selectable_value(&mut self.mod_filter, id as u8, *label);
+                        theme::selectable_value(ui, &mut self.mod_filter, id as u8, *label);
                     }
                 })
                 .response
@@ -6288,8 +6287,7 @@ impl App {
             ui.label("No plugin list yet: set the game folder first, or start the game once.");
             return;
         };
-        let find = ui.add(egui::TextEdit::singleline(&mut self.plugin_find).hint_text("Find a plugin").desired_width(ui.available_width()));
-        skin_paint::text_box(ui, &find);
+        ui.add(theme::text_line(&mut self.plugin_find).hint_text("Find a plugin").desired_width(ui.available_width()));
         // The column headings, inset as the rows are. Origin sorts: A to Z, Z to A, load order.
         Frame::new().inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -6723,7 +6721,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(320.0);
                 ui.label(RichText::new("A separator. Not a mod, and it holds no plugins or loose files.").small().color(theme::p().weak));
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.separator_name).hint_text("Separator name").desired_width(300.0));
+                let edit = ui.add(theme::text_line(&mut self.separator_name).hint_text("Separator name").desired_width(300.0));
                 if self.separator_focus {
                     edit.request_focus();
                     self.separator_focus = false;
@@ -6935,7 +6933,7 @@ impl App {
                 let quick = self.quick.as_mut().unwrap();
                 ui.horizontal(|ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut quick.name).desired_width(300.0));
+                    ui.add(theme::text_line(&mut quick.name).desired_width(300.0));
                 });
                 let suggestions = quick.suggestions.clone();
                 let current = quick.name.clone();
@@ -7213,7 +7211,7 @@ impl App {
                 let manual = self.manual.as_mut().unwrap();
                 ui.horizontal(|ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut manual.name).desired_width(340.0));
+                    ui.add(theme::text_line(&mut manual.name).desired_width(340.0));
                 });
                 ui.label(RichText::new("Content").small().color(theme::p().weak));
                 egui::ScrollArea::vertical().id_salt("manual-files").max_height(list_h).show(ui, |ui| {
@@ -7724,7 +7722,7 @@ impl App {
             return;
         };
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.mod_rename_text).hint_text(&current).desired_width(ui.available_width() - 150.0));
+            ui.add(theme::text_line(&mut self.mod_rename_text).hint_text(&current).desired_width(ui.available_width() - 150.0));
             if ui.add(theme::button(theme::Kind::Regular, "Rename")).clicked() {
                 self.rename_mod_at(index);
             }
@@ -8172,7 +8170,7 @@ impl App {
             heading.on_hover_text("Pick a profile in the list below; right-click one for the rest.").context_menu(|ui| Self::profile_menu(ui, pick_owned, &mut act));
             ui.horizontal_wrapped(|ui| {
                 let name_w = (ui.available_width() - 120.0).clamp(80.0, 420.0);
-                let name_edit = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("Name this profile").desired_width(name_w));
+                let name_edit = ui.add(theme::text_line(&mut self.profile_name).hint_text("Name this profile").desired_width(name_w));
                 if name_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.ask_new_profile();
                 }
@@ -8800,7 +8798,7 @@ impl App {
         let Some(name) = self.mod_note_for.clone() else { return };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Note for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.mod_note).desired_width((ui.available_width() - 140.0).max(80.0)));
+            ui.add(theme::text_line(&mut self.mod_note).desired_width((ui.available_width() - 140.0).max(80.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Save note")).clicked() {
                 self.save_mod_note();
             }
@@ -8973,7 +8971,7 @@ impl App {
         let Some(name) = self.tags_for.clone() else { return };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Tags for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
+            ui.add(theme::text_line(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Save tags")).clicked() {
                 self.save_mod_tags();
             }
@@ -9656,10 +9654,10 @@ impl App {
             ui.add_space(8.0);
             egui::Grid::new("start_custom_fields").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Start quest");
-                ui.add(egui::TextEdit::singleline(&mut draft.quest).hint_text("FormID or editor ID; 00102037 is New Vegas").desired_width(300.0));
+                ui.add(theme::text_line(&mut draft.quest).hint_text("FormID or editor ID; 00102037 is New Vegas").desired_width(300.0));
                 ui.end_row();
                 ui.label("Intro film");
-                ui.add_enabled(!draft.no_film, egui::TextEdit::singleline(&mut draft.film).hint_text(r"a .bik file in Data\Video").desired_width(300.0));
+                ui.add_enabled(!draft.no_film, theme::text_line(&mut draft.film).hint_text(r"a .bik file in Data\Video").desired_width(300.0));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut draft.no_film, "No intro film");
@@ -9815,7 +9813,7 @@ impl App {
     }
 
     fn game_page(&mut self, ui: &mut egui::Ui) {
-        skin_paint::heading(ui, theme::heading_text("Game folder"));
+        skin_paint::heading(ui, "Game folder");
         ui.label(RichText::new("Your Fallout: New Vegas folder, the one holding Data. NVForever only reads it.").small().color(theme::p().weak));
         ui.add_space(8.0);
         card(ui, |ui| {
@@ -9823,8 +9821,7 @@ impl App {
             ui.horizontal(|ui| {
                 // Browse… and Save everywhere; Find game folder off Windows too.
                 let reserve = if cfg!(windows) { 180.0 } else { 340.0 };
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.game_edit).desired_width(ui.available_width() - reserve));
-                skin_paint::text_box(ui, &edit);
+                ui.add(theme::text_line(&mut self.game_edit).desired_width(ui.available_width() - reserve));
                 if ui.add(theme::button(theme::Kind::Regular, "Browse…")).clicked() {
                     if cfg!(windows) {
                         if let Some(d) = pick_folder("Your Fallout: New Vegas folder") {
@@ -10111,7 +10108,7 @@ fn megabytes(b: u64) -> String {
 
 /// The NIGHTLY mark beside the version (docs/design/nightly-channel.md §7).
 fn nightly_badge(ui: &mut egui::Ui, size: f32) {
-    Frame::new().fill(theme::p().gold).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(5, 1)).show(ui, |ui| {
+    Frame::new().fill(theme::p().gold).corner_radius(theme::p().radius(3)).inner_margin(Margin::symmetric(5, 1)).show(ui, |ui| {
         ui.label(RichText::new("NIGHTLY").size(size).strong().color(theme::p().on_gold));
     }).response.on_hover_text("An experimental build of the newest code, made every day and checked only by the automatic tests.");
 }
@@ -12202,7 +12199,18 @@ fn nav_pages() -> Vec<(Page, &'static str)> {
     ]
 }
 
-/// The key of a side bar button's picture in a style (`skin_geometry::ICON_KEYS`).
+/// What stands under the pages in the left column.
+#[derive(Clone, Copy)]
+enum NavLink {
+    Website,
+    GitHub,
+    Introduction,
+}
+
+const NAV_LINKS: [(NavLink, &str); 3] = [(NavLink::Website, "WEBSITE"), (NavLink::GitHub, "GITHUB"), (NavLink::Introduction, "INTRODUCTION")];
+
+/// The key of a side bar button's picture in a style (`skin_geometry::ICON_KEYS`). One without a key is
+/// drawn like the others, without a picture.
 fn nav_icon(name: &str) -> Option<&'static str> {
     Some(match name {
         "HOME" => "home",
@@ -12226,14 +12234,58 @@ mod nav_tests {
     use crate::skin_geometry::{EdgeMode, Insets, Slice, ICON_KEYS};
     use crate::theme_picture::Range;
 
+    /// The entries of the left column that the styles have no picture for yet.
+    const WITHOUT_PICTURE: [&str; 0] = [];
+
     #[test]
     fn nav_icons_have_a_key_each() {
-        let names = nav_pages().into_iter().map(|(_, n)| n).chain(["WEBSITE", "GITHUB", "INTRODUCTION"]);
-        let mut keys: Vec<_> = names.map(|n| nav_icon(n).unwrap_or_else(|| panic!("{n} has none"))).collect();
+        let names = nav_pages().into_iter().map(|(_, n)| n).chain(NAV_LINKS.map(|(_, n)| n)).filter(|n| !WITHOUT_PICTURE.contains(n));
+        let missing = "has no picture in the styles: give it a key in `nav_icon` and `ICON_KEYS` and a picture in every style, or put it into `WITHOUT_PICTURE`";
+        let mut keys: Vec<_> = names.map(|n| nav_icon(n).unwrap_or_else(|| panic!("{n} {missing}"))).collect();
         keys.sort_unstable();
         let mut all = ICON_KEYS.to_vec();
         all.sort_unstable();
         assert_eq!(keys, all);
+    }
+
+    /// A page that is added before a style has a picture for it.
+    #[test]
+    fn a_new_entry_stands_in_line_with_the_others_and_fits() {
+        use crate::skin::{self, tests as skins};
+        theme::set_palette(theme::builtin("mojave").palette);
+        const NEW: &str = "KEYBOARD AND CONTROLLER PROFILES";
+        assert!(nav_icon(NEW).is_none());
+        let left = |style: Option<&str>, name: &str| {
+            let (worn, ctx) = match style.map(|id| skins::load(skin::STYLES, id)) {
+                Some((s, ctx)) => (Some(s.worn().expect("it loads")), ctx),
+                None => (None, egui::Context::default()),
+            };
+            button_look::set(worn.as_ref().map_or([None; 3], |w| w.looks));
+            skin::set(worn);
+            let (mut tab, mut words) = (egui::Rect::NOTHING, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::Panel::left("nav").exact_size(180.0).show(ui, |ui| tab = nav_button(ui, name, false).rect);
+            });
+            skin::set(None);
+            button_look::set([None; 3]);
+            out.textures_delta.clear();
+            fn text(s: &egui::Shape, at: &mut Option<(egui::Rect, usize)>) {
+                match s {
+                    egui::Shape::Text(t) => *at = Some((t.visual_bounding_rect(), t.galley.rows.len())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| text(s, at)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| text(&s.shape, &mut words));
+            let (words, rows) = words.expect("its words");
+            assert_eq!(rows, 1, "{style:?}: {name}");
+            assert!(tab.width() <= 180.0 && tab.contains_rect(words), "{style:?}: {name} at {words:?} in {tab:?}");
+            words.left() - tab.left()
+        };
+        for style in skin::STYLES.iter().map(|s| Some(s.id)).chain([None]) {
+            let (old, new) = (left(style, "MODS"), left(style, NEW));
+            assert!((old - new).abs() <= 1.0, "{style:?}: {old} and {new}");
+        }
     }
 
     /// The boxes a page button that is on draws beside its words and picture.

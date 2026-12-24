@@ -17,6 +17,39 @@ const WORDS: f32 = 5.0;
 /// How far a theme goes towards the style that is worn, and the style's pictures towards the theme (0 to 1).
 const WAY: f32 = 0.5;
 
+/// What a colour of the palette is, for how it leans. A new colour has to be put into one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// What words and frames lie on.
+    Surface,
+    Selection,
+    Accent,
+    Words,
+    /// A word for what is well: it leans in a dark theme only.
+    Well,
+    /// A word that has to be told from the others: it stays, and only gets readable.
+    Mark,
+    /// Words on a fill of the accent or of red, which [`fit`] picks.
+    On,
+}
+
+fn group(f: Field) -> Group {
+    match f {
+        Field::Bg | Field::Panel | Field::Card | Field::Button | Field::ButtonHover | Field::ButtonActive | Field::Selected | Field::Line => Group::Surface,
+        Field::Selection => Group::Selection,
+        Field::Gold | Field::GoldHover | Field::GoldDim | Field::GoldText | Field::AccentText => Group::Accent,
+        Field::Text | Field::Weak => Group::Words,
+        Field::Good | Field::Winner => Group::Well,
+        Field::Bad | Field::Loser | Field::Separator => Group::Mark,
+        Field::OnGold | Field::OnBad => Group::On,
+    }
+}
+
+/// The colours of the palette in one of `groups`.
+fn of_groups(groups: &'static [Group]) -> impl Iterator<Item = Field> {
+    Field::ALL.into_iter().filter(|&f| groups.contains(&group(f)))
+}
+
 /// The `"blend"` of a style.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Blend {
@@ -50,17 +83,17 @@ impl Blend {
         let mut q = *p;
         let (bg, paper, accent) = (lab(p.bg), lab(self.paper), lab(self.accent));
         // Every surface keeps its step from the page.
-        for f in [Field::Bg, Field::Panel, Field::Card, Field::Button, Field::ButtonHover, Field::ButtonActive, Field::Selected, Field::Line] {
+        for f in of_groups(&[Group::Surface]) {
             let c = lab(p.get(f));
             q.set(f, rgb(mix(c, Lab { l: paper.l + (c.l - bg.l) * 0.9, ..paper }, t)));
         }
         q.selection = rgb(mix(lab(p.selection), Lab { l: paper.l - 0.12, a: paper.a + 0.01, b: paper.b + 0.03 }, t));
-        for f in [Field::Gold, Field::GoldHover, Field::GoldDim, Field::GoldText, Field::AccentText] {
+        for f in of_groups(&[Group::Accent]) {
             let c = lab(p.get(f));
             q.set(f, rgb(mix(c, Lab { l: (c.l + accent.l) / 2.0, ..accent }, t * 0.85)));
         }
         // Words turn from black to a brown ink.
-        for f in [Field::Text, Field::Weak] {
+        for f in of_groups(&[Group::Words]) {
             let c = lab(p.get(f));
             q.set(f, rgb(mix(c, Lab { l: c.l, a: 0.012, b: 0.028 }, t * 0.8)));
         }
@@ -76,14 +109,14 @@ fn towards_amber(p: &Palette) -> Palette {
         return amber;
     }
     let mut q = *p;
-    let mut lean = |fields: &[Field], t: f32| {
-        for &f in fields {
+    let mut lean = |groups: &'static [Group], t: f32| {
+        for f in of_groups(groups) {
             q.set(f, rgb(mix(lab(p.get(f)), lab(amber.get(f)), t)));
         }
     };
-    lean(&[Field::Bg, Field::Panel, Field::Card, Field::Button, Field::ButtonHover, Field::ButtonActive, Field::Selected, Field::Selection, Field::Line], WAY * 0.8);
+    lean(&[Group::Surface, Group::Selection], WAY * 0.8);
     // Less of what tells one theme from another.
-    lean(&[Field::Gold, Field::GoldHover, Field::GoldDim, Field::GoldText, Field::AccentText, Field::Text, Field::Weak, Field::Good, Field::Winner], WAY * 0.62);
+    lean(&[Group::Accent, Group::Words, Group::Well], WAY * 0.62);
     fit(&mut q, Color32::WHITE);
     q
 }
@@ -95,7 +128,7 @@ fn fit(q: &mut Palette, end: Color32) {
     let mut fit = |f: Field, on: &[Color32], least: f32| q.set(f, readable::reach(q.get(f), end, on, least, scanlines));
     fit(Field::Text, &grounds, WORDS);
     fit(Field::Weak, &grounds[..7], WORDS);
-    for f in [Field::GoldText, Field::AccentText, Field::Good, Field::Bad, Field::Winner, Field::Loser, Field::Separator] {
+    for f in [Field::GoldText, Field::AccentText].into_iter().chain(of_groups(&[Group::Well, Group::Mark])) {
         fit(f, &grounds[..5], WORDS);
     }
     for f in [Field::Gold, Field::GoldDim] {

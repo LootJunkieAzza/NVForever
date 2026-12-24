@@ -71,7 +71,7 @@ fn pairs() -> Vec<(Field, Field, f32)> {
     v.extend(ACCENT_BACKS.iter().map(|&bg| (Field::AccentText, bg, TEXT)));
     v.extend(BACKS.iter().map(|&bg| (Field::GoldText, bg, TEXT)));
     v.extend([(Field::OnGold, Field::Gold, TEXT), (Field::OnGold, Field::GoldHover, TEXT), (Field::OnBad, Field::Bad, TEXT)]);
-    for fg in [Field::Bad, Field::Good, Field::Loser, Field::Separator] {
+    for fg in [Field::Bad, Field::Good, Field::Winner, Field::Loser, Field::Separator] {
         v.extend(BACKS.iter().map(|&bg| (fg, bg, TEXT)));
     }
     v.extend(BACKS.iter().map(|&bg| (Field::GoldDim, bg, MARK)));

@@ -645,8 +645,15 @@ fn to_the_end(ui: &Ui, key: &str, words: &egui::Response) {
     }
 }
 
-/// A page's heading, with the style's ornament up to the end of the page.
-pub fn heading(ui: &mut Ui, text: impl Into<egui::RichText>) -> egui::Response {
+/// A heading in the launcher's own words, as the theme writes them, with the style's ornament up to the
+/// end of the page. Every one is made here or by [`name`] (`clippy.toml` refuses `ui.heading`).
+pub fn heading(ui: &mut Ui, text: &str) -> egui::Response {
+    name(ui, theme::heading_text(text))
+}
+
+/// A heading that holds a name, such as a mod's: it keeps its own capitals.
+#[allow(clippy::disallowed_methods)]
+pub fn name(ui: &mut Ui, text: impl Into<egui::RichText>) -> egui::Response {
     let r = ui.heading(text);
     to_the_end(ui, "heading_ornament", &r);
     r
@@ -1225,10 +1232,11 @@ pub(crate) mod tests {
     }
 
     /// Every part of a page, as `theme` draws it by itself in `plain`, else by this module.
+    #[allow(clippy::disallowed_methods)]
     fn page(ui: &mut Ui, plain: bool, text: &mut String) {
         let p = theme::p();
         if plain {
-            ui.heading("Mods");
+            ui.heading(theme::heading_text("Mods"));
             ui.label(egui::RichText::new("PROGRAM").small().strong().color(p.gold_text));
             egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(CARD_MARGIN).show(ui, |ui| ui.label("in it"));
             ui.add(egui::TextEdit::singleline(text));
@@ -1237,8 +1245,7 @@ pub(crate) mod tests {
             heading(ui, "Mods");
             section(ui, "PROGRAM");
             card(ui, |ui| ui.label("in it"));
-            let r = ui.add(egui::TextEdit::singleline(text));
-            text_box(ui, &r);
+            let r = ui.add(theme::text_line(text));
             icon(ui, "mods", r.rect, false);
             warning(ui, "not there");
         }
@@ -1551,6 +1558,21 @@ pub(crate) mod tests {
         assert_eq!((one.size(), one.center().y), (vec2(26.0, 22.0), 26.0));
         assert!(one.right() < tab.right() - 8.0 && one.right() > tab.right() - 20.0, "{one:?}");
         assert!(draw("home").is_empty());
+    }
+
+    /// [`theme::text_line`] brings the frame with it, so that a box that is added later has it too.
+    #[test]
+    fn a_text_box_has_the_frame_on_a_page_and_none_in_a_dialog() {
+        let (worn, ctx) = page_style();
+        let boxes = |worn: Option<Rc<skin::Worn>>, dialog: bool| meshes(&frame(&ctx, worn, |ui| {
+            let mut text = String::new();
+            if dialog {
+                egui::Window::new("d").show(ui.ctx(), |ui| ui.add(theme::text_line(&mut text)));
+            } else {
+                ui.add(theme::text_line(&mut text));
+            }
+        })).len();
+        assert_eq!((boxes(Some(worn.clone()), false), boxes(Some(worn), true), boxes(None, false)), (1, 0, 0));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! with or without its installed mods, and the last saved catalog shown when a fetch fails.
 
 use super::toggle::unless_running;
+use crate::skin_paint;
 use crate::theme;
 use super::*;
 
@@ -107,7 +108,7 @@ impl Browser {
         };
         let response = egui::Modal::new(egui::Id::unique("manage-codemod-sources")).show(ctx, |ui| {
             ui.set_width(520.0f32.min(ui.ctx().content_rect().width() - 48.0));
-            ui.heading("Manage sources");
+            skin_paint::heading(ui, "Manage sources");
             if let Some(Some(words)) = locked {
                 ui.colored_label(theme::p().gold, words);
             }
@@ -123,7 +124,7 @@ impl Browser {
             ui.strong("Add a source");
             ui.label("Paste a GitHub owner/repo or an add-source link, then check it.");
             ui.add(
-                egui::TextEdit::singleline(&mut panel.input)
+                theme::text_line(&mut panel.input)
                     .desired_width(ui.available_width())
                     .char_limit(512),
             );
@@ -298,7 +299,7 @@ impl Browser {
         let (mut keep, mut both, mut cancel) = (false, false, false);
         egui::Modal::new(egui::Id::unique("remove-codemod-source")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Remove source");
+            skin_paint::heading(ui, "Remove source");
             ui.label(&removal.repo.0);
             if ids.is_empty() {
                 ui.label("No code mods are installed from it.");

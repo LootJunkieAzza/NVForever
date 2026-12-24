@@ -236,6 +236,9 @@ macro_rules! fields {
         pub enum Field { $($name),+ }
 
         impl Field {
+            /// How many there are: `ALL` does not compile without a new one.
+            const COUNT: usize = [$(stringify!($name)),+].len();
+
             /// The `theme.json` key (the `Palette` field's name).
             pub fn key(self) -> &'static str {
                 match self { $(Field::$name => stringify!($field)),+ }
@@ -248,6 +251,9 @@ macro_rules! fields {
 
         impl Palette {
             pub fn get(&self, f: Field) -> Color32 {
+                // Does not compile when a colour of the palette is missing in this list, where the theme
+                // editor, `theme.json` and the styles would not know it.
+                let Palette { $($field: _,)+ corner: _, upper_headings: _, glow: _, scanlines: _ } = self;
                 match f { $(Field::$name => self.$field),+ }
             }
 
@@ -288,7 +294,7 @@ fields! {
 #[cfg(feature = "desktop")]
 impl Field {
     /// Every colour, in the editor's order.
-    pub const ALL: [Field; 23] = [
+    pub const ALL: [Field; Field::COUNT] = [
         Field::Bg,
         Field::Panel,
         Field::Card,
@@ -1016,6 +1022,61 @@ mod tests {
         }
     }
 
+    /// A colour written into a page stays as it is in every theme and style, so a page takes its colours
+    /// from [`p`]. What is left here is not the look of the launcher.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_pages_have_no_colours_of_their_own() {
+        const FINE: [&str; 9] = [
+            // The shade over a page that is off, which is black in every theme.
+            "ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(115));",
+            // The player's own colour of a separator, and the colour they pick in the theme editor.
+            "let colour = self.mod_rows[i].colour.map(",
+            "*c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);",
+            // Words that are measured, not drawn.
+            "ui.painter().layout_no_wrap(t.into(), font.clone(), Color32::WHITE).size().x",
+            // Pictures: their pixels, drawn as they are, and the bounds of what can be in one.
+            "p.0 = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array();",
+            "dark = Color32::from_rgb(dark.r().min(bg.r())",
+            "light = Color32::from_rgb(light.r().max(bg.r())",
+            "painter.image(texture.id(), rect, uv, Color32::WHITE);",
+            "readable::min_panel_alpha_over(&ed.draft.palette, Color32::BLACK, Color32::WHITE);",
+        ];
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut all = Vec::new();
+        files(src, &mut all);
+        // What makes the colours: themes, styles and pictures. The phone's launcher has its own look.
+        const MAKERS: [&str; 10] = ["theme.rs", "custom_theme.rs", "theme_picture.rs", "readable.rs", "blend.rs", "skin.rs", "skin_paint.rs", "skin_geometry.rs", "button_look.rs", "mobile.rs"];
+        let mut own = Vec::new();
+        for path in all {
+            let name = path.strip_prefix(src).unwrap();
+            if MAKERS.iter().any(|m| name == std::path::Path::new(m)) || name.starts_with("mobile") || name.ends_with("tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut in_tests = false;
+            for (n, line) in text.lines().enumerate() {
+                // A module of tests ends with a brace at the start of a line.
+                in_tests = (in_tests || line.starts_with("#[cfg(test)]")) && line != "}";
+                let made = line.split("Color32::").skip(1).any(|c| c.starts_with("from_") || (c.starts_with(|c: char| c.is_ascii_uppercase()) && !c.starts_with("TRANSPARENT") && !c.starts_with("PLACEHOLDER")));
+                if made && !in_tests && !FINE.iter().any(|f| line.contains(f)) {
+                    own.push(format!("{}:{}: {}", name.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(own.is_empty(), "take these from `theme::p()`, or add a colour to `Palette`: {own:#?}");
+    }
+
     #[test]
     fn fields_round_trip() {
         let mut p = CLASSIC;
@@ -1389,7 +1450,7 @@ mod tests {
             ui.add(button(Kind::Regular, "Button"));
             ui.add(button(Kind::Tab, "Tab").fill(p.selected));
             ui.add(selectable(Kind::Regular, true, "On"));
-            ui.add(egui::TextEdit::singleline(&mut words));
+            ui.add(text_line(&mut words));
             ui.add(button(Kind::Own, "Gold").fill(p.gold));
         };
         let seen = fills(150, 180, &mut page);
@@ -1665,7 +1726,7 @@ impl egui::Widget for ThemedButton<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         #[cfg(feature = "desktop")]
         if self.frame != Some(false) {
-            if let Some(look) = crate::button_look::look_for(ui, self.kind) {
+            if let Some(look) = self.look(ui) {
                 return self.with_look(ui, look, |b, ui| egui::Widget::ui(b, ui));
             }
         }
@@ -1676,6 +1737,16 @@ impl egui::Widget for ThemedButton<'_> {
 #[cfg(feature = "desktop")]
 #[allow(clippy::disallowed_methods)]
 impl ThemedButton<'_> {
+    /// The pictures it wears. A choice has to show that it is made: where a regular button has no picture
+    /// for that and would only look pressed in, it wears a page button's, on or off.
+    fn look(&self, ui: &egui::Ui) -> Option<crate::button_look::Look> {
+        let own = crate::button_look::look_for(ui, self.kind)?;
+        if self.kind != Kind::Regular || self.selected.is_none() || own.selected.is_some() {
+            return Some(own);
+        }
+        crate::button_look::look_for(ui, Kind::Tab).filter(|page| page.selected.is_some()).or(Some(own))
+    }
+
     /// The button over its picture: egui's button with no fill or stroke of its own, between a
     /// slot kept for the picture, the tint and the plate. `add` puts that button into the window.
     fn with_look(self, ui: &mut egui::Ui, look: crate::button_look::Look, add: impl FnOnce(egui::Button, &mut egui::Ui) -> egui::Response) -> egui::Response {
@@ -1803,4 +1874,56 @@ pub fn button<'a>(kind: Kind, atoms: impl egui::IntoAtoms<'a>) -> ThemedButton<'
 #[cfg(feature = "desktop")]
 pub fn selectable<'a>(kind: Kind, selected: bool, atoms: impl egui::IntoAtoms<'a>) -> ThemedButton<'a> {
     ThemedButton { selected: Some(selected), ..button(kind, atoms) }
+}
+
+/// `ui.selectable_value` as a regular button of the launcher. Without a picture it draws the same.
+#[cfg(feature = "desktop")]
+pub fn selectable_value<'a, V: PartialEq>(ui: &mut egui::Ui, current: &mut V, value: V, atoms: impl egui::IntoAtoms<'a>) -> egui::Response {
+    let mut r = ui.add(selectable(Kind::Regular, *current == value, atoms));
+    if r.clicked() && *current != value {
+        *current = value;
+        r.mark_changed();
+    }
+    r
+}
+
+/// A text box of the launcher in one line, with the frame of the style in use. Every one is made here,
+/// never with `egui::TextEdit` directly (`clippy.toml` refuses that). Without a style it draws the same.
+#[cfg(feature = "desktop")]
+#[allow(clippy::disallowed_methods)]
+pub fn text_line(text: &mut dyn egui::TextBuffer) -> TextLine<'_> {
+    TextLine(egui::TextEdit::singleline(text))
+}
+
+/// A text box: built by [`text_line`], added with `ui.add`.
+#[cfg(feature = "desktop")]
+pub struct TextLine<'a>(egui::TextEdit<'a>);
+
+#[cfg(feature = "desktop")]
+impl TextLine<'_> {
+    pub fn hint_text(self, hint: impl Into<egui::WidgetText>) -> Self {
+        let hint: egui::WidgetText = hint.into();
+        Self(self.0.hint_text(hint))
+    }
+
+    pub fn desired_width(self, width: f32) -> Self {
+        Self(self.0.desired_width(width))
+    }
+
+    pub fn char_limit(self, most: usize) -> Self {
+        Self(self.0.char_limit(most))
+    }
+
+    pub fn font(self, font: egui::TextStyle) -> Self {
+        Self(self.0.font(font))
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl egui::Widget for TextLine<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let r = ui.add(self.0);
+        crate::skin_paint::text_box(ui, &r);
+        r
+    }
 }

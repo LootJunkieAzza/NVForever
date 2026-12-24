@@ -395,6 +395,35 @@ unknown: none, the default). The group is hidden while no style is built in (`sr
 one is on, a player theme's background and button pictures rest; while the theme editor's **Show** is
 on, the style does [design: #6949].
 
+### Adding to the launcher
+
+What is added to the launcher has to look right in every theme, in every style and without one. That
+works by itself when each thing is made in its one place. The guard is what stops a change that goes
+round it: clippy, the compiler or a test [design: #6949].
+
+| Added | Make it with | Guard |
+|---|---|---|
+| Button, choice, "…" menu | `theme::button`, `theme::selectable`, `theme::selectable_value`, `theme::menu_button` | `clippy.toml` |
+| Text box in one line | `theme::text_line` (one with more lines: add a wrapper beside it) | `clippy.toml` |
+| Page heading | `skin_paint::heading`; `skin_paint::name` for one that is a name, such as a mod's | `clippy.toml` |
+| Colour on a page | `theme::p()` | test `the_pages_have_no_colours_of_their_own` |
+| Colour of the palette | a field of `Palette`, in `fields!` (`src/theme.rs`) and in a group in `blend.rs` | the compiler |
+| Entry of the side bar | `nav_pages` or `NAV_LINKS` (`src/app.rs`) | test `nav_icons_have_a_key_each` |
+| Part of a style | `PARTS` (`src/skin.rs`) and a picture in every built-in style | tests in `src/skin.rs` |
+| Theme or style | `THEMES`, `STYLES` | the tests run over all of them |
+
+- An entry of the side bar without a picture is drawn like the others, in one line and without the
+  picture, so nothing breaks before the art is there. The test asks for the picture or for the entry's
+  name in `WITHOUT_PICTURE`.
+- A choice (`theme::selectable`, `theme::selectable_value`) wears a page button's pictures in a style that
+  has none for a regular button that is on, so the one that is made is the bright one.
+- No guard watches these, so look for them in a review: a card is `skin_paint::card`, the small title
+  over a group `skin_paint::section`, a warning on a page `skin_paint::warning`, and words on a bar go
+  through `skin_paint::words`, which picks a colour that can be read on the bar's picture.
+- A style dresses the pages and the bars only. The same wrappers draw plain in dialogs, menus, popups
+  and the theme editor, so they can be used everywhere.
+- Look at a change without a style and in every style, at the usual window size and at the smallest.
+
 ## Rules it keeps
 
 - Writes only NVForever's own files (the INI, `plugins.txt`), through

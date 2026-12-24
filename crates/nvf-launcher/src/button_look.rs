@@ -860,6 +860,38 @@ mod tests {
         assert_eq!(ours, frame(false, |ui| drop(ui.menu_button("More", |_| ()))));
     }
 
+    #[allow(clippy::disallowed_methods)]
+    #[test]
+    fn a_choice_is_eguis_own_without_one_and_wears_the_picture() {
+        set([None; 3]);
+        for now in [1, 2] {
+            let ours = frame(false, |ui| drop(theme::selectable_value(ui, &mut { now }, 1, "One")));
+            assert_eq!(ours, frame(false, |ui| drop(ui.selectable_value(&mut { now }, 1, "One"))), "{now}");
+        }
+        set([Some(only(cut(7, range(20, 20)))); 3]);
+        let dressed = frame(false, |ui| drop(theme::selectable_value(ui, &mut 1, 1, "One")));
+        set([None; 3]);
+        assert!(dressed.contains("Managed(7)"), "{dressed}");
+    }
+
+    #[test]
+    fn a_choice_that_is_made_has_a_picture_that_says_so() {
+        let regular = only(cut(7, range(20, 20)));
+        let page = Look { selected: Some(cut(9, range(20, 20))), ..only(cut(8, range(20, 20))) };
+        let drawn = |looks, on| {
+            set(looks);
+            let shapes = frame(false, |ui| drop(ui.add(theme::selectable(Kind::Regular, on, "One"))));
+            set([None; 3]);
+            [7, 8, 9].map(|id| shapes.contains(&format!("Managed({id})")))
+        };
+        let looks = [None, Some(regular), Some(page)];
+        assert_eq!((drawn(looks, false), drawn(looks, true)), ([false, true, false], [false, false, true]));
+        // A regular button with a picture of its own for it keeps that, and so does one where no page button has any.
+        let looks = [None, Some(Look { selected: Some(cut(9, range(20, 20))), ..regular }), Some(only(cut(8, range(20, 20))))];
+        assert_eq!(drawn(looks, true), [false, false, true]);
+        assert_eq!(drawn([None, Some(regular), Some(only(cut(8, range(20, 20))))], true), [true, false, false]);
+    }
+
     #[test]
     fn more_wears_the_button_picture() {
         set([Some(only(cut(7, range(20, 20)))); 3]);

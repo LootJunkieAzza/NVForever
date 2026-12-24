@@ -267,6 +267,28 @@ impl File {
     }
 }
 
+/// What a style can draw beside the buttons and icons, and what each is for its colours in a theme.
+/// `skin_paint` asks for a part by its name here.
+pub const PARTS: [(&str, Role); 17] = [
+    ("top_bar", Role::Bar),
+    ("side_bar", Role::Bar),
+    ("bottom_bar", Role::Bar),
+    ("top_bar_centre", Role::Bar),
+    ("top_bar_readout", Role::Bar),
+    ("bottom_bar_strip", Role::Bar),
+    ("message_frame", Role::Bar),
+    ("warning_plate", Role::Bar),
+    ("page_scene", Role::Scene),
+    ("content_frame", Role::Page),
+    ("content_decoration", Role::Keep),
+    ("card_frame", Role::Frame),
+    ("text_box_frame", Role::Ornament),
+    ("selected_marker", Role::Ornament),
+    ("heading_ornament", Role::Ornament),
+    ("section_ornament", Role::Ornament),
+    ("title_ornament", Role::Ornament),
+];
+
 /// What the picture `name` is, for its colours in a theme.
 fn role(name: &str) -> Role {
     let (name, case) = name.split_once('.').unwrap_or((name, ""));
@@ -274,13 +296,12 @@ fn role(name: &str) -> Role {
         "icon" => Role::Icon,
         "main_button" => Role::Play,
         "page_button" if case == "selected" => Role::OpenPage,
-        "page_scene" => Role::Scene,
-        "content_decoration" => Role::Keep,
-        "content_frame" => Role::Page,
-        "card_frame" => Role::Frame,
-        "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" if case == "light" => Role::LightOrnament,
-        "selected_marker" | "text_box_frame" | "heading_ornament" | "section_ornament" | "title_ornament" => Role::Ornament,
-        _ => Role::Bar,
+        "button" | "page_button" => Role::Bar,
+        _ => match PARTS.iter().find(|part| part.0 == name).map(|part| part.1) {
+            Some(Role::Ornament) if case == "light" => Role::LightOrnament,
+            Some(role) => role,
+            None => Role::Bar,
+        },
     }
 }
 
@@ -357,6 +378,8 @@ impl Worn {
 
     /// The picture of a part, as it suits the theme in use.
     pub fn art(&self, part: &str) -> Option<&Rc<Art>> {
+        #[cfg(test)]
+        assert!(PARTS.iter().any(|p| p.0 == part), "`skin::PARTS` has no part {part}");
         self.get(part, "light", theme::dark_text(&theme::p()))
     }
 
@@ -649,12 +672,8 @@ pub(crate) mod tests {
         serde_json::from_str(style.json).unwrap()
     }
 
-    /// What a `skin.json` can hold.
-    const KEYS: [&str; 26] = [
-        "format", "author", "metrics", "ink", "blend", "icons", "main_button", "button", "page_button",
-        "top_bar", "side_bar", "bottom_bar", "top_bar_centre", "top_bar_readout", "bottom_bar_strip", "message_frame", "page_scene", "content_frame",
-        "content_decoration", "card_frame", "text_box_frame", "selected_marker", "heading_ornament", "section_ornament", "title_ornament", "warning_plate",
-    ];
+    /// What a `skin.json` can hold beside its [`PARTS`].
+    const KEYS: [&str; 9] = ["format", "author", "metrics", "ink", "blend", "icons", "main_button", "button", "page_button"];
 
     const PLAIN: &str = r#"{"format":1,"author":"A","metrics":{"top_bar_height":88},
         "top_bar":{"file":"bar.png","insets":[8,2,6,2],"text":[4,4,4,4],"edge":"repeat"},
@@ -1154,7 +1173,7 @@ pub(crate) mod tests {
             let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(s.json).unwrap_or_else(|e| panic!("{}: {e}", s.id));
             assert!(s.author().is_some(), "{}: nobody is credited", s.id);
             for key in map.keys() {
-                assert!(KEYS.contains(&key.as_str()), "{}: no part is called {key}", s.id);
+                assert!(KEYS.contains(&key.as_str()) || PARTS.iter().any(|p| p.0 == key), "{}: no part is called {key}", s.id);
             }
             let named: BTreeSet<String> = file(s).pictures().into_iter().map(|(_, part)| part.file).collect();
             let embedded: BTreeSet<String> = s.pictures.iter().map(|(n, _)| n.to_string()).collect();
