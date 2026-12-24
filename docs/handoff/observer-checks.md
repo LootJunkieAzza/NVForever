@@ -1964,7 +1964,7 @@ Fallout Behavior, Weapon Drawn, Continue During Combat).
     `"hNVSE"`; and for the plugins whose registered name no page gives (ITR, One111,
     ppNVSE, vheyes-nvse), the name each prints in `nvse.log` and its version. In the same
     run `IsDLLLoaded` with each plugin's file name without `.dll`, for
-    `fnv_game::nvse_plugins::DLLS`, which still lists only the five plugins of the first
+    `fnv_extender::nvse_plugins::DLLS`, which still lists only the five plugins of the first
     probe install.
 
 ## Added 2026-11-12 (created actors' editor location, issue #2278)
@@ -2041,7 +2041,7 @@ heading 75) with NVFExtProbe.esp loaded, as the jip-probes sets run.
 
 127. **Do a quest's conditions open its lines to a voice type without Allow Default
      Dialog?** (P1; #2378, actor-flags.md §9.) Ours since #2378: yes [hypothesis from the
-     data: ED-E's greetings, the securitrons' "Engaging target." and the first-generation
+     data: ED-E's greetings, the securitrons' attack line and the first-generation
      super mutants' death lines have no conditions of their own, only their quests name
      the speaker]. One consequence to check: the Generic quest's conditions list
      FemaleAdult11, so Julie Farkas (Old Mormon Fort) now has Generic's Goodbye
@@ -2730,14 +2730,14 @@ already talking takes over at once, same topic or another; nothing is queued or 
     Bleak Venom: note the prompt's words and buttons. Then hit a target and count the hits
     until the poison's effect stops coming (watch its Health or the Pip-Boy's weapon
     card). Try it with a pistol in hand too: refused (sPoisonNoWeaponMessage) or not?
-190. **Where does the grenade indicator stand?** (P3; `nvf_play::grenade_indicator`.) The menu
-    files give its picture (`template_explosive_indicator`, an arc with a point) and an
-    empty `Explosive_positioning_rect` the game's code moves [documented]. NVForever puts
-    it on the grenade upright while the grenade is in view, else on the view's edge
-    turned to point at it, for a grenade whose blast radius + 64 reaches the player
-    [hypothesis: all of it]. Throw a frag grenade near your feet, then one behind you, and
-    take a frame of each: where is the mark, is it turned, does it show for one landing
-    far off, and does it show for your own grenade?
+190. **How near does a grenade show its indicator, and does your own?** (P3;
+    `nvf_play::grenade_indicator`.) The place and the turn are settled by the owner's word
+    (2026-12-22, #9664; hud.md §15): the mark stays round the crosshair and turns so its
+    point faces the explosive. Left to answer: NVForever shows it for a grenade whose blast
+    radius + 64 reaches the player [hypothesis], and for the player's own once it is 0.5 s
+    out of the hand [design]. Have a frag grenade land near you, then others farther and
+    farther off, and take a frame of each: at what distance does the mark stop showing?
+    Then throw one of your own at your feet: does it show, and how soon after the throw?
 191. **What does the idle vanity camera do?** (P3; `nvf_play::vanity`.) The master sets
     `fVanityModeAutoDelay` to 120 [observed]; NVForever takes it as the seconds without
     input before the camera circles the player, turning 0.15 rad/s, ended by any input
@@ -3551,10 +3551,9 @@ already talking takes over at once, same topic or another; nothing is queued or 
      the later one [observed: records]:
      - On House's path, install the override chip in the Hoover Dam control room
        (VHDControlOverrideBoxSCRIPT runs `VHDMainControlPanel1REF.StartConversation
-       Player, Greeting`). Does the panel say 0x001554D8 ("I knew you'd make it.
-       Resourceful, as always."; VHDHouseBattle, Say Once) or House's generic Lucky 38
-       greeting 0x00125EBD ("The Legion's assault could begin at any moment.";
-       VDialogueMrHouse)? Both quests are priority 55; the generic line is stored first.
+       Player, Greeting`). Does the panel say 0x001554D8 (his welcome at the dam;
+       VHDHouseBattle, Say Once) or House's generic Lucky 38 greeting 0x00125EBD (about
+       the Legion's coming assault; VDialogueMrHouse)? Both quests are priority 55; the generic line is stored first.
      - In Fallout 3 (or TTW), talk to Doctor Zimmer in Rivet City before The Replicated
        Man starts: the hire line 0x0002026A (MS08, Say Once) or MS08Fin's goodbye
        0x000C84FF ("Our dealings are done...")? Both priority 50; the goodbye is stored first.

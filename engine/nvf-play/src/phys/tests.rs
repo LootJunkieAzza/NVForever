@@ -2,6 +2,7 @@
 //! must come out the same whatever order the loader finishes cells in, the same as
 //! loading every cell on the main thread, and the same on every run.
 
+use fnv_extender::traits::*;
 use super::*;
 use fnv_collide::{CollisionObject, Iso, Motion, Shape};
 use fnv_phys::{CharacterInput, PreparedRef, PreparedTerrain, RefPose};

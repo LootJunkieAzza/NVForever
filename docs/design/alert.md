@@ -208,6 +208,28 @@ docs/spec-notes/crime-karma.md); the player's reputation does not.
   that kind <s> s ago (group cooldown)`) and counted in the summary's `held back by the
   group cooldown`.
 
+### 4.1 Under fire with nobody left to fight (#9602)
+
+A fighter in Combat ignores noises [documented, above], so the shots of a second enemy it
+has not detected left it no alarm. When its own target died it went back to Normal and
+walked off under fire [observed: player report R-LKH8ZT5D, NVForever 0.10.1: Paladin Hoss
+and the super mutants of Falls Church]. The rule (`fnv_game::under_fire`) [design; what the
+original does: observer check 9602-fired-at-when-the-target-dies]:
+
+- Every NPC's shot notes whom the shooter, in Combat, fights (`Game::note_shot`). The
+  player's shots are not noted.
+- An actor in Alert, Combat or Lost that detects no target of its own is alarmed, at each
+  settle, at the place of every enemy that shot at it in the last 10 s
+  (`UNDER_FIRE_SECONDS`) and still fights it. So it does not go back to Normal [documented:
+  Combat → Normal needs "nothing in my alert list"]: it goes Lost, searches where the
+  shooter stood when it fired, and is in Combat with it once it detects it.
+- If its records would leave the shooter alone it holds a grudge, as if hit
+  (combat-ai.md §12.4). An ally's or friend's shots are strays.
+- An actor with a target it detects keeps to it, and one in Normal is left to what it
+  hears. The alarm is the fighter's own; how far alarms reach is unchanged (#8021).
+- An actor someone in Combat is fighting (`Game::fought_by_someone`) says no ObserveCombat
+  line (`fnv_ai::social`).
+
 ## 5. What actors do
 
 - **Weapon** (engine `alert.rs`): in a combat state, or after SetAlert 1, the actor draws

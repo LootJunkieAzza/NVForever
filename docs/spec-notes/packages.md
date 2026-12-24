@@ -247,6 +247,15 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
 - A script package (`AddScriptPackage`) takes precedence over all other packages until
   it is done; an actor has one at a time; without Must Complete / Must Reach Location it
   is removed at the next evaluation; it is saved with the game.
+- A script package that is a Dialogue package talking to another actor goes at once when its
+  talk (its conversation, or its Say To line and what that leads on to) is over, and the
+  actor chooses again: the 14.4 s a finished script package otherwise stays (§4) and
+  Continue If PC Near do not keep it; a schedule duration still running does [hypothesis,
+  #9161, `Game::let_go_script_talk`: TTW's Protector Casdin refuses the player while
+  Defender Morgan's current package is FFOutcastMorganYellForCasdin 0x0A0777B5, one Say To
+  line to him; the package's goal was marked as the line ended, but no choice followed for
+  14.4 to 24.4 s, or while the player stayed near with that flag; observer check
+  9161-script-talk-package-end]. A talk with the player is left as it was.
 - The same package added again while it is still the actor's current one and its goal
   was met (no choice has dropped it yet) begins afresh: the goal is forgotten and the AI
   takes it up anew, as after ResetAI, and as a newly given package its schedule duration
@@ -543,7 +552,13 @@ location, in cell (radius ignored), near reference; the radius is editable.
   - **A target other than the player** (an actor, or a talking activator, which speaks
     for its talking actor): the actor goes up to it as to the player and starts a
     conversation between actors (`Game::start_actor_conversation`, dialogue.md §5.1);
-    the package lasts while the two talk (issue #2451: Veronica's
+    the package lasts while the two talk, also when their lines fail its own conditions
+    (#9508, dialogue.md §5.1). A walk up that ends farther off than any way to the target
+    can (its activate distance and the navmesh snap radius, 512), its body stopped on the
+    way, opens no talk from there: the actor waits, tries again with growing waits (2 to
+    16 s) and sets the package aside after 180 s of it [design, #9491: TTW's
+    MQ04MabelTalktoMartha talked from 1,759 units away; hypothesis: the original's package
+    goes on walking, observer check 9491-walk-up-cut-short] (issue #2451: Veronica's
     FollowersVeronicaForceGreetIntercom, target HVIntercomREF). Only the player is
     measured for a clear line. Before, such packages were parked "not carried out"; the
     masters' others are the Strip's VStripSS1* street scenes and
@@ -562,8 +577,8 @@ location, in cell (radius ignored), near reference; the radius is editable.
     file's, or for a line with none its timed length, as for any said line
     (`Game::say`); a line cut short ends the package too. A topic with no line to say
     ends the package at once [our choice]. A Say To line to another actor that leads on
-    to a conversation (dialogue.md §5.1) holds the package for its own line only; the
-    conversation goes on after [hypothesis]. A Say To line starts no
+    to a conversation (dialogue.md §5.1) holds the package until that is over
+    [hypothesis, #9508; before, for its own line only]. A Say To line starts no
     `TRIGGER_AGAIN_SECONDS` wait (it opens no conversation) [design]. Before #7416 the
     package was done the update its line started (`fnv_ai` `talk_start`), so a tour
     hand-over such as Sarah's cut in while she still spoke.
@@ -1290,7 +1305,12 @@ packages, packages in no list, placed actors whose base lists packages).
   `Game::let_go_talked_package` [hypothesis, from the data: Camp McCarran's
   V22AngelaWilliamsTalkTrigger, SCPT 0x0017B776, takes the controls every frame
   Angela's Dialogue package is current and only her greeting gives them back; REPCONN's
-  HarlandResetTrigger uses ResetAI to have Harland greet again; #6807]), and whether "radius 0" tests the reference's box (the
+  HarlandResetTrigger uses ResetAI to have Harland greet again; #6807]), whether an actor
+  running any other package chooses again as the conversation ends (NVForever: yes, by the
+  periodic choice's rules, so a Must Complete package still holds it, and only when some
+  package is valid [hypothesis, from the
+  data: Doctor Lesko's injection in Fallout 3's MS04 has no EvaluatePackage and a timer that
+  leaves room for it only if he starts at once; #9605]), and whether "radius 0" tests the reference's box (the
   data says so, §2; the documentation does not).
 - The sandbox and ambush settings' values in the game (capture with `GetGameSetting`).
 - Low-level processing: whether and how unloaded actors advance their packages (the
@@ -1479,7 +1499,10 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   is a resident in Combat, or the player while someone in Combat (not Alert or Lost: a
   search is no fight) fights it within 1,500 units of it. The player's teammates, those
   following someone (Follow, Accompany) and allies or friends of the fighter by faction
-  take a side and do not run. It runs from the middle of the fighters within 1,500
+  take a side and do not run. Nor does an actor made a helper in that fight (an assist
+  grudge or an ally's call, `social::helps_in`), from that moment, before its own combat
+  state starts; one made a helper while it runs stops running [design, #9221: a super
+  mutant ran from a protectron in the frame it took up the fight against it]. It runs from the middle of the fighters within 1,500
   units, not only the nearest, so as not to run into the fight's far side [design for
   each: review of #1216; tests `spectators_run_only_from_a_real_fight_and_not_the_players_side`].
   While it runs from the fight or watches it from its spot, GetCurrentAIProcedure reads 9
@@ -1501,8 +1524,8 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
 - Checks: fnv-ai tests `an_actor_next_to_the_player_chatters_now_and_then`,
   `a_spectator_runs_from_a_fight_that_comes_too_close`; fnv-nav
   `places_to_avoid_cost_more_and_are_gone_round`; smoke `player-fire-comment` (Easy
-  Pete: "What in tarnation?") and `observe-combat-comment` (Easy Pete: "Look at 'em
-  go!" while a cazador fights the player, then runs from it).
+  Pete's comment) and `observe-combat-comment` (Easy Pete's comment while a cazador
+  fights the player, then runs from it).
 
 ### 7.7 Not built, and why
 

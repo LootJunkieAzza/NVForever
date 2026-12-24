@@ -82,6 +82,7 @@
 //! (the unarmed walk and run), the body plays the right one mirrored, the arms their own
 //! (`mirror_legs`).
 
+use fnv_extender::traits::*;
 use crate::actors::{part_uses, ActorWorld};
 use crate::idles::{IdleSlot, PlayerIdles};
 use crate::sky::{Sun, ARMS_LAYER, BODY_LAYER, SHADOW_LAYER};
@@ -211,11 +212,11 @@ fn glance_turn(face: nvf_play::pipboy::glance::GlanceFace, scale: f32, shift: Ve
     (turn, turn * (base - c) + c, depth)
 }
 
-/// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
-/// Weapon Inertia switch, first person, no idle holding the view) and not under the full Pip-Boy,
-/// but under the live one, which keeps it ([`GLANCE_SWAY`]).
-pub fn sway_runs(advanced: bool, switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
-    advanced && switch && !third_view && !idle_holds && (!pipboy_up || live)
+/// Whether the arms' sway runs this frame: the Weapon Inertia switch (alone: the Global Toggle
+/// does not reach it [owner 2026-12-23, #9744]), first person, no idle holding the view, and not
+/// under the full Pip-Boy, but under the live one, which keeps it ([`GLANCE_SWAY`]).
+pub fn sway_runs(switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
+    switch && !third_view && !idle_holds && (!pipboy_up || live)
 }
 
 /// The clock the arms' sway and the first-person head bob step on: the game's `dt`, but
@@ -2092,6 +2093,8 @@ struct Motion {
     /// A script moving the upper body by nodes holds the motion back
     /// ([`script_moves_body`]); logged as that starts.
     third_stood_down: bool,
+    /// V.A.T.S. shots seen so far this stay: each new one logs the body's aim (`vats_aim`).
+    vats_shots: u32,
 }
 
 impl Motion {
@@ -2167,6 +2170,7 @@ impl Default for Motion {
             neck_clear_told: false,
             third_log: 0.0,
             third_stood_down: false,
+            vats_shots: 0,
         }
     }
 }
@@ -2746,6 +2750,8 @@ mod sequence_pose_aid;
 
 #[path = "player_body/mirror_legs.rs"]
 mod mirror_legs;
+#[path = "player_body/vats_aim.rs"]
+mod vats_aim;
 
 pub struct PlayerBodyPlugin {
     /// `--first-person-body`.
@@ -3135,8 +3141,8 @@ fn ensure_body(
     // The look chosen in the character creator (docs/spec-notes/character-creator.md §5).
     let look = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.look.as_ref()).map(nvf_play::creator::actor_look);
     let state = &mut *state;
-    let force_body = update_3d || pipboy_reset || (equip_mask & !fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
-    let force_weapon = update_3d || (equip_mask & fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+    let force_body = update_3d || pipboy_reset || (equip_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+    let force_weapon = update_3d || (equip_mask & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
     if update_3d {
         state.force_anim_refresh = true;
     }
@@ -6780,7 +6786,8 @@ fn drive_body(
         }
     }
     // The switches of Advanced movement (`nvf_play::inertia::MovementInertia`, the main
-    // switch over all; the sway's, the head bob's and the breath's are `PlayerBody`'s).
+    // switch over all but the recoil and the sway, #9744; the sway's, the head bob's and the
+    // breath's are `PlayerBody`'s).
     let smooth_with = inertia.as_deref().filter(|i| i.smooth_hands());
     let smooth = smooth_with.is_some();
     let advanced = inertia.as_deref().is_none_or(|i| i.advanced);
@@ -6959,6 +6966,12 @@ fn drive_body(
     let root = Transform { translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset, rotation: heading_turn * lean * body_motion.root_rotation, scale: Vec3::splat(body.scale * script_scale) };
     let third = Posed { root, look_pitch: player.pitch, special: &idles.third, sequences: &sequences.third, sequence_dt: dt, pipboy_dt: 0.0, pipboy: None, glance: false, pipboy_seek: None, check: Some((want, &mut check.0)), sway: SwayPose::NONE, sights: None, motion: (!body_motion.is_none()).then_some((body_motion, m.third_square)) };
     let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
+    // The body's aim at each V.A.T.S. shot, in the pose that shows it (#9478).
+    let vats_shots = vats.as_deref().map_or(0, nvf_play::vats_mode::VatsMode::shots_fired);
+    if third_view && vats_shots > m.vats_shots {
+        vats_aim::log(vats_shots, frame.pitch, player.eye(), vats.as_deref().and_then(nvf_play::vats_mode::VatsMode::focus), stance, &body.third.animator.layers);
+    }
+    m.vats_shots = vats_shots;
     // The third-person body's melee attack clip carries the player by its root's travel
     // (actors.md §8.13), turned by the heading and scaled with the body.
     if let Some(d) = body.third.carry.filter(|_| dt > 0.0) {
@@ -7040,7 +7053,7 @@ fn drive_body(
             punch: if live { Vec3::ZERO } else { punch },
             exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
             reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
-            on: sway_runs(advanced, state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
+            on: sway_runs(state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
             // The player's held breath down a gun's sights (#6527, the Hold Breath tweak).
             steady: if live { 1.0 } else { nvf_play::tweaks::sights_steady() },
@@ -8401,17 +8414,16 @@ mod tests {
 
     #[test]
     fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
-        // advanced, switch on, first person, no idle, no Pip-Boy: as ever.
-        assert!(sway_runs(true, true, false, false, false, false));
+        // The switch on, first person, no idle, no Pip-Boy: as ever.
+        assert!(sway_runs(true, false, false, false, false));
         // The full Pip-Boy (up, not live): still.
-        assert!(!sway_runs(true, true, false, false, true, false));
+        assert!(!sway_runs(true, false, false, true, false));
         // The live one: sways.
-        assert!(sway_runs(true, true, false, false, true, true));
-        // Everything else that stops it still does: the switch, third person, an idle, inertia off.
-        assert!(!sway_runs(true, false, false, false, true, true));
-        assert!(!sway_runs(true, true, true, false, true, true));
-        assert!(!sway_runs(true, true, false, true, true, true));
-        assert!(!sway_runs(false, true, false, false, true, true));
+        assert!(sway_runs(true, false, false, true, true));
+        // Everything else that stops it still does: the switch, third person, an idle.
+        assert!(!sway_runs(false, false, false, true, true));
+        assert!(!sway_runs(true, true, false, true, true));
+        assert!(!sway_runs(true, false, true, true, true));
     }
 
     /// Under the full Pip-Boy with the picture frozen (the game's `dt` 0) the sway and the

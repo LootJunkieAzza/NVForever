@@ -29,7 +29,7 @@ Graphics, the launcher on High performance [design].
   notes). The last list is kept in the home's cache folder (`launcher-news.json`) for offline
   starts. "Fetch news" (`[Launcher] News=0/1`) turns every request off.
 - **Settings**: the game's own menu, never a copy that can drift [design: owner 2026-11-16]:
-  four of the game's tabs, **Gameplay, Display, Graphics and Tweaks** (`src/catalog.rs`
+  the game's tabs **Gameplay, Display, Graphics, Co-op and Tweaks** (`src/catalog.rs`
   `LAUNCHER_TABS`; Audio, Controls, NVF Features and Debug are set in the game only, owner
   2026-11-16), with the same categories and rows in the same order, the Tweaks tab's
   groups too (as "Group › Category" headings). The game writes its page beside the INI at every start
@@ -459,7 +459,10 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   the archive and the list to this project is their address: both must be files of that very
   release of this repository, named as the asset is
   (`https://github.com/LootJunkieAzza/NVForever/releases/download/<tag>/<asset name>`,
-  `update::fetchable`), or the update is refused.
+  `update::fetchable`), or the update is refused. The same address under `Forever-Engine/NVForever`
+  is taken too: the repository is to move to that organisation (#9647), and GitHub then
+  redirects the release list but names the files in it under the new owner
+  [observed: spf13/hugo, now gohugoio/hugo, 2026-12-22].
 - **Staging.** `<cache>/updates/<tag>/` in NVForever's cache folder (`EngineHome::cache`, the
   local data folder on Windows): `<archive>.part` while it downloads, the archive once checked
   (a second Update now with a checked archive there skips the download), `unpacked/`. The

@@ -48,6 +48,7 @@ pub mod step_lift;
 mod tests;
 mod trace;
 
+use fnv_extender::traits::*;
 use crate::dropped;
 use crate::player::Player;
 use crate::seamless::{StageEvent, Staged};
@@ -97,6 +98,13 @@ pub struct PhysState {
     /// `None` until then: the character's position may still be a default, and the
     /// fall-through rule waits for it (#6805).
     pub placed_at: Option<[f32; 3]>,
+    /// A script moved the player within the interior they are in, with no travel
+    /// (`crate::script`, #9289): the interior safety net counts it as an arrival, as it
+    /// does a [`Travel`] (#9791). Taken by the net (`crate::player`'s `interior_net`).
+    pub moved_within: bool,
+    /// The last move of the player by a script: what made it and the feet it asked for,
+    /// for the fall-through rule's warning (#9615).
+    pub script_move: Option<(String, [f32; 3])>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -285,6 +293,8 @@ impl PhysState {
         PhysState {
             travel_serial: 0,
             placed_at: None,
+            moved_within: false,
+            script_move: None,
             world: world.into(),
             sinks_owed: false,
             stepper: Stepper::default(),
@@ -1309,7 +1319,7 @@ impl PhysState {
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
     }
 
-    /// The height JIP's ClampToGround puts reference `id` at (`fnv_game::nvse_jippp`;
+    /// The height JIP's ClampToGround puts reference `id` at (`fnv_extender::nvse_jippp`;
     /// docs/spec-notes/ext-jippp.md §2): the ground straight below its origin `at`, its own
     /// collision, character and hit volumes left out, as [`Self::ground_below`] finds it from
     /// [`CLAMP_LIFT`] above the origin down to [`CLAMP_REACH`] below. `cell` is the
@@ -2782,6 +2792,43 @@ impl PhysState {
             fnv_phys::SpotRefused::NoSupport => NpcSpotRefused::NoSupport,
             fnv_phys::SpotRefused::NoRoom => NpcSpotRefused::NoRoom,
         })
+    }
+
+    /// Where actor `id` could stand beside `from` (whoever it is put beside), of the places
+    /// `spots` on the navmesh in their order [design, #9224]: the first its body could walk
+    /// to from there ([`PhysWorld::character_way`]), else the first with room for it
+    /// ([`PhysWorld::character_spot`]). Its index and the feet there. An actor with no
+    /// character is tried with the one it would get; nothing changes.
+    pub fn npc_beside(&mut self, id: u32, from: [f32; 3], spots: &[[f32; 3]]) -> Option<(usize, [f32; 3])> {
+        let spots: Vec<(usize, [f32; 3])> = spots.iter().copied().enumerate().filter(|(_, s)| self.ready_near(*s, NPC_SPOT_MARGIN)).collect();
+        let &(_, first) = spots.first()?;
+        self.with_npc_character(id, first, |world, c| {
+            let walked = spots.iter().find_map(|&(i, s)| Some((i, world.character_way(c, from, s).ok()?)));
+            walked.or_else(|| spots.iter().find_map(|&(i, s)| Some((i, world.character_spot(c, s).ok()?))))
+        })
+    }
+
+    /// [`PhysWorld::character_way`] for actor `id`'s character; `Err` with nothing in the way
+    /// where the collision is not loaded or it has no character.
+    pub fn npc_way(&mut self, id: u32, from: [f32; 3], to: [f32; 3]) -> Result<[f32; 3], Vec<fnv_phys::world::Owner>> {
+        if !self.ready_near(from, NPC_SPOT_MARGIN) || !self.ready_near(to, NPC_SPOT_MARGIN) {
+            return Err(Vec::new());
+        }
+        let Some(b) = self.npcs.get(&id) else { return Err(Vec::new()) };
+        self.world.character_way(&b.ch, from, to)
+    }
+
+    /// `ask` the world about actor `id`'s character, or about one made at `feet` for the
+    /// question alone.
+    fn with_npc_character<T>(&mut self, id: u32, feet: [f32; 3], ask: impl FnOnce(&mut PhysWorld, &Character) -> T) -> T {
+        if let Some(b) = self.npcs.get(&id) {
+            return ask(&mut self.world, &b.ch);
+        }
+        let mut c = self.world.add_character(id, npc_params(self.actor_heights.get(&id).copied()), feet);
+        c.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let out = ask(&mut self.world, &c);
+        self.world.remove_character(c);
+        out
     }
 
     /// Move actor `id`'s character to exactly `feet` (no ground search: what
