@@ -746,7 +746,9 @@ interface box-queries {
 // axis-aligned boxes with collision, drawn in one flat colour, for building and
 // trying out a level from a mod (docs/design/code-mods-0.4-animation.md §34).
 // Game units; each side at most 20000; 1024 per mod. They last while the mod
-// holds them (not saved).
+// holds them (not saved). A solid belongs to no cell or worldspace: it stands at
+// its coordinates in whatever place the player is, indoors too, so a mod takes
+// it out when the player leaves the place it is for.
 interface greybox {
     use nvforever:api/types@0.1.0.{vec3, error};
 

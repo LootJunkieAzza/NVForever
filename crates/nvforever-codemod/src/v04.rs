@@ -91,10 +91,11 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, first_person, first_person_feel, greybox, motion_debug, motion_kernels, motion_types,
-    movement_control, physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
-    third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
+    anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats,
+    dialogue_v04, events_v04, external_bridge, first_person, first_person_feel, greybox,
+    motion_debug, motion_kernels, motion_types, movement_control, physical_rig, player_gait,
+    pose_control, procedural_gfx, radio_audio, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub use anim_ik_v04::{ProxyShape, RigProxySpec};
 pub use camera_cinematic::{ActorCue, CameraKeyframe, CutsceneSpec, CutsceneState, SubtitleCue};

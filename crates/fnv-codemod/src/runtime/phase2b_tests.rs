@@ -900,3 +900,180 @@ end
     let (said, cameras) = run("\"input.bind\"");
     assert_eq!((said[1].as_str(), said[2].as_str(), cameras.len()), ("denied", "ok", 3));
 }
+
+/// The Luau side of `box-queries` and `greybox` (#8443), and the mod of the smoke scenario
+/// `codemod-player-orders`: every order it takes is the engine's to end, when the mod is
+/// reloaded, stopped by a fault or unloaded.
+#[test]
+fn the_player_orders_mod_takes_its_orders_and_retires_with_each_instance() {
+    use crate::phase4a::{Phase4aAction, Phase4aCommand, Phase4aHost};
+    use crate::{RetireReason, ScopeEvent};
+    #[derive(Default)]
+    struct Solids(std::sync::Mutex<Vec<Phase4aAction>>);
+    impl Phase4aHost for Solids {
+        fn apply_actions(&self, actions: &[Phase4aAction]) {
+            self.0.lock().unwrap().extend_from_slice(actions);
+        }
+    }
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/smoke/fixtures/codemod-player-orders");
+    let package = Package::open(&folder).unwrap();
+    let world = WorldFixture::combat();
+    let mut game = world.game();
+    let p2b = Arc::new(RecordingPhase2bHost::default());
+    let p4a = Arc::new(Solids::default());
+    let mut h = host();
+    h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+    h.set_phase4a_host(Arc::clone(&p4a) as Arc<dyn Phase4aHost>).unwrap();
+    h.load_package_in_game(&package, &folder, None, &mut game).unwrap();
+    // The owners the nine orders went out under, one name each.
+    let orders = |p2b: &RecordingPhase2bHost| {
+        p2b.commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Phase2bCommand::SetCameraSpot { owner, spot: Some(_) } => Some(("spot", owner)),
+                Phase2bCommand::SetCameraOrbit { owner, orbit: Some(_) } => Some(("orbit", owner)),
+                Phase2bCommand::SetFreeCamera { owner, camera: Some(_) } => Some(("free", owner)),
+                Phase2bCommand::SetBodyOffset { owner, offset: Some(_) } => Some(("body", owner)),
+                Phase2bCommand::SetGaitSprint { owner, sprint: Some(_) } => Some(("sprint", owner)),
+                Phase2bCommand::SetGroundWeight { owner, weight: Some(_) } => Some(("ground", owner)),
+                Phase2bCommand::SetWeaponPace { owner, pace: Some(_) } => Some(("pace", owner)),
+                Phase2bCommand::SetCameraMotion { owner, on: true } => Some(("motion", owner)),
+                Phase2bCommand::SetClipSmoothing { owner, on: true } => Some(("smoothing", owner)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let retired = |p2b: &RecordingPhase2bHost| {
+        p2b.actions()
+            .into_iter()
+            .filter_map(|a| match a {
+                Phase2bAction::Scope(ScopeEvent::OwnerRetired { owner, reason, .. }) => Some((owner, reason)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let solids = |p4a: &Solids| {
+        let all = p4a.0.lock().unwrap();
+        all.iter()
+            .filter(|a| matches!(a, Phase4aAction::Command { command: Phase4aCommand::AddSolid { .. }, .. }))
+            .count()
+    };
+    let take = |h: &mut Host, game: &mut Game<'_>| {
+        h.call_function(game, "PlayerOrders_Take", &ctx(), Vec::new()).unwrap()
+    };
+    assert!(orders(&p2b).is_empty(), "nothing by itself");
+
+    // Taken, then reloaded: the old instance is retired under the owner its orders have.
+    take(&mut h, &mut game);
+    let first = orders(&p2b);
+    let names: std::collections::BTreeSet<_> = first.iter().map(|(n, _)| *n).collect();
+    assert_eq!((first.len(), names.len(), solids(&p4a)), (9, 9, 1), "{names:?}");
+    h.reload_in_game(&package, &mut game).unwrap();
+    assert!(first.iter().all(|(_, o)| retired(&p2b).contains(&(o.clone(), RetireReason::Reload))));
+    assert_eq!(orders(&p2b).len(), 9, "the new instance took nothing by itself");
+
+    // Taken again, then stopped: it loops until its budget is out.
+    take(&mut h, &mut game);
+    let second = orders(&p2b).split_off(9);
+    assert!(second.len() == 9 && second[0].1 != first[0].1, "an instance of its own");
+    let _ = h.call_function(&mut game, "PlayerOrders_Fail", &ctx(), Vec::new());
+    assert!(second.iter().all(|(_, o)| retired(&p2b).contains(&(o.clone(), RetireReason::GameplayTrap))));
+
+    // Back in by a reload, taken, then unloaded.
+    h.reload_in_game(&package, &mut game).unwrap();
+    take(&mut h, &mut game);
+    let third = orders(&p2b).split_off(18);
+    assert_eq!(third.len(), 9);
+    h.unload_in_game("player-orders", &mut game).unwrap();
+    assert!(third.iter().all(|(_, o)| retired(&p2b).contains(&(o.clone(), RetireReason::Unload))));
+}
+
+/// `nvf.box_queries` and `nvf.greybox`: answers, bad arguments and permissions.
+#[test]
+fn box_queries_and_greybox_are_open_to_luau() {
+    let run = |permissions: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                r#"id = "boxes"
+name = "Boxes"
+version = "1.0.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "box-queries and greybox fixture"
+permissions = ["script.functions", {permissions}]
+function-prefix = "Box_"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+local boxes, grey = nvf.box_queries, nvf.greybox
+local ids = {}
+function on_init()
+    for _, name in { "Sweep", "BadSweep", "Overlap", "Build", "BadBuild", "Remove" } do
+        ids[script.register_function("Box_" .. name, {}, "text")] = name
+    end
+end
+local function v(x, y, z) return { x = x, y = y, z = z } end
+local solid
+function on_call(id)
+    local name = ids[id]
+    local ok, err
+    if name == "Sweep" then
+        ok, err = boxes.sweep_box(v(0, 0, 60), v(15, 15, 55), v(0, 0, -100))
+        if ok then return `{ok.distance} {ok.point.z} {ok.normal.z} {ok.hit_ref}` end
+        if not err then return "nothing" end
+    elseif name == "BadSweep" then
+        ok, err = boxes.sweep_box(v(0, 0, 60), v(0, 15, 55), v(0, 0, -100))
+    elseif name == "Overlap" then
+        ok, err = boxes.overlap_box(v(0, 0, 60), v(15, 15, 55))
+        if not err then return tostring(ok) end
+    elseif name == "Build" then
+        solid, err = grey.add_solid(v(0, 0, 0), v(10, 20, 30), { r = 1, g = 0.5, b = 0 })
+        ok = solid
+    elseif name == "BadBuild" then
+        ok, err = grey.add_solid(v(0, 0, 0), v(0, 20, 30), { r = 1, g = 0.5, b = 0 })
+    else
+        ok, err = grey.remove_solid(solid)
+    end
+    return if ok then "ok" else err.code
+end
+"#,
+        )
+        .unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let p2b = Arc::new(RecordingPhase2bHost::default());
+        let mut h = host();
+        h.set_phase2b_host(Arc::clone(&p2b) as Arc<dyn crate::phase2b::Phase2bHost>).unwrap();
+        h.load_package_in_game(&Package::open(dir.path()).unwrap(), dir.path(), None, &mut game).unwrap();
+        let mut ask = |name: &str| match h.call_function(&mut game, name, &ctx(), Vec::new()).unwrap() {
+            XVal::Str(s) => s.to_string(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let mut said = vec![ask("Box_Sweep")];
+        p2b.set_sweep_hit(Some(SweepHit {
+            point: [0.0, 0.0, 2.5],
+            normal: [0.0, 0.0, 1.0],
+            distance: 2.5,
+            hit_ref: Some(7),
+            material: None,
+        }));
+        said.push(ask("Box_Sweep"));
+        said.extend(["Box_BadSweep", "Box_Overlap"].map(&mut ask));
+        (said, ["Box_Build", "Box_BadBuild"].map(&mut ask).to_vec(), permissions.contains("world.build").then(|| ask("Box_Remove")))
+    };
+    let (boxes, build, removed) = run("\"physics.write\", \"world.build\"");
+    assert_eq!(boxes, ["nothing", "2.5 2.5 1 7", "invalid-arg", "true"]);
+    assert_eq!((build, removed.as_deref()), (vec!["ok".to_owned(), "invalid-arg".to_owned()], Some("ok")));
+    let (boxes, build, _) = run("\"game.read\"");
+    assert!(boxes.iter().chain(&build).all(|s| s == "denied"), "{boxes:?} {build:?}");
+}

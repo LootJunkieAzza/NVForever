@@ -40,6 +40,8 @@ checks.
 | `game.read` / `input.bind` *(0.1+/0.2+)* | `third-person-body` | Read how the player's third-person body moves and lay a lean, turn and trail over it |
 | `game.read` / `physics.write` *(0.1+/0.2+)* | `player-gait` | Read how the player moves on foot, sprint them and set the ground inertia |
 | `game.read` / `physics.write` / `input.bind` *(0.1+/0.2+)* | `first-person-feel` | Read the weapon in hand, set the pace it is drawn and aimed at, and have the engine's camera motion and eased clips on |
+| `physics.write` *(0.2+)* | `box-queries` | Sweep an axis-aligned box through the world's collision, or ask whether something is inside one |
+| `world.build` *(0.3+)* | `greybox` | Boxes with collision in a flat colour, for trying out a level |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -50,7 +52,8 @@ motion tier design and budgets.
 | Capability token | WIT interface (`nvforever:api@0.4.0`) | Purpose |
 | --- | --- | --- |
 | `anim.pose` | `pose-control` | Claim actor bone poses for the motion tier |
-| `anim.movement` | `movement-control` | Claim actor root motion / capsule displacement |
+| `anim.pose` | `first-person` | Show the claimed body in first person, with the camera at the mod's eye |
+| `anim.movement` | `movement-control` | Claim actor root motion / capsule displacement, or the player's whole movement (`claim-full-movement`) |
 | `physics.rig` | `physical-rig` | Powered physical rigs on living actors |
 | `debug.draw` | `motion-debug` | Motion-tier debug shapes (development only) |
 | `anim.assets` | `anim-assets` | Read package animation assets and engine clip data |
@@ -112,16 +115,28 @@ permissions = ["events", "audio.radio"]
 | `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
 | `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
 | `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
-| `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`) | `v04::third_person_camera` |
+| `third-person-camera` | `nvf.third_person_camera` (`state`, `set_spot`, `start_orbit`, `stop_orbit`, `posture`, `set_free`) | `v04::third_person_camera` |
 | `third-person-body` | `nvf.third_person_body` (`state`, `set_offset`) | `v04::third_person_body` |
 | `player-gait` | `nvf.player_gait` (`state`, `set_sprint`, `set_ground_weight`) | `v04::player_gait` |
 | `first-person-feel` | `nvf.first_person_feel` (`state`, `set_weapon_pace`, `set_camera_motion`, `set_clip_smoothing`) | `v04::first_person_feel` |
+| `box-queries` | `nvf.box_queries` (`sweep_box`, `overlap_box`) | `v04::box_queries` |
+| `greybox` | `nvf.greybox` (`add_solid`, `remove_solid`) | `v04::greybox` |
 | `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
 in Rust). Motion-tier interfaces (`pose-control`, `movement-control`,
-`physical-rig`, `anim-assets`, `motion-kernels`, `anim-events`, `motion-debug`)
-are Wasm-only.
+`physical-rig`, `anim-assets`, `motion-kernels`, `anim-events`, `motion-debug`,
+`first-person`) are Wasm-only.
+
+**Which release has them.** API 0.4 still grows, and a mod that uses an interface or function
+its engine does not have fails to load. These are in the first release after v0.10.2, not in
+v0.10.0 to v0.10.2: `box-queries`, `greybox`, `first-person`,
+`movement-control.claim-full-movement`, `third-person-camera`, `third-person-body`,
+`player-gait` and `first-person-feel`. Say so in your mod's description if it uses one.
+
+**When orders end.** What a mod sets through `third-person-camera`, `third-person-body`,
+`player-gait` and `first-person-feel` ends with the running mod: when it is unloaded, reloaded
+or stopped by a fault, and when a save is loaded (the mod runs on: set it again).
 
 ## Extensions overview
 
@@ -337,3 +352,27 @@ end
   the breathing, out of breath after a run, and a blow's jolt. `set-clip-smoothing` (`input.bind`)
   has its eased first-person clips on. Both are on while the settings or any mod have them on, so
   a mod can turn them on but not off for the player.
+
+### 15. Box queries and greybox solids (`box-queries`, `greybox`)
+- `sweep-box` (`physics.write`) moves an axis-aligned box through the world's collision and
+  gives the first solid it runs into: how far it went, the point, the surface's outward normal
+  and the reference. `overlap-box` tells whether something solid is inside a box. The player's
+  own body is left out, and a solid the box only touches does not count. Half sides are at most
+  500 units, a sweep at most 100000 long.
+- `add-solid` (`world.build`) puts a box with collision into the world, drawn in one flat
+  colour; `remove-solid` takes it out. Up to 1024 per mod, each side at most 20000 units. They
+  are not saved, and go when the mod does.
+- **A solid belongs to no cell or worldspace.** It stands at its coordinates wherever the
+  player is, indoors too: remove it when the player leaves the place it is for.
+
+```lua
+local below = nvf.box_queries.sweep_box(
+    { x = x, y = y, z = z + 60 }, { x = 15, y = 15, z = 55 }, { x = 0, y = 0, z = -500 })
+if below and below.normal.z > 0.7 then
+    local p = below.point
+    step = nvf.greybox.add_solid(
+        { x = p.x - 40, y = p.y - 40, z = p.z },
+        { x = p.x + 40, y = p.y + 40, z = p.z + 20 },
+        { r = 0.85, g = 0.2, b = 0.1 })
+end
+```

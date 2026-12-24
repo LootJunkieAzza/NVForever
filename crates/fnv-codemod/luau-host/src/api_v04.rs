@@ -2,14 +2,14 @@
 //! Luau API 0.4 bindings (Cut 4A + Cut 4B + Cut 4C non-motion interfaces),
 //! installed strictly when `codemod.api-version() == "0.4"`.
 
-use crate::api_v02::{multi_err, multi_ok_unit};
+use crate::api_v02::{multi_err, multi_ok_unit, parse_vec3_value, vec3_table};
 use mlua::{Error, Lua, LuaString, MultiValue, Result, Table, Value};
 use nvforever_codemod::types::{Error as HostError, Vec3};
 use nvforever_codemod::v02::weather_sky::Rgb;
 use nvforever_codemod::v031::BodyVisibility;
 use nvforever_codemod::v04::{
-    anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04, events_v04, external_bridge,
-    first_person_feel, procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
+    anim_ik_v04, box_queries, camera_cinematic, combat_vats, dialogue_v04, events_v04,
+    external_bridge, first_person_feel, greybox, procedural_gfx, radio_audio, player_gait, third_person_body, third_person_camera,
     vfx_render_v04, world_builder_v04, world_destruct, ActorCue, BatchInstance, BlitOp, BodyOffset,
     CameraKeyframe, CameraOrbit, CameraSpot, CanvasOp, CellDefSpec, CircleOp, CutsceneSpec,
     CutsceneState, DebrisSpec, DestructTarget, DestructibleSpec, DialogueChoiceSpec,
@@ -207,6 +207,8 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_third_person_body(lua, &nvf)?;
     install_player_gait(lua, &nvf)?;
     install_first_person_feel(lua, &nvf)?;
+    install_box_queries(lua, &nvf)?;
+    install_greybox(lua, &nvf)?;
     install_events_v04(lua, &nvf)?;
     Ok(())
 }
@@ -1102,6 +1104,85 @@ fn install_dialogue_v04(lua: &Lua, nvf: &Table) -> Result<()> {
         })?,
     )?;
     nvf.set("dialogue_v04", m)?;
+    Ok(())
+}
+
+/// `nvf.box_queries` (#8443): `sweep_box(center, half_extents, delta)` and
+/// `overlap_box(center, half_extents)`.
+fn install_box_queries(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "sweep_box",
+        lua.create_function(|lua, (center, half, delta): (Value, Value, Value)| {
+            match box_queries::sweep_box(
+                parse_vec3_value(&center, "center")?,
+                parse_vec3_value(&half, "half_extents")?,
+                parse_vec3_value(&delta, "delta")?,
+            ) {
+                Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+                Ok(Some(h)) => {
+                    let t = lua.create_table()?;
+                    t.set("distance", h.distance)?;
+                    t.set("point", vec3_table(lua, h.point)?)?;
+                    t.set("normal", vec3_table(lua, h.normal)?)?;
+                    t.set("hit_ref", h.hit_ref)?;
+                    Ok(MultiValue::from_iter([Value::Table(t)]))
+                }
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "overlap_box",
+        lua.create_function(|lua, (center, half): (Value, Value)| {
+            match box_queries::overlap_box(
+                parse_vec3_value(&center, "center")?,
+                parse_vec3_value(&half, "half_extents")?,
+            ) {
+                Ok(inside) => Ok(MultiValue::from_iter([Value::Boolean(inside)])),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("box_queries", m)?;
+    Ok(())
+}
+
+/// `nvf.greybox` (#8443): `add_solid(min, max, color)` and `remove_solid(solid)`; the color
+/// is `{ r, g, b }`, 0 to 1.
+fn install_greybox(lua: &Lua, nvf: &Table) -> Result<()> {
+    let m = lua.create_table()?;
+    m.set(
+        "add_solid",
+        lua.create_function(|lua, (min, max, color): (Value, Value, Table)| {
+            let channel = |key: &str| -> Result<f32> {
+                opt_f32(&color, key)?
+                    .ok_or_else(|| Error::runtime(format!("missing number field {key:?}")))
+            };
+            let color = Vec3 { x: channel("r")?, y: channel("g")?, z: channel("b")? };
+            match greybox::add_solid(
+                parse_vec3_value(&min, "min")?,
+                parse_vec3_value(&max, "max")?,
+                color,
+            ) {
+                Ok(s) => ok_u64(lua, s.token),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    m.set(
+        "remove_solid",
+        lua.create_function(|lua, token: f64| {
+            if !(token >= 1.0 && token.fract() == 0.0 && token < 9_007_199_254_740_992.0) {
+                return Err(Error::runtime("solid must be what add_solid returned"));
+            }
+            match greybox::remove_solid(greybox::Solid { token: token as u64 }) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    nvf.set("greybox", m)?;
     Ok(())
 }
 

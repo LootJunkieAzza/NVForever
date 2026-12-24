@@ -1772,6 +1772,25 @@ declare nvf: {
         close_dialogue_scene: (scene: number) -> (boolean?, HostError?),
     },
 
+    box_queries: {
+        -- physics.write. Axis-aligned boxes against the world's collision, the player's own body
+        -- left out: half extents above 0 and at most 500, a sweep at most 100000 long. nil: nothing
+        -- is met. A solid the box starts in or touches and moves out of or along does not count.
+        sweep_box: (center: Vec3, half_extents: Vec3, delta: Vec3) -> ({
+            distance: number, point: Vec3, normal: Vec3, hit_ref: FormId?,
+        }?, HostError?),
+        -- Whether solid collision lies inside the box; touching its faces does not count.
+        overlap_box: (center: Vec3, half_extents: Vec3) -> (boolean?, HostError?),
+    },
+
+    greybox: {
+        -- world.build. A box with collision in one flat colour (channels 0 to 1); each side above 0
+        -- and at most 20000 units, 1024 per mod, not saved. It belongs to no cell or worldspace: it
+        -- stands at these coordinates wherever the player is, so remove it when they leave the place.
+        add_solid: (min: Vec3, max: Vec3, color: { r: number, g: number, b: number }) -> (number?, HostError?),
+        remove_solid: (solid: number) -> (boolean?, HostError?),
+    },
+
     third_person_camera: {
         -- game.read. nil until the player is in the world. `third_person` is the
         -- player's own view from behind only; `aiming` is a gun aimed, in either view;

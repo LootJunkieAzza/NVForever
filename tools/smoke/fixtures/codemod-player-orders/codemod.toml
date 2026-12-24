@@ -1,0 +1,12 @@
+id = "player-orders"
+name = "Player Orders"
+version = "0.1.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["NVForever contributors"]
+license = "MIT OR Apache-2.0"
+description = "Smoke fixture: takes every order on the player's camera, body, gait and hands at once, then is reloaded and stopped."
+permissions = ["script.functions", "game.read", "input.bind", "physics.write", "world.build"]
+script-permissions = ["script.functions", "game.read", "input.bind", "physics.write", "world.build"]
+function-prefix = "PlayerOrders_"
