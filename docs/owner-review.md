@@ -1253,6 +1253,24 @@ route with no compiler) runs either Lua or GECK/xNVSE-style script compiled by
 NVForever's own compiler. Hooks for ESP scripts are a third option.
 [code-mods](design/code-mods.md) §12.1, §17 item 8.
 
+## Code mods: what moving NVForever's own content needs from you (2026-12-23)
+
+Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is built.
+
+- **How the first-party mod ships and starts (#6540, step 3).** Proposed: its files are
+  built into the game and written to the home's `codemods` folder at start, it is on
+  with its permissions accepted without the prompt, and the launcher and the Code Mods
+  page list it and turn it off like any mod. Rule otherwise (a folder in the release
+  archive, or the prompt shown once) and the step changes shape, not size.
+- **New API areas the other rows need** (AGENTS.md: a new capability domain needs your
+  word). A prompt with a second action beside the original one (campfire, #9732); the
+  cursor's position and models from the game's files as light visuals and hand props
+  (darts, pool, fillet, #9733); created references under a key that is the same on
+  every co-op machine, the player knocked out, an NPC seated on a given chair (arm
+  wrestling, drinking contest, #7405); where grass grows, the grass burn map and an
+  explosion event (grass fires, #9734); premade characters handed over as data
+  (#9735). Say which of these you want built and each gets its design first.
+
 ## Launcher: the mod list on the game's command line (2026-12-10)
 
 Not a gameplay decision. The launcher gives the game its mod list as one `--mod-layer

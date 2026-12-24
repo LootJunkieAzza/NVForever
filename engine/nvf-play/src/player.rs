@@ -633,7 +633,7 @@ impl Plugin for PlayerPlugin {
             switch(
                 "advanced-movement",
                 "Global Toggle",
-                "On: the switches below shape how your character, view and weapon move. Off: none of them acts, as in the original; each keeps its own choice.",
+                "On: the movement switches below act. Off: they don't, as in the original, and each keeps its own choice. Weapon Inertia and Advanced Recoil go by their own switches alone.",
                 "--no-advanced-movement",
                 |w| w.resource::<Inertia>().advanced,
                 |w, on| w.resource_mut::<Inertia>().advanced = on,
@@ -683,6 +683,9 @@ impl Plugin for PlayerPlugin {
         ] {
             crate::settings::add_setting(app, s);
         }
+        // A Global Toggle saved off from before Advanced Recoil and Weapon Inertia went by their
+        // own switches alone keeps both off (#9744).
+        crate::settings::add_ini_migration(app, crate::settings_layout::GLOBAL_TOGGLE_KEY, crate::settings::with_freed_rows);
         // Under the Global Toggle: how heavy all of it is [design: the owner, 2026-11-15,
         // "add it as Movement Weight under the global toggle ... a dropdown with 25-100%"].
         crate::settings::add_choice_list(
@@ -1803,10 +1806,10 @@ impl NearAid {
 #[derive(Resource, Default)]
 struct Net {
     /// Where the character last stood on something, in the current space (cleared by
-    /// `Travel` and a seamless door's `PlaceSwap`).
+    /// `Travel`, a seamless door's `PlaceSwap` and a script's move within the interior).
     last_grounded: Option<[f32; 3]>,
-    /// A `Travel` or a seamless crossing arrived: check its destination once the character
-    /// is there.
+    /// A `Travel`, a seamless crossing or a script's move within the interior arrived:
+    /// check its destination once the character is there.
     check_arrival: bool,
     /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
     floor: Option<(u32, usize, Option<f32>)>,
@@ -1858,6 +1861,8 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// #5771) is an arrival as a travel is: where the player stood was the place left's, at its
 /// coordinates, and is forgotten. The crossing's swap comes at the end of the frame's
 /// physics, so it is read here in the next frame, before that frame's step [design, #5771].
+/// A script's move within the interior (`PhysState::moved_within`) is an arrival too: where
+/// the player stood before it is not where a fall at its target goes back to (#9791).
 fn interior_net(
     (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
@@ -1867,7 +1872,9 @@ fn interior_net(
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
 ) {
-    if travel.read().count() + swaps.read().count() > 0 {
+    // Taken whatever else arrived, so that none is left for a later place.
+    let within = std::mem::take(&mut phys.moved_within);
+    if travel.read().count() + swaps.read().count() > 0 || within {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -4151,5 +4158,48 @@ mod tests {
         app.update();
         let net = app.world().resource::<Net>();
         assert_eq!((net.last_grounded, net.check_arrival), (None, true));
+    }
+
+    /// #9791: a script's move within the interior to a spot with no floor. Where the player
+    /// stood before it is forgotten, so the net does not bring them back there from the fall;
+    /// they are caught under the target (this made-up cell has nowhere else to stand).
+    #[test]
+    fn a_scripts_move_within_the_interior_is_an_arrival_for_the_net() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        // How the player ends up after a fall at a target 2,000 units past the only floor.
+        let falls_to = |moved_within: bool| {
+            let mut phys = PhysState::default();
+            phys.space = Space::Interior(7);
+            let cell = phys.cell_at([0.0; 3]);
+            phys.cells.insert(cell, Default::default());
+            assert!(phys.world.add_static_box(0x10, [0.0, 0.0, -10.0], [200.0, 200.0, 10.0]));
+            let stood = phys.arrive_player([0.0, 0.0, 1.0]).feet;
+            phys.player.as_mut().unwrap().grounded = true;
+            let mut app = App::new();
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+                .insert_resource(Net::default())
+                .insert_resource(phys)
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: stood, body_eye: None, body_view: None, placed: None })
+                .insert_resource(NoClip(false))
+                .add_message::<Travel>()
+                .add_message::<crate::seamless::PlaceSwap>()
+                .add_systems(Update, interior_net);
+            app.update();
+            assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood));
+            let mut phys = app.world_mut().resource_mut::<PhysState>();
+            phys.arrive_player([2000.0, 0.0, 1.0]);
+            phys.moved_within = moved_within;
+            app.update();
+            assert!(!app.world().resource::<PhysState>().moved_within, "taken once");
+            app.world_mut().resource_mut::<PhysState>().arrive_player([2000.0, 0.0, -400.0]);
+            app.update();
+            app.world().resource::<Player>().feet
+        };
+        assert!(falls_to(true)[0] > 1900.0, "caught at the target");
+        assert!(falls_to(false)[0].abs() < 1.0, "a plain fall still goes back to where they stood");
     }
 }

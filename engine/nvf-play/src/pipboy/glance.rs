@@ -75,7 +75,7 @@ pub const GLANCE_HOLD: f32 = 0.31;
 /// The setting's key (`crate::settings`).
 pub const SETTING_KEY: &str = "PipBoyGlance";
 
-/// The keys of the glance's two size rows (Gameplay › Game, `crate::settings`, #6621): the screen
+/// The keys of the glance's two size rows (NVF Features › Gameplay, `crate::settings`, #6621): the screen
 /// held on the arm in first person, and the flat screen drawn in the lower left in third person
 /// (`super::glance_flat`).
 pub const SIZE_FIRST_KEY: &str = "pipboy-glance-size-first-person";

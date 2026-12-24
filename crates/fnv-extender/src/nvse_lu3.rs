@@ -50,7 +50,7 @@ impl NvseLu3Own for Game<'_> {
     /// first edit); `None` when `perk` is not a `PERK` form.
     fn perk_def_mut(&mut self, perk: FormId) -> Option<&mut PerkDef> {
         if !self.lu3.perk_edits.contains_key(&perk) {
-            let def = self.data.perks.get(&perk)?.clone();
+            let def = self.data.perk(perk)?.clone();
             self.lu3.perk_edits.insert(perk, def);
         }
         self.lu3.perk_edits.get_mut(&perk)
@@ -336,8 +336,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // is cut to them; 0 changes nothing [observed: lu3 perkrank, Educated set to 9
         // reads 1, then set to 0 still 1].
         "setperkrank" => {
-            let (a, Some(p)) = (subject.unwrap_or(FormId::PLAYER_REF), form(args, 0).filter(|&p| g.data.perks.contains_key(&p))) else { return Some(Ok(zero)) };
-            let max = g.data.perks.get(&p).map_or(1, |d| d.ranks.max(1));
+            let (a, Some(p)) = (subject.unwrap_or(FormId::PLAYER_REF), form(args, 0).filter(|&p| g.data.is_perk(p))) else { return Some(Ok(zero)) };
+            let max = g.data.perk(p).map_or(1, |d| d.ranks.max(1));
             let rank = (num(args, 1, 0.0).max(0.0) as u8).min(max);
             // rank == 0 (or negative, clamped to 0) leaves the held rank unchanged
             // [observed: lu3 perkrank; Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +

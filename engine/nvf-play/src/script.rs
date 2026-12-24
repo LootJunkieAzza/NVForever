@@ -2089,7 +2089,7 @@ impl Runtime {
             }
             ScriptAid::Perk(p) => {
                 let p = resolve(g, p)?;
-                if !g.data.perks.contains_key(&p) {
+                if !g.data.is_perk(p) {
                     return Err(format!("{} is not a perk", g.data.name(p)));
                 }
                 *g.player.perks.entry(p).or_default() += 1;
@@ -2944,9 +2944,14 @@ const START_MENU_FRAMES: u32 = 60;
 /// the game (`seamless::Crossing::holds_world`). Absent in tests that build without them.
 type SeamlessScripts<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>);
 
-/// The pause, the co-op hold, the seamless doors' state and the player's view (a move
-/// within the interior turns it to the marker, #9289).
-type HoldAndPlayer<'w> = (Res<'w, crate::pause::Paused>, Option<Res<'w, crate::coop_hold::CoopHold>>, SeamlessScripts<'w>, Option<ResMut<'w, crate::player::Player>>);
+/// The pause, the co-op hold, the seamless doors' state, and the player's view and seat (a
+/// move within the interior turns the view to the marker, #9289, and ends the seat, #9791).
+type HoldAndPlayer<'w> = (
+    Res<'w, crate::pause::Paused>,
+    Option<Res<'w, crate::coop_hold::CoopHold>>,
+    SeamlessScripts<'w>,
+    (Option<ResMut<'w, crate::player::Player>>, Option<ResMut<'w, crate::furniture::PlayerSeat>>),
+);
 
 type ScreenAndMenus<'w, 's> = (
     Option<Res<'w, crate::loading::StartCover>>,
@@ -3264,6 +3269,30 @@ fn near_move(from: [f32; 3], to: [f32; 3]) -> NearMove {
     }
 }
 
+/// Put the player at `t` within the loaded interior they are in ([`NearMove::Within`]), as a
+/// travel puts them (`phys::travel`) without the reload: furniture holding them lets go
+/// (kept, the next step put them back on it, #9791), and the interior safety net counts the
+/// move as an arrival (`PhysState::moved_within`). Returns where their feet rest.
+fn move_within(phys: &mut PhysState, player: Option<&mut crate::player::Player>, seat: Option<&mut crate::furniture::PlayerSeat>, t: &Travel) -> [f32; 3] {
+    if let Some(seat) = seat.filter(|s| s.hold.is_some() || s.on.is_some()) {
+        info!("script: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        seat.travelled();
+    }
+    phys.arrive_player(t.feet);
+    let at = phys.player.as_ref().map_or(t.feet, |c| c.feet);
+    phys.placed_at = Some(at);
+    phys.moved_within = true;
+    if let Some(p) = player {
+        p.feet = at;
+        p.placed = Some(at);
+        p.heading = t.heading_deg.to_radians();
+        if let Some(pitch) = t.pitch_deg {
+            p.pitch = pitch.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
+        }
+    }
+    at
+}
+
 #[cfg(test)]
 mod near_move_tests {
     use super::{NearMove, near_move};
@@ -3294,7 +3323,10 @@ mod near_move_tests {
 
 #[cfg(test)]
 mod script_move_tests {
-    use super::{NearMove, script_move};
+    use super::{NearMove, move_within, script_move};
+    use crate::furniture::PlayerSeat;
+    use crate::phys::PhysState;
+    use crate::player::Player;
     use crate::{Location, Travel};
 
     /// The Dunwich Building's second level under Tale of Two Wastelands (#9289).
@@ -3346,6 +3378,42 @@ mod script_move_tests {
         assert_eq!(script_move(HERE, &t, Some(FEET), false), NearMove::Far);
         assert_eq!(script_move(HERE, &t, None, true), NearMove::Far);
     }
+
+    fn player() -> Player {
+        Player { heading: 0.0, pitch: 0.5, eye_height: 64.0, feet: FEET, body_eye: None, body_view: None, placed: None }
+    }
+
+    /// Doc Mitchell's couch (VCG01 stage 110, #9791): a player moved from their seat is let
+    /// go, or the next step puts them back on it, and the holder is told they were moved away.
+    #[test]
+    fn a_move_within_the_interior_lets_go_of_the_seat() {
+        let (mut phys, mut player) = (PhysState::default(), player());
+        let mut seat = PlayerSeat { hold: Some(FEET), on: Some(0x0010_4C13), seated: true, ..Default::default() };
+        let t = to(Some(CELL), None, [-1648.0, 2640.0, 3808.0]);
+        let at = move_within(&mut phys, Some(&mut player), Some(&mut seat), &t);
+        assert_eq!((seat.hold, seat.moved_away), (None, true));
+        assert_eq!((at, player.feet, player.placed), (t.feet, t.feet, Some(t.feet)));
+        assert_eq!((player.heading, player.pitch), (90f32.to_radians(), 0.0));
+    }
+
+    /// Nobody seated: the holder is told nothing.
+    #[test]
+    fn a_move_within_the_interior_leaves_an_empty_seat_alone() {
+        let (mut phys, mut seat) = (PhysState::default(), PlayerSeat::default());
+        move_within(&mut phys, None, Some(&mut seat), &to(Some(CELL), None, [-1648.0, 2640.0, 3808.0]));
+        assert_eq!(seat, PlayerSeat::default());
+    }
+
+    /// The Sierra Madre casino (#9791): the interior safety net is told of the move
+    /// (`player` `a_scripts_move_within_the_interior_is_an_arrival_for_the_net` has its side).
+    #[test]
+    fn a_move_within_the_interior_is_told_to_the_net() {
+        let mut phys = PhysState::default();
+        let t = to(Some(CELL), None, [-1648.0, 2640.0, 3808.0]);
+        move_within(&mut phys, None, None, &t);
+        assert!(phys.moved_within);
+        assert_eq!(phys.placed_at, Some(t.feet));
+    }
 }
 
 /// One frame of scripts, then their effects.
@@ -3365,7 +3433,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock, code_mods, frame, assets): UsesAndLoads,
-    (paused, hold, (mut seamless, staged_phys, real), mut player): HoldAndPlayer,
+    (paused, hold, (mut seamless, staged_phys, real), (mut player, mut seat)): HoldAndPlayer,
     (cover, mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, voice, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -4051,18 +4119,7 @@ pub(crate) fn run_scripts(
                     let at = phys.player.as_ref().map_or(t.feet, |c| c.feet);
                     info!("script: the player is moved a step to {:?} (asked {:?}); no travel", at, t.feet);
                 } else if near == NearMove::Within {
-                    // As a travel puts the player (`phys::travel`), without the reload.
-                    phys.arrive_player(t.feet);
-                    let at = phys.player.as_ref().map_or(t.feet, |c| c.feet);
-                    phys.placed_at = Some(at);
-                    if let Some(p) = player.as_deref_mut() {
-                        p.feet = at;
-                        p.placed = Some(at);
-                        p.heading = t.heading_deg.to_radians();
-                        if let Some(pitch) = t.pitch_deg {
-                            p.pitch = pitch.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
-                        }
-                    }
+                    let at = move_within(&mut phys, player.as_deref_mut(), seat.as_deref_mut(), &t);
                     info!("script: the player is moved within interior {:?} to {:?} (asked {:?}) heading {:.1}; no travel", t.interior, at, t.feet, t.heading_deg);
                 } else {
                     // `+ 0.0` prints a level -0.0 as 0.0.

@@ -4330,8 +4330,11 @@ impl CombatWorld for PhysView<'_> {
             // reference): its shots and swings start inside them [design, owner 2026-12-12].
             f.exclude.push(Key::Actor(FormId::PLAYER_REF.0));
         }
-        // The shooter's own hit volume and character.
-        f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32)]));
+        // The shooter's own hit volume and character, and the bodies of a reference that
+        // shoots by script (FireWeapon on an activator): TTW's pitching machine
+        // (zJuryStreetGrocer 0x0A0CC324) fires from its ProjectileNode inside its own
+        // animated collision, and every ball "landed" 4 units under the muzzle (#9035).
+        f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32), Key::Ref(a as u32)]));
         // An actor's character (the capsule that walks it) is not its body: its hit
         // volumes are. A shot or a swing that met the character first struck it as a
         // wall, dust and no damage, and one past a flying or low creature's capsule
@@ -8031,9 +8034,9 @@ pub fn wobble(script: Option<&ScriptState>, actor: FormId) -> f32 {
 /// is the reference's origin, an actor's raised to its middle (half of 128 units)
 /// [hypothesis]; ahead is its heading (z, clockwise from north) tilted by its x angle,
 /// a positive x looking down [hypothesis: the game turns both clockwise]. The model's
-/// projectile node is not used yet; FireWeaponEx's node (`fnv_extender::nvse_jip14`) gives
-/// the start when its place is known.
-fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32; 3]>) -> Option<ActorFire> {
+/// projectile node (a non-actor's `ProjectileNode`, FireWeaponEx's node) gives the start
+/// when its place is known, and the ProjectileNode's +Y axis the way (`aim`, #9035).
+fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32; 3]>, aim: Option<[f32; 3]>) -> Option<ActorFire> {
     // A reference nothing has moved yet (a rigged shotgun) stands where it was placed.
     let (pos, rot) = match sim.world.peek(from) {
         Some(s) => (s.pos, s.rot),
@@ -8041,7 +8044,7 @@ fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32
     };
     let actor = from == FormId::PLAYER_REF || sim.is_actor(from.0);
     let [x, _, z] = rot;
-    let aim = [z.sin() * x.cos(), z.cos() * x.cos(), -x.sin()];
+    let aim = aim.unwrap_or([z.sin() * x.cos(), z.cos() * x.cos(), -x.sin()]);
     let origin = muzzle.unwrap_or([pos[0], pos[1], pos[2] + if actor { 64.0 } else { 0.0 }]);
     Some(ActorFire { shooter: from, weapon, origin, aim, cone: 0.0, muzzle: None, harmless: false, sure: None })
 }
@@ -8270,8 +8273,8 @@ fn fly(
         for req in requests {
             let actor = match req {
                 CombatRequest::Detonate(actor) => actor,
-                CombatRequest::Fire { from, weapon, muzzle } => {
-                    match script_shot(&sim, from, weapon, muzzle) {
+                CombatRequest::Fire { from, weapon, muzzle, aim } => {
+                    match script_shot(&sim, from, weapon, muzzle, aim) {
                         Some(shot) => c.script_shots.push(shot),
                         None => debug!("combat: FireWeapon on {from}: no such reference in the world"),
                     }
@@ -8501,7 +8504,11 @@ fn fly(
             };
             if !gas.is_empty() && !f.by.harmless {
                 let (from, to) = shot_segment();
-                let inside = if first { crate::gas_traps::around(&gas, f.origin) } else { Vec::new() };
+                // A thrown (lobbed) shot leaves no muzzle fire: it is not "a weapon fired
+                // inside" a cloud (`crate::gas_traps`) [design, #9035: TTW's pitching
+                // machine stands in a gas cloud, and its first ball set the room off as it
+                // left the wheels, before it reached anything].
+                let inside = if first && f.p.motion != Motion::Lobber { crate::gas_traps::around(&gas, f.origin) } else { Vec::new() };
                 for r in crate::gas_traps::crossed(&gas, from, to) {
                     if !f.gassed.contains(&r) {
                         f.gassed.push(r);

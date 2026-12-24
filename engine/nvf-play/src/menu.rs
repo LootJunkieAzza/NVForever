@@ -419,6 +419,10 @@ mod merchant_clear_tests {
 mod merchant_source_tests;
 
 #[cfg(test)]
+#[path = "menu/vendor_added_stock_tests.rs"]
+mod vendor_added_stock_tests;
+
+#[cfg(test)]
 #[path = "menu/container_respawn_tests.rs"]
 mod container_respawn_tests;
 

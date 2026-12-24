@@ -1142,16 +1142,14 @@ pub(crate) fn read_ini_in_benchmark() {
 pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
     (crate::quality_governor::KEY, "a benchmark measures fixed settings, which the governor would lower while it measures"),
-    ("head-tracking", "actors' animation, not the picture"),
-    ("foot-ik", "actors' animation, not the picture"),
-    ("npc-diagonal-movement", "actors' animation, not the picture"),
     (crate::texture_streaming::KEY, "a benchmark measures fixed settings, and streaming changes the textures loaded while it measures"),
-    ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     (nvf_play::settings_layout::gpu::KEY, "not a row there: the start reads the saved GPU itself (gpu_choice.rs), as a play run does"),
     ("resolution", "the window is the benchmark's own (--size)"),
     ("borderless", "the window is the benchmark's own (--size)"),
     ("split-layout", "the window is the benchmark's own (--size)"),
+    ("field-of-view", "a benchmark keeps the command line's (--fov)"),
+    ("viewmodel-field-of-view", "a benchmark draws no weapon in the hands"),
     ("hdr-output", "the window's output is the benchmark's own"),
     ("display-sync", "every benchmark presents its frames uncapped"),
     ("frame-cap", "every benchmark presents its frames uncapped"),
@@ -1161,6 +1159,12 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("language", "the game's interface, which a benchmark does not draw"),
     ("menu-font", "the game's interface, which a benchmark does not draw"),
     ("box-background", "the game's interface, which a benchmark does not draw"),
+    ("dialogue-subtitles", "the game's interface, which a benchmark does not draw"),
+    ("general-subtitles", "the game's interface, which a benchmark does not draw"),
+    ("dialogue-goodbye-hint", "the game's interface, which a benchmark does not draw"),
+    ("UsePipBoy", "the game's interface, which a benchmark does not draw"),
+    ("quantity-select-short-keys", "the game's interface, which a benchmark does not draw"),
+    ("restart-prompt", "the game's interface, which a benchmark does not draw"),
     ("subtitle-position", "the game's interface, which a benchmark does not draw"),
     ("settings-view", "the pause menu's settings page, which a benchmark does not draw"),
     ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
@@ -1212,12 +1216,16 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("fps-counter-low", "a benchmark draws its own performance overlay, whatever this row says"),
 ];
 
+/// The rows of another tab a benchmark with stored settings reads all the same: how its
+/// frames reach the window, on Debug since #9746.
+const BENCHMARK_ELSEWHERE: &[&str] = &[DEFERRED_PRESENT_KEY];
+
 /// Whether a benchmark run with stored settings reads the row `key` (any case): a row the
 /// settings page shows on its Graphics or Display tab (`nvf_play::settings_layout::SECTIONS`)
-/// and not one of [`BENCHMARK_ABSENT`].
+/// and not one of [`BENCHMARK_ABSENT`], or one of [`BENCHMARK_ELSEWHERE`].
 pub(crate) fn benchmark_reads(key: &str) -> bool {
     let tab = nvf_play::settings_layout::SECTIONS.iter().find(|s| s.keys.iter().any(|k| k.eq_ignore_ascii_case(key))).map(|s| s.placement.tab);
-    matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+    BENCHMARK_ELSEWHERE.iter().any(|k| k.eq_ignore_ascii_case(key)) || matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
 }
 
 /// How many of the rows a benchmark run reads ([`benchmark_rows_only`]'s lines) `text` holds:

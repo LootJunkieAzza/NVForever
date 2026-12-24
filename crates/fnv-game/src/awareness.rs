@@ -16,6 +16,8 @@
 //! - detection events (CreateDetectionEvent, impacts and explosions the engine raises,
 //!   [`Game::queue_detection_event`]) that the actor hears ([`Game::hear_event`]), and
 //!   being hurt by a hostile ([`Game::hurt_by`]): an alarm at where it happened;
+//! - shots an enemy in Combat with it fires at it, once it detects nobody it fights
+//!   (`crate::under_fire`, #9602): an alarm at the shooter;
 //! - [`Game::lose_unmeasured`], in each round of the engine's measurements: a target
 //!   whose pair is measured no more counts as hidden (#3390);
 //! - [`Game::settle_awareness`], after each round of measurements: alarms and targets
@@ -778,6 +780,9 @@ pub struct Awarenesses {
     /// #3139). So are those in a fight with the player's side alone that would not attack
     /// the player ([`Game::in_players_fight`], #9444). Worked out again at every settle, so not saved.
     pub calm_to_player: BTreeSet<FormId>,
+    /// Who fired at whom last (`crate::under_fire`, #9602). Not saved: the next shot tells it
+    /// again.
+    pub(crate) under_fire: crate::under_fire::UnderFire,
     rng: u64,
 }
 
@@ -786,7 +791,8 @@ impl Awarenesses {
     /// [`Awareness::age`] moves theirs ([`Game::pass_awareness_time`], #8958): the
     /// unreachable suppressions, the Detection lines said (their group cooldown,
     /// [`Timers::bark_cooldown`]) and the player's last hit (`player.GetCombatTarget`'s
-    /// [`PLAYER_HIT_TARGET_SECONDS`]), so none of them outlasts the waited time.
+    /// [`PLAYER_HIT_TARGET_SECONDS`]) and the shots noted for who is under fire
+    /// (`crate::under_fire`, #9602), so none of them outlasts the waited time.
     pub fn age_kept(&mut self, seconds: f64) {
         for until in self.unreachable_noticed.values_mut() {
             *until -= seconds;
@@ -797,6 +803,7 @@ impl Awarenesses {
         if let Some((_, at)) = &mut self.player_hit_target {
             *at -= seconds;
         }
+        self.under_fire.age(seconds);
     }
 
     /// The share of the running speed `actor` keeps ([`Self::pace`]).
@@ -1746,6 +1753,7 @@ impl Game<'_> {
         });
         self.awareness.forced = forced;
         self.awareness.unreachable_noticed.retain(|_, until| *until > now);
+        self.awareness.under_fire.forget_older(now);
         self.share_sightings();
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().collect();
         for id in ids {
@@ -1794,6 +1802,10 @@ impl Game<'_> {
             for o in gone {
                 a.forget_target(o);
             }
+            // With nobody it detects left to fight, whoever is firing at it (#9602).
+            self.turn_to_shooters(id, &t);
+            let forced = &self.awareness.forced;
+            let a = self.awareness.actors.get_mut(&id).expect("listed");
             let change = a.settle_retaining(id, now, &t, may_alert, |target| forced.contains(&(id, target)));
             if self.tweaks.hostiles_prefer_player {
                 self.prefer_player(id, change.is_some_and(|c| c.to == State::Combat));

@@ -100,6 +100,10 @@ name = "array_file"
 path = "tests/array_file.rs"
 
 [[test]]
+name = "text_files_mo2"
+path = "tests/text_files_mo2.rs"
+
+[[test]]
 name = "script_runner"
 path = "tests/script_runner.rs"
 

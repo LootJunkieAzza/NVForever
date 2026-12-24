@@ -1062,7 +1062,7 @@ mixes the forward or back clip with a side one). So a fighter facing its target 
 goes at an angle, to a flank place round its target or backing off past something, plays a
 clip whose feet step up to 45° off where it goes, and they slide sideways over the ground.
 
-**The row** (Graphics › World and Animation, `npc-diagonal-movement`; off by default,
+**The row** (NVF Features › Visual Only, `npc-diagonal-movement`; off by default,
 owner decision 2026-12-08, #6536; `engine/nvforever/src/npc_diagonal.rs`) [design]:
 
 - The lower body turns about the actor's up axis toward the travel, by the angle between

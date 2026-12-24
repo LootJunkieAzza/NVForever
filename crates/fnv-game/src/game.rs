@@ -2498,6 +2498,11 @@ pub struct Game<'a> {
     /// What scripts asked of the engine's combat (`crate::combat::CombatRequest`), for
     /// the engine to take.
     pub combat_requests: Vec<crate::combat::CombatRequest>,
+    /// FireWeapon shots of references whose model's nodes the engine has not published
+    /// yet (the first ask publishes them): (from, weapon, frames left to wait). Each
+    /// leaves from the ProjectileNode once it is known, or from the centre when the wait
+    /// is over (`functions::fighting::fire_weapon`, #9035); not saved.
+    pub fire_waiting: Vec<(FormId, FormId, u8)>,
     /// Vetoed KillActor attempts awaiting the host's dismemberment decision. Not saved.
     pub pending_scripted_kills: Vec<crate::combat::PendingScriptedKill>,
     /// Destruction stage changes made by scripts (`DamageObject`), with their
@@ -3160,6 +3165,10 @@ pub struct Game<'a> {
     /// the player's talk with either side ends it ([`Game::open_dialogue`], #9090); not
     /// saved.
     pub ai_talkers: BTreeSet<FormId>,
+    /// The talks between actors that a Dialogue package carries, by the actor whose
+    /// package it is (`crate::package_talk`, #9508); not saved: after a load the package
+    /// finds its talk going on ([`Game::begin_package_talk`]).
+    pub(crate) package_talks: BTreeMap<FormId, crate::package_talk::PackageTalk>,
     /// Co-op: the actors in a conversation with any player now (the engine sets it each
     /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
@@ -4252,11 +4261,12 @@ pub struct GameEnv<'g, 'a> {
 
 impl fnv_script::compile::Env for GameEnv<'_, '_> {
     fn form(&self, editor_id: &str) -> Option<fnv_script::compile::FormInfo> {
-        let id = *self.g.data.edids.get(&editor_id.to_ascii_lowercase())?;
+        // A plugin's form, else one a code mod registered under this name (#6540).
+        let id = self.g.data.by_edid(editor_id)?;
         self.info(id.0)
     }
     fn info(&self, form: u32) -> Option<fnv_script::compile::FormInfo> {
-        let sig = *self.g.data.sigs.get(&FormId(form))?;
+        let sig = self.g.data.sig(FormId(form))?;
         Some(fnv_script::compile::FormInfo { form, sig })
     }
     fn editor_id(&self, form: u32) -> Option<String> {
@@ -4490,6 +4500,7 @@ impl<'a> Game<'a> {
             tweaks,
             light_campfires: false,
             combat_requests: Vec::new(),
+            fire_waiting: Vec::new(),
             pending_scripted_kills: Vec::new(),
             destruction_changes: Vec::new(),
             due_children: Vec::new(),
@@ -4688,6 +4699,7 @@ impl<'a> Game<'a> {
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
             ai_talkers: BTreeSet::new(),
+            package_talks: BTreeMap::new(),
             coop_talking: BTreeSet::new(),
             coop_host_talks: BTreeMap::new(),
             conversation_held: BTreeMap::new(),
@@ -7633,6 +7645,7 @@ impl<'a> Game<'a> {
         self.frame += 1;
         // A death from a hit whose dismemberment roll did not come in its frame.
         self.run_held_deaths();
+        crate::functions::fire_waiting(self);
         // OnDeath of the actors whose dying is over (#7372).
         self.tick_dying(self.cfg.frame_seconds);
         self.sync_knvse_ini();
@@ -7690,6 +7703,8 @@ impl<'a> Game<'a> {
         self.frame_switches = Default::default();
         // The names scripts set, for the menus that read the world (#7305).
         self.sync_world_names();
+        // The icons scripts set and the player's sex, for the same menus (#9643).
+        self.sync_world_icons();
         // The world refuses power armour on an untrained player (a loaded game's flag
         // reaches it here too); the player's tweak lets anyone wear it.
         self.world.set_power_armor_training(self.player.power_armor || self.tweaks.power_armor_needs_no_training);

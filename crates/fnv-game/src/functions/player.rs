@@ -64,7 +64,7 @@ pub fn add_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject_or_player();
     let perk = a.form(0)?;
     if r != FormId::PLAYER_REF {
-        let max = g.data.perks.get(&perk).map_or(1, |p| p.ranks.max(1));
+        let max = g.data.perk(perk).map_or(1, |p| p.ranks.max(1));
         let rank = g.extra.entry(r).or_default().perks.entry(perk).or_default();
         if *rank < max {
             *rank += 1;

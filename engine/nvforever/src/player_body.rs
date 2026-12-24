@@ -212,11 +212,11 @@ fn glance_turn(face: nvf_play::pipboy::glance::GlanceFace, scale: f32, shift: Ve
     (turn, turn * (base - c) + c, depth)
 }
 
-/// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
-/// Weapon Inertia switch, first person, no idle holding the view) and not under the full Pip-Boy,
-/// but under the live one, which keeps it ([`GLANCE_SWAY`]).
-pub fn sway_runs(advanced: bool, switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
-    advanced && switch && !third_view && !idle_holds && (!pipboy_up || live)
+/// Whether the arms' sway runs this frame: the Weapon Inertia switch (alone: the Global Toggle
+/// does not reach it [owner 2026-12-23, #9744]), first person, no idle holding the view, and not
+/// under the full Pip-Boy, but under the live one, which keeps it ([`GLANCE_SWAY`]).
+pub fn sway_runs(switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
+    switch && !third_view && !idle_holds && (!pipboy_up || live)
 }
 
 /// The clock the arms' sway and the first-person head bob step on: the game's `dt`, but
@@ -6786,7 +6786,8 @@ fn drive_body(
         }
     }
     // The switches of Advanced movement (`nvf_play::inertia::MovementInertia`, the main
-    // switch over all; the sway's, the head bob's and the breath's are `PlayerBody`'s).
+    // switch over all but the recoil and the sway, #9744; the sway's, the head bob's and the
+    // breath's are `PlayerBody`'s).
     let smooth_with = inertia.as_deref().filter(|i| i.smooth_hands());
     let smooth = smooth_with.is_some();
     let advanced = inertia.as_deref().is_none_or(|i| i.advanced);
@@ -7052,7 +7053,7 @@ fn drive_body(
             punch: if live { Vec3::ZERO } else { punch },
             exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
             reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
-            on: sway_runs(advanced, state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
+            on: sway_runs(state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
             // The player's held breath down a gun's sights (#6527, the Hold Breath tweak).
             steady: if live { 1.0 } else { nvf_play::tweaks::sights_steady() },
@@ -8413,17 +8414,16 @@ mod tests {
 
     #[test]
     fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
-        // advanced, switch on, first person, no idle, no Pip-Boy: as ever.
-        assert!(sway_runs(true, true, false, false, false, false));
+        // The switch on, first person, no idle, no Pip-Boy: as ever.
+        assert!(sway_runs(true, false, false, false, false));
         // The full Pip-Boy (up, not live): still.
-        assert!(!sway_runs(true, true, false, false, true, false));
+        assert!(!sway_runs(true, false, false, true, false));
         // The live one: sways.
-        assert!(sway_runs(true, true, false, false, true, true));
-        // Everything else that stops it still does: the switch, third person, an idle, inertia off.
-        assert!(!sway_runs(true, false, false, false, true, true));
-        assert!(!sway_runs(true, true, true, false, true, true));
-        assert!(!sway_runs(true, true, false, true, true, true));
-        assert!(!sway_runs(false, true, false, false, true, true));
+        assert!(sway_runs(true, false, false, true, true));
+        // Everything else that stops it still does: the switch, third person, an idle.
+        assert!(!sway_runs(false, false, false, true, true));
+        assert!(!sway_runs(true, true, false, true, true));
+        assert!(!sway_runs(true, false, true, true, true));
     }
 
     /// Under the full Pip-Boy with the picture frozen (the game's `dt` 0) the sway and the

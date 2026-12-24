@@ -802,7 +802,10 @@ impl<'a> Game<'a> {
             if let Some(e) = self.extra.get_mut(&a) {
                 e.package_blocked.clear();
             }
-            self.evaluate_package(a);
+            // One in a package's talk chooses after it (`Game::in_package_talk`, #9508).
+            if !self.in_package_talk(a) {
+                self.evaluate_package(a);
+            }
         }
         actors
     }
@@ -868,7 +871,10 @@ impl<'a> Game<'a> {
     /// [`Game::select_package`]], as a package it never left: no end doors, change script
     /// or OnPackageChange (#7046); its goal is forgotten and the AI works it again
     /// (`ai_reset`) [design]. A package changed in the meantime drops the timer.
+    /// A package whose talk with another actor still goes on ends after it
+    /// ([`Game::in_package_talk`], #9508).
     pub fn end_timed_packages(&mut self) {
+        self.finish_package_talks();
         self.extra.refresh_index();
         if self.extra.index.package_ends.is_empty() {
             return;
@@ -894,6 +900,9 @@ impl<'a> Game<'a> {
         for a in due {
             if self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
                 self.extra.entry(a).or_default().package_ends = None;
+                continue;
+            }
+            if self.in_package_talk(a) {
                 continue;
             }
             if self.extra.get(&a).is_some_and(|e| e.package_ends_by_schedule) {
@@ -984,6 +993,8 @@ impl<'a> Game<'a> {
         }
         if reference != FormId::PLAYER_REF {
             self.teleported.insert(reference);
+            // Moved away by a script: no talk keeps either side in its package.
+            self.package_talks.retain(|a, t| *a != reference && t.target != reference);
             // A script relocating an actor running a Must Complete / Must Reach Location
             // package lets the next choice drop it if it is no longer valid (issue #3041:
             // VERStalkersSouth01 moves the night stalkers to their holding interior and
@@ -1046,8 +1057,13 @@ impl<'a> Game<'a> {
     /// The periodic choice the game makes for an actor (about every 10 seconds
     /// [documented: "seem to be", GECK wiki; observed: actors switched 0.4 to 26 real
     /// seconds after a schedule boundary]): choose again unless the current package is
-    /// held ([`Game::package_held`]).
+    /// held ([`Game::package_held`]) or a Dialogue package's talk with another actor
+    /// holds it ([`Game::in_package_talk`]).
     pub fn update_package(&mut self, actor: FormId) -> Option<FormId> {
+        self.finish_package_talks();
+        if self.in_package_talk(actor) {
+            return self.extra.get(&actor).and_then(|e| e.current_package);
+        }
         match self.package_held(actor) {
             Some("continue if PC near") => {
                 // Whether the choice wanted another package is what

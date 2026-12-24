@@ -18,9 +18,11 @@ the run did not answer is still a [hypothesis].
 
 Every file is under the game's folder unless said otherwise, read through
 `ModFiles::read_root` (this session's write, then NVForever's copy in its layer's
-`GameRoot` folder, then the game folder's) and written only into NVForever's layer, never
-the game folder (CLAUDE.md charter). A path that could leave the folder (a root, a drive,
-`.` or `..`) is not used [decision: the charter, as `mod_files::on_disk`].
+`GameRoot` folder, then for a `Data\...` path the Data the game sees, then the game
+folder's: file-enumeration-data-roots.md, "Reads of `Data\...` paths") and written only
+into NVForever's layer, never the game folder (CLAUDE.md charter). A path that could leave
+the folder (a root, a drive, `.` or `..`) is not used [decision: the charter, as
+`mod_files::on_disk`].
 
 ## 1. Excel workbooks
 

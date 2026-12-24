@@ -517,7 +517,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
             equipped: extra.equipped,
             quest: false, // below, once the inventory is no longer borrowed
             condition: at,
-            icon: it.as_ref().and_then(|i| i.icon.clone()),
+            icon: None, // below, as `quest`
             price: None,
             bartered: false, loaded: false, dim: false,
             mods: extra.mods,
@@ -531,6 +531,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
     }
     for r in &mut rows {
         r.quest = world.is_quest_item(r.item);
+        r.icon = world.item_icon(r.item);
     }
     sort_rows(&mut rows);
     let value = rows.iter().map(|r| (r.value.unwrap_or(0) + r.mods_value) as i64 * r.count as i64).sum();
@@ -563,7 +564,7 @@ fn add_dropped_beside(world: &World<'_>, holder: FormId, l: &mut Listing) {
             equipped: false,
             quest: world.is_quest_item(s.base),
             condition: at,
-            icon: it.as_ref().and_then(|i| i.icon.clone()),
+            icon: world.item_icon(s.base),
             price: None,
             bartered: false, loaded: false, dim: false,
             mods: s.extra.mods,
@@ -1388,7 +1389,7 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
             equipped: false,
             quest: world.is_quest_item(item),
             condition: None,
-            icon: it.as_ref().and_then(|i| i.icon.clone()),
+            icon: world.item_icon(item),
             price: None,
             bartered: false,
             loaded: false,
@@ -2242,7 +2243,6 @@ impl MenuModel {
     /// are merged into `l.rows` and vanilla Keyring/Caravan Cards pre-folding is deferred to
     /// [`MenuModel::fold_ysi_categories`] so ySI's own Misc categories govern grouping.
     fn fold(&self, l: &mut Listing, world: &World<'_>) {
-        let forms = world.forms;
         if self.has_ysi_categories_for_tab(3) {
             if !self.cards.is_empty() {
                 for &card in &self.cards {
@@ -2259,7 +2259,7 @@ impl MenuModel {
                             equipped: false,
                             quest: false,
                             condition: None,
-                            icon: forms.item(card).and_then(|i| i.icon.clone()),
+                            icon: world.item_icon(card),
                             price: None,
                             bartered: false,
                             loaded: false,
@@ -2304,7 +2304,7 @@ impl MenuModel {
                                 equipped: false,
                                 quest: false,
                                 condition: None,
-                                icon: forms.item(card).and_then(|i| i.icon.clone()),
+                                icon: world.item_icon(card),
                                 price: None,
                                 bartered: false, loaded: false, dim: false,
                                 mods: 0,
@@ -3162,6 +3162,9 @@ mod ysi_categories_tests;
 #[cfg(test)]
 #[path = "model/rename_tests.rs"]
 mod rename_tests;
+#[cfg(test)]
+#[path = "model/icon_tests.rs"]
+mod icon_tests;
 /// [design, #2403] Synthetic list/quantity/confirmation states for detector regressions.
 #[cfg(feature = "report-test-support")]
 #[doc(hidden)]
