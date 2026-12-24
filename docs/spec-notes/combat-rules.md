@@ -1230,10 +1230,10 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
   fight [hypothesis: the condition of the weapon it is made with].
 - **Criticals.** 51 of the 1,010 hits (5 %) did more, and those 51 are the hits
   GetHitExtendedFlag calls critical: twice the damage for a creature's own attack, the
-  35 more for the mutant's sledge, its Crit Damage. NVForever's figures are the same.
+  35 more for the mutant's sledge. NVForever's figures are the same.
 - **No power attack bonus was seen.** No hit without the critical flag was above the usual
-  amount, also from the radscorpion and the deathclaw, whose styles make half their attacks
-  power attacks [hypothesis: that some of these blows were power attacks; the samples do not
+  amount, also from the radscorpion and the deathclaw, whose styles have a power attack
+  chance [hypothesis: that some of these blows were power attacks; the samples do not
   tell them apart]. It fits NVForever's creatures, whose power attacks add nothing.
 - **DT 10** (mole rat, gecko, radscorpion, mutant): 10 less on each hit, and a critical is
   doubled first, then loses the 10 (50 for the mole rat). **Very Hard** (mole rat, gecko):
@@ -1244,8 +1244,8 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
   NVForever's fired `WeapNVFireGeckoFlame` instead in all three fights, bursts of 11.5 a
   hit, and never struck. Why the original does not use the flame here is not known; a player
   farther away was not tried.
-- **Seen once in NVForever:** one of its three night stalkers ran up, stood 144 units off
-  and never struck in 45 s. Not looked into.
+- **Seen once in NVForever:** one of its three night stalkers ran up and never struck in
+  45 s; the log's last distance for it is 144 units. Not looked into.
 - Not measured: a player who moves or fights back, several creatures at once, other levels.
 
 ## 11. Explosives and destructible objects (step C7)

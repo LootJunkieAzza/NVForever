@@ -1781,7 +1781,7 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
     worldspace's numbers:
     - In Zion (NVDLC02ZionCanyon) with VMQ01 active, the quest marker stands near the
       picture's left edge, 0.92 to 0.94 of its height down. The door outdoors into the
-      target's interior (0x000E2888 in Primm, at −53872, −51284 in the Mojave) comes out at
+      target's interior (0x000E2888 in Primm), by its record's position, comes out at
       height 0.937 by Zion's numbers. Across it comes out just off the picture, about 0.03
       to 0.05 further left than the marker was drawn [not explained: the drawing's nudge
       and the Pip-Boy's curved screen are not taken out]. No quest marker stands at the
@@ -1789,7 +1789,7 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
       at that door.
     - The dotted lines draw the whole way, a leg between each two doors. A walk is bright: in
       Zion a line leaves the marker for where the Northern Passage's Mojave door
-      (0x00157AD4, at −21360, 133103) would be, far above the picture. The jump through the
+      (0x00157AD4) would be by its record's position, far above the picture. The jump through the
       doors is a faint line of smaller dots, from the door on one side to the door on the
       other. In the Mojave with NVDLC02MQ01 active a bright line runs from the arrow
       towards the Northern Passage, and the faint one from there to the coordinates of

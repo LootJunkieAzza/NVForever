@@ -388,9 +388,9 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   | `CastImmediateOnSelf` of the Stimpak | 90 | 40 | 108 |
   | `CastImmediateOnSelf` of `NVDLC04AutoInjectStimpak` | 90 | 40 | 108 |
 
-  (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 is 30 × 3, so
-  the skill counts no further than 100; 40 is 30 × 1.34 rounded down. The cast makes
-  no addiction roll [hypothesis: not tried in the original]. A spell cast that way keeps its
+  (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 to 40
+  is the potency factor's 3 to 1.34 (Medicine 100 and 17), the heal rounded down, so the
+  skill counts no further than 100. The cast makes no addiction roll [hypothesis: not tried in the original]. A spell cast that way keeps its
   magnitudes [hypothesis].
 
 ## 5. Usage, addiction and withdrawal
