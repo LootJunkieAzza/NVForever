@@ -227,10 +227,18 @@ moves too, once for each item of the host's world, whoever takes it (issue #6105
   story calls, writes to other scripts' variables and to globals, map markers, and calls on a named
   thing other than the player (someone who appears because the item was found). What it does to the
   player who took it (items, perks, messages, achievements) stays with the guest. When the host later
-  takes its own copy, only that second part runs. A stage the script sets runs in full.
+  takes its own copy, only that second part runs. A stage the script sets runs in full. A call on a
+  named thing that has the player among its arguments (start combat with, move to or greet the player)
+  is the second part's too, except `KillActor`, where the player is only the killer.
+- **A script that guards itself.** Some scripts note in a variable of their own that they ran. The host
+  keeps that variable for the world's part, starting from its own player's, so two placed copies count
+  once whoever takes them, as they do for one player. The host's player still gets its own part.
 - **Once.** The host keeps how many of its own copy of the item were counted for guests, by where the
   item lay. A second guest's copy, a guest that comes back and takes its copy again, and a copy the
   host took first count nothing. The count is in the host's save (`coop-save.md` §5).
+- **What a guest drops or puts into a shared container** is known to the story only for as many as
+  guests took and the host counted. When the host picks up more than that (an item the guest bought or
+  brought along), the script runs in full, as for any item new to the host.
 - **Who keeps the item** is as before, with Shared loot on or off. With it on, the host counts the
   takes it grants. With it off, the guest tells the host only about such items, and the host's copy
   stays where it is.
@@ -242,7 +250,12 @@ moves too, once for each item of the host's world, whoever takes it (issue #6105
   nothing, so the guest keeps its item and the quest does not move, as before.
 - **Not covered.** A condition in the script that asks about the player asks the host's player. An
   item the host put back into the same container can count again. An item that never lay in the host's
-  world (bought, pickpocketed, given by a script) is not told to the host.
+  world (bought, pickpocketed, given by a script) is not told to the host. If a container's reset takes
+  such items away, the host's next pickup of one can miss the story part. A script that waits inside
+  its `OnAdd` block (mods only) does not go on after the wait. A script that uses one function both as
+  a statement and inside an expression gets no answer in the part that leaves it out. If shared loot is
+  switched on while a guest's take is on its way, the guest keeps the item and a take from a container
+  is not counted.
 - **A save that is already stuck** is not repaired: the host's game cannot know what a guest took
   before. For the Hidden Valley patrols the host can enter `SetStage VMS55 30` in the console.
 

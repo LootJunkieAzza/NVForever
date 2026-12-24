@@ -2037,6 +2037,8 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                     r.refreshed.push(reference);
                     if let Some(w) = of_world {
                         r.loot.story.push(super::loot::Story::Took { guest: id, source: reference, item: w.base, count, gone: true });
+                    } else if let Some(s) = sim.world.peek(FormId(reference)) {
+                        r.loot.story.push(super::loot::Story::TookDrop { source: reference, item: s.base.0 });
                     }
                     send_loose(link, &mut r.loose_out, Some(id), &Loose::Granted { reference });
                 }
@@ -2293,6 +2295,7 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
         }
         Loose::Granted { reference } => {
             r.loose += 1;
+            r.loot.own_picks.remove(&reference);
             match r.held.remove(&reference) {
                 Some(held) => {
                     let n = settle_pickup(sim, held, true);
@@ -2305,6 +2308,9 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
         }
         Loose::Refused { reference, base, count, data } => {
             r.loose += 1;
+            // Its own copy, picked up before shared loot went on: nothing to give back,
+            // whatever the refusal names (`loot::State::own_picks`).
+            let base = if r.loot.own_picks.remove(&reference) { 0 } else { base };
             guest_refused(r, sim, reference, base, count, &data);
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}

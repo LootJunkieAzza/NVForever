@@ -4,7 +4,8 @@
 //!
 //! A tape files a note and counts a quest variable; a mixed item also brings a thing into the
 //! world, shows a message and gives the player caps, once by a variable of its own; a plain
-//! item only does the last two.
+//! item only does the last two; a caller item moves a thing to the player and kills a guard in
+//! the player's name.
 
 use crate::common;
 
@@ -26,17 +27,23 @@ const S_QUEST: u32 = 0x900;
 const S_TAPE: u32 = 0x901;
 const S_MIXED: u32 = 0x902;
 const S_PLAIN: u32 = 0x903;
+const S_CALLER: u32 = 0x904;
+const GUARD: u32 = 0x8;
 const TAPE: u32 = 0xA00;
 const MIXED: u32 = 0xA01;
 const PLAIN: u32 = 0xA02;
 const CAP: u32 = 0xA03;
 const BOX: u32 = 0xA04;
+const CALLER: u32 = 0xA05;
 const R_TAPE_A: u32 = 0xB00;
 const R_TAPE_B: u32 = 0xB01;
 const R_MIXED: u32 = 0xB02;
 const R_PLAIN: u32 = 0xB03;
 const R_BROUGHT: u32 = 0xB04;
 const R_BOX: u32 = 0xB05;
+const R_MIXED_B: u32 = 0xB06;
+const R_CALLER: u32 = 0xB07;
+const R_GUARD: u32 = 0xB08;
 
 /// A placed reference's "initially disabled" record flag.
 const INITIALLY_DISABLED: u32 = 0x800;
@@ -56,8 +63,12 @@ fn misc(fid: u32, edid: &str, script: Option<u32>) -> Vec<u8> {
 }
 
 fn placed(flags: u32, fid: u32, edid: &str, base: u32, x: f32) -> Vec<u8> {
+    placed_as(b"REFR", flags, fid, edid, base, x)
+}
+
+fn placed_as(sig: &[u8; 4], flags: u32, fid: u32, edid: &str, base: u32, x: f32) -> Vec<u8> {
     let data = [x, 0.0, 0.0, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-    record(b"REFR", flags, fid, &[sub(b"EDID", z(edid)), sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)])
+    record(sig, flags, fid, &[sub(b"EDID", z(edid)), sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)])
 }
 
 fn plugin_bytes() -> Vec<u8> {
@@ -70,11 +81,17 @@ fn plugin_bytes() -> Vec<u8> {
             "short doonce\nbegin OnAdd player\nif doonce == 0\nset TestQuest.nTaken to TestQuest.nTaken + 1\nTestBroughtRef.Enable\nShowMessage TestMessage\nplayer.AddItem TestCap 5\nSetStage TestQuest 10\nset doonce to 1\nendif\nend\n",
         ),
         source_script(S_PLAIN, "TestPlainScript", "begin OnAdd player\nShowMessage TestMessage\nplayer.AddItem TestCap 5\nend\n"),
+        source_script(
+            S_CALLER,
+            "TestCallerScript",
+            "begin OnAdd player\nset TestQuest.nTaken to TestQuest.nTaken + 1\nTestPlainRef.MoveTo player\nTestGuardRef.KillActor player\nend\n",
+        ),
     ]
     .concat();
     let mut acbs = 0u32.to_le_bytes().to_vec();
     acbs.extend([0u8; 20]);
-    let npc = record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player")), sub(b"ACBS", acbs), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    let person = |fid: u32, edid: &str| record(b"NPC_", 0, fid, &[sub(b"EDID", z(edid)), sub(b"ACBS", acbs.clone()), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    let npc = [person(0x7, "Player"), person(GUARD, "TestGuard")].concat();
     // Stage 10's result script shows the message.
     let stage = st(0x1059, &[le16(1), var(b'r', 1)].concat());
     let quest = record(
@@ -95,7 +112,7 @@ fn plugin_bytes() -> Vec<u8> {
     );
     let message = record(b"MESG", 0, MESSAGE, &[sub(b"EDID", z("TestMessage")), sub(b"DESC", z("...")), sub(b"DNAM", 0u32.to_le_bytes().to_vec()), sub(b"TNAM", 4u32.to_le_bytes().to_vec())]);
     let note = record(b"NOTE", 0, NOTE, &[sub(b"EDID", z("TestNote")), sub(b"FULL", z("Test Note"))]);
-    let miscs = [misc(TAPE, "TestTape", Some(S_TAPE)), misc(MIXED, "TestMixed", Some(S_MIXED)), misc(PLAIN, "TestPlain", Some(S_PLAIN)), misc(CAP, "TestCap", None)].concat();
+    let miscs = [misc(TAPE, "TestTape", Some(S_TAPE)), misc(MIXED, "TestMixed", Some(S_MIXED)), misc(PLAIN, "TestPlain", Some(S_PLAIN)), misc(CAP, "TestCap", None), misc(CALLER, "TestCaller", Some(S_CALLER))].concat();
     let held = [TAPE.to_le_bytes(), 1i32.to_le_bytes()].concat();
     let cont = record(b"CONT", 0, BOX, &[sub(b"EDID", z("TestBox")), sub(b"CNTO", held), sub(b"DATA", [vec![0], 0f32.to_le_bytes().to_vec()].concat())]);
     let refs = [
@@ -105,6 +122,9 @@ fn plugin_bytes() -> Vec<u8> {
         placed(0, R_PLAIN, "TestPlainRef", PLAIN, 300.0),
         placed(INITIALLY_DISABLED, R_BROUGHT, "TestBroughtRef", CAP, 400.0),
         placed(0, R_BOX, "TestBoxRef", BOX, 500.0),
+        placed(0, R_MIXED_B, "TestMixedBRef", MIXED, 600.0),
+        placed(0, R_CALLER, "TestCallerRef", CALLER, 700.0),
+        placed_as(b"ACHR", 0, R_GUARD, "TestGuardRef", GUARD, 800.0),
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
@@ -307,17 +327,99 @@ fn a_guests_drop_the_host_picks_up_does_not_count_again() {
     assert_eq!(taken(&g), 1.0);
 }
 
+/// What a guest drops here, made in the host's world.
+fn guest_drops(g: &mut Game, item: u32) -> FormId {
+    let made = g.world.place(FormId(item), Some(FormId(CELL)), [0.0; 3], [0.0; 3], 1).unwrap();
+    g.guest_put(made, FormId(item), 1);
+    made
+}
+
+#[test]
+fn a_guests_drop_no_take_counted_counts_when_the_host_picks_it_up() {
+    let f = fixture();
+    let mut g = game(&f);
+    // Bought, given or brought along: the story has not seen it.
+    let made = guest_drops(&mut g, TAPE);
+    assert!(g.coop_story_counted.is_empty());
+    host_takes(&mut g, made.0);
+    assert_eq!(taken(&g), 1.0);
+    // One take counted, two dropped: one of them is new.
+    assert_eq!(guest_takes(&mut g, R_TAPE_A, TAPE), Some(true));
+    let (one, two) = (guest_drops(&mut g, TAPE), guest_drops(&mut g, TAPE));
+    host_takes(&mut g, one.0);
+    assert_eq!(taken(&g), 2.0);
+    host_takes(&mut g, two.0);
+    assert_eq!(taken(&g), 3.0);
+}
+
+#[test]
+fn a_counted_drop_another_guest_takes_and_drops_again_stays_counted() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(guest_takes(&mut g, R_TAPE_A, TAPE), Some(true));
+    let made = guest_drops(&mut g, TAPE);
+    // The network side deleted it as it granted the take.
+    g.world.set_deleted(made, true).unwrap();
+    g.guest_took_drop(made, FormId(TAPE));
+    let again = guest_drops(&mut g, TAPE);
+    host_takes(&mut g, again.0);
+    assert_eq!(taken(&g), 1.0);
+    assert!(g.coop_story_credit.is_empty());
+}
+
+#[test]
+fn a_script_that_guards_itself_counts_two_placed_items_once_in_any_order() {
+    let f = fixture();
+    // Guests take both.
+    let mut g = game(&f);
+    guest_takes(&mut g, R_MIXED, MIXED);
+    guest_takes(&mut g, R_MIXED_B, MIXED);
+    assert_eq!((taken(&g), caps(&mut g)), (1.0, 0));
+    // The host first, then a guest.
+    let mut g = game(&f);
+    host_takes(&mut g, R_MIXED);
+    guest_takes(&mut g, R_MIXED_B, MIXED);
+    assert_eq!((taken(&g), caps(&mut g)), (1.0, 5));
+    // A guest first, then the host: the host's player still gets its caps, once.
+    let mut g = game(&f);
+    guest_takes(&mut g, R_MIXED, MIXED);
+    host_takes(&mut g, R_MIXED_B);
+    assert_eq!((taken(&g), caps(&mut g)), (1.0, 5));
+    host_takes(&mut g, R_MIXED);
+    assert_eq!((taken(&g), caps(&mut g)), (1.0, 5));
+    assert!(g.coop_story_locals.is_empty(), "both read the same again");
+}
+
+#[test]
+fn a_call_that_names_the_player_is_the_takers_unless_the_player_is_only_the_killer() {
+    let f = fixture();
+    let mut g = game(&f);
+    let x = |g: &mut Game| g.world.get(FormId(R_PLAIN)).unwrap().pos[0];
+    assert_eq!(guest_takes(&mut g, R_CALLER, CALLER), Some(true));
+    assert_eq!(taken(&g), 1.0);
+    assert_eq!(x(&mut g), 300.0, "not moved to the host's player");
+    assert!(g.is_dead(FormId(R_GUARD)), "the kill goes with the story");
+    host_takes(&mut g, R_CALLER);
+    assert_eq!(taken(&g), 1.0);
+    assert_ne!(x(&mut g), 300.0, "moved to the host's player, who has the item now");
+}
+
 #[test]
 fn the_count_and_what_was_counted_come_back_from_the_hosts_save() {
     let f = fixture();
     let mut g = game(&f);
     assert_eq!(guest_takes(&mut g, R_TAPE_A, TAPE), Some(true));
+    assert_eq!(guest_takes(&mut g, R_MIXED, MIXED), Some(true));
     let text = serde_json::to_string(&g.snapshot()).unwrap();
     let saved: GameSnapshot = serde_json::from_str(&text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &saved.sim).unwrap();
     let mut h = fnv_extender::restore(&f.data, world, GameConfig::default(), &saved).unwrap();
-    assert_eq!(taken(&h), 1.0);
+    assert_eq!(taken(&h), 2.0);
     assert_eq!(guest_takes(&mut h, R_TAPE_A, TAPE), Some(false), "a guest that comes back takes its copy again");
     host_takes(&mut h, R_TAPE_A);
-    assert_eq!(taken(&h), 1.0);
+    guest_takes(&mut h, R_MIXED_B, MIXED);
+    assert_eq!(taken(&h), 2.0, "the script's own guard came back too");
+    let made = guest_drops(&mut h, TAPE);
+    host_takes(&mut h, made.0);
+    assert_eq!(taken(&h), 2.0, "and so did what the guests hold counted");
 }
