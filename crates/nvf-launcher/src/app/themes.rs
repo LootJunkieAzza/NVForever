@@ -241,13 +241,7 @@ impl App {
         // As wide as the place a style's bar has for it.
         let end = skin_paint::metrics(ui).map_or(0.0, |m| ui.clip_rect().left() + m.theme_box_end);
         let width = (end - ui.cursor().left()).max(130.0);
-        let combo = egui::ComboBox::from_id_salt("theme")
-            .selected_text(RichText::new(shown).small())
-            .width(width)
-            // Tall enough for the fixed parts: the theme list scrolls on its own, so Scanlines
-            // and Customise… always show however many themes there are.
-            .height(600.0)
-            .show_ui(ui, |ui| dropdown(ui, &view, &mut lines));
+        let combo = theme_box(&shown, width).show_ui(ui, |ui| dropdown(ui, &view, &mut lines));
         let open = combo.inner.is_some();
         let picked = combo.inner.unwrap_or_default();
         let pick = picked.theme;
@@ -660,6 +654,12 @@ pub(super) struct Picked {
     style: Option<Option<&'static str>>,
     customise: bool,
     edit: bool,
+}
+
+/// The theme dropdown's closed box. Its list is tall enough for the fixed parts: the themes scroll on
+/// their own, so Scanlines, Customise… and what follows show however many themes there are.
+pub(super) fn theme_box(shown: &str, width: f32) -> egui::ComboBox<'_> {
+    egui::ComboBox::from_id_salt("theme").selected_text(RichText::new(shown).small()).width(width).height(theme::LIST_HEIGHT)
 }
 
 /// The dropdown's contents: the themes, the styles, the scanlines switch, Customise…, Edit… and the way back to

@@ -113,7 +113,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::themes::{dropdown, Dropdown};
+    use crate::app::themes::{dropdown, theme_box, Dropdown};
 
     static TWO: [BuiltIn; 2] = [
         BuiltIn { id: "riveted", name: "Riveted Metal", made_for: "mojave", json: r#"{"format":1,"author":"Certified Unlucky"}"#, pictures: &[] },
@@ -254,6 +254,32 @@ mod tests {
                 frame(&ctx, Vec::new(), draw).0 + ctx.global_style().spacing.menu_margin.sum().y
             });
             assert!((200.0..=560.0 - 88.0).contains(&height), "{}: {height}", t.id);
+        }
+    }
+
+    /// The list opens as tall as what is in it: Edit and the way back at its end show without scrolling.
+    #[test]
+    fn the_opened_dropdown_shows_its_last_line() {
+        let customs: Vec<(String, String, String)> = (0..5).map(|i| (format!("custom:{i}"), format!("Theme {i}"), String::new())).collect();
+        for t in theme::THEMES {
+            let drawn = theme::scoped(&egui::Context::default(), t.palette, || {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let view = Dropdown { styles: &THREE, style: None, trouble: None, editing: false, in_use: "custom:1", customs: &customs, editable: Some(("Theme 1", t)) };
+                let draw = |ui: &mut egui::Ui| {
+                    let mut lines = theme::Scanlines::Strong;
+                    theme_box("Theme 1", 130.0).show_ui(ui, |ui| dropdown(ui, &view, &mut lines)).response.rect.center()
+                };
+                let at = frame(&ctx, Vec::new(), draw).0;
+                let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&ctx, vec![egui::Event::PointerMoved(at)], draw);
+                frame(&ctx, vec![press(true)], draw);
+                frame(&ctx, vec![press(false)], draw);
+                frame(&ctx, Vec::new(), draw);
+                frame(&ctx, Vec::new(), draw).1
+            });
+            let back = format!("Back to {}", t.name);
+            assert!(drawn.words.iter().any(|(w, _)| *w == back), "{}: no {back:?} in {:?}", t.id, drawn.words);
         }
     }
 }

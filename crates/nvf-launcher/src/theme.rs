@@ -788,6 +788,10 @@ pub fn scanlines_in(painter: &egui::Painter, screen: egui::Rect, corner: f32, le
     }
 }
 
+/// The most points a dropdown's list or a menu may take when it opens; the window's height limits it too.
+#[cfg(feature = "desktop")]
+pub const LIST_HEIGHT: f32 = 600.0;
+
 /// Sets egui's style from [`p`]; runs again whenever [`revision`] changes.
 #[cfg(feature = "desktop")]
 pub fn apply(ctx: &egui::Context) {
@@ -836,6 +840,8 @@ pub fn style_for(base: &egui::Style, p: &Palette) -> egui::Style {
     .into();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    // egui opens a list at 400 points at most and hides the rest behind a scroll bar.
+    style.spacing.default_area_size.y = LIST_HEIGHT;
     // Text is not selectable: a drag over a list (the Mods page) painted rows of gold
     // selection. Text boxes keep their own selection.
     style.interaction.selectable_labels = false;
