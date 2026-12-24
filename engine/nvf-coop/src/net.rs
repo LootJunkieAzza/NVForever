@@ -128,6 +128,8 @@ pub const FAMILY: u32 = 256;
 
 /// Negotiated optional text chat lane (`engine/nvf-coop/features/coop-chat.wire`).
 pub const CHAT_FEATURE: u32 = features::CHAT;
+/// Negotiated optional ash and goo pile records (`engine/nvf-coop/features/ash-piles.wire`).
+pub const ASH_PILES_FEATURE: u32 = features::ASH_PILES;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
