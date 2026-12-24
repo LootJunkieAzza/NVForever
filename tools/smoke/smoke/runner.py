@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .expect import Outcome, check_forbid, check_one, check_order, clean, reason_on
 from .front import Front
-from . import player
+from . import esp, player
 from .plan import Launch, fmt
 from .scenarios import GAME, Scenario
 from .stacks import dump as dump_stacks
@@ -641,7 +641,8 @@ def fresh_home(home: str, env: Env) -> str:
     to the game stays as the scenario wrote it. Any other home (an absolute path, such as one
     named by `{env:…}`) is used as it is, and so is an empty one here; `run_launch` gives a
     launch without a home (or with an empty one) a home of its own instead
-    (`player.launch_home`, #7903)."""
+    (`player.launch_home`, #7903). A plugin the fixture keeps as text (`<name>.esp.toml`) is
+    built in the copy (`esp.build_in`, #7901)."""
     src = Path(home)
     if home and not src.is_absolute() and ".." not in src.parts:
         with _HOMES_LOCK:
@@ -667,6 +668,7 @@ def fresh_home(home: str, env: Env) -> str:
             dst = env.out / "homes" / rel
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(src, dst)
+            esp.build_in(dst)
             env.homes[str(rel)] = dst
     return str(dst)
 

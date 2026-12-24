@@ -44,7 +44,11 @@ smoke command refuses to run.
 - Carry every expectation over; never loosen one to make a run pass (the parity-lab
   rules apply in spirit). A check that fails on main stays, marked
   `known_failing = "why"` on the expectation, or `known_failing = { linux = "why" }`
-  when the check fails on named platforms only.
+  when the check fails on named platforms only. The reason names the issue that follows it
+  up (`"#1234, why"`, in each platform's reason; `exit_known_failing` too): a self-test
+  fails on one that does not (#7916). The marks from before that rule that no issue covers
+  are listed in [known-failing-no-issue.toml](../known-failing-no-issue.toml), which only
+  shrinks.
 - "about N" in the prose is N ± 25 % (rounded outwards); "a dozen" is 9–15; counts
   the prose says vary are not checked beyond "at least one".
 - `paths` are globs over the files a branch changed (`**` any depth); `areas` are

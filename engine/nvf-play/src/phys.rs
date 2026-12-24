@@ -565,6 +565,12 @@ pub const NPC_MIN_HEIGHT: f32 = 2.0 * crate::blocking::MIN_RADIUS;
 /// own size ([`npc_params`]) [design].
 pub const NPC_SMALL_SHARE: f32 = 0.75;
 
+/// The widest an actor's body is taken to be where [`PhysState::drawn_body_fits`] looks for
+/// room for it [design: the widest clearance its ways are planned with,
+/// `fnv_ai::carry::NAV_RADIUS_MAX`, so a place its way may lead to is not refused for a
+/// width the way itself does not keep].
+pub const DRAWN_ROOM_RADIUS_MAX: f32 = 40.0;
+
 /// The character of an actor whose drawn bounds are `height` tall (`None`: not measured
 /// yet): the player's, but for an actor under [`NPC_SMALL_SHARE`] of the player's height
 /// as tall as it is drawn
@@ -2792,6 +2798,24 @@ impl PhysState {
             fnv_phys::SpotRefused::NoSupport => NpcSpotRefused::NoSupport,
             fnv_phys::SpotRefused::NoRoom => NpcSpotRefused::NoRoom,
         })
+    }
+
+    /// Whether actor `id`'s body as drawn has room at `at`, a place on the navmesh
+    /// (issue #9290; physics.md §6.8.2) [design]. False only when it is drawn larger than
+    /// its character ([`npc_params`]: taller, or with a wider BBX, taken as at most
+    /// [`DRAWN_ROOM_RADIUS_MAX`]) and what stands there leaves no room for that. True
+    /// where it cannot be told: no character, the collision not loaded, no ground at that
+    /// height. Changes nothing.
+    pub fn drawn_body_fits(&mut self, id: u32, at: [f32; 3]) -> bool {
+        let Some(b) = self.npcs.get(&id) else { return true };
+        let own = &b.ch.params;
+        let finite = |v: Option<&f32>| v.copied().filter(|v| v.is_finite());
+        let height = finite(self.actor_heights.get(&id)).unwrap_or(own.height);
+        let radius = finite(self.actor_block_radii.get(&id)).unwrap_or(own.radius).min(DRAWN_ROOM_RADIUS_MAX).max(own.radius);
+        if (height <= own.height && radius <= own.radius) || !self.ready_near(at, NPC_SPOT_MARGIN) {
+            return true;
+        }
+        self.world.body_spot(&b.ch, radius, height, at) != Err(fnv_phys::SpotRefused::NoRoom)
     }
 
     /// Where actor `id` could stand beside `from` (whoever it is put beside), of the places

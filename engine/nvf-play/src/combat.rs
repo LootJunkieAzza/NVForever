@@ -4289,7 +4289,7 @@ impl PhysView<'_> {
         }));
     }
 
-    /// The same view for a melee swing's rays: they stop on the Transparent layer, which
+    /// The same view for a melee swing's rays: they stop on the transparent layers, which
     /// only projectiles pass (`layers::melee_ignores`; #2340).
     fn for_melee(self) -> Self {
         PhysView { passes: layers::melee_ignores(), ..self }
@@ -4311,9 +4311,9 @@ impl CombatWorld for PhysView<'_> {
             return None;
         }
         // Shots pass what the character passes (triggers, zones, water, …), invisible
-        // walls and the plain Transparent layer (`layers::shot_ignores`; #2340): they
+        // walls, Transparent and Transparent Small (`layers::shot_ignores`; #2340, #9781): they
         // splash going into water (`water_surface`, `ProjEvent::Splash`) and fly on. A
-        // melee view's rays stop on Transparent (`PhysView::for_melee`).
+        // melee view's rays stop on both (`PhysView::for_melee`).
         let mut f = Filter { exclude_layers: self.passes, ..Default::default() };
         // Another actor's shot can hit the player's character until the player is
         // ignored (for instance, already struck by a passing Flame projectile); the
@@ -4675,6 +4675,16 @@ fn hit_perks(script: Option<&mut ScriptState>, sim: &mut SimState, attacker: For
         };
         (a, t)
     })
+}
+
+/// The player's perk entries a weapon's card counts (`crate::pipboy::items::card_damage`,
+/// #9474): those of a hit with `weapon` on nobody ([`hit_perks`]), so an entry with a
+/// condition on the weapon counts for the weapons it names, whichever is in hand, and one
+/// with a condition on the target does not [observed: Grunt, Cowboy and Bloody Mess on the
+/// original's card, docs/spec-notes/combat-rules.md §17; hypothesis: the ones about a
+/// target, which none of these is].
+pub(crate) fn card_perks(script: Option<&mut ScriptState>, sim: &mut SimState, weapon: FormId) -> damage::EntryOps {
+    hit_perks(script, sim, FormId::PLAYER_REF, weapon, None).0
 }
 
 /// The perk entries of one blast on `target` (docs/spec-notes/perk-entry-points.md §2): of
@@ -10388,6 +10398,37 @@ mod tests {
         );
     }
 
+    /// The owner's rule of 2026-10-25, "all unseen hits from a sneaking player are
+    /// criticals", holds in a fight too: a foe that has just turned its back on the player
+    /// still knows of it (`awareness::TARGET_HOLD`, #9215), and a hit on it is a sneak
+    /// attack. While it detects the player it is none.
+    #[test]
+    fn a_hit_on_a_fighter_that_turned_away_is_a_sneak_attack() {
+        use fnv_game::awareness::{Awareness, Timers};
+        use fnv_game::detection::{Band, Detection};
+        let foe = FormId(0x00104F0A);
+        let t = Timers::default();
+        let seen = |value: f64, band: Band| Detection { value, band, ..Default::default() };
+        let mut script = ScriptState::over_plugins(&[]);
+        let mut a = Awareness::default();
+        a.observe(FormId::PLAYER_REF, &seen(50.0, Band::Detected), [0.0; 3], 100.0, &t);
+        a.settle(foe, 100.0, &t, true);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.detection.record(foe, FormId::PLAYER_REF, seen(50.0, Band::Detected), 100.0);
+        g.awareness.actors.insert(foe, a.clone());
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "it detects the player");
+        // Its back turned: noticed, no longer detected.
+        let away = seen(-7.7, Band::Noticed);
+        a.observe(FormId::PLAYER_REF, &away, [0.0; 3], 100.25, &t);
+        a.settle(foe, 100.25, &t, true);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.detection.record(foe, FormId::PLAYER_REF, away, 100.25);
+        assert_eq!(a.combat_target().map(|(id, _)| id), Some(FormId::PLAYER_REF), "it still knows of the player");
+        g.awareness.actors.insert(foe, a);
+        assert!(sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "unseen");
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, false, foe), "not sneaking");
+    }
+
     /// A grenade's cooldown, played from the shot (the clip's `Release`, 0.867 s) as the
     /// cycle runs it: 6 until `Attach` (1.533 s), then 4 to the clip's end (1.7 s). The
     /// clip's time used to start at twice the fire delay, past `Attach` (smoke
@@ -10799,6 +10840,7 @@ mod tests {
         const DEMOLITION: u32 = 0x700;
         const DECK: u32 = 0x701;
         const TOUGHNESS: u32 = 0x702;
+        const HUNTER: u32 = 0x703;
         const IS_IN_LIST: u16 = 372;
 
         fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
@@ -10843,6 +10885,7 @@ mod tests {
                 perk(DEMOLITION, "DemolitionExpert", p::CALCULATE_WEAPON_DAMAGE, p::MULTIPLY_VALUE, 1.2, Some(1)),
                 perk(DECK, "HitTheDeck", p::MODIFY_DAMAGE_THRESHOLD_DEFENDER, p::ADD_VALUE, 25.0, Some(2)),
                 perk(TOUGHNESS, "Toughness", p::MODIFY_DAMAGE_THRESHOLD_DEFENDER, p::ADD_VALUE, 6.0, None),
+                perk(HUNTER, "Hunter", p::CALCULATE_WEAPON_DAMAGE, p::MULTIPLY_VALUE, 3.0, Some(2)),
             ]
             .concat();
             let npcs = [record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]), record(b"NPC_", 0, NPC, &[sub(b"EDID", z("Grenadier"))])].concat();
@@ -10968,6 +11011,34 @@ mod tests {
                 script_weapon_critical_damage(Some(&g), FormId(LAUNCHER), &mut weapon);
                 assert_eq!(weapon.crit_damage, before.crit_damage, "another weapon has no override");
             }
+        }
+
+        /// #9474: a weapon's card counts the player's weapon damage perks for the weapon on
+        /// the card, as a hit with it does; one with a condition on the target has none to
+        /// answer. DPS rises with DAM but for the critical's share.
+        #[test]
+        fn a_weapons_card_counts_the_players_damage_perks_for_that_weapon() {
+            use crate::pipboy::items::{card_damage, card_dps};
+            let bytes = plugin_bytes();
+            let plugins: &'static [Plugin] = Box::leak(Box::new([Plugin::parse(Box::leak(bytes.into_boxed_slice()), "CardPerks.esm".into()).unwrap()]));
+            let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+            let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+            let mut sim = SimState::new(lo, schema, &fnv_world::WorldIndex::default());
+            let mut script = ScriptState::over_plugins(plugins);
+            let r = Rules::defaults();
+            let w = WeaponStats { base_damage: 40, attack_shots_per_sec: 2.0, crit_damage: 30, crit_mult: 1.0, ..WeaponStats::default() };
+            let mut card = |held: &[u32], weapon: u32| {
+                let perks = &mut script.rt.as_mut().unwrap().game.player.perks;
+                perks.clear();
+                perks.extend(held.iter().map(|&k| (FormId(k), 1)));
+                let ops = card_perks(Some(&mut script), &mut sim, FormId(weapon));
+                (card_damage(&r, &w, 1.0, 100.0, &ops), card_dps(&r, &w, 1.0, 100.0, 10.0, &ops))
+            };
+            let is = |(dam, dps): (f32, f32), d: f32| assert!(close(dam, d) && close(dps, (d + 3.0) * 2.0), "{dam}, {dps} for {d}");
+            is(card(&[], LAUNCHER), 40.0);
+            is(card(&[DEMOLITION], LAUNCHER), 48.0);
+            is(card(&[DEMOLITION], RIFLE), 40.0);
+            is(card(&[HUNTER, TOUGHNESS], LAUNCHER), 40.0);
         }
 
         /// A grenade that strikes an actor deals its weapon's hit and its explosion's blast;

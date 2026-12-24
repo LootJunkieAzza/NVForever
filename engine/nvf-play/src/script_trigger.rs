@@ -654,14 +654,17 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     }
     // Each trigger's OnTrigger is its script's run for this frame, once however many
     // actors are inside (`Game::trigger_frame`: GetSecondsPassed counts from it).
-    let running: BTreeSet<FormId> = ch.inside.iter().map(|&(t, _)| t).collect();
+    // Co-op: the player's runs wait while a conversation is open that the world runs on
+    // behind (`Game::trigger_waits_for_talk`, #6807).
+    let inside: Vec<(FormId, FormId)> = ch.inside.iter().copied().filter(|&(t, a)| a != FormId::PLAYER_REF || !g.trigger_waits_for_talk(t)).collect();
+    let running: BTreeSet<FormId> = inside.iter().map(|&(t, _)| t).collect();
     for &t in &running {
         g.trigger_frame(t);
     }
     // The runs for the second and later actors inside one trigger come 0 s after its
     // first (`Game::trigger_again`, issue #2455).
     let mut ran = BTreeSet::new();
-    for &(t, a) in &ch.inside {
+    for &(t, a) in &inside {
         if !ran.insert(t) {
             g.trigger_again(t);
         }

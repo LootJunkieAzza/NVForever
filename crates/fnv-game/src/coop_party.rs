@@ -830,6 +830,17 @@ impl Game<'_> {
         own.into_iter().chain(self.party.talks.iter().filter(|(g, _)| **g != except).map(|(_, t)| t.speaker)).collect()
     }
 
+    /// Whether a guest's conversation is open on this host.
+    pub(crate) fn party_talks_open(&self) -> bool {
+        !self.party.talks.is_empty()
+    }
+
+    /// Whether a guest's conversation open on this host is with `actor`.
+    pub(crate) fn party_talks_with(&self, actor: FormId) -> bool {
+        let actor = self.talker(actor).0;
+        self.party.talks.values().any(|t| t.speaker == actor)
+    }
+
     /// Whether the host's game holds every guest request ([`Refusal::HostBusy`]): a loading
     /// screen, or an open menu that is not one of the Pip-Boy's pages. The Pip-Boy is only
     /// the host's own screen and the guest's run sets it aside ([`Game::party_swap`]), so a
@@ -1151,7 +1162,11 @@ impl Game<'_> {
         if let Some(e) = self.party.echo.get_mut(&guest) {
             e.queue.clear();
         }
-        self.party.talks.remove(&guest).is_some()
+        let Some(talk) = self.party.talks.remove(&guest) else { return false };
+        // Its Dialogue package is done with the conversation, as when any player leaves one
+        // (`Game::end_dialogue_as`, #6807).
+        self.let_go_talked_package(talk.conv.actor);
+        true
     }
 
     /// The host's world says guest `guest`'s reply `lines` after it, `speaker` to the guest's
@@ -1435,6 +1450,7 @@ impl Game<'_> {
                 self.run_line_result(actor, def, info, true);
             }
         }
+        self.open_held_barter();
         if let Some(c) = self.dialogue.as_mut().filter(|c| c.actor == actor) {
             c.choices = choices;
             c.ending = false;

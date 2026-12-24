@@ -958,7 +958,11 @@ on again. This is in addition to §10.3 (an ally that sees a fight joins it). Lo
   of sight [design: owner 2026-10-19, fighters "flicker between targets"], or when
   another is nearer than half its target's distance (`TARGET_COMMIT_NEARER`: without
   it NCR troopers kept firing at Fiends 2,000 units off while melee Fiends charged
-  them, took no cover and lost the battle). A target out
+  them, took no cover and lost the battle). A target undetected but in plain view (cloaked,
+  in the dark) counts as detected for the 5 s, and is fired at, while it was detected in
+  the last 10 s [design, #9213: alert.md §2]. A gunman that has not seen its target for 2 s
+  logs why (`holds fire: … is in plain view but undetected`, `is outside its field of
+  view`, `is behind something`). A target out
   of sight is remembered, and the fighter goes back to it when it shows again within
   the margin.
 - **Strafing** [design: owner 2026-10-16, troopers "look like they dont know if they want
@@ -1627,6 +1631,12 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
   from the weapon's own attack group. So the style's attack chance sets how long combos
   run: at FalloutNV.esm's default 55 % about one blow in two goes on [hypothesis: the
   original's rule for when an NPC chains is not documented].
+- **The original's pace** [observed: campaign `creature_blows`, 2026-12-24, #9452; table in
+  combat-rules.md §10.2]: against a player standing still, medians of 1.6 s (cazador,
+  deathclaw) to 3.4 s (mole rat) between a creature's blows, a sledgehammer mutant 2.2 s,
+  with pauses that vary from blow to blow. Ours is the 1.2 s timer or the clip, so the
+  mole rat, the rat, the gecko and the mutant land 1.7 to 2.7 times the blows a second. Whether
+  to follow the original is the owner's call (docs/owner-review.md; #6083, #7297).
 - **Variants**: each swing takes its `_a` or `_b` clip by a roll of its own (as the
   player's, `fnv_combat::melee::swing_stem`), on a random sequence of its own so other
   fights roll as before.

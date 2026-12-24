@@ -636,6 +636,19 @@ chooses as any actor does. Not observed, and so not built: whether a flagged act
 ran a package while loaded drops it when its cell unloads (we keep it, unchanged until
 the cell loads again) [hypothesis]; what an EvaluatePackage a script calls on such an
 actor does (we choose, as for any actor) [design].
+**A flagged actor does not walk while unloaded** [observed: capture `o50v_neil_walk_9782`,
+save nvfgsout, 2026-12-23, #9782]: Neil (`NeilREF` 0x000E61A3, base flagged) with
+`NeilState` 1 read `GetIsCurrentPackage` 1 for his run to the village
+(`BMNeilHeadToVillagePackage` 0x000E853B) and stood at (-10505, 12532) to the unit, from
+9.53 to 12.23 on the game clock, while the player was at the village marker 13,500 units
+away, at Goodsprings, and at the village again. When the player came back to him he set
+off at once and ran the route while the player kept near, to (-1757, 16466), where a
+message box paused the game and the reading. One already on his way stops too [observed:
+capture `p50e_neil_unload_9782`, 2026-12-24]: running at (-7534, 14418) when the player left
+for Goodsprings, he stood at (-7420, 14720) in all 45 readings from 9.57 to 10.31, and ran on
+once the player was back beside him. While his cells stay loaded he needs nobody near: with
+the player waiting at the village marker, up to 12,100 units away, he ran the whole way, stood
+there at 10.29 and `NeilState` went to 2 [observed: `p50a_neil_walk_9782`, 2026-12-24].
 
 **Procedures**: a package runs procedures (`GetCurrentAIProcedure`, 0 TRAVEL … 45 SANDBOX,
 46 USE_IDLE_MARKER, 48 SITTING …): a Travel package runs TRAVEL while moving, then WAIT
@@ -1918,6 +1931,24 @@ way]. Per actor [observed: `fnvtool ai show`, `nav path`, `nav graph`, `esm deco
   report says "no door at all joins the two places".
 - A door that opens in place and is not in the world bars nothing and gets no stop
   (navmesh.md).
+- **A follower's round trip through a door** (`Ai::follow_passed`, #9509) [design]. A way
+  after a moving target is planned again as it moves, and two plans need not agree: with
+  the target seen on one part of a cell's navmesh the way can lead out by a load door, and
+  from beyond that door, with the target on another part, straight back. One path never
+  does this. A follower that went through a load door and came straight back by the door
+  beyond it, its target in the first space all the while, leaves that door out of its ways
+  there until the target leaves the space ("went through load door … and came straight
+  back"). Without another way it stands and tries again (#7047 above). A new way planned on
+  the go that takes other load doors is logged as the first way is; before, the log had
+  only the first way's count ("0 doors") for a walk that then went through one.
+  The case is a follower in the Citadel's A Ring (Tale of Two Wastelands, cell 0x0A0207A2,
+  doors 0x0A020A5D and 0x0A020A5F). Its two floors are joined in our navmesh: the way from
+  the door to the player's place is one leg, with doors allowed or not
+  [observed: fnvtool nav path, 2026-12-24]. So a missing join is ruled out, and what sent
+  the follower through the door is not known; the line for a way planned on the go should
+  show it. One harmless case is caught too: the target goes through a building and out by
+  another door while the follower is on its way in; the follower comes straight back, and
+  the first door is left out while the target stays in that space.
 - **A genuinely unreachable place** [hypothesis: the original's handling is not
   documented; docs/design/actor-behaviour.md, "No way there"]: as before, the package is
   set aside for a game hour and the actor takes the next valid package of its list (§11

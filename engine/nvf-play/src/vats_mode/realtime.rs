@@ -431,7 +431,9 @@ pub(super) fn frame(
     }
     let lit_now = lit.and_then(|(actor, i)| v.preview.parts.get(i).map(|p| (actor, p.part)));
     // A roll for the lit part, kept while it stays lit; another part rolls afresh.
-    let stale = v.rt.as_ref().is_some_and(|rt| rt.lit != lit_now);
+    // (The aim going to another part of the same choice is not another choice, #9449.)
+    let same = |was: (u32, Option<u8>)| lit.is_some_and(|(actor, i)| was.0 == actor && v.preview.parts[i].covers(was.1));
+    let stale = v.rt.as_ref().is_some_and(|rt| rt.lit != lit_now && !rt.lit.is_some_and(same));
     if stale {
         if let Some((actor, i)) = lit {
             let p = &v.preview.parts[i];

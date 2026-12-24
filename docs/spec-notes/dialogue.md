@@ -346,7 +346,9 @@ farewell is a chain of them: the greeting → the Pip-Boy line → one of two su
 Runtime: when a line with follow-ups ends, the first follow-up the actor can say is
 said next, without a choice by the player [owner statement 2026-10-10: follow-ups have
 no player response, as read here from Doc Mitchell's lines; not yet captured;
-hypothesis: the first sayable one when a line lists several].
+hypothesis: the first sayable one when a line lists several]. A line whose only follow-up cannot be
+said goes on to its choices [hypothesis: observer check 8211-follow-up-whose-conditions-fail;
+it decides whether Contreras rewards the peaceful end of his supplies quest, #8211].
 
 The 15 lines of FalloutNV.esm with both follow-ups and choices (§3) fall in two kinds
 [observed: `fnvtool dialogue lines --all`, 2026-10-31]. In 11 the follow-up is Say Once

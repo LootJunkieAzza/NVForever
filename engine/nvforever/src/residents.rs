@@ -558,6 +558,10 @@ struct PhysMover<'a> {
     /// to the end of their walks too, and the walker's last stretch given before the fight
     /// no longer holds them ([`Skip`], #3341).
     creatures_fighting: &'a HashSet<u32>,
+    /// Creatures on their way to a spot of their sandbox they only wander to
+    /// (`fnv_ai::sandbox::Sandbox::walks_to_wander`): not taken where the body they are
+    /// drawn with has no room (#9290).
+    wandering: &'a HashSet<u32>,
 }
 
 /// An actor walking on with its AI off (SetActorsAI 0): where it was when the AI went
@@ -790,6 +794,25 @@ impl Mover for PhysMover<'_> {
                     Some(new) => {
                         f = new;
                         (WalkEvent::Moved, [0.0, 0.0])
+                    }
+                    // A creature drawn larger than its character, wandering to a spot its
+                    // body has no room at (a low pocket the navmesh runs into): the
+                    // walker, which knows no collision, would take it in. Its walk ends
+                    // here instead, as one with no room on the way does below, and its
+                    // sandbox chooses again later [design, #9290].
+                    None if self.wandering.contains(&id) && f.destination().is_some_and(|g| !phys.drawn_body_fits(id, g.pos)) => {
+                        info!(
+                            "actor {id:08X} wanders to a place with no room for its body as drawn, {remaining:.0} units on: its walk ends at ({:.0}, {:.0}, {:.0})",
+                            feet[0], feet[1], feet[2]
+                        );
+                        self.unstuck.remove(&id);
+                        phys.remove_npc(id);
+                        walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
+                        walker.feet = feet;
+                        walker.tri = fnv_nav::graph::NONE;
+                        walker.turning = false;
+                        walker.moving = false;
+                        return Some(WalkEvent::Arrived);
                     }
                     None => {
                         self.skip_until.insert(id, Skip { until: self.now + 4.0, last_stretch: true });
@@ -1810,6 +1833,11 @@ pub struct Residents {
     startup: Vec<(bool, String)>,
     /// The residents drawn under the start's loading screen.
     start: StartPlacing,
+    /// The landscapes under the actors simulated without collision (co-op, #9598).
+    pub(crate) land: fnv_world::land::HeightCache,
+    /// Seconds spent in `Core::process_levels` and `Core::think`, for the co-op host's
+    /// cost line (`coop::areas`).
+    pub(crate) ai_seconds: f64,
 }
 
 /// Standalone packages own their simulation; in play mode `SimState` owns it
@@ -1854,15 +1882,18 @@ impl Residents {
         Some((a.walker.space, a.walker.feet, a.walker.heading))
     }
 
-    /// The furniture actor `id` is being put on at once (wanted so and not on it yet):
+    /// Who is being put on furniture at once (wanted so and not on it yet), and on which:
     /// drawn but without `OnFurniture` for a frame or two, a co-op host sends it as on
     /// it, not as off (`coop::sent_furniture`) [design].
-    pub fn being_put_on(&self, id: u32) -> Option<u32> {
-        let r = self.core.list.iter().find(|r| r.actor.0 == id)?;
-        match r.seat {
-            Seat::Wanted(f, true) => Some(f),
-            _ => None,
-        }
+    pub fn being_put_on(&self) -> HashMap<u32, u32> {
+        self.core
+            .list
+            .iter()
+            .filter_map(|r| match r.seat {
+                Seat::Wanted(f, true) => Some((r.actor.0, f)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The furniture actor `id`'s AI has it on where it stands (a seat, a bed, a cross),
@@ -1896,7 +1927,7 @@ impl Residents {
                 (keep(r.actor.0, w.space, w.feet) && simulated(world, streamer, None, w.space, w.feet)).then(|| {
                     // Not under the land (`actor_feet::on_the_land`).
                     let land = match w.space {
-                        Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
+                        Space::World(ws) => crate::actor_feet::land_height_in(&self.land, world, ws, w.feet[0], w.feet[1]),
                         Space::Interior(_) => None,
                     };
                     (r.actor.0, r.base, w.space, crate::actor_feet::on_the_land(w.feet, land), w.heading, a.activity == Activity::Travelling && w.moving)
@@ -2251,7 +2282,7 @@ impl Residents {
             startup.push((true, format!("test aid {START_PLACE_AID}=0: the start's residents are drawn after its loading screen, {SPAWNS_PER_FRAME} a frame")));
         }
         let start = StartPlacing { on: under_screen, game_frames: 0, placed: 0, told: false };
-        Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start })
+        Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start, land: Default::default(), ai_seconds: 0.0 })
     }
 
     pub(crate) fn clear_pilot_draws(&mut self, world: &mut bevy::prelude::World) {
@@ -3920,7 +3951,8 @@ impl Core {
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, rounds: &mut self.leaf_rounds, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
+        let wandering: HashSet<u32> = self.list.iter().filter(|r| r.creature && self.ai.agents.get(&r.actor).and_then(|a| a.sandbox.as_ref()).is_some_and(|s| s.walks_to_wander())).map(|r| r.actor.0).collect();
+        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, rounds: &mut self.leaf_rounds, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, wandering: &wandering };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).
@@ -4094,7 +4126,10 @@ impl Core {
                 fnv_ai::goal::place_of_ref(game, target).filter(|p| p.space == a.walker.space)
             };
             if let Some(p) = at {
-                self.aims.insert(r.actor, p.pos);
+                // A target it only still knows of (`awareness::TARGET_HOLD`, #9215): it turns
+                // to where it last knew it to be.
+                let known = aw.targets.get(&target).filter(|_| use_target.is_none() && !aw.perceives(target));
+                self.aims.insert(r.actor, known.map_or(p.pos, |x| x.at));
                 if let Some(t) = use_target {
                     self.use_aims.insert(r.actor, t);
                 }
@@ -4224,6 +4259,7 @@ impl Core {
                 || matches!(
                     e.event,
                     AiEvent::Trip { .. }
+                        | AiEvent::Detour { .. }
                         | AiEvent::Unreachable { .. }
                         | AiEvent::PutThere { .. }
                         | AiEvent::DoorsClosedToIt { .. }
@@ -4234,6 +4270,7 @@ impl Core {
                         | AiEvent::Approach { .. }
                         | AiEvent::Follow { .. }
                         | AiEvent::FollowNoWay { .. }
+                        | AiEvent::RoundTrip { .. }
                         | AiEvent::Talk { .. }
                         | AiEvent::NoTalk { .. }
                         | AiEvent::TalkUnseen { .. }
@@ -4489,6 +4526,27 @@ pub fn log_startup(mut res: ResMut<Residents>) {
     }
 }
 
+/// What the direct way is closed by, for a long way round ([`AiEvent::Detour`]).
+fn direct_way(d: Option<&fnv_nav::DirectWay>) -> String {
+    let Some(d) = d else { return "the navmesh has no short way there, whatever were open".to_string() };
+    let refs = |what: &str, l: &[u32]| (!l.is_empty()).then(|| format!("{what} {}", l.iter().map(|r| format!("0x{r:08X}")).collect::<Vec<_>>().join(", ")));
+    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}"));
+    let on_it: Vec<String> = [
+        refs("obstacles", &d.obstacles),
+        refs("closed doors", &d.doors),
+        refs("navmeshes switched off", &d.navmeshes),
+        count(d.large, "triangles closed to large creatures"),
+        count(d.water, "water triangles"),
+        count(d.steep, "triangles too steep"),
+        count(d.narrow, "edges too narrow"),
+        count(d.avoided, "triangles in places it avoids"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!("the direct way of {:.0} units has {}", d.length, if on_it.is_empty() { "nothing closed on it".to_string() } else { on_it.join("; ") })
+}
+
 /// One line for the log.
 fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
     let n = |f: &FormId| data.name(*f);
@@ -4575,6 +4633,8 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             away.map(|a| format!("{a:.0} units away, ")).unwrap_or_else(|| "in another cell, ".into()),
             doors.len()
         ),
+        AiEvent::Detour { package, straight, length, direct } => format!("goes a long way round ({}): {length:.0} units for {straight:.0} in a straight line; {}", n(package), direct_way(direct.as_ref())),
+        AiEvent::RoundTrip { door, target } => format!("went through load door {door} and came straight back while {} stayed here: leaves it out until {} leaves", n(target), n(target)),
         AiEvent::CaughtUp { target, away, stop_at, .. } => format!("has caught up with {}: {away:.0} units away, stops within {stop_at:.0}", n(target)),
         AiEvent::FollowNoWay { package, target, why, retry } => format!("finds no way after {} ({}): {why}; stands, tries again in {retry:.0}s", n(target), n(package)),
         AiEvent::NoTalk { package, why } => format!("does not talk ({}): {why}", n(package)),
@@ -4807,7 +4867,7 @@ fn drawn_in(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, s
 }
 
 /// Whether a place is in the cells `streamer` draws.
-fn in_cells(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
+pub(crate) fn in_cells(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
     match (space, streamer.interior) {
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
@@ -5070,7 +5130,7 @@ pub fn drive(
                 res.core.take_cells(&world, &streamer, staged, sim.refs);
             }
             let remote = res.remote.as_ref();
-            let core = &mut res.core;
+            let (core, ai_seconds) = (&mut res.core, &mut res.ai_seconds);
             let (phys, blocks) = (phys.as_deref_mut(), blocks.as_deref_mut());
             let (world_ref, streamer_ref) = (&*world, &*streamer);
             let (assets, actors_ref) = (&models.data, actor_world.as_deref());
@@ -5102,6 +5162,7 @@ pub fn drive(
                     core.follow(&mut rt.game, remote, phys, blocks, now);
                     return starting.then(|| core.start_bodies(&rt.game));
                 }
+                let began = std::time::Instant::now();
                 let span = info_span!("ai::process_levels").entered();
                 core.process_levels(&rt.game, world_ref, streamer_ref, staged);
                 drop(span);
@@ -5109,6 +5170,7 @@ pub fn drive(
                 let span = info_span!("ai::think").entered();
                 let restored = rt.restored_from_save;
                 core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, picture);
+                *ai_seconds += began.elapsed().as_secs_f64();
                 core.place_scripted(phys);
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))

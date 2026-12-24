@@ -3741,9 +3741,17 @@ fn share_npcs(
     // it is first posed, `act`): a guest's own stand-in, sent as an NPC, stood frozen where
     // it was first drawn.
     let players: HashSet<u32> = coop.peers.values().filter_map(|p| p.actor).map(|r| r.0).collect();
-    // The residents simulated round a guest away from the host and not drawn (`areas`).
-    let undrawn = match (residents.as_deref(), world.as_deref()) {
-        (Some(res), Some(world)) => res.simulated_undrawn(world, &streamer),
+    // The residents the host's AI moves, drawn or not, worked out once for all below.
+    let began = std::time::Instant::now();
+    let mut simulated = match (residents.as_deref(), world.as_deref()) {
+        (Some(res), Some(world)) => res.simulated_poses(world, &streamer, |_, _, _| true),
+        _ => Vec::new(),
+    };
+    coop.areas.poses_secs += began.elapsed().as_secs_f64();
+    // Those round a guest away from the host and not drawn (`areas`), as
+    // `Residents::simulated_undrawn` has them.
+    let undrawn: Vec<_> = match world.as_deref() {
+        Some(world) if !streamer.coop_areas.is_empty() => simulated.iter().filter(|u| !crate::residents::in_cells(world, &streamer, u.2, u.3)).copied().collect(),
         _ => Vec::new(),
     };
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -3769,11 +3777,8 @@ fn share_npcs(
     let read_health = time.elapsed_secs() - coop.repl.vitals_at >= HEALTH_EVERY;
     // Hurt at the last reading: a one that dies since still goes with Health 0.
     let was_hurt: HashSet<u32> = coop.repl.host_vitals.keys().copied().collect();
-    // The residents the host's AI moves, drawn or not (the undrawn ones are sent below).
-    let simulated = match (residents.as_deref(), world.as_deref()) {
-        (Some(res), Some(world)) => res.simulated_poses(world, &streamer, |r, _, _| r != FormId::PLAYER_REF.0 && !is_puppet(r) && !players.contains(&r)),
-        _ => Vec::new(),
-    };
+    // Sent below where they are not drawn: the players' own bodies are not.
+    simulated.retain(|u| u.0 != FormId::PLAYER_REF.0 && !is_puppet(u.0) && !players.contains(&u.0));
     if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
         let refs: Vec<u32> = actors.iter().map(|(v, ..)| v.0).filter(|r| !is_puppet(*r) && !players.contains(r)).chain(simulated.iter().map(|u| u.0)).collect();
         let others: Vec<FormId> = players.iter().map(|&p| FormId(p)).collect();
@@ -3830,7 +3835,7 @@ fn share_npcs(
     // were drawn with ([`follow_looks`]).
     let rolls = actor_world.as_deref().and_then(|w| w.rolls.lock().ok().map(|r| r.clone())).unwrap_or_default();
     let mut npcs = Vec::new();
-    let mut wear: Vec<(u32, Vec<u32>)> = Vec::new();
+    let being_put_on = residents.as_deref().map(|res| res.being_put_on()).unwrap_or_default();
     // Knocked down and lying here: the guests' copies lie too.
     let knocked = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId(r)).is_some_and(|k| k.lying()));
     // A knocked-down body lies and gets up as a `Dying` too (`knockouts.rs`): only the
@@ -3861,7 +3866,7 @@ fn share_npcs(
         // stood up 3.4 s late and was put 187 units on where the host had walked it
         // meanwhile) [observed: buckallobill, in game, FNV 1.4.0.525].
         // Drawn but not seated yet while it is put on at once: sent as on.
-        let (furniture, seated) = sent_furniture(on.map(|f| (f.furniture(), f.seated(), f.leaving())), residents.as_deref().and_then(|res| res.being_put_on(r)));
+        let (furniture, seated) = sent_furniture(on.map(|f| (f.furniture(), f.seated(), f.leaving())), being_put_on.get(&r).copied());
         flags |= if seated { npc_flag::SEATED } else { 0 };
         // Drawn here further on than last frame than any run goes (a guest
         // put the Dead Horses 153-160 units on with no pause in these states).
@@ -3900,11 +3905,6 @@ fn share_npcs(
                 .or_else(|| sim.as_deref().map(|s| space_of_ref(&s.world, FormId(r))))
                 .unwrap_or(0),
         });
-        // What it is drawn wearing and holding: each game rolls carried items from its
-        // own random numbers, so the guests dress their copies in this.
-        if let Some(d) = dressed {
-            wear.push((r, d.worn.iter().map(|i| i.0).chain(d.weapon.map(|w| w.0)).collect()));
-        }
     }
     // Where the host's AI has residents without a visual pose, including in newly
     // loaded cells before their bodies have spawned.
@@ -4003,7 +4003,6 @@ fn share_npcs(
     // The replication build dresses the guests' NPCs by the change log's Look (the
     // host's worn list, `replication`); two senders could disagree and the NPC would
     // flip between them, so this one stays quiet here.
-    drop(wear);
     link.set_wear(Vec::new());
     if npcs.len().abs_diff(*told) >= 5 || (*told == 0) != npcs.is_empty() {
         *told = npcs.len();
@@ -4011,6 +4010,7 @@ fn share_npcs(
     }
     // The replication build sends them on its compact stream (`replication`).
     coop.repl.host_npcs = npcs;
+    coop.areas.share_secs += began.elapsed().as_secs_f64();
 }
 
 /// A guest's copies of the host's NPCs, made and drawn as the host's game made and draws
@@ -5136,21 +5136,29 @@ fn lines_out(speech: &[fnv_game::game::Speech], player: impl Fn(FormId) -> Optio
         .collect()
 }
 
+/// How long after the host's last update (seconds) a line whose time has run out here goes
+/// on being said while the host has not taken it off its list: two updates
+/// ([`net::LINES_EVERY`]) and a little, for a lost one [design].
+const LINE_LINGER: f32 = 0.6;
+
 /// The host's lines as a guest says them, `ago` seconds after they came: each with the
-/// time it has left (those over are gone), this player (`me`) for its own id, the
-/// others' puppets for theirs.
+/// time it has left, this player (`me`) for its own id, the others' puppets for theirs.
+/// One whose time is up stays, with none left, as long as the host goes on listing it
+/// ([`LINE_LINGER`]): the host ends it. A line the host holds at its end (Click to Continue
+/// Dialogue, a menu over it) comes with next to no time left in every update; dropped as it
+/// ran out, it was said again for one frame at each, four times a second (#9599).
 fn lines_in(lines: &[net::LineView], ago: f32, me: Option<u8>) -> Vec<fnv_game::game::Speech> {
     use net::LineView as L;
     let map = |r: u32| if me.is_some_and(|m| r == L::guest(m)) { FormId::PLAYER_REF } else { FormId(r) };
     lines
         .iter()
-        .filter(|l| l.remaining - ago > 0.0)
+        .filter(|l| l.remaining - ago > 0.0 || ago < LINE_LINGER)
         .map(|l| fnv_game::game::Speech {
             speaker: map(l.speaker),
             target: (l.target != 0).then(|| map(l.target)),
             topic: FormId(l.topic),
             info: FormId(l.info),
-            remaining: (l.remaining - ago) as f64,
+            remaining: (l.remaining - ago).max(0.0) as f64,
             say_to: l.has(L::SAY_TO),
             greeting: l.has(L::GREETING),
             farewell: false,
@@ -7162,6 +7170,37 @@ mod tests {
         let host_grunt = speech(FormId::PLAYER_REF.0, None, 1.0);
         let stand_in_line = speech(stand_in.0, None, 1.0);
         assert!(lines_out(&[host_grunt, stand_in_line], |r| (r == stand_in).then_some(1)).is_empty());
+    }
+
+    /// A line the host holds at its end (Click to Continue Dialogue: its player has not
+    /// clicked) is heard once by a guest, not begun again at each of the host's updates
+    /// (#9599); it ends when the host says so, or when the host is not heard. A guest who
+    /// comes to it then does not begin it.
+    #[test]
+    fn a_line_the_host_holds_at_its_end_is_heard_once() {
+        let mut held = speech(0x0010_4C3A, Some(FormId::PLAYER_REF.0), 1e-6);
+        let mut g = bare_game();
+        // How often the line is begun over `seconds` of updates 0.25 s apart, 60 frames a
+        // second, the first update with `first` seconds left.
+        let begun = |g: &mut fnv_game::Game, held: &mut fnv_game::game::Speech, first: f64| {
+            let (mut times, mut said) = (0, false);
+            for frame in 0..120 {
+                let (update, ago) = (frame / 15, (frame % 15) as f32 / 60.0);
+                held.remaining = (first - update as f64 * 0.25).max(1e-6);
+                g.set_remote_speech(lines_in(&lines_out(std::slice::from_ref(held), |_| None), ago, Some(1)), |_| false);
+                let now = g.speech.iter().any(|s| s.remote);
+                times += usize::from(now && !said);
+                said = now;
+            }
+            (times, said)
+        };
+        assert_eq!(begun(&mut g, &mut held, 0.6), (1, true));
+        // The host's player clicked: over at once.
+        g.set_remote_speech(lines_in(&[], 0.0, Some(1)), |_| false);
+        assert!(g.speech.is_empty());
+        assert_eq!(begun(&mut g, &mut held, 0.0), (0, false), "first heard at its end");
+        // The host not heard any more: a line does not stay up for good.
+        assert!(lines_in(&lines_out(&[held], |_| None), LINE_LINGER, Some(1)).is_empty());
     }
 
     fn placed(id: u32, disabled: bool) -> fnv_sim::refs::PlacedRef {

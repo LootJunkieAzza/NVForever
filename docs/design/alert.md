@@ -57,6 +57,29 @@ Tags as in the spec notes: [documented: source], [observed], [hypothesis], and
   belongs to the selected alarm's owner. Switching owners starts a fresh search even
   when their positions are nearby. Completing the shares replaces that progress with
   a waiting state, preserving the return to the actor's package after Normal.
+- **A fighter still knows of the foe it fights for 10 s after it last detected it**
+  [design, #9215: `awareness::TARGET_HOLD`, `Awareness::held`]. While it detects none of
+  its targets, `Awareness::combat_target` keeps naming that one, at the place it last knew
+  it to be; it turns back there (`residents.rs`, `alert.rs`). A foe it detects comes
+  first. The states go by detection alone, as before: Lost comes `lost` seconds after the
+  last detection. So do sneak attacks (combat-rules.md §4: a hit on a fighter whose back is
+  turned is one [owner 2026-10-25]) and the sneak word (`Game::fighting_target_of`). A foe
+  that died, was knocked out or is no longer measured (below) is known no longer. Before,
+  the band of the latest measurement decided alone, so a fighter that turned towards cover
+  forgot a sneaking player 270 units behind it within a quarter of a second, six times in
+  76 s [observed: player report R-QQ6LZA5M]. 10 s: most stretches in which the original's
+  fighters kept the player as their target with GetDetected 0 were shorter [observed:
+  npc-behaviour-compare.md §11]. Whether a hit is then a sneak attack in the
+  original: observer check 9215-fighter-that-turns-its-back.
+  **In its plain view** (a clear line, within its field of view) it knows where that foe is
+  now, follows it there and fires at it (`Awareness::perceives`, `Game::fighter_sees`)
+  [design, #9213]. A cloak takes the whole visual term away (fSneakStealthboyMult 0,
+  detection.md §2), so a standing cloaked gunman is above 0 only in the round its shot is
+  heard: by the formula's defaults a fighter of Perception 5 has it at about -10 at 400
+  units outdoors and -21 at 1,636. Its opponents lost it every quarter of a second, their
+  reaction time began again, and they never fired back. Of two such foes a fighter keeps
+  the one it turned to for `TARGET_COMMIT`, not whichever fired last. A foe that keeps
+  quiet under its cloak is lost 10 s after its last shot.
 - Both timers count a target as detected while a member of the actor's combat group in
   Combat still detects it (#972, docs/spec-notes/combat-groups.md §3) [hypothesis].
 - **A target no longer measured** counts as hidden [design, #3390: `Game::lose_unmeasured`].
@@ -225,8 +248,10 @@ original does: observer check 9602-fired-at-when-the-target-dies]:
   shooter stood when it fired, and is in Combat with it once it detects it.
 - If its records would leave the shooter alone it holds a grudge, as if hit
   (combat-ai.md §12.4). An ally's or friend's shots are strays.
-- An actor with a target it detects keeps to it, and one in Normal is left to what it
-  hears. The alarm is the fighter's own; how far alarms reach is unchanged (#8021).
+- An actor with a target it detects keeps to it, and so does one that still knows of a
+  living foe it no longer detects (§2, up to 10 s, #9215): it turns to the shooter after
+  that. A target that died is dropped at once. One in Normal is left to what it hears.
+  The alarm is the fighter's own; how far alarms reach is unchanged (#8021).
 - An actor someone in Combat is fighting (`Game::fought_by_someone`) says no ObserveCombat
   line (`fnv_ai::social`).
 

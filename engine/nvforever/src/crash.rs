@@ -794,20 +794,48 @@ impl Write for RunLogWriter {
     }
 }
 
-/// Overlays other programs put into the game's process (a DLL injected to draw over the
-/// picture), by module file name, lower case, and what the line calls each (#4958). A crash
-/// inside one is that program's code; the player is told which and what to do.
-/// `rtsshooks64.dll`: RivaTuner Statistics Server's hook [documented: the module is RTSS's
-/// own, shipped with it and MSI Afterburner; observed in a player's crash, #4958].
-const KNOWN_OVERLAYS: &[(&str, &str)] = &[("rtsshooks64.dll", "RivaTuner Statistics Server (RTSS, which comes with MSI Afterburner)")];
+/// An overlay another program puts into the game's process: a DLL injected to draw over or
+/// change the picture.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Overlay {
+    /// Its module's file name, lower case.
+    pub module: &'static str,
+    /// What the log calls it.
+    pub name: &'static str,
+    /// What the player can do about it, a sentence without its full stop.
+    pub advice: &'static str,
+}
 
-/// The start of the line naming an overlay a native crash was in; the next run repeats it.
+/// The overlays known by their module (#4958). A crash inside one is that program's code; the
+/// player is told which and what to do. The run log also names each once it is loaded
+/// (foreign_modules.rs, #9767).
+///
+/// - `rtsshooks64.dll`: RivaTuner Statistics Server's hook [documented: the module is RTSS's
+///   own, shipped with it and MSI Afterburner; observed in a player's crash, #4958].
+/// - `reshade64.dll`: ReShade, which hooks the graphics API [observed in a player's crash,
+///   #9767]. NVForever does not support it.
+const KNOWN_OVERLAYS: &[Overlay] = &[
+    Overlay {
+        module: "rtsshooks64.dll",
+        name: "RivaTuner Statistics Server (RTSS, which comes with MSI Afterburner)",
+        advice: "If it happens again, turn that overlay off or exclude nvforever.exe from it",
+    },
+    Overlay {
+        module: "reshade64.dll",
+        name: "ReShade",
+        advice: "NVForever does not support ReShade: remove it from nvforever.exe with ReShade's own setup program",
+    },
+];
+
+/// The start of the line naming an overlay a native crash was in; the next run repeats it, and
+/// the launcher tells the player what follows it (`crates/nvf-launcher/src/watch.rs`
+/// `OVERLAY_MARKER`, #9767).
 const OVERLAY_CRASH: &str = "native crash inside an overlay another program puts into the game: ";
 
-/// What [`KNOWN_OVERLAYS`] calls the module at `path` (a file name or a whole path).
-fn overlay_of(path: &str) -> Option<&'static str> {
+/// The known overlay whose module is at `path` (a file name or a whole path).
+pub fn overlay_of(path: &str) -> Option<&'static Overlay> {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    KNOWN_OVERLAYS.iter().find(|(m, _)| name.eq_ignore_ascii_case(m)).map(|(_, what)| *what)
+    KNOWN_OVERLAYS.iter().find(|o| name.eq_ignore_ascii_case(o.module))
 }
 
 /// Where a native crash's code was: its address, the module's file name and the offset in it.
@@ -853,8 +881,8 @@ fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread:
         line.push_str(&format!("; at 0x{:X} {}+0x{:X}", at.address, at.module, at.offset));
     }
     let mut lines = vec![line];
-    if let Some(what) = at.and_then(|at| overlay_of(at.module).map(|w| (w, at.module))) {
-        lines.push(format!("{OVERLAY_CRASH}{}, in {}. If it happens again, turn that overlay off or exclude nvforever.exe from it", what.0, what.1));
+    if let Some((o, module)) = at.and_then(|at| overlay_of(at.module).map(|o| (o, at.module))) {
+        lines.push(format!("{OVERLAY_CRASH}{}, in {module}. {}", o.name, o.advice));
     }
     if let Some(t) = thread.filter(|t| !t.ours && !t.modules.is_empty()) {
         let shown = t.modules.iter().take(THREAD_MODULES_AT_MOST).cloned().collect::<Vec<_>>().join(", ");
@@ -1405,6 +1433,18 @@ mod tests {
         assert_eq!(native_lines(0xC000_0005, None, None, None, true), ["native crash, exception 0xC0000005; no dump written"]);
         assert_eq!(overlay_of("C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSSHooks64.dll"), overlay_of("rtsshooks64.dll"));
         assert!(overlay_said("no such line\n").is_none());
+    }
+
+    #[test]
+    fn a_crash_inside_reshade_says_it_is_not_supported() {
+        // #9767: an access violation at reshade64.dll+0xEC600.
+        let at = FaultAt { address: 0x7FFA_000E_C600, module: "ReShade64.dll", offset: 0xE_C600 };
+        let lines = native_lines(0xC000_0005, None, Some(&at), None, false);
+        assert_eq!(lines[1], format!("{OVERLAY_CRASH}ReShade, in ReShade64.dll. NVForever does not support ReShade: remove it from nvforever.exe with ReShade's own setup program"));
+        assert!(overlay_said(&lines[1]).is_some_and(|s| s.starts_with("ReShade, in")));
+        assert!(KNOWN_OVERLAYS.iter().all(|o| o.module == o.module.to_ascii_lowercase()));
+        // The launcher looks for the same words on the game's console.
+        assert!(include_str!("../../../crates/nvf-launcher/src/watch.rs").contains(&format!("\"{OVERLAY_CRASH}\"")));
     }
 
     #[test]

@@ -553,7 +553,9 @@ menu's (`dialogue_menu.rs`).
   `Map Markers`] An actor is a tick over the strip, red when hostile and amber (the HUD's
   colour) otherwise; a map marker is a small triangle under the letters, hollow before
   the player has been there (`glow_hud_compass_landmark.dds`) and filled after
-  (`…_landmark_discovered.dds`). The triangle's size and place are fitted to those
+  (`…_landmark_discovered.dds`). The HUD file names only the hollow one, so the code sets
+  the other [hypothesis]; the tile-drawn HUD does the same (#9765, `ui_hud::copies`), and
+  a HUD mod's own hollow picture stays. The triangle's size and place are fitted to those
   screenshots: drawn at 0.6 of its texture with its middle 46.7 down the window. So were
   the tick's until #3310 (26 units high, its top 9 below the window's).
 - **The actor ticks' box** (#3310; the hand-built HUD, `compass::mark_box`; the tile HUD
@@ -632,11 +634,16 @@ menu's (`dialogue_menu.rs`).
   "Ignores Locks" (`fnv_game::quest_targets::DoorGraph`, 2026-10-25) [hypothesis: the
   shortest way; one step of doors before]. The mark stands on the middle of the door's
   bounds (the DOOR record's OBND, turned and scaled as the door is placed), at the height
-  of their lowest point, and at the reference's origin when the record has none (#9314)
-  [design; hypothesis: that the original marks the door that is seen. In a player's report
-  the mark for a Tale of Two Wastelands door stood about 860 units from where that door
-  sets the player down, out on the floor; that its model's offset is the cause was not
-  checked against the data]. No distance figure: the icon file sets
+  of their lowest point, when that is nearer the spot where the way back through the door
+  sets the player down than the reference's origin is; otherwise, and without bounds or a
+  way back, at the origin (#9314). The Pip-Boy maps' quest markers stand there too
+  [design; hypothesis: that the original marks the door that is seen, and that this spot
+  tells best where the doorway is. In a player's report the mark for a Tale of Two
+  Wastelands door stood about 860 units from where that door sets the player down, out on
+  the floor; observed in that load order's data: that door's bounds lie that far from its origin. Of
+  2,885 teleport doors of that load order, 174 have no bounds, 79 have their middle over
+  200 units from the origin and 91 more 100 to 200; for many of those the origin is the
+  nearer to the spot, so the bounds alone do not decide]. No distance figure: the icon file sets
   `_Distance` "set by code, distance to this object in game" and no trait reads it, so the
   original's compass shows none [documented: `menus/prefabs/compassicon.xml`, Fallout -
   Misc.bsa].

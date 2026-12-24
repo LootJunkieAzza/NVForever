@@ -1420,8 +1420,8 @@ fn apply(
     // mode's size. Not temporal: no motion vectors, jitter or history; FXAA and SMAA stay.
     let bilinear = upscaler.bilinear();
     // A plain render scale (upscaler/scale.rs, full screen below the display's size on
-    // macOS and Wayland, or with no video mode of that size): only without an upscaler
-    // (temporal or Bilinear), which already draws below the window's size. It needs the
+    // macOS, Wayland and AMD in Windows, or with no video mode of that size): only without
+    // an upscaler (temporal or Bilinear), which already draws below the window's size. It needs the
     // single-sampled HDR view the upscalers' common preparation needs.
     let asked_scale = scale_wanted.and_then(|w| w.0);
     let upscaling = upscaler != UpscalerChoice::Off;
