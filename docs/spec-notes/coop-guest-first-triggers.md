@@ -34,9 +34,17 @@ A script **only sets the world up** when all of it, not the trigger block alone,
   player nearest the attacker, as in a random encounter;
 - names no quest and calls no quest function, sets no global, and gives nobody a Dialogue
   package;
-- acts on no reference that a quest's script, a stage result or a dialogue line's result
-  script names, its linked reference included;
-- sets variables only of references whose own script passes these tests as well.
+- acts through a variable only on what the script itself shows it holds: a reference it names,
+  a linked reference, itself or what it places;
+- sets variables only of references whose own script passes these tests as well;
+- reaches nothing of the story's. It reaches the references it names for any use, those linked
+  from it where it asks for a linked reference, on down the chain, and the enable children of
+  all of these. None of them is named by a quest's script, a stage result or a dialogue
+  line's result script, and none has a script or a package that moves or reads a quest, acts on
+  somebody the story names, or acts on another that does. The same goes for a base it places and a
+  package it gives;
+- is itself named by no script that moves or reads a quest, and sets no variable of a reference
+  that such a script names: the quest may wait for it.
 
 A script that fails one of these waits for the host, as every trigger did before. So a mistake
 in this rule leaves a place as it was, and does not move the host's story or player.
@@ -68,10 +76,10 @@ in this rule leaves a place as it was, and does not move the host's story or pla
   00124125`] The Goodsprings trigger 0x00124125 is a placed box with a linked reference,
   0x0011E6E6.
 - [hypothesis: this rule repeated over FalloutNV.esm's records and script sources with a
-  throwaway reader, not with the engine] Of 1,379 placed references whose script has a trigger
-  block, 198 pass, random encounters' triggers among them. They open or close doors, bring in,
-  wake or move people and creatures, and drop rocks. Most of the others name a quest or
-  somebody a quest's scripts name.
+  throwaway reader, not with the engine] Of 1,393 placed references whose script has a trigger
+  block, about 92 pass (54 scripts), random encounters' triggers among them. They open or
+  close doors, bring in, wake or move creatures, and drop rocks. Most of the others name a
+  quest, or bring in somebody whose script counts for one.
 
 ## Not covered
 
