@@ -73,9 +73,9 @@ impl Game<'_> {
         for objective in open {
             // One111's key for a target's list: the objective by its place among the
             // quest's objectives, the target by its place in the record
-            // (`crate::nvse_one111::ListKey::Three`).
+            // (`crate::ext_state::nvse_one111::ListKey::Three`).
             let place = def.objectives.keys().position(|k| *k == objective).and_then(|p| i32::try_from(p).ok()).unwrap_or(-2);
-            let key = |t: usize| crate::nvse_one111::ListKey::Three(quest, place, i32::try_from(t).unwrap_or(-1));
+            let key = |t: usize| crate::ext_state::nvse_one111::ListKey::Three(quest, place, i32::try_from(t).unwrap_or(-1));
             // The scripts' target list when they changed it (`crate::nvse_jip10`): a
             // record's target keeps its conditions, an added one has none [hypothesis].
             if self.objective_targets_changed(quest, objective) {
@@ -316,7 +316,7 @@ impl<'g> DoorWays<'g> {
 /// start from. The compass keeps its first doors by the same rule (nvf-play compass.rs
 /// `QuestDoorCache`).
 #[derive(Debug, Default)]
-pub(crate) struct DoorRoutes {
+pub struct DoorRoutes {
     of: Option<(u64, u64, Place)>,
     destroyed: HashSet<FormId>,
     ways: std::collections::HashMap<(Place, bool), Option<Vec<FormId>>>,
@@ -325,7 +325,7 @@ pub(crate) struct DoorRoutes {
 impl DoorRoutes {
     /// [`DoorGraph::path`] from `from` to `to`, searched for only when it is not known.
     /// `graph` must be the same one on every call.
-    pub(crate) fn path(&mut self, graph: &DoorGraph, world: &World, destroyed: &HashSet<FormId>, from: Place, to: Place, ignores_locks: bool) -> Option<&[FormId]> {
+    pub fn path(&mut self, graph: &DoorGraph, world: &World, destroyed: &HashSet<FormId>, from: Place, to: Place, ignores_locks: bool) -> Option<&[FormId]> {
         let now = Some((world.lock_serial(), world.presence_serial(), from));
         if self.of != now || self.destroyed != *destroyed {
             self.of = now;

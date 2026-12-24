@@ -9,7 +9,7 @@
 //! so it can take the change where one is set and the record otherwise [design].
 
 use crate::game::Game;
-use crate::nvse_jip7::AmmoEffectTraits;
+use crate::ext_state::nvse_jip7::AmmoEffectTraits;
 use fnv_sim::FormId;
 use fnv_script::vm::XVal;
 
