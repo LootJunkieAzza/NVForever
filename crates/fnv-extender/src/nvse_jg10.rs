@@ -65,8 +65,13 @@ impl NvseJg10Game for Game<'_> {
         std::mem::take(&mut self.other.jg10.casings)
     }
 
-    /// Whether a shot's muzzle flash gives its light (DisableMuzzleFlashLights).
+    /// Whether a shot's muzzle flash gives its light: none while the Command Extender's
+    /// ToggleMuzzleFlashLights has them off (`small.muzzle_lights_off`), otherwise
+    /// JohnnyGuitar's DisableMuzzleFlashLights modes decide.
     fn muzzle_light_on(&self, shooter: FormId) -> bool {
+        if self.small.muzzle_lights_off {
+            return false;
+        }
         match self.other.jg10.muzzle_lights_off {
             1 => false,
             2 => shooter != FormId::PLAYER_REF,

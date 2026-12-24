@@ -32,6 +32,8 @@ impl NvseProjGame for Game<'_> {
     /// A shot was fired: its temporary reference of the PROJ base `proj` at `at`, in the
     /// shooter's cell; `None` when none could be placed.
     fn projectile_fired(&mut self, proj: FormId, source: FormId, weapon: FormId, damage: f32, at: [f32; 3]) -> Option<FormId> {
+        // Whom it is fired at, for an NPC's shot (`fnv_game::under_fire`).
+        self.note_shot(source);
         let cell = self.cell_of(source).or_else(|| self.cell_of(FormId::PLAYER_REF));
         let r = self.world.place(proj, cell, at, [0.0; 3], 1).ok()?;
         // Not drawn or collided as a dropped item: the shot's flying model is the engine's

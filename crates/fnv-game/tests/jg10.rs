@@ -201,6 +201,18 @@ fn weapons_and_scopes() {
     assert!(!g.muzzle_light_on(FormId(0x1234)), "a mode outside 0-3 changes nothing");
     assert_eq!(n(&mut g, "DisableMuzzleFlashLights 0"), 0.0);
     assert!(g.muzzle_light_on(FormId(0x1234)));
+    // [documented: ToggleMuzzleFlashLights switches without a state; hypothesis: 1 means
+    // off]. While it has them off no shot gives a light, whatever JG's mode.
+    q(&mut g, "ToggleMuzzleFlashLights");
+    assert!(!g.muzzle_light_on(FormId::PLAYER_REF) && !g.muzzle_light_on(FormId(0x1234)), "no argument toggles off");
+    q(&mut g, "ToggleMuzzleFlashLights");
+    assert!(g.muzzle_light_on(FormId::PLAYER_REF), "no argument toggles back on");
+    q(&mut g, "ToggleMuzzleFlashLights 1");
+    q(&mut g, "DisableMuzzleFlashLights 3");
+    assert!(!g.muzzle_light_on(FormId::PLAYER_REF) && !g.muzzle_light_on(FormId(0x1234)), "1 switches them off");
+    q(&mut g, "ToggleMuzzleFlashLights 0");
+    assert!(g.muzzle_light_on(FormId::PLAYER_REF) && !g.muzzle_light_on(FormId(0x1234)), "JG's mode applies with the toggle off");
+    q(&mut g, "DisableMuzzleFlashLights 0");
     // [documented: the weapon's own scope when a weapon is given].
     q(&mut g, "SetWeaponScopeUIModel \"ignored.nif\" TestScoped");
     assert_eq!(g.script_scope(), (Some("interface\\hud\\testscope.nif"), None));

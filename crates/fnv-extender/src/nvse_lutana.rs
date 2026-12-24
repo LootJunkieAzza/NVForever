@@ -823,7 +823,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // `note`: AddNote without the corner message [documented: AddNoteNS].
         "addnotens" => {
             if let Some(n) = form(args, 0) {
-                if g.player.notes.insert(n) {
+                if g.player.add_note(n) {
                     g.jip_event("noteadded", None, vec![XVal::Ref(n.0)]);
                 }
             }

@@ -523,8 +523,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // `state` (1 off) [documented: their pages; hypothesis: 1 turns the item transfer
         // and the "(x)" suffix off, 0 back on]; without a state ToggleMuzzleFlashLights
-        // switches [documented]. Kept for the engine (follow-up: its menus and muzzle
-        // lights do not read them yet).
+        // switches [documented]. Kept for the engine: its menus read the first two
+        // (`menu::sync_ext_switches`, #9207) and `Game::muzzle_light_on` the last.
         "togglecontainermenuitemtransfer" => {
             g.small.container_transfer_off = num(args, 0, 0.0) != 0.0;
             zero

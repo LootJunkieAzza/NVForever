@@ -415,6 +415,22 @@ fn a_stimpak_restores_at_once_with_medicine_potency() {
     assert!(near(av(&mut g, HEALTH), 100.0));
 }
 
+/// #9784: a script's CastImmediateOnSelf of a Medicine item heals what using it heals; a
+/// spell cast the same way keeps its record's magnitude.
+#[test]
+fn a_stimpak_cast_by_a_script_heals_as_a_used_one() {
+    let f = fixture();
+    let healed = |by: &dyn Fn(&mut Game)| {
+        let mut g = game(&f);
+        add_actor_value_damage(&mut g, P, HEALTH, 60.0);
+        by(&mut g);
+        av(&mut g, HEALTH) - 40.0
+    };
+    assert!(near(healed(&|g| { g.ingest(P, FormId(STIM)); }), 39.0));
+    assert!(near(healed(&|g| { call(g, 0x11D9, &[form(STIM)]); }), 39.0));
+    assert!(near(healed(&|g| { call(g, 0x11D9, &[form(REGEN_CAST)]); }), 5.0));
+}
+
 /// A Stimpak on one limb (the Pip-Boy's CND page) gives that limb the whole amount and
 /// the other limbs nothing.
 #[test]

@@ -2023,6 +2023,103 @@ fn a_follow_up_waits_for_the_menu_the_lines_end_script_opened() {
     }
 }
 
+/// A line whose begin script opens the barter menu (Cliff Briscoe's CliffBriscoeOpenStore,
+/// #9764) is said first and the menu opens when it is over; opened at once, the menu held the
+/// line and the vendor offered the trade after it had been closed. Closed, the topics come
+/// back, once, with no second menu. Left while the line is said, no menu opens.
+#[test]
+fn a_barter_menu_a_lines_begin_script_opens_comes_after_the_line() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }, L {
+        id: 0xF83, quest: QA, end_raw: Some(unit(0, &st(0x1268, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let open = f.data.infos[&FormId(0xF82)].end;
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    (ask.begin, ask.end) = (open, None);
+    ask.follow_ups.clear();
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    assert_eq!(pick(&mut g, T_ASK), FormId(B_ASK));
+    let speaking = |g: &Game| g.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(B_ASK)));
+    assert!(speaking(&g) && g.menu.is_none() && g.barter_requests.is_empty(), "the line is said first");
+    for _ in 0..20_000 {
+        if !speaking(&g) {
+            break;
+        }
+        assert_eq!(g.menu, None, "the menu opened over the line");
+        g.tick();
+    }
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::BARTER), 1), "one trade, once the line is over");
+    g.barter_requests.clear(); // The engine took it.
+    assert_eq!(g.close_menu(), Some(menus::BARTER));
+    let before = g.events.len();
+    g.frames(2000);
+    assert!(!g.events[before..].iter().any(|e| matches!(e.kind, EventKind::LineStarted { .. })), "nothing more is said");
+    assert_eq!(g.events[before..].iter().filter(|e| matches!(e.kind, EventKind::ChoicesOffered { .. })).count(), 1);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no second menu");
+    // Another game, left while the line is being said.
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    g.end_dialogue();
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0));
+    // The merchant dies while the line is being said.
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    assert!(speaking(&g) && g.kill(actor(), None));
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no trade with the dead");
+    // The line's end script opens another menu.
+    let traits = f.data.infos[&FormId(0xF83)].end;
+    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().end = traits;
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::TRAITS), 0));
+    assert_eq!(g.close_menu(), Some(menus::TRAITS));
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no trade after it either");
+}
+
+/// The end script of a Run Immediately line runs as the line begins: the trade it asks for
+/// waits for the line as well (#9764).
+#[test]
+fn a_barter_menu_a_run_immediately_line_opens_comes_after_the_line() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let open = f.data.infos[&FormId(0xF82)].end;
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    (ask.begin, ask.end) = (None, open);
+    ask.flags |= info_flag::RUN_IMMEDIATELY;
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    let speaking = |g: &Game| g.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(B_ASK)));
+    assert!(speaking(&g), "the line is being said");
+    for _ in 0..20_000 {
+        if !speaking(&g) {
+            break;
+        }
+        assert_eq!(g.menu, None, "the menu opened over the line");
+        g.tick();
+    }
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::BARTER), 1));
+}
+
 /// The conversation that was holding for a menu is gone when the player leaves it: nothing is
 /// said afterwards.
 #[test]

@@ -390,7 +390,7 @@ fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, combat: Option<&cra
             let name = crate::menu::model::display_name(&rt.game.world, item);
             let label = if count > 1 { format!("{name} ({count})") } else { name.clone() };
             let ysi = ysi_on.then(|| rt.game.ysi_item_display(item)).flatten();
-            rows.push(RowView { item, extra, count, name, label, condition, quote, ready, icon: it.icon.clone(), stat, ysi });
+            rows.push(RowView { item, extra, count, name, label, condition, quote, ready, icon: rt.game.world.item_icon(item), stat, ysi });
         }
         // Those that can be repaired first [observed], by name within each part [design].
         rows.sort_by(|a, b| b.ready.cmp(&a.ready).then_with(|| a.label.cmp(&b.label)).then(a.condition.total_cmp(&b.condition)));

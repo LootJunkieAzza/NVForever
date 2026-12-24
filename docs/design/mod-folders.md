@@ -98,8 +98,9 @@ mod rows and in the folders it passes as `--mod-layer` [design: `not_a_mod_folde
   and files beside the game program: `crates/fnv-game/src/mod_files.rs`);
 - an MO2 separator's folder, `<name>_separator`: a line of the list, not a mod.
 
-A line in `mod-order.txt` naming one of them is left out of the list, and the launcher's log
-(`logs/mods.log`) says so. The plugin scan's own list (`skip_plugin_dir`) and the file
+A line in `mod-order.txt` naming one of them is left out of the list, and, when a folder of
+that name is in the mods folder (matched ignoring case), the launcher's log
+(`logs/mods.log`) says so once. The plugin scan's own list (`skip_plugin_dir`) and the file
 system's are not changed by this, nor is `mod_folder_layers`, the engine's own list when
 it starts without `--mod-layer` (a change to what the engine reads, left for later). A mod
 cannot be renamed to one of these names.

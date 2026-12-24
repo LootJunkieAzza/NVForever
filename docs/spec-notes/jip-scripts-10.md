@@ -60,7 +60,9 @@ script added has no conditions, and one from the record keeps its record's [hypo
 ## 5. Text files
 
 Under the game's folder for the original; NVForever's layer for NVForever
-(`crate::mod_files`; never the game folder: CLAUDE.md, install-layout.md).
+(`crate::mod_files`; never the game folder: CLAUDE.md, install-layout.md). A read of a
+`Data\...` path finds a Mod Organizer 2 mod folder's file too
+(file-enumeration-data-roots.md, "Reads of `Data\...` paths").
 
 | Function | NVForever |
 |---|---|

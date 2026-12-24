@@ -546,7 +546,7 @@ pub(crate) fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &O
             Vec::new()
         };
         let item = chosen.and_then(|r| r.outputs.first()).and_then(|o| match forms.get(o.0).as_deref().map(|b| &b.data) {
-            Some(fnv_sim::forms::BaseData::Item(it)) => Some((it.weight, it.value, it.icon.clone())),
+            Some(fnv_sim::forms::BaseData::Item(it)) => Some((it.weight, it.value, rt.game.world.item_icon(o.0))),
             _ => None,
         });
         let (weight, value, icon) = item.map_or((None, None, None), |i| (i.0, i.1, i.2));
@@ -1373,8 +1373,8 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
             let rx = RIGHT_AT.x;
             // The titles are the settings recipe_menu.xml names (`sMadeAt`,
             // `sSkillRequirement`, `sIngredients`; the list's `sRecipes`): the load order's
-            // text, else NVForever's own label [design, #4495: in place of the words read
-            // from the original's screen].
+            // text, else the string table's label, the words seen on the original's screen
+            // (`fnv_ui::strings`, #8362; `sIngredients` too).
             let [made_at, skill_needed, ingredients] =
                 ["sMadeAt", "sSkillRequirement", "sIngredients"].map(crate::pipboy::labels::built_in_label);
             if !sharp {
