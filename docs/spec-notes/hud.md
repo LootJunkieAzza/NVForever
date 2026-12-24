@@ -364,6 +364,7 @@ follows the actor shown: systemcolor 1 (HUD main) for a non-hostile, 2 (alternat
 for a hostile. [design] The hand-built bracket, ticks, name, Living Anatomy line and
 fallback blocks follow that flag, including a hostility change without a name change.
 History: §8 previously generalised the hostile screenshot to always red [hypothesis].
+[design] On a co-op guest the same rules run on the host's word: the guest's AI is off and its hits are the host's to apply, so the host sends each hurt actor's Health now and full, its DT and DR, and whether it fights this guest's player (its combat target is the guest's stand-in) (`repl::Value::Health`, required wire feature 7759 in `engine/nvf-coop/features/enemy-health.wire`); "in combat with the player" there is the last, and the player's hits it relayed to the host count as its hits (`hud_target::note_relayed_hits`). Nothing is sent for an actor at full health.
 [design: #2696] The hand-built ticks are drawn at the meters' brightness 175 (§14.8's
 enemy meter read), in the main or the alternative colour, with the tick picture's own
 fade (its alpha rising from 34 at the top to 255 by row 17 [observed: the texture]), as
@@ -463,6 +464,10 @@ warnings in its alternative red. The words are not in `FalloutNV.esm`'s settings
 (they would be the program's defaults). NVForever shows the words the original shows
 [observed: docs/spec-notes/screen-strings-observed.md, capture o39 of 2026-12-03, under the rule of #5560; #5566]:
 `[HIDDEN]` and `[DETECTED]` in the HUD's colour, `[CAUTION]` and `[DANGER]` in red.
+With the HUD drawn from its tiles the word's tile takes the colour with its string:
+`SneakMeter/sneak_nif` `systemcolor` 2 (`&hudalt;`) for the warnings, 1 (`&hudmain;`) for
+the calm words, kept with the string after standing (#9054) [hypothesis: the trait the
+original uses is not captured; observer check 9054-sneak-word-systemcolor].
 (From #2984 until #5566 NVForever wrote its own: `[UNSEEN]`, `[SPOTTED]`, `[ALERT]`,
 `[COMBAT]`.)
 
@@ -482,9 +487,14 @@ same rule, observer-checks.md P3 16]. Other actors, hostile or not, still count
 [hypothesis: a neutral seeing the player is what theft and pickpocketing care about;
 not checked in the original, observer-checks.md P3 16]. An actor with the player that
 is in Combat with the player still gives `[DANGER]` [design].
+In the original, after one of three hostiles is killed the word stays `[DANGER]` when the
+others had joined its fight, and goes to `[DETECTED]` or `[HIDDEN]`, not `[CAUTION]`, when
+they had not [observed: p52d_sneak_group_9443, p52j_sneak_group_late_9443, #9443; the table
+is in docs/design/combat-ai.md §12.3].
 Who counts for `[DANGER]` and `[CAUTION]` (`Game::fights_player`,
 `Game::searches_for_player`; the level-up gate, `fnv_game::experience::hunters`, by the
-same rule) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
+same rule and one more: hostiles near in a companion's fight or called to the fight,
+`Game::in_players_fight`, #9444) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
 AI running (not SetActorsAI 0, not `tai`: such an actor detects nothing and searches for
 nobody [documented: GECK wiki SetActorsAI]) and neither a fixture nor combat-disabled
 (`Game::is_fixture`, `Game::combat_disabled`). A searcher must also be one that would
@@ -496,6 +506,23 @@ and level-up menu at the Mojave Pit Stop (#3139, dead-on-spawn.md §4.1), counts
 [hypothesis: the original's word leaves it out too; observer check
 3139-caution-from-calm-searchers]. A fight is still a fight: an actor in Combat with
 the player gives `[DANGER]` whether or not the rule would make it hostile now.
+Its target is the one `Game::fighting_target_of` reads (the player reports' snapshot):
+ITR's ForceCombatTarget first, then its own choice [design, #9137: one rule for the word,
+the snapshot and GetPCDetectionState]. Where it stands: outdoors in the player's
+worldspace, the grid cell at its position must be loaded, not the cell it was last given,
+which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
+kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
+9137-danger-while-fighting].
+Indoors, an actor with no cell counts only when its own placement is the player's
+interior and it stands within `CELLESS_FIGHT_REACH` of the player: its position is then
+in that cell's frame [hypothesis, #9285: a persistent, initially disabled super mutant of
+the player's cell, enabled by a script, fought the player "in no cell" and the word stayed
+`[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
+check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
+far off, does not count (#8268 kept).
+The whole rule is `Game::player_sneak_state`, which GetPCDetectionState reads too (#9519:
+Modern Minimap's red for caution showed under `[HIDDEN]`, from a neutral that only noticed
+the player; jip-traits-4.md §10).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -530,7 +557,9 @@ menu's (`dialogue_menu.rs`).
   `Map Markers`] An actor is a tick over the strip, red when hostile and amber (the HUD's
   colour) otherwise; a map marker is a small triangle under the letters, hollow before
   the player has been there (`glow_hud_compass_landmark.dds`) and filled after
-  (`…_landmark_discovered.dds`). The triangle's size and place are fitted to those
+  (`…_landmark_discovered.dds`). The HUD file names only the hollow one, so the code sets
+  the other [hypothesis]; the tile-drawn HUD does the same (#9765, `ui_hud::copies`), and
+  a HUD mod's own hollow picture stays. The triangle's size and place are fitted to those
   screenshots: drawn at 0.6 of its texture with its middle 46.7 down the window. So were
   the tick's until #3310 (26 units high, its top 9 below the window's).
 - **The actor ticks' box** (#3310; the hand-built HUD, `compass::mark_box`; the tile HUD
@@ -607,7 +636,18 @@ menu's (`dialogue_menu.rs`).
   interior, another worldspace) at the door of the player's place that starts the
   shortest way to it through load doors, up to 8, avoiding locked doors unless the target
   "Ignores Locks" (`fnv_game::quest_targets::DoorGraph`, 2026-10-25) [hypothesis: the
-  shortest way; one step of doors before]. No distance figure: the icon file sets
+  shortest way; one step of doors before]. The mark stands on the middle of the door's
+  bounds (the DOOR record's OBND, turned and scaled as the door is placed), at the height
+  of their lowest point, when that is nearer the spot where the way back through the door
+  sets the player down than the reference's origin is; otherwise, and without bounds or a
+  way back, at the origin (#9314). The Pip-Boy maps' quest markers stand there too
+  [design; hypothesis: that the original marks the door that is seen, and that this spot
+  tells best where the doorway is. In a player's report the mark for a Tale of Two
+  Wastelands door stood about 860 units from where that door sets the player down, out on
+  the floor; observed in that load order's data: that door's bounds lie that far from its origin. Of
+  2,885 teleport doors of that load order, 174 have no bounds, 79 have their middle over
+  200 units from the origin and 91 more 100 to 200; for many of those the origin is the
+  nearer to the spot, so the bounds alone do not decide]. No distance figure: the icon file sets
   `_Distance` "set by code, distance to this object in game" and no trait reads it, so the
   original's compass shows none [documented: `menus/prefabs/compassicon.xml`, Fallout -
   Misc.bsa].
@@ -1228,9 +1268,21 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground an opaque 100/255 (same shots); the hand-built row drew 255 and a quarter-alpha
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
+- [documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair or the activation
+  prompt"; reticle.md §6] The prompt over something another owns (the verb "Steal") and the
+  crosshair over it are the crime colour, the HUD's alternative colour, as they are over a
+  hostile. With the HUD drawn from its tiles the colour is written as the tiles'
+  `systemcolor`: 2 (`&hudalt;`) over such a target, 1 (`&hudmain;`) otherwise, on every tile
+  of the prompt box (`Info/justify_center_hotrect` with its `button_text` and
+  `PCShortcutLabel`, and the code-made `info_seperator`, `justify_left_text:0/1`,
+  `justify_right_text:0/1` and `justify_center_text:0/1/2`) and on
+  `ReticleCenter/reticle_center`, matching the one colour the hand-built prompt draws the
+  whole box in. The box's colour is written only while a prompt shows and is kept with the
+  strings after it goes (§14.2) (#9093). [hypothesis] That the original says it in this
+  trait, rather than in a colour outside the traits, is not captured: observer check
+  9093-steal-prompt-systemcolor.
 - [design] Differences still to compare: the crosshair does not spread (the original's
-  look, §14.4); the warning sneak words are
-  the HUD's colour; the corners show whenever the root does (the hand-built HUD also
+  look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).
 
 ### 14.8 T12b part A: captured rules for the tile HUD (2026-10-29)
@@ -1531,6 +1583,15 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   HUD's `BRACKET_STRENGTH`, corner-messages.md §4); with no message all three alpha 0 and
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
+  It is written when a message comes on, not every frame (#9217): a script that sets
+  `*:2`'s `filename` while a message shows keeps its picture until the next message
+  [observed: captures o49d, o49g, 2026-12-21/22; observer check
+  9217-corner-message-icon-tile]. In the original a corner-message handler runs when the
+  message is queued, before that write, so what it writes at once lands on the message
+  already showing, if any, and never on its own [observed: o49g]; ours runs ShowOff's
+  handlers on the next frame, so there it holds [design]. The same words again after a gap
+  with no message count as a new one [hypothesis]. The hand-built HUD (the switch off) does not read the
+  tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
 - **Quest notices** [design]: made at the first notice (none were there before one),
@@ -1734,10 +1795,19 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
 - **NVForever** (`engine/nvf-play/src/grenade_indicator.rs`): the picture at zoom 120 from
   the box's top left, cut to the box, as the tile renderer reads `zoom`; one mark per live
   grenade whose explosion radius + 64 reaches the player's feet (the rule actors use to
-  get away, combat-ai.md §17.7), the nearest 8; on the grenade upright while it is in
-  view, else on the view's edge 90 pixels in, turned so the point faces it
-  [hypothesis: all of the placing; observer check 190]. Not the player's own grenade in
-  its first 0.5 s. The Tweaks tab's three grenade-indicator switches (tweaks.md).
+  get away, combat-ai.md §17.7), the nearest 8 [hypothesis: the reach; observer check
+  190]. Not the player's own grenade in its first 0.5 s [design]. The Tweaks tab's three
+  grenade-indicator switches (tweaks.md).
+- **Its place and turn** [design: owner 2026-12-22, #9664]: the mark does not move. It
+  stays at `Explosive_positioning_rect`'s place, the middle of the view (W/2, 480
+  [documented: the menu file]), where the crosshair is, for every grenade, in view or not.
+  The picture turns about that point so its point faces the explosive: the way it lies on
+  the screen from the crosshair, and for one out of view or behind the camera the way it
+  lies from the line of sight (camera space: right and up). It follows the explosive as it
+  or the player moves. Exactly on the line of sight the point is up for one ahead and down
+  for one behind [design]. Several marks share the spot, each with its own turn; the
+  crosshair does not turn. (Until then the mark stood on the grenade while it was in view,
+  else on the view's edge, a guess.)
 
 
 ### Hover text consumers of the ammo copy's alpha

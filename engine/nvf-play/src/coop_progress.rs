@@ -620,8 +620,9 @@ fn take_inbox(
                 };
                 let name = rt.game.data.name(FormId(quest));
                 let host = host_name.as_deref().unwrap_or("The host").to_string();
-                // Sync off, or the quest's line sat out (docs/design/coop-quest-sync.md §3).
-                if !rt.game.coop_takes_quest((FormId(quest) != fnv_game::coop_rewards::SCRIPT_XP).then_some(FormId(quest))) {
+                // A sat-out line (sync on) skips the reward; sync off still takes completion
+                // XP, caps and loose script XP (docs/design/coop-quest-sync.md §3).
+                if !rt.game.coop_takes_quest_reward((FormId(quest) != fnv_game::coop_rewards::SCRIPT_XP).then_some(FormId(quest))) {
                     info!("co-op: the host's reward for {name} ({xp} XP, {caps} caps): not taken, this player does not sync it");
                     continue;
                 }
@@ -704,9 +705,11 @@ fn take_inbox(
                     info!("co-op: the host {how} {name}: told already");
                     continue;
                 }
-                // Listed as the host's world has it, but not this player's quest to be told
-                // of (docs/design/coop-quest-sync.md §3).
-                if !rt.game.coop_takes_quest(Some(FormId(quest))) {
+                // Listed as the host's world has it; sync off still gets the "Quest completed"
+                // line (not "Quest failed"), while a sat-out line gets neither
+                // (docs/design/coop-quest-sync.md §3).
+                let takes = if failed { rt.game.coop_takes_quest(Some(FormId(quest))) } else { rt.game.coop_takes_quest_reward(Some(FormId(quest))) };
+                if !takes {
                     info!("co-op: the host {how} {name}: no line, this player does not sync it");
                     continue;
                 }
@@ -824,7 +827,9 @@ fn take_inbox(
                     infamy: infamy.iter().map(|(r, d)| (FormId(*r), f64::from(*d))).collect(),
                 };
                 let got = rt.game.take_coop_kill_credit(&c);
-                info!("co-op: kill credit for {}: +{got} XP, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
+                // What the host sent and what this game made of it: its perks, XP tweak and
+                // code mods come between (the `xp:` line before this one) (#6327).
+                info!("co-op: kill credit for {}: +{got} XP of the {xp} the host sent, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
                 if got > 0.0 {
                     say(&mut corner, trf("+{xp} XP", &[("xp", &got)]));
                 }
@@ -1136,7 +1141,10 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
             warn!("co-op: a kill credit for {} was dropped: no player has that actor", c.player);
             continue;
         };
-        credits.push(Shared::KillCredit { to, target: c.target.0, target_base: c.target_base.map_or(0, |b| b.0), npc: c.npc, xp: c.xp.max(0.0).round() as u32, karma: c.karma.round() as i32, killer: c.killer, infamy: c.infamy.iter().map(|(r, d)| (r.0, d.round() as i32)).collect() });
+        let xp = c.xp.max(0.0).round() as u32;
+        // The guest logs the same number as it comes in (#6327).
+        info!("co-op: kill credit for {} to player {}: {xp} XP, karma {:+}{}", c.target, to + 1, c.karma, if c.killer { " (the kill)" } else { "" });
+        credits.push(Shared::KillCredit { to, target: c.target.0, target_base: c.target_base.map_or(0, |b| b.0), npc: c.npc, xp, karma: c.karma.round() as i32, killer: c.killer, infamy: c.infamy.iter().map(|(r, d)| (r.0, d.round() as i32)).collect() });
     }
     for h in rt.game.take_coop_hit_credits() {
         let Some(to) = id_of(h.player) else { continue };

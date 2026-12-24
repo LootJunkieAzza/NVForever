@@ -43,10 +43,12 @@ pub fn enable_ref(g: &mut Game, r: FormId, fade: bool) -> Result<Value, String> 
         g.enable_event_active.remove(&r);
     }
     let still_disabled = !g.world.get(r).map_err(|e| e.to_string())?.enabled();
+    let descendants = g.enable_descendants(r);
     g.world.set_enabled(r, true).map_err(|e| e.to_string())?;
     if still_disabled {
         g.emit(EventKind::RefEnabled { reference: r, fade });
         g.note_enabled(r);
+        g.note_newly_enabled(&descendants);
     }
     none()
 }
@@ -168,12 +170,20 @@ fn move_offsets(a: &Args) -> [f64; 3] {
     [a.num_or(1, 0.0), a.num_or(2, 0.0), a.num_or(3, 0.0)]
 }
 
+/// Keep which script moved the player, for the engine's log ([`Game::player_moved_by`]).
+fn note_player_mover(g: &mut Game, ctx: &Ctx, r: FormId, function: &'static str) {
+    if r == FormId::PLAYER_REF {
+        g.player_moved_by = Some((ctx.unit.clone(), function));
+    }
+}
+
 /// `MoveTo marker [x y z]`: the calling reference goes to the marker's cell and position
 /// plus the offsets. Moving the player loads the destination's cells.
 pub fn move_to(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let marker = a.form(0)?;
     move_ref(g, r, marker, move_offsets(a))?;
+    note_player_mover(g, ctx, r, "MoveTo");
     none()
 }
 
@@ -193,6 +203,7 @@ pub fn move_to_marker_with_fade(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Val
     place(g, marker)?;
     if r == FormId::PLAYER_REF || !g.present(r) {
         move_ref(g, r, marker, offset)?;
+        note_player_mover(g, ctx, r, "MoveToMarkerWithFade");
         return none();
     }
     start_fade_move(g, r, marker, offset);
@@ -218,7 +229,7 @@ pub(crate) fn start_fade_move(g: &mut Game, r: FormId, marker: FormId, offset: [
 
 /// Put `r` at `pos` in `cell` (with `angles` in radians, else its own), told as MoveTo
 /// tells a move ([`move_ref`]); JIP's moves and rotations (`crate::nvse_jip13`).
-pub(crate) fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
+pub fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 3], angles: Option<[f32; 3]>) {
     let from = (r == FormId::PLAYER_REF).then(|| g.world.peek(r).map(|p| (p.cell, p.pos))).flatten();
     let cell = cell.map(|c| g.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
     let Ok(s) = g.world.get(r) else { return };
@@ -447,6 +458,7 @@ pub fn set_pos(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let mut pos = g.world.get(r).map_err(|e| e.to_string())?.pos;
     pos[i] = v;
     g.set_ref_position_by_script(r, pos)?;
+    note_player_mover(g, ctx, r, "SetPos");
     none()
 }
 
