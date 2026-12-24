@@ -69,6 +69,13 @@ paths = [
 scenarios = ["settings-launcher-menu"]
 
 [[rule]]
+name = "launcher-update"
+always = true
+why = "#9864: the AppImage's updater. No scenario starts the launcher, so none tests this file: the launcher's own tests do (`update::appimage`). A change selects the crate's baseline, as it would without this rule."
+paths = ["crates/nvf-launcher/src/update/appimage.rs"]
+scenarios = ["settings-launcher-menu"]
+
+[[rule]]
 name = "vendored-rapier"
 why = "vendor/rapier3d is the physics engine of crates/fnv-phys (the root [patch.crates-io])."
 paths = ["vendor/rapier3d/"]
