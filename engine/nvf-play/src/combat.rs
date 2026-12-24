@@ -6381,9 +6381,14 @@ fn remote_hits(
             (Some(c), Some(_)) => blast_limb_hits(c, parts.as_deref().unwrap_or(&ActorParts::default()), hit.target, dealt, hit.weapon.and_then(|w| c.forms.weapons.get(&w))),
             _ => Vec::new(),
         };
+        // A guest's blast refused above is not named to the game it goes on to, which would
+        // take it as this host's word: only its damage and its weapon go.
+        if from_guest && blast.is_none() {
+            info.blast = None;
+        }
         let push = remote_blast_push(&sim, by, &hit);
         // On another player's actor it goes on to that player's game, with its push.
-        stats.relay_push = more.blast.map(|_| (more.hit_pos.or_else(|| sim.world.peek(hit.target).map(|s| s.pos)).unwrap_or_default(), push));
+        stats.relay_push = blast.as_ref().map(|_| (more.hit_pos.or_else(|| sim.world.peek(hit.target).map(|s| s.pos)).unwrap_or_default(), push));
         let mut reflected = Vec::new();
         let (r, landed) = hit_actor_inner(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &items, guard_broken, crit, &limbs, false, true, Some(&mut reflected)).unzip();
         stats.relay_push = None;

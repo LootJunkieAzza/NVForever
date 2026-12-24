@@ -401,3 +401,31 @@ fn a_blasts_hit_goes_to_the_other_game_with_its_centre_and_push() {
     let sent: Vec<_> = stats.relay.unwrap().iter().map(|h| (h.more.blast, h.more.hit_pos, h.more.hit_dir)).collect();
     assert_eq!(sent, [(Some(BLAST), Some(at), Some(dir)), (None, None, None)], "only a blast's hit takes it");
 }
+
+#[test]
+fn a_blast_goes_on_to_another_guest_only_with_a_weapon_that_has_it() {
+    let forwarded = |weapon: FormId| {
+        let mut a = blast_app(&["Knock Down - Always"]);
+        a.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.coop_actors.insert(TARGET, "Guest".into());
+        send_blast(&mut a, true, Some(weapon), Some([1.0, 0.0, 0.0]));
+        let hits = &a.world().resource::<CombatStats>().coop_hits;
+        assert_eq!(hits.len(), 1);
+        hits[0].1
+    };
+    let gun = forwarded(GUN);
+    assert_eq!((gun.more.blast, gun.more.hit_pos, gun.more.hit_dir), (None, None, None), "refused here, so not passed on as this host's word");
+    assert_eq!((gun.dealt, gun.weapon), (10.0, Some(GUN)), "its damage goes on");
+    let grenade = forwarded(GRENADE);
+    assert_eq!((grenade.more.blast, grenade.more.hit_dir), (Some(BLAST), Some([1.0, 0.0, 0.0])));
+}
+
+#[test]
+fn a_refused_blast_still_lands_on_this_worlds_actor_with_its_damage_alone() {
+    let mut a = blast_app(&["Knock Down - Always"]);
+    send_blast(&mut a, true, Some(FLAMER), Some([1.0, 0.0, 0.0]));
+    let XVal::Num(health) = query(&mut a, "ref t\nlet t := StringToRef \"00000B46\"\nSetFunctionValue (t.GetAV Health)") else { panic!("health") };
+    assert!(health < 1000.0, "the hit took health: {health}");
+    assert_eq!(applied(&a), 0, "not the weapon's own object effect");
+    assert!(thrown(&mut a).is_none());
+    assert!(a.world_mut().resource_mut::<Messages<ActorPush>>().drain().next().is_none());
+}
