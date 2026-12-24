@@ -1463,7 +1463,7 @@ mod tests {
         let aid = Info { value: Some("675".into()), effects: Some("HP +40".into()), ..Info::default() };
         let t = info_tiles(&aid);
         assert_eq!(t[0].value, "--");
-        assert_eq!((t[2].title.as_str(), t[2].rect.min.y), ("Effects", h));
+        assert_eq!((t[2].title.as_str(), t[2].rect.min.y), ("EFFECTS", h));
         // Armour: effects under the condition row.
         let armour = Info { condition: Some(1.0), beside: Some("Medium".into()), effects: Some("AGL -1".into()), ..Info::default() };
         assert_eq!(info_tiles(&armour).last().map(|t| t.rect.min.y), Some(2.0 * h));

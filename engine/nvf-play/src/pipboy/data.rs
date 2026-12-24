@@ -2967,8 +2967,8 @@ fn x_key() -> String {
 ///   a station is received.
 /// - X: the maps' Place Marker with either device (with the keyboard and mouse the word
 ///   alone, a button to click [observed: the original, 2026-11-10]); Quests Show Location when a quest
-///   is listed; Misc, when the player has a note, the notes' filter (Active Notes while
-///   all show, All Notes while filtered) or, while the challenges show, Next Challenge.
+///   is listed; Misc, when the player has a note, the notes' filter (Show Active Quest Notes
+///   while all show, Show All Notes while filtered) or, while the challenges show, Next Challenge.
 /// - Y: Misc's challenges toggle, with either device [documented]; the file also names the
 ///   maps with a controller, but the original's controller screenshots show no Y hint on
 ///   either map [observed: issue #1897], so it is left out there.
@@ -6138,8 +6138,8 @@ mod tests {
             assert_eq!(shown(tab, &all), [hint("Place Marker", false)], "tab {tab}");
         }
         assert_eq!(shown(QUESTS, &all), [hint("Show Location X)", false)]);
-        assert_eq!(shown(NOTES, &all), [hint("Active Notes X)", false), hint("Challenges R)", false)]);
-        assert_eq!(shown(NOTES, &HintFacts { notes_of_active: true, ..all }), [hint("All Notes X)", false), hint("Challenges R)", false)]);
+        assert_eq!(shown(NOTES, &all), [hint("Show Active Quest Notes X)", false), hint("Challenges R)", false)]);
+        assert_eq!(shown(NOTES, &HintFacts { notes_of_active: true, ..all }), [hint("Show All Notes X)", false), hint("Challenges R)", false)]);
         assert_eq!(shown(NOTES, &HintFacts { challenges: true, ..all }), [hint("Next Challenge X)", true), hint("Challenges R)", false)]);
         // An audio note's Play is the controller's only.
         assert_eq!(shown(NOTES, &HintFacts { audio: Some(false), ..all }), shown(NOTES, &all));
@@ -6182,9 +6182,9 @@ mod tests {
             vec![hint("Set Active A)", false), hint("Show Location X)", false)],
             vec![hint("Set Active A)", true), hint("Show Location X)", false)],
             vec![],
-            vec![hint("Active Notes X)", false), hint("Challenges Y)", false)],
-            vec![hint("Play A)", false), hint("Active Notes X)", false), hint("Challenges Y)", false)],
-            vec![hint("Stop A)", false), hint("All Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Show Active Quest Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Play A)", false), hint("Show Active Quest Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Stop A)", false), hint("Show All Notes X)", false), hint("Challenges Y)", false)],
             vec![hint("Next Challenge X)", true), hint("Challenges Y)", false)],
             vec![hint("Challenges Y)", false)],
             vec![hint("Tune In A)", false)],

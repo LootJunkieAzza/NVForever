@@ -458,8 +458,8 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
   `sShowActiveNotes`, `sShowAllNotes`, `sNextChallenge`, `sInventoryEquip`,
   `sInventoryDrop`, `sInventoryHotKey`, `sTravel`, `sMakeActiveQuest`, `sPlayAudio`,
   `sStopAudio`, `sTune` with NVForever's labels in the game strings table
-  (`fnv_ui::strings`: "Place Marker", "Show Location", "Active Notes", "All Notes", "Next
-  Challenge", "Equip", "Drop", "Hotkey", "Travel", "Set Active", "Play", "Stop", "Tune
+  (`fnv_ui::strings`: "Place Marker", "Show Location", "Show Active Quest Notes", "Show All
+  Notes", "Next Challenge", "Equip", "Drop", "Hotkey", "Travel", "Set Active", "Play", "Stop", "Tune
   In"; `labels::built_in_label`) [documented: the setting names and the menus that use
   them, as that table cites them; design: the words]. "Use" (aid, books) and "Unequip"
   (what is worn) have no setting named and stay NVForever's own words [design].
@@ -1388,7 +1388,7 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
   So with the **keyboard and mouse** [documented, the rules above, and observed for the
   maps]: Local Map and World Map "Place Marker" alone (bright: it asks about the custom
   marker, #1954, below); Radio no hint; Quests "Show Location X)" (with a quest); Misc the notes' filter
-  ("Active Notes X)", "All Notes X)", with a note; "Next Challenge X)" while the
+  ("Show Active Quest Notes X)", "Show All Notes X)", with a note; "Next Challenge X)" while the
   challenges show) and "Challenges R)". With a **controller**: Local Map "Place Marker
   X)"; World Map "Travel A)", "Place Marker X)"; Quests "Set Active A)", "Show Location
   X)" (none without a quest); Misc "Play A)" / "Stop A)" on an audio note, the notes'
@@ -1430,8 +1430,9 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
     labels for them in the game strings table (`fnv_ui::strings`,
     `labels::built_in_label`): `sTravel` "Travel", `sMakeActiveQuest` "Set Active",
     `sPlayAudio` "Play", `sStopAudio` "Stop", `sTune` "Tune In", `sPlaceMarker` "Place
-    Marker", `sShowLocation` "Show Location", `sShowActiveNotes` "Active Notes",
-    `sShowAllNotes` "All Notes", `sNextChallenge` "Next Challenge". `sChallengeToggle` has
+    Marker", `sShowLocation` "Show Location", `sShowActiveNotes` "Show Active Quest Notes",
+    `sShowAllNotes` "Show All Notes" (both [observed: `o50j_menu_labels_8362`,
+    screen-strings-observed.md]), `sNextChallenge` "Next Challenge". `sChallengeToggle` has
     no label in that table and keeps NVForever's own "Challenges"
     (`labels::label`) [design]. The words on the original's screenshots that no data file
     holds are not copied (LEGAL.md).
@@ -1972,7 +1973,7 @@ Quests where nothing is said:
 | An image note's picture | `_ItemType` 2; `MM_DataImage/filename` the note's `XNAM` | |
 | A Sound or Voice note | `_ItemType` 3; the rect's `_ItemStringInfo` the time left as the hand-built page writes it ("00:30:9 remaining"), `_AudioFileCompletion` the share played (0 to 1) | `user0` is not written: the A hint's words are the model's. |
 | No note or challenge | `MM_DataRect` `visible` 0, `_ItemType` 0 | The text and picture emptied while they do not show. |
-| The hints | X the notes' filter (Active Notes / All Notes) or Next Challenge (dim), Y Challenges, A Play or Stop with a controller | By what each does (`Slot::of`); Y's key is the hand-built page's (R, with a controller Y). |
+| The hints | X the notes' filter (Show Active Quest Notes / Show All Notes) or Next Challenge (dim), Y Challenges, A Play or Stop with a controller | By what each does (`Slot::of`); Y's key is the hand-built page's (R, with a controller Y). |
 
 **What the code writes on Radio** [design]: as on Quests where nothing is said:
 
