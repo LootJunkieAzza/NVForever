@@ -38,6 +38,7 @@
 //! its own attack, as before. Its unarmed alert look (`creature_stance.rs`) gives way
 //! to the weapon's draw cycle.
 
+use fnv_extender::traits::*;
 use bevy::prelude::*;
 use fnv_actor::{Appearance, Part};
 use fnv_sim::FormId;
@@ -188,6 +189,22 @@ pub fn appearance(world: &ActorWorld, base: u32, reference: u32, equipment: Opti
     Ok(a)
 }
 
+/// [`appearance`] variant for actual body spawns (`actors::spawn_body`), returning the
+/// actor's pick seed and any leveled-actor picks resolved so they can be pinned.
+pub(crate) fn appearance_recording(
+    world: &ActorWorld,
+    base: u32,
+    reference: u32,
+    equipment: Option<&Equipment>,
+) -> Result<(Appearance, FormId, fnv_actor::resolve::ActorPicks), String> {
+    let Some(e) = equipment else { return world.resolve_wearing_recording(base, reference, None) };
+    let wearing: Vec<_> = e.worn.iter().copied().chain(e.weapon).collect();
+    let (mut a, seed, recorded) = world.resolve_wearing_recording(base, reference, Some(&wearing))?;
+    a.weapon = e.weapon;
+    a.weapon_mods = e.weapon_mods;
+    Ok((a, seed, recorded))
+}
+
 impl Dressed {
     /// The record of an actor just spawned from `a`: `drawn` and `part_of` as
     /// `spawn_actor` gave them, `part_index` the index in `a.parts` of each part spawned.
@@ -301,8 +318,8 @@ fn follow_inventory(
         let Some(equipment) = puppet.map(|p| p.0.clone()).or_else(|| Equipment::of(&world, Some(&sim.world), rig.reference)) else { continue };
         let Equipment { ref worn, weapon, weapon_mods: mods } = equipment;
         let dressed = &mut *dressed;
-        let force_weapon = (reload_mask & fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
-        let force_worn = (reload_mask & !fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+        let force_weapon = (reload_mask & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+        let force_worn = (reload_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
         let same_worn = !force_worn && same_worn(&world.actors, worn, weapon, &dressed.worn, dressed.weapon);
         let same_weapon = !force_weapon && weapon == dressed.weapon && mods == dressed.weapon_mods;
         if same_worn && same_weapon {
@@ -468,7 +485,7 @@ fn arm_creatures(
         return;
     }
     for (entity, rig, mut player, dead, arms) in &mut actors {
-        let force_weapon = (reloads.remove(&FormId(rig.reference)).unwrap_or(0) & fnv_game::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+        let force_weapon = (reloads.remove(&FormId(rig.reference)).unwrap_or(0) & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
         if dead || rig.reference == FormId::PLAYER_REF.0 || !rig.skeleton.to_ascii_lowercase().contains("creatures") {
             continue;
         }
@@ -555,7 +572,7 @@ pub(crate) mod tests {
             explosion_damage: 0.0, skill: None, embedded: false, non_playable: false, not_for_npcs: false,
             first_person: None, first_person_model: None, mod_models: Default::default(),
             mod_first_person: Default::default(), mod_first_person_models: Default::default(),
-            held_world_model: None, grip: None, hide_backpack: true, addons: Vec::new(),
+            held_world_model: None, grip: None, hide_backpack: true, no_first_person_is: false, addons: Vec::new(),
         });
         actors
     }
@@ -593,6 +610,7 @@ pub(crate) mod tests {
             weapon_test: None, anims: Default::default(), rolls: Default::default(),
             changes: Default::default(), looks: Default::default(), levels: Default::default(), faces: Default::default(), face_bases: Default::default(), creature_models: Default::default(),
             creature_models_stamp: Default::default(),
+            pinned_picks: Default::default(), drawn_picks: Default::default(), picks_epoch: Default::default(),
         }
     }
 
@@ -752,7 +770,7 @@ pub(crate) mod tests {
         let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let table = fnv_script::FunctionTable::load(&path).unwrap();
         let data = Box::leak(Box::new(fnv_game::GameData::build(empty.lo, empty.schema, table, &json, world.placed)));
-        fnv_game::game::Game::new(data, world, Default::default())
+        fnv_extender::new_game(data, world, Default::default())
     }
 
     pub(crate) struct TestFiles(std::path::PathBuf);
