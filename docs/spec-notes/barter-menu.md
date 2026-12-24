@@ -141,14 +141,15 @@ screen's height):
   screenshots, #7355]: bought = value × max(1, (1.55 − 0.45 × skill / 100) × (1 − D / 100)),
   sold = value × min(1, (0.45 + 0.45 × skill / 100) × (1 + D / 100)). A discount vendor so
   never sells below an item's value nor buys above it, as a player had reported
-  (R-GKMZ93AD); a surcharge (D below 0) goes past the normal price. At Barter 87:
+  (R-GKMZ93AD); a surcharge (D below 0) goes past the normal price. The prices
+  seen, as multiples of the item's value (whole caps on the screen), at Barter 87:
 
   | Item | D 0 | D 50 | D -50 |
   |---|---|---|---|
-  | bought: `ModNV357RevolverLongBarrel` | 290 | 250 (its value) | 434 |
-  | sold: `PreordArmorVault13Armored` | 59 | 70 (its value) | 29 |
+  | bought: `ModNV357RevolverLongBarrel` | 1.16 | 1 | 1.74 |
+  | sold: `PreordArmorVault13Armored` | 0.84 | 1 | 0.41 |
 
-  At Barter 27 and D 20 the two were 286 and 48. JIP's `GetBarterPriceMult` returns the
+  At Barter 27 and D 20 the two were 1.14 and 0.69. JIP's `GetBarterPriceMult` returns the
   multiplier without the discount [observed: the same job]. Ours does the same since
   #9878 (`engine/nvf-play/src/menu/barter.rs`).
 - **The merchant's goods and caps** are its merchant container's (the XMRC of its
