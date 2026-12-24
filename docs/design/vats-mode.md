@@ -1131,8 +1131,7 @@ ours (§1), so where they fit in it is [design]. What they do comes from the rec
 - **Counting**: each Stranger visit adds 1 to Mysterious Stranger Visits, so 15 visits
   complete "He Moves in Mysterious Ways" and give Friendly Help through its script. Miss
   Fortune's visits are not counted [observed: the statistic and the challenge name only
-  the Stranger; the fandom wiki's Friendly Help says "15 Mysterious Stranger or Miss
-  Fortune visits", which the records do not bear out].
+  the Stranger].
 - Not built: the helpers' own attack clips (the body stands while the shot leaves), the
   original's kill camera, a helper's line.
 
@@ -1467,6 +1466,9 @@ marking targets [design: the fork owner 2026-12-10]. `nvf_play::vats_mode::realt
   little AP. Loading discards the old session's state. The holster tweak applies only to the
   same weapon drawn for entry if no attack took place, even if an attack would have used
   ordinary aim.
+- Co-op: the host's lobby setting "Lock V.A.T.S. style" (`vats-style-lock`) makes one style what
+  every player's V.A.T.S. key starts, and greys each player's own row (`vats_classic::in_use`,
+  docs/design/coop-social.md) [design: the fork owner 2026-12-11].
 - Log: `vats realtime: on (<weapon>, <n> AP a round|blow (<n> an attack), <n> AP)`,
   `vats realtime: shot|blow at <name> <part>: <c>% to hit: hit|missed (rolled <r>)[, <n>
   rounds], <n> AP`, `vats realtime: off (<why>)`.
