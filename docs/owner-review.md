@@ -1145,6 +1145,15 @@ the bullet and note the ruling in the spec it links to.
   script takes this vertibird away while he would wait. Recommended: check that before
   ruling. [navmesh](design/navmesh.md) §3.
 
+- **A quest target on another map: its marker stands at the door out (#9772).** [design,
+  #9772] With a Mojave quest looked at from Zion, the original's World Map puts the marker
+  at the target's own coordinates as if they lay in Zion [observed: a capture of
+  2026-12-24]: a spot where nothing is. Chosen: the marker stands at the door that starts
+  the way there, where the compass points. The dotted way is drawn as the original draws it,
+  jumps through doors included. *Rule otherwise* to match the original exactly: the marker
+  goes to the target's own coordinates by setting `MARK_THE_DOOR_OUT` to false in
+  `engine/nvf-play/src/pipboy/data.rs`, one line ([pipboy.md §5.3](spec-notes/pipboy.md)).
+
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
 
