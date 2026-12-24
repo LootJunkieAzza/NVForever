@@ -142,7 +142,10 @@ pub mod comp {
     /// Destroyed (`SetDestroyed`: a door or activator that can no longer be activated).
     pub const DESTROYED: u8 = 10;
     pub const HEALTH: u8 = 11;
-    pub const COUNT: usize = 12;
+    /// 12 to 15 are kept for other records in work (the scene clones' and the ash piles'),
+    /// which this build does not read.
+    pub const DESTRUCTION: u8 = 16;
+    pub const COUNT: usize = 17;
 }
 
 /// A component's value.
@@ -185,6 +188,14 @@ pub enum Value {
     /// host's world decides it (`Game::set_destroyed`'s co-op rule: a guest's quest scripts
     /// do not destroy references).
     Destroyed(bool),
+    /// How far a destructible (a car, a barrel, a gas cloud) is destroyed in the host's
+    /// world, which alone damages it: `stage` counted as GetDestructionStage counts it (-1
+    /// whole, 0 damaged above every stage, else the stage's DSTD index + 1). A guest draws
+    /// the stage's model and takes its collision; it runs no block and sets off no
+    /// explosion for it. `fresh`: the host's object reached it just now, so its debris
+    /// flies; not set for a guest that comes by afterwards. Sent only to a guest that
+    /// agreed on `net::DESTRUCTION_FEATURE`: an older one would drop the whole item.
+    Destruction { stage: i16, fresh: bool },
     /// An actor's health in the host's world, for the enemy health bar and the rest that
     /// reads it on a guest (the host owns it): its current and full Health, the DT and DR
     /// of the armour it wears (Living Anatomy's line), and whether it fights this guest's
@@ -192,6 +203,9 @@ pub enum Value {
     /// and once more, with `full` 0, when it no longer is (the guest forgets it).
     Health { cur: f32, full: f32, dt: f32, dr: f32, fighting: bool },
 }
+
+/// The highest stage a [`Value::Destruction`] carries (a DSTD index is a byte, counted from 1).
+pub const MAX_DESTRUCTION_STAGE: i16 = 256;
 
 /// One ragdoll body of a [`Value::Pose`]: its bone's place (game units, game space) and
 /// turn (a unit quaternion x, y, z, w, each times [`PoseBone::Q`]).
@@ -238,6 +252,7 @@ impl Value {
             Value::Item { .. } => comp::ITEM,
             Value::Pose { .. } => comp::POSE,
             Value::Destroyed(_) => comp::DESTROYED,
+            Value::Destruction { .. } => comp::DESTRUCTION,
             Value::Health { .. } => comp::HEALTH,
         }
     }
@@ -258,6 +273,10 @@ impl Value {
             }
             Value::Life { dead } => b.push(u8::from(*dead)),
             Value::Destroyed(d) => b.push(u8::from(*d)),
+            Value::Destruction { stage, fresh } => {
+                b.extend_from_slice(&stage.to_le_bytes());
+                b.push(u8::from(*fresh));
+            }
             Value::Look { base, level, all_levels, rolls, worn } => {
                 b.extend_from_slice(&base.to_le_bytes());
                 b.extend_from_slice(&level.to_le_bytes());
@@ -338,6 +357,10 @@ impl Value {
             }
             comp::LIFE => Value::Life { dead: r.u8()? != 0 },
             comp::DESTROYED => Value::Destroyed(r.u8()? != 0),
+            comp::DESTRUCTION => {
+                let stage = Some(r.u16()? as i16).filter(|s| (-1..=MAX_DESTRUCTION_STAGE).contains(s))?;
+                Value::Destruction { stage, fresh: r.u8()? != 0 }
+            }
             comp::LOOK => {
                 let base = r.u32()?;
                 let level = r.u16()?;
@@ -1519,6 +1542,8 @@ mod tests {
             Change { reference: 0x7, value: Value::Lock { has: true, locked: false, level: 50 } },
             Change { reference: 0x8, value: Value::Life { dead: true } },
             Change { reference: 0x0013_3881, value: Value::Destroyed(true) },
+            Change { reference: 0x0010_2233, value: Value::Destruction { stage: 4, fresh: true } },
+            Change { reference: 0x0010_2234, value: Value::Destruction { stage: -1, fresh: false } },
             Change { reference: 0x9, value: Value::Look { base: 0x1F, level: 12, all_levels: true, rolls: 2, worn: vec![0x10, 0x11, 0x12] } },
             Change { reference: 0xFF00_0001, value: Value::Exists { base: 0x22, cell: 0x33, pos: [1.0; 3], rot: [0.5; 3] } },
             Change { reference: 0xA, value: Value::Anim { furniture: 0x44, weapon: 0x55, hostile: true, space: 0x0010_4C00 } },
@@ -1607,6 +1632,24 @@ mod tests {
         ];
         assert_eq!(unpack_changes(&pack_changes(&both, 1100).remove(0)).unwrap(), both);
         assert_ne!(v.hash(), Value::Health { cur: 38.0, full: 120.0, dt: 15.0, dr: 0.25, fighting: true }.hash());
+    }
+
+    /// The bytes of a stage are pinned, and one no destructible can have does not parse.
+    #[test]
+    fn a_destruction_stage_keeps_its_bytes_and_its_bounds() {
+        // Reference 1 at stage 4 just now, reference 2 whole again, then a door opening.
+        let item = vec![kind::CHANGES, 1, 0, 0, 0, 16, 4, 0, 1, 2, 0, 0, 0, 16, 0xFF, 0xFF, 0, 3, 0, 0, 0, comp::OPEN, 1];
+        let want = vec![
+            Change { reference: 1, value: Value::Destruction { stage: 4, fresh: true } },
+            Change { reference: 2, value: Value::Destruction { stage: -1, fresh: false } },
+            Change { reference: 3, value: Value::Open(true) },
+        ];
+        assert_eq!(unpack_changes(&item).unwrap(), want);
+        assert_eq!(pack_changes(&want, 1100), [item]);
+        for (stage, reads) in [(-2, false), (-1, true), (0, true), (MAX_DESTRUCTION_STAGE, true), (MAX_DESTRUCTION_STAGE + 1, false)] {
+            let item = pack_changes(&[Change { reference: 1, value: Value::Destruction { stage, fresh: false } }], 1100).remove(0);
+            assert_eq!(unpack_changes(&item).is_some(), reads, "{stage}");
+        }
     }
 
     /// The world components' lists keep to their bounds, and their floats are finite.
