@@ -3,7 +3,7 @@ name = "mods-page-value-load"
 source = "issue #7901, the cause of #2298, #2944 (docs/spec-notes/mcm.md 6): the second half: the save mods-page-value-save made keeps the mod in MCM's list and the option's value"
 note = "needs no mod in Data: the plugins, menu files and UIO list are the fixture home (its README.md). Not run yet when it was written (no game data there): engine/nvf-play/src/pause/mods_page_smoke_fixture.rs plays the same mod and clicks headless"
 areas = ["ui", "menus", "scripts", "save"]
-paths = ["engine/nvf-play/src/tiles/mods.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/script.rs", "crates/fnv-game/src/ui_loading.rs", "crates/fnv-game/src/ui_functions.rs", "crates/fnv-ui/src/**", "tools/smoke/fixtures/mods-page-home/**", "tools/smoke/smoke/esp.py"]
+paths = ["engine/nvf-play/src/tiles/mods.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pause/mods_page_smoke_fixture.rs", "engine/nvf-play/src/script.rs", "crates/fnv-game/src/ui_loading.rs", "crates/fnv-game/src/ui_functions.rs", "crates/fnv-ui/src/**", "tools/smoke/fixtures/mods-page-home/**", "tools/smoke/smoke/esp.py"]
 env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/mods-page-home", NVF_PLAY_TEST_MOD_LOG = "1", NVF_PLAY_TEST_PAUSE = "10:24", NVF_PLAY_TEST_PAUSE_MENU = "11:mods,19:shot,21:back", NVF_PLAY_TEST_POINTER = "13:340:218,13.5:340:218:click,16:900:900" }
 args = ["--play", "--load", "mods-page-value", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "NVFModsPage.esp", "NVFModsPageMod.esp"]
 run_seconds = 26
