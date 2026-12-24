@@ -39,7 +39,7 @@ pub fn metrics(ui: &Ui) -> Option<Metrics> {
 /// and at the bottom as its frame is thicker there. The picture's text area says how thick, since its
 /// corners may be cut larger than that.
 pub fn content_margin(ui: &Ui) -> egui::Margin {
-    let Some(m) = metrics(ui).map(|m| m.content_margin) else { return egui::Margin::symmetric(16, 8) };
+    let Some(m) = metrics(ui).map(|m| m.content_margin) else { return egui::Margin::symmetric(12, 8) };
     let more = |a: f32, b: f32| (a as u32).saturating_sub(b as u32) as i8;
     let (x, y) = art(ui, "content_frame").map_or((0, 0), |art| {
         let thick = art.cut.margin();
@@ -570,11 +570,14 @@ pub fn card_fill(art: &Art) -> (f32, u8) {
     (FRAME_LAP, (art.cut.points(left.min(top).min(right).min(bottom)) / 2.0) as u8)
 }
 
+/// How far a card's content stays from its edge without a style.
+const CARD_MARGIN: egui::Margin = egui::Margin::symmetric(12, 10);
+
 /// A card of a page: the theme's card colour with a line round it, or in a style's frame.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = theme::p();
     let Some(art) = art(ui, "card_frame") else {
-        return egui::Frame::new().fill(theme::box_fill(ui, p.card)).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, add).inner;
+        return egui::Frame::new().fill(theme::box_fill(ui, p.card)).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(CARD_MARGIN).show(ui, add).inner;
     };
     let margin = metrics(ui).map_or(16.0, |m| m.card_margin);
     let slot = ui.painter().add(egui::Shape::Noop);
@@ -1224,7 +1227,7 @@ pub(crate) mod tests {
         if plain {
             ui.heading("Mods");
             ui.label(egui::RichText::new("PROGRAM").small().strong().color(p.gold_text));
-            egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(egui::Margin::same(16)).show(ui, |ui| ui.label("in it"));
+            egui::Frame::new().fill(p.card).corner_radius(p.radius(6)).stroke(egui::Stroke::new(1.0, p.line)).inner_margin(CARD_MARGIN).show(ui, |ui| ui.label("in it"));
             ui.add(egui::TextEdit::singleline(text));
             ui.label(egui::RichText::new("not there").color(p.bad));
         } else {
@@ -1665,7 +1668,7 @@ pub(crate) mod tests {
         frame(&ctx, s.worn(), |ui| got.set(content_margin(ui)));
         assert_eq!(got.get(), egui::Margin { left: 24, top: 24, right: 38, bottom: 26 });
         frame(&ctx, None, |ui| got.set(content_margin(ui)));
-        assert_eq!(got.get(), egui::Margin::symmetric(16, 8));
+        assert_eq!(got.get(), egui::Margin::symmetric(12, 8));
         // Larger corners cut from the picture do not make its frame any thicker.
         let wide = r#"{"format":1,"author":"A","content_frame":{"file":"c.png","insets":[40,40,48,48],"text":[20,26,34,28]},"metrics":{"content_margin":24}}"#;
         let (w, ctx2) = skins::load(skins::styles(&[("s", wide, &[("c.png", skins::framed(100, 100, 20, 20))])]), "s");

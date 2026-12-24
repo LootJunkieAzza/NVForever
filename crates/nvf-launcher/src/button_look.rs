@@ -99,7 +99,7 @@ const LABEL_GAP: f32 = 3.0;
 /// cover, before the style's own words are used where they need less.
 pub const VEIL: u8 = 110;
 /// The least height of a button in a cut picture, and of a small one: a frame needs room to show.
-const CUT_HEIGHT: f32 = 34.0;
+pub const CUT_HEIGHT: f32 = 34.0;
 pub const CUT_HEIGHT_SMALL: f32 = 28.0;
 
 /// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but

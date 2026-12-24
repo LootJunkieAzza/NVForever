@@ -1911,23 +1911,23 @@ impl App {
         ui.add_space(8.0);
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Run").strong());
-            ui.label(bench_scenes_line(ttw));
-            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Run").strong());
+                ui.label(bench_scenes_line(ttw));
+            });
             ui.label(RichText::new("Settings").strong());
             ui.add_enabled_ui(self.bench.is_none(), |ui| {
-                ui.horizontal(|ui| {
+                control_row(ui, |ui| {
                     ui.radio_value(&mut self.bench_mine, false, "Fixed look");
                     ui.add_enabled_ui(!self.bench_mine, |ui| {
                         for p in [crate::bench::Preset::Vanilla, crate::bench::Preset::Enhanced] {
                             ui.selectable_value(&mut self.bench_preset, p, p.label());
                         }
                     });
-                });
-                let tiers = self.bench_tiers();
-                if !tiers.is_empty() {
-                    let at = self.bench_tier();
-                    ui.horizontal(|ui| {
+                    let tiers = self.bench_tiers();
+                    if !tiers.is_empty() {
+                        let at = self.bench_tier();
+                        ui.add_space(8.0);
                         ui.add_enabled_ui(!self.bench_mine, |ui| {
                             ui.label("Quality");
                             for t in tiers {
@@ -1936,8 +1936,8 @@ impl App {
                                 }
                             }
                         });
-                    });
-                }
+                    }
+                });
                 ui.label(RichText::new(BENCH_FIXED).small().color(theme::p().weak));
                 if !self.bench_mine {
                     ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(theme::p().weak));
@@ -1945,14 +1945,13 @@ impl App {
                 ui.radio_value(&mut self.bench_mine, true, "My settings");
                 ui.label(RichText::new(BENCH_MINE).small().color(theme::p().weak));
             });
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             ui.label(RichText::new(BENCH_BASE_ONLY).small().color(theme::p().weak));
             if ttw {
                 ui.label(RichText::new(BENCH_TTW_MODS).small().color(theme::p().weak));
             }
             let minutes: u64 = suites.iter().map(|s| s.minutes()).sum();
             ui.label(RichText::new(BENCH_TIME.replace("{n}", &minutes.to_string())).small().color(theme::p().weak));
-            ui.add_space(6.0);
             if reports_on(&self.ini_text) {
                 ui.add_enabled_ui(self.bench.is_none(), |ui| {
                     ui.checkbox(&mut self.bench_upload, BENCH_UPLOAD);
@@ -2337,19 +2336,31 @@ impl App {
         let styled = sizes.is_some();
         let panel = egui::Panel::top("top");
         let panel = if let Some(m) = &sizes { panel.exact_size(m.top_bar_height) } else { panel };
-        skin_paint::bar(root, "top_bar", panel, Margin::symmetric(16, 8), true, |ui| {
+        let margin = if styled { Margin::symmetric(16, 8) } else { Margin::symmetric(12, 6) };
+        skin_paint::bar(root, "top_bar", panel, margin, true, |ui| {
             skin_paint::row(ui, styled, |ui| {
-                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
-                skin_paint::column(ui, styled, |ui| {
+                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(if styled { 44.0 } else { 36.0 })));
+                // A style's picture has the room for two lines; without one the bar is one line high.
+                let title = |ui: &mut egui::Ui| {
                     let p = theme::p();
-                    ui.add_space(2.0);
                     let name = skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
                     skin_paint::title_ornament(ui, name.rect);
-                    ui.horizontal(|ui| {
-                        skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
-                        self.theme_picker(ui);
+                };
+                let mut picker = |ui: &mut egui::Ui| {
+                    let p = theme::p();
+                    skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
+                    self.theme_picker(ui);
+                };
+                if styled {
+                    skin_paint::column(ui, true, |ui| {
+                        ui.add_space(2.0);
+                        title(ui);
+                        ui.horizontal(picker);
                     });
-                });
+                } else {
+                    title(ui);
+                    picker(ui);
+                }
                 // A style's ground for it stands between the title and the buttons, so it waits for both.
                 let waits = skin_paint::has_readout(ui);
                 let shown = !waits && self.countdown(ui, None);
@@ -2498,11 +2509,18 @@ impl App {
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        let margin = skin_paint::metrics(root).map_or(12, |m| m.side_bar_margin as i8);
-        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(210.0).resizable(false), Margin::same(margin), false, |ui| {
+        let sizes = skin_paint::metrics(root);
+        let margin = sizes.as_ref().map_or(10, |m| m.side_bar_margin as i8);
+        let width = if sizes.is_some() { crate::skin_geometry::SIDE_BAR_WIDTH } else { 180.0 };
+        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(width).resizable(false), Margin::same(margin), false, |ui| {
             skin_paint::list_fade(ui, "side_bar");
+            // Lower buttons in a low window with a style, so that the last ones stay in sight.
+            let each = (ui.available_height() - NAV_LINE) / (nav_pages().len() as f32 + 3.0);
+            let gap = (each - NAV_BUTTON).clamp(2.0, 4.0);
+            let height = if sizes.is_some() { (each - gap).clamp(NAV_BUTTON, 38.0) } else { NAV_BUTTON };
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = gap;
+            ui.spacing_mut().interact_size.y = height;
             for (page, name) in nav_pages() {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
@@ -2523,9 +2541,7 @@ impl App {
                     }
                 }
             }
-            ui.add_space(6.0);
             ui.separator();
-            ui.add_space(6.0);
             if nav_button(ui, "WEBSITE", false).on_hover_text(news::SITE).clicked() {
                 launch::open_url(news::SITE);
             }
@@ -2541,16 +2557,15 @@ impl App {
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
         let sizes = skin_paint::metrics(root);
-        let pad_y = sizes.as_ref().map_or(4, |m| m.bottom_bar_padding as i8);
+        // Without a style: as far from the lower edge as the padding and the grip keep it from the upper one.
+        let margin = sizes.as_ref().map_or(Margin { left: 12, right: 12, top: 4, bottom: 8 }, |m| Margin::symmetric(12, m.bottom_bar_padding as i8));
         let style_h = sizes.as_ref().map(|m| m.bottom_bar_height);
         let h = skin_paint::bar_height(self.bar_h, style_h);
-        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), Margin::symmetric(12, pad_y), true, |ui| {
+        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), margin, true, |ui| {
             let (bar, strip, ground) = (ui.clip_rect(), skin_paint::strip_slot(ui), skin_paint::bottom_words(ui));
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let gap = ui.spacing().item_spacing.y;
-            if style_h.is_some() {
-                ui.spacing_mut().item_spacing.y = 0.0;
-            }
+            ui.spacing_mut().item_spacing.y = 0.0;
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -2568,7 +2583,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = gap;
             let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
-            skin_paint::row(ui, style_h.is_some(), |ui| {
+            skin_paint::row(ui, true, |ui| {
                 let p = theme::p();
                 skin_paint::words(ui, ground, p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(ink)));
                 if Channel::this() == Channel::Nightly {
@@ -3185,6 +3200,23 @@ fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: 
     false
 }
 
+/// A row of controls and short words that wraps where it has to: as high as a button from its start,
+/// so that words before the first button stand in its middle.
+pub(crate) fn control_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal_wrapped(|ui| {
+        let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+        ui.set_row_height(if skin_paint::metrics(ui).is_some() { crate::button_look::CUT_HEIGHT } else { button });
+        add(ui)
+    })
+    .inner
+}
+
+/// The least height of a button of the left bar.
+const NAV_BUTTON: f32 = 34.0;
+/// What the left bar's line takes between its pages and its links.
+const NAV_LINE: f32 = 10.0;
+
+/// A button of the left bar, as high as `interact_size` says.
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let p = theme::p();
     let (plate, own, line) = if on { (p.selected, p.gold, p.gold_dim) } else { (p.button, p.text, p.line) };
@@ -3203,7 +3235,7 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let b = if icon.is_some() { theme::button(theme::Kind::Tab, (text, egui::Atom::grow())) } else { theme::button(theme::Kind::Tab, text) }
         .on(on)
         .ink(ink)
-        .min_size(Vec2::new(ui.available_width(), 42.0))
+        .min_size(Vec2::new(ui.available_width(), ui.spacing().interact_size.y))
         .fill(plate)
         .stroke(Stroke::new(1.0, line));
     let r = ui.add(b);
@@ -3600,7 +3632,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     if let Some(bytes) = img {
                         let w = ui.available_width();
-                        ui.add(egui::Image::from_bytes(format!("bytes://news/{i}/{}", post.title), Bytes::Shared(bytes)).max_width(w).max_height(360.0).corner_radius(4));
+                        ui.add(egui::Image::from_bytes(format!("bytes://news/{i}/{}", post.title), Bytes::Shared(bytes)).max_width(w).max_height(300.0).corner_radius(4));
                     }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&post.title).font(crate::fonts::title(24.0)).color(theme::p().accent_text));
@@ -3617,7 +3649,7 @@ impl App {
                         let s = ui.style_mut();
                         s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(16.0));
                         s.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(14.0));
-                        s.spacing.item_spacing.y = 10.0;
+                        s.spacing.item_spacing.y = 8.0;
                         CommonMarkViewer::new().show(ui, &mut self.md, text);
                     });
                     ui.horizontal(|ui| {
@@ -3635,7 +3667,7 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(4.0);
             }
         });
     }
@@ -3709,7 +3741,7 @@ impl App {
                     }
                     if heading.as_ref() != Some(&r.heading) {
                         if let Some(h) = &r.heading {
-                            ui.add_space(8.0);
+                            ui.add_space(4.0);
                             skin_paint::section(ui, &h.to_uppercase());
                         }
                         heading = Some(r.heading.clone());
@@ -3727,7 +3759,7 @@ impl App {
 
     fn backup_max_picker(&mut self, ui: &mut egui::Ui) {
         let files = self.home.as_ref().map(plugin_backups).unwrap_or_default();
-        egui::ComboBox::from_id_salt("plugin-backup-max").selected_text(self.backup_max.to_string()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("plugin-backup-max").width(48.0).selected_text(self.backup_max.to_string()).show_ui(ui, |ui| {
             for n in BACKUP_MAX {
                 if ui.add(theme::selectable(theme::Kind::Regular,self.backup_max == *n, n.to_string())).clicked() && self.backup_max != *n {
                     let extra = files.len().saturating_sub(*n as usize);
@@ -3744,9 +3776,9 @@ impl App {
 
     /// The NVForever.ini card's `[Launcher] Exe` box.
     fn exe_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        control_row(ui, |ui| {
             ui.label(RichText::new("Game program").small()).on_hover_text("[Launcher] Exe. Empty uses the program beside the launcher.");
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_width() - 160.0).max(120.0)));
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_size_before_wrap().x - 110.0).max(120.0)));
             skin_paint::text_box(ui, &edit);
             if ui.add(theme::button(theme::Kind::Regular, "Choose…")).clicked() {
                 if cfg!(windows) {
@@ -3775,14 +3807,18 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             self.start_row(ui, ttw);
-            ui.checkbox(&mut self.ini.news, "Fetch news").on_hover_text("[Launcher] News. Ask nv-forever.com (and GitHub) for the news when the launcher opens.");
-            ui.checkbox(&mut self.ini.close, "Close the launcher when the game starts").on_hover_text("[Launcher] CloseOnPlay.");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.ini.news, "Fetch news").on_hover_text("[Launcher] News. Ask nv-forever.com (and GitHub) for the news when the launcher opens.");
+                ui.checkbox(&mut self.ini.close, "Close the launcher when the game starts").on_hover_text("[Launcher] CloseOnPlay.");
+            });
             self.exe_row(ui);
             let device = ini_get(&self.ini_text, "Controls", "Input Device").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into());
-            ui.label(RichText::new(format!("Input device: {device}")).small().color(theme::p().weak)).on_hover_text("[Controls] Input Device. The game writes this. It is not changed here.");
-            if let Some(path) = self.ini_path() {
-                ui.label(RichText::new(path.display().to_string()).small().color(theme::p().weak)).on_hover_text("The file these values are saved in. Its folder is NVFOREVER_HOME when that is set, else Documents\\My Games\\NVForever on Windows, ~/Library/Application Support/NVForever on macOS, and ~/.local/share/nvforever (or $XDG_DATA_HOME/nvforever) on Linux.");
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Input device: {device}")).small().color(theme::p().weak)).on_hover_text("[Controls] Input Device. The game writes this. It is not changed here.");
+                if let Some(path) = self.ini_path() {
+                    ui.label(RichText::new(path.display().to_string()).small().color(theme::p().weak)).on_hover_text("The file these values are saved in. Its folder is NVFOREVER_HOME when that is set, else Documents\\My Games\\NVForever on Windows, ~/Library/Application Support/NVForever on macOS, and ~/.local/share/nvforever (or $XDG_DATA_HOME/nvforever) on Linux.");
+                }
+            });
             let dirty = self.ini_form_dirty();
             ui.horizontal(|ui| {
                 if ui.add_enabled(dirty, gold_button("Save", dirty)).on_hover_text("Writes the values you changed into NVForever.ini.").clicked() {
@@ -3885,7 +3921,7 @@ impl App {
     fn setting_row(&mut self, ui: &mut egui::Ui, key: &str, label: &str, note: &str, kind: Option<&menu::Kind>, greyed: Option<&str>) {
         let stored = self.stored.get(key).cloned();
         let value = self.edits.get(key).cloned().or_else(|| stored.clone());
-        Frame::new().fill(theme::box_fill(ui, theme::p().card)).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        Frame::new().fill(theme::box_fill(ui, theme::p().card)).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 // Greyed as the game greys it: shown, its value kept, not changed here.
@@ -3894,8 +3930,14 @@ impl App {
                 }
                 let control_w = 260.0;
                 // Resolution's two lists carry their names to the left: room for them.
-                let column_w = if key == "resolution" { control_w + 90.0 } else { control_w };
+                let column_w = match key {
+                    "resolution" => control_w + 90.0,
+                    // Only the words "game default" stand there: the note takes the rest.
+                    _ if value.is_none() && key != "reports-delete" => 100.0,
+                    _ => control_w,
+                };
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     ui.set_width((ui.available_width() - column_w - 16.0).max(200.0));
                     let changed = self.edits.contains_key(key);
                     ui.label(RichText::new(if changed { format!("{label}  •") } else { label.to_string() }).strong().color(if changed { theme::p().gold } else { theme::p().text }));
@@ -4820,7 +4862,10 @@ impl App {
         let mut switch_to: Option<String> = None;
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(theme::heading_text(&heading)).heading()).truncate()).on_hover_text(help);
-            ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(theme::p().weak)).truncate()).on_hover_text(help);
+            // Left out where it would run under the buttons; the page's name shows the whole hint.
+            if ui.available_width() > 720.0 {
+                ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(theme::p().weak)).truncate()).on_hover_text(help);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 theme::menu_button(ui, "…", |ui| {
                     if let Some(h) = &self.home {
@@ -4909,6 +4954,8 @@ impl App {
     /// The tabs on the right of the Mods page.
     fn right_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 7.0;
             for &(id, label, tip) in MOD_TABS {
                 if ui.add(theme::selectable(theme::Kind::Tab,self.right_tab == id, label)).on_hover_text(tip).clicked() {
                     self.right_tab = id;
@@ -9440,7 +9487,10 @@ impl App {
     fn backup_row(&mut self, ui: &mut egui::Ui) {
         let Some(home) = self.home.clone() else { return };
         let files = plugin_backups(&home);
-        ui.horizontal_wrapped(|ui| {
+        control_row(ui, |ui| {
+            // Close together: all of it on one line beside the mod list.
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 7.0;
             ui.label(RichText::new("Backups").small().color(theme::p().weak)).on_hover_text("The most load-order copies to keep. Not how many exist now.");
             self.backup_max_picker(ui);
             let shown = self.backup_pick.clone().unwrap_or_else(|| if files.is_empty() { "no backups".into() } else { "choose a backup".into() });
@@ -9761,7 +9811,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 // Browse… and Save everywhere; Find game folder off Windows too.
-                let reserve = if cfg!(windows) { 190.0 } else { 450.0 };
+                let reserve = if cfg!(windows) { 180.0 } else { 340.0 };
                 let edit = ui.add(egui::TextEdit::singleline(&mut self.game_edit).desired_width(ui.available_width() - reserve));
                 skin_paint::text_box(ui, &edit);
                 if ui.add(theme::button(theme::Kind::Regular, "Browse…")).clicked() {
@@ -9813,29 +9863,31 @@ impl App {
                 Err(_) => {}
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         skin_paint::section(ui, "PROGRAM");
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            match &self.exe {
-                Some(p) => ui.label(format!("Starts {}", p.display())),
-                None => skin_paint::warning(ui, &format!("{} was not found beside the launcher.", launch::GAME_EXE)),
-            };
-            if ui.add(theme::button(theme::Kind::Regular, "Choose the game program…")).clicked() {
-                if cfg!(windows) {
-                    if let Some(f) = pick_file("nvforever") {
-                        self.set_launcher_key("Exe", &f.display().to_string());
+            control_row(ui, |ui| {
+                match &self.exe {
+                    Some(p) => ui.label(format!("Starts {}", p.display())),
+                    None => skin_paint::warning(ui, &format!("{} was not found beside the launcher.", launch::GAME_EXE)),
+                };
+                if ui.add(theme::button(theme::Kind::Regular, "Choose the game program…")).clicked() {
+                    if cfg!(windows) {
+                        if let Some(f) = pick_file("nvforever") {
+                            self.set_launcher_key("Exe", &f.display().to_string());
+                        }
+                    } else {
+                        let shown = self.exe.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                        self.ask_path(PathBox::new("Game program", PathKind::File, PathFor::LauncherExe).with_text(&shown));
                     }
-                } else {
-                    let shown = self.exe.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                    self.ask_path(PathBox::new("Game program", PathKind::File, PathFor::LauncherExe).with_text(&shown));
                 }
-            }
+            });
         });
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         skin_paint::section(ui, "NVFOREVER.INI");
         self.ini_card(ui);
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         skin_paint::section(ui, "VERSION");
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -9871,10 +9923,10 @@ impl App {
                 }
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         skin_paint::section(ui, "HOME FOLDER");
         self.home_card(ui);
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         skin_paint::section(ui, "FOLDERS");
         if let Some(h) = self.home.clone() {
             ui.horizontal_wrapped(|ui| {
@@ -9904,12 +9956,12 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Where NVForever keeps its settings, load order, saves, logs, mods and screenshots.").small().color(theme::p().weak));
-            ui.label(home_folder::source_line(&choice));
             if let Some(m) = home_folder::missing_line(&choice) {
                 ui.label(RichText::new(m).color(theme::p().bad));
             }
             let env = choice.source == fnv_install::home_location::HomeSource::Env;
-            ui.horizontal(|ui| {
+            control_row(ui, |ui| {
+                ui.label(home_folder::source_line(&choice));
                 if ui.add_enabled(!env && !busy, theme::button(theme::Kind::Regular, "Change…")).clicked() {
                     act = Some(HomeAct::Change);
                 }

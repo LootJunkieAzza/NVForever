@@ -344,6 +344,19 @@ Graphics, the launcher on High performance [design].
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
 
+## Spacing
+
+[design] The launcher keeps little empty space, so that more of a page shows at once and all ten
+entries of the side bar fit in the smallest window (900x560).
+
+- Rows are 6 points apart; a card has 12 points at its sides and 10 above and below.
+- Without a style the top bar is one row, the side bar is 180 points wide and the page's margin is
+  12 by 8. A style keeps the sizes its pictures were made for (its `metrics`), with a side bar of 210.
+- Controls that belong together share one row, which wraps when the window is too narrow
+  (`app::control_row`).
+- The Code Mods page keeps room beside its search box for "Checking…", so that nothing below moves
+  while it shows.
+
 ## Fonts
 
 The system's own interface font, read from its font folder at start and never shipped (Windows:
