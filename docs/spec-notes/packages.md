@@ -643,8 +643,12 @@ save nvfgsout, 2026-12-23, #9782]: Neil (`NeilREF` 0x000E61A3, base flagged) wit
 9.53 to 12.23 on the game clock, while the player was at the village marker 13,500 units
 away, at Goodsprings, and at the village again. When the player came back to him he set
 off at once and ran the route while the player kept near, to (-1757, 16466), where a
-message box paused the game and the reading. Not observed yet: one whose cell unloads while he is already
-walking [hypothesis: he stops too].
+message box paused the game and the reading. One already on his way stops too [observed:
+capture `p50e_neil_unload_9782`, 2026-12-24]: running at (-7534, 14418) when the player left
+for Goodsprings, he stood at (-7420, 14720) in all 45 readings from 9.57 to 10.31, and ran on
+once the player was back beside him. While his cells stay loaded he needs nobody near: with
+the player waiting at the village marker, up to 12,100 units away, he ran the whole way, stood
+there at 10.29 and `NeilState` went to 2 [observed: `p50a_neil_walk_9782`, 2026-12-24].
 
 **Procedures**: a package runs procedures (`GetCurrentAIProcedure`, 0 TRAVEL … 45 SANDBOX,
 46 USE_IDLE_MARKER, 48 SITTING …): a Travel package runs TRAVEL while moving, then WAIT
