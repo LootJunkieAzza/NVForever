@@ -1427,7 +1427,9 @@ The numbers above stay put so links to them hold; each item here gives its own p
     `hud_container_*`, parts c, d and g retaken since, with shots.) With a long list on both
     sides at 1280 x 720: (a) does a selected row show a faint fill beside its lines, and how
     faint against NVForever's `_NVFHotrectFill`? (b) DAM and DPS on a weapon's card: do they
-    fade into each other at one place, how fast, and is DPS ever above DAM? (c) what does
+    fade into each other at one place, how fast, and is DPS ever above DAM? [Partly answered
+    2026-12-23, #9474, combat-rules.md §17: in turn at one place, one fading into the other.]
+    (c) what does
     `CNDArrows` (`repair_meter_pips.dds`) show at a weapon's and armour's condition, and does it
     move with it? (d) keys: do the arrow keys and W/S move a row, A the Take All only?
     (e) the wheel: does `_wheelmoved` move the list and not the selection, and by what? (f)
@@ -2627,6 +2629,9 @@ already talking takes over at once, same topic or another; nothing is queued or 
      from the Mojave outside Freeside and inside the dam's visitor centre. Also: does
      the World Map draw a second marker at the Strip's gate while the player is on the
      Strip?
+     **Partly answered 2026-12-24** (#9772, pipboy.md): from Zion with VMQ01 active, the
+     World Map marks the target's own outdoor coordinates on the map shown, not the way
+     out, and the compass points at the door out. VMQ05 and the Strip were not tried.
 
 ## Added 2026-11-14 (allies of an actor given StartCombat, #2520)
 
@@ -3468,6 +3473,10 @@ already talking takes over at once, same topic or another; nothing is queued or 
      [design: `hitvol::sync_volumes`, #2535] The wider circle also stays when a
      fighter stops and its walking character is removed; standing attack blocks
      therefore retain both creatures' widths.
+
+     **More creatures, 2026-12-24** (#9452, combat-rules.md §10.2): eight creatures and a
+     super mutant with a sledge, three fights each, medians of 1.6 to 3.4 s between blows,
+     with uneven pauses for all of them.
 
      **Still open:** the original's extra pause after action 4 (3/14 attacks at once,
      others after 0.1–2.1 s) is not built; what chooses its duration? Against a player

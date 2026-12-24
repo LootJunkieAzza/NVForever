@@ -1127,7 +1127,7 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
 
 NPCs fighting with a melee weapon or their fists (`nvforever::npc_combat`, `Arm::Melee`).
 Creatures' power attacks are older and unchanged (the radscorpion's sting; npc_combat
-module notes).
+module notes); their pace and damage in the original: §10.2.
 
 - **Whether.** "If an actor decides to do an attack, the Melee Decision will also decide
   whether to do a Power Attack or a normal left or right attack" [documented: GECK wiki
@@ -1195,6 +1195,58 @@ module notes).
   CSSupermutantMelee 50 % (10/30/0/30/30); CSFeralGhoul 10 % (20/40/0/20/20); Legate
   Lanius 45 % by movement (bonuses 15 and 25); FollowersCombatStyleRanged,
   MysteriousStrangerCombat, CSSupermutantGun 70 % by movement.
+
+### 10.2 Creatures' blows on the player: pace and damage
+
+[observed: campaign `creature_blows`, 2026-12-24, Fallout: New Vegas 1.4.0.525, #9452,
+#9454] One creature at a time on the Searchlight Airport runway (save nvfairport) against
+the player, level 1, standing still with nothing worn or held, DT and DR 0, Normal
+difficulty; three fights of 60 s each, no build running on the machine. A blow is
+GetAnimAction entering 2; a hit is a fall of the player's Health. The NVForever columns are
+v0.10.2 (`5a3073b295`), the same bases, three fights of 45 s on flat ground near
+Goodsprings, read from its log [observed in NVForever, 2026-12-24].
+
+| Creature (base) | Gap between blows, median (range), s | Medians of the 3 fights | Usual hit | Damage/s | NVForever gap | NVForever damage/s |
+|---|---|---|---|---|---|---|
+| Mole rat (`VCrTier1MoleRatMed`) | 3.39 (2.37-8.96) | 3.37, 3.89, 3.34 | 30 | 7.7 | 1.20 (0.73-5.03) | 18.5 |
+| Giant rat (`VCrTier1GiantRatMed`) | 2.73 (1.63-7.48) | 2.95, 3.26, 2.09 | 15 | 5.0 | 1.22 (0.83-7.22) | 8.2 |
+| Gecko (`VCrTier2GeckoMed`) | 2.56 (2.03-5.31) | 2.59, 2.50, 2.55 | 30 | 11.8 | 0.68 (0.53-2.48) | 31.3 |
+| Fire gecko (`VCrTier4FireGeckoMed`) | 1.77 (0.54-7.43) | 1.75, 1.78, 1.77 | 65 | 38.8 | flame only, below | 19.9 |
+| Giant radscorpion (`VCrTier3GiantRadscorpionMed`) | 2.44 (1.64-8.77) | 2.38, 2.80, 2.46 | 60 | 24.9 | 1.53 (1.27-5.65) | 38.0 |
+| Cazador (`VCrTier4CazadorMed`) | 1.58 (0.88-6.29) | 1.86, 1.47, 1.56 | 50 | 33.2 | 1.00 (0.87-1.72) | 48.6 |
+| Night stalker (`VCrTier4NightStalkerMed`) | 2.00 (1.38-4.14) | 2.00, 2.00, 1.98 | 70 | 33.5 | 2.02 (1.33-6.50), two fights | 30.3 |
+| Deathclaw (`VCrTier4DeathClawMed`) | 1.63 (0.97-4.45) | 1.65, 1.64, 1.49 | 125 | 79.7 | 1.50 (0.97-1.52) | 107.9 |
+| Super mutant, super sledge (`CrSuperMutant3MeleeA`) | 2.24 (1.64-6.81) | 2.37, 2.24, 2.23 | 45.2 or 49.8 | 23.6 | 1.22 (1.20-1.22) | 47.6 |
+
+- **The pace is not steady.** Between blows comes a pause that varies from blow to blow, up
+  to several seconds, on top of the attack itself (action 2 and 3 together 0.34 s in the
+  median for the gecko, 0.94 for the radscorpion, 0.78 for the mutant). What chooses its
+  length was not found. In NVForever the mutant strikes like a clock, and the mole rat,
+  the giant rat, the gecko and the mutant land 1.7 to 2.7 times as many blows a second as in
+  the original; the night stalker's pace is the same, the deathclaw's nearly.
+- **Damage of a hit.** Every blow that was no critical did the same amount: for a creature
+  with its own attack, its CREA DATA Damage whole. NVForever does the same. The mutant's
+  varied from one spawned mutant to the next (45.2, 49.8; NVForever's did 55.3), never within a
+  fight [hypothesis: the condition of the weapon it is made with].
+- **Criticals.** 51 of the 1,010 hits (5 %) did more, and those 51 are the hits
+  GetHitExtendedFlag calls critical: twice the damage for a creature's own attack, the
+  35 more for the mutant's sledge, its Crit Damage. NVForever's figures are the same.
+- **No power attack bonus was seen.** No hit without the critical flag was above the usual
+  amount, also from the radscorpion and the deathclaw, whose styles make half their attacks
+  power attacks [hypothesis: that some of these blows were power attacks; the samples do not
+  tell them apart]. It fits NVForever's creatures, whose power attacks add nothing.
+- **DT 10** (mole rat, gecko, radscorpion, mutant): 10 less on each hit, and a critical is
+  doubled first, then loses the 10 (50 for the mole rat). **Very Hard** (mole rat, gecko):
+  every hit twice as hard, criticals too. The pace was about as on Normal with no DT, the
+  mole rat's on Very Hard slower on few blows (4.91 s, 17 gaps).
+- **The fire gecko used its own attack only**: all 105 hits came with no weapon beyond the
+  bare-handed one, 65 a hit, most with the gecko 200 to 240 units away (centre to centre).
+  NVForever's fired `WeapNVFireGeckoFlame` instead in all three fights, bursts of 11.5 a
+  hit, and never struck. Why the original does not use the flame here is not known; a player
+  farther away was not tried.
+- **Seen once in NVForever:** one of its three night stalkers ran up, stood 144 units off
+  and never struck in 45 s. Not looked into.
+- Not measured: a player who moves or fights back, several creatures at once, other levels.
 
 ## 11. Explosives and destructible objects (step C7)
 
