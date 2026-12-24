@@ -99,6 +99,11 @@ pub struct Tables {
     pub chat: bool,
     /// The host: players in the session that negotiated text chat (the host too).
     pub chat_peers: Vec<u8>,
+    /// Negotiated Listen to Conversation (`nvf_coop::net::LISTEN_FEATURE`) is active with our
+    /// peer link (as [`Tables::chat`]).
+    pub listen: bool,
+    /// The host: players in the session that negotiated Listen to Conversation (the host too).
+    pub listen_peers: Vec<u8>,
     /// Actions to send: table, game, blob.
     pub actions_out: Vec<(u32, u8, Vec<u8>)>,
     /// Actions from the others: from, table, game, blob.
