@@ -2,8 +2,8 @@
 //!
 //! `_1stperson` has a down-the-sights form of every gun's attack but one: `2hrattack4.kf`,
 //! the Laser Rifle's, has no `2hrattack4is.kf` [observed: the file list of `Fallout -
-//! Meshes.bsa`]. The rifle's own "Don't Use 1st Person IS Animations" flag hides that: it is
-//! aimed at the hip. With a sighting node given to it by a mod it is aimed with `2hraimis.kf`,
+//! Meshes.bsa`]. Unmodded that never shows: the rifle is aimed at the hip (camera.md §4.1).
+//! With a sighting node given to it by a mod it is aimed with `2hraimis.kf`,
 //! and the hip attack over that took the gun and both arms to the hip pose, 12.8 units off
 //! the hold at its first frame, until it ended [observed: the clips' keys posed on
 //! `_1stperson\skeleton.nif`].
@@ -166,7 +166,7 @@ mod tests {
     fn clip(tracks: Vec<(&str, i32, Arc<TransformTrack>)>, stop: f32) -> Clip {
         Clip {
             name: "Attack4".into(), start: 0.0, stop, frequency: 1.0, cycle_type: 2, priorities: tracks.iter().map(|t| t.1).collect(),
-            tracks: tracks.into_iter().map(|(n, _, t)| (n.to_string(), t)).collect(), skipped: 0, accum_root: None, text_keys: vec![(0.03, "Hit".into())],
+            tracks: tracks.into_iter().map(|(n, _, t)| (n.to_string(), t)).collect(), skipped: 0, accum_root: None, text_keys: vec![(0.2, "Hit".into())],
             visibility: vec![], emitters: vec![], materials: vec![], free: vec![], free_visibility: vec![], lights: vec![],
         }
     }
@@ -175,29 +175,29 @@ mod tests {
     fn hold() -> Clip {
         let still = |p: Vec3, q: Quat| track(&[(0.0, p, q)]);
         clip(vec![
-            ("Bip01 Translate", 25, still(Vec3::ZERO, Quat::IDENTITY)),
-            (ARMS_NODE, 25, still(Vec3::ZERO, Quat::IDENTITY)),
-            ("Bip01 R UpperArm", 54, still(Vec3::new(8.0, 0.0, 110.0), Quat::from_rotation_x(0.6))),
-            ("Bip01 R Hand", 54, still(Vec3::new(0.0, 20.0, 0.0), Quat::from_rotation_x(-0.6))),
-            ("Weapon", 54, still(Vec3::new(-1.0, 3.0, 2.0), Quat::IDENTITY)),
-            ("Bip01 L Hand", 54, still(Vec3::new(4.0, 38.0, 112.0), Quat::IDENTITY)),
+            ("Bip01 Translate", 10, still(Vec3::ZERO, Quat::IDENTITY)),
+            (ARMS_NODE, 10, still(Vec3::ZERO, Quat::IDENTITY)),
+            ("Bip01 R UpperArm", 30, still(Vec3::new(8.0, 0.0, 110.0), Quat::from_rotation_x(0.6))),
+            ("Bip01 R Hand", 30, still(Vec3::new(0.0, 20.0, 0.0), Quat::from_rotation_x(-0.6))),
+            ("Weapon", 30, still(Vec3::new(-1.0, 3.0, 2.0), Quat::IDENTITY)),
+            ("Bip01 L Hand", 30, still(Vec3::new(4.0, 38.0, 112.0), Quat::IDENTITY)),
         ], 1.0)
     }
 
-    /// The hip attack: the arm bent another way, the gun 12 units lower and to the side,
-    /// kicked back 6.5 units at 0.1 s.
+    /// The hip attack: the arm bent another way, the gun lower and to the side, kicked
+    /// back 9 units at 0.3 s. Its numbers are made up, as the hold's are.
     fn hip_attack() -> Clip {
-        let arm = |t: f32, back: f32, up: f32| (t, Vec3::new(16.0, -4.0 - back, 100.0), Quat::from_rotation_x(0.2 + up));
+        let arm = |t: f32, back: f32, up: f32| (t, Vec3::new(20.0, -7.0 - back, 96.0), Quat::from_rotation_x(0.2 + up));
         let still = |p: Vec3, q: Quat| track(&[(0.0, p, q)]);
         clip(vec![
-            ("Camera1st", 55, track(&[(0.0, Vec3::ZERO, Quat::IDENTITY), (0.1, Vec3::new(0.0, -2.0, 0.0), Quat::IDENTITY), (0.5, Vec3::ZERO, Quat::IDENTITY)])),
-            ("Bip01 Translate", 25, still(Vec3::ZERO, Quat::IDENTITY)),
-            (ARMS_NODE, 55, still(Vec3::ZERO, Quat::IDENTITY)),
-            ("Bip01 R UpperArm", 55, track(&[arm(0.0, 0.0, 0.0), arm(0.1, 6.5, 0.02), arm(0.5, 0.0, 0.0)])),
-            ("Bip01 R Hand", 55, still(Vec3::new(0.0, 20.0, 0.0), Quat::from_rotation_x(-0.2))),
-            ("Weapon", 55, still(Vec3::new(-1.0, 3.0, 2.0), Quat::IDENTITY)),
-            ("##Bolt", 55, still(Vec3::X, Quat::IDENTITY)),
-        ], 0.5)
+            ("Camera1st", 40, track(&[(0.0, Vec3::ZERO, Quat::IDENTITY), (0.3, Vec3::new(0.0, -3.0, 0.0), Quat::IDENTITY), (0.8, Vec3::ZERO, Quat::IDENTITY)])),
+            ("Bip01 Translate", 10, still(Vec3::ZERO, Quat::IDENTITY)),
+            (ARMS_NODE, 40, still(Vec3::ZERO, Quat::IDENTITY)),
+            ("Bip01 R UpperArm", 40, track(&[arm(0.0, 0.0, 0.0), arm(0.3, 9.0, 0.02), arm(0.8, 0.0, 0.0)])),
+            ("Bip01 R Hand", 40, still(Vec3::new(0.0, 20.0, 0.0), Quat::from_rotation_x(-0.2))),
+            ("Weapon", 40, still(Vec3::new(-1.0, 3.0, 2.0), Quat::IDENTITY)),
+            ("##Bolt", 40, still(Vec3::X, Quat::IDENTITY)),
+        ], 0.8)
     }
 
     /// The gun, the left hand in the gun's frame and the camera node with the hold playing
@@ -223,10 +223,10 @@ mod tests {
         // The bug: the hip clip takes the gun off the sights from its first frame.
         assert!(at(&attack, 0.0).0.length() > 8.0, "{}", at(&attack, 0.0).0);
         let over = Arc::new(over_the_hold(&attack, &hold(), &skeleton()).unwrap());
-        for t in [0.0, 0.5] {
+        for t in [0.0, 0.8] {
             assert!(at(&over, t).0.length() < 1e-3, "at {t} s the gun is on the hold: {}", at(&over, t).0);
         }
-        for t in [0.03, 0.1, 0.25, 0.4] {
+        for t in [0.05, 0.3, 0.5, 0.7] {
             let (moved, (gun, left, camera)) = at(&over, t);
             // The gun moves and turns as the hip clip moves and turns it from its start.
             let (hip, hip_first) = (at(&attack, t).1 .0, at(&attack, 0.0).1 .0);
@@ -238,7 +238,7 @@ mod tests {
             assert!((left - held.1).length() < 1e-3, "at {t} s the left hand is {} off the gun", (left - held.1).length());
             assert!((camera - at(&attack, t).1 .2).length() < 1e-4);
         }
-        assert!((at(&over, 0.1).0.y + 6.5).abs() < 0.5, "it does kick: {}", at(&over, 0.1).0);
+        assert!((at(&over, 0.3).0.y + 9.0).abs() < 0.5, "it does kick: {}", at(&over, 0.3).0);
         // The shot's keys and the weapon's own parts are the clip's.
         assert_eq!(over.text_keys, attack.text_keys);
         assert!(over.tracks.iter().any(|(n, _)| n == "##Bolt"));

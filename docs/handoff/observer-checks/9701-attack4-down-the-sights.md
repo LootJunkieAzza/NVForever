@@ -2,8 +2,8 @@
 
 Priority: P3
 Needs: a person at the keyboard, video; a mod that gives the Laser Rifle iron sights (a
-first-person model with a `##SightingNode`, the "Don't Use 1st Person IS Animations" flag
-taken off), or a plugin of one's own that takes that flag off the Laser Rifle 0x00004336
+first-person model with a `##SightingNode`), or a plugin of one's own for the Laser Rifle
+0x00004336. Either way the tester's plugin sets "Don't Use 1st Person IS Animations" to off
 Spec: #9701, [animation.md](../../spec-notes/animation.md) §9.5
 
 `_1stperson` has `2hraimis.kf` and a down-the-sights form of every `2hr` attack but
@@ -11,7 +11,7 @@ Spec: #9701, [animation.md](../../spec-notes/animation.md) §9.5
 NVForever plays the hip clip's motion of the gun over the sights' hold, so the gun kicks and
 stays at the sights [design]. What the original does without the file is not known.
 
-With the flag off the rifle, aim (the arms go to the `2hraimis.kf` pose) and fire single
+With that plugin loaded, aim (the arms go to the `2hraimis.kf` pose) and fire single
 shots. Report whether, during a shot, the gun:
 
 - goes to the hip pose and back (the hip clip as it is);
