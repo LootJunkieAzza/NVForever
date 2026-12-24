@@ -24,7 +24,9 @@ no such run (design/nightly-channel.md: "CI green, nothing more").
    `NVForever-x86_64.AppImage` from the Linux archive (`appimage` job,
    [design/linux-appimage.md](design/linux-appimage.md)) and publishes
    them as a pre-release with `SHA256SUMS.txt` (`publish` job). When the AppImage could not be
-   made, the release goes out without it and the run shows a warning. The nightly workflow calls
+   made, the release goes out without it and the run shows a warning. To ship releases without
+   an AppImage, set `if: true` at the top of the `appimage` job to `false`: nothing else
+   changes, and nothing warns. The nightly workflow calls
    the same `build.yml` (#7914), so a change to the build reaches both channels; it makes no
    AppImage. To try the workflow, run it by hand with **dry_run** ticked: it builds everything
    and publishes nothing.

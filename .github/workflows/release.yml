@@ -54,6 +54,8 @@ jobs:
   # it fails (an upstream tool re-uploaded, so its pinned sha256 no longer matches), the
   # release still goes out without the AppImage and the run shows a warning.
   appimage:
+    # The switch: `true` puts an AppImage into every release, `false` into none (no warning then).
+    if: true
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -91,7 +93,7 @@ jobs:
 
   publish:
     needs: [build, appimage]
-    # Also when the AppImage failed (above); never on a dry run.
+    # Also when the AppImage failed or is switched off (above); never on a dry run.
     if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.dry_run }}
     runs-on: ubuntu-latest
     permissions:
@@ -117,7 +119,7 @@ jobs:
           test -f appimage/NVForever-x86_64.AppImage
           cp appimage/NVForever-x86_64.AppImage dist/
       - name: No AppImage
-        if: needs.appimage.result != 'success'
+        if: needs.appimage.result != 'success' && needs.appimage.result != 'skipped'
         run: echo "::warning file=.github/workflows/release.yml::The AppImage job ${{ needs.appimage.result }}; this release ships without NVForever-x86_64.AppImage."
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt

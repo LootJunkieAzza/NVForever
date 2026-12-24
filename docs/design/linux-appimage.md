@@ -152,7 +152,8 @@ all in the home (`cache/gpu-budget.txt`, `cache/launcher-news.json`,
   there must not turn every push red. A mounted start runs as well, `continue-on-error` until the runner's FUSE has
   a record.
 - release.yml `appimage`, after `build`; `publish` waits for it but publishes without it
-  when it failed. A `dry_run` input builds everything and publishes nothing (no release, no
+  when it failed or is switched off (`if: true` at the top of the job, on by default). A
+  `dry_run` input builds everything and publishes nothing (no release, no
   tag): a test run must not publish, since every launcher is offered the newest release,
   pre-releases included (R13).
 
