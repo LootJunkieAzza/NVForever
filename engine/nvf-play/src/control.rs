@@ -2631,11 +2631,13 @@ mod tests {
         frames(&mut app, 5);
         assert!(!control(&app).orbit.free && heading(&app) == 0.0, "no mod asks and the row is off");
         // The posture is told once a mod has asked.
-        assert_eq!(app.world().resource::<Phase2bBridge>().posture(), None);
+        use fnv_codemod::modifiers::{InstanceGeneration, OwnerScope, SessionEpoch, TierKind};
+        let asker = OwnerScope::new(SessionEpoch::FIRST, "mod", InstanceGeneration(1), TierKind::Gameplay);
+        assert_eq!(app.world().resource::<Phase2bBridge>().posture(&asker), None);
         app.world_mut().resource_mut::<PlayerControl>().sneak = true;
         set(&mut app, Some(BodyTurn::Travel));
         frames(&mut app, 60);
-        assert!(app.world().resource::<Phase2bBridge>().posture().is_some_and(|p| p.sneaking && !p.weapon_out));
+        assert!(app.world().resource::<Phase2bBridge>().posture(&asker).is_some_and(|p| p.sneaking && !p.weapon_out));
         assert!(control(&app).orbit.free && wrap_angle(heading(&app) - std::f32::consts::PI).abs() < 3f32.to_radians());
         set(&mut app, Some(BodyTurn::Hold));
         let held = heading(&app);

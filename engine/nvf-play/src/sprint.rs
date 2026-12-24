@@ -733,10 +733,24 @@ pub fn update(
     stance.sprinting = sprint.sprinting;
     stance.sprint_share = sprint.share();
     stance.winded = sprint.winded();
-    // A mod's speed stays under its sprint's easing out.
-    if on || stance.sprint_share == 0.0 {
-        stance.sprint_speed = None;
+    let speed = stance.sprint_speed.and_then(|s| mods_speed_left(s, sprint.sprinting, stance.sprint_share, tuning.speed, time.delta_secs()));
+    if stance.sprint_speed != speed {
+        stance.sprint_speed = speed;
     }
+}
+
+/// The speed a code mod's sprint leaves once it lets go, at `share` of a sprint: kept while
+/// the share eases out, whether the engine's own Sprint is on or off; eased to the engine's
+/// `own` speed when its Sprint takes over (`sprinting`) before that. None: the engine's.
+fn mods_speed_left(speed: f32, sprinting: bool, share: f32, own: f32, dt: f32) -> Option<f32> {
+    if share == 0.0 {
+        return None;
+    }
+    if !sprinting {
+        return Some(speed);
+    }
+    let left = (speed - own) * (-omega_for(SHARE_SECONDS) * dt.max(0.0)).exp();
+    (left.abs() > 1e-3).then_some(own + left)
 }
 
 /// Take `sprint-mode`'s choice by its name.
@@ -832,6 +846,32 @@ mod tests {
         assert!(!s.sprinting && s.share() > 0.8 && s.heart() == HeartPace::Off, "eased: {}", s.share());
         run(&mut s, off, 8.0);
         assert_eq!((s.share(), s.winded()), (0.0, 0.0));
+    }
+
+    /// A code mod's sprint let go of leaves no jump in the speed, with the engine's own
+    /// Sprint on or off, and none either when that takes over while it eases out.
+    #[test]
+    fn a_code_mods_speed_eases_out_under_the_engines_sprint() {
+        let by = GaitSprint { share: 1.0, speed: 2.0, ..Default::default() };
+        let pace = |s: &Sprint, speed: Option<f32>| 1.0 + s.share() * (speed.unwrap_or(SPRINT_SPEED) - 1.0);
+        for (on, held) in [(false, false), (true, false), (true, true)] {
+            let mut s = Sprint::default();
+            for _ in 0..120 {
+                s.follow(&by, None, DT);
+            }
+            let (mut speed, mut last) = (Some(by.speed), pace(&s, Some(by.speed)));
+            assert!(last > 1.99);
+            for _ in 0..240 {
+                s.update(SprintInput { on, held, dt: DT, forward: 1.0, ..SprintInput::default() });
+                speed = speed.and_then(|v| mods_speed_left(v, s.sprinting, s.share(), SPRINT_SPEED, DT));
+                let now = pace(&s, speed);
+                assert!((now - last).abs() < 0.12, "on {on} held {held}: {last} to {now}");
+                last = now;
+            }
+            assert_eq!(speed, None, "on {on} held {held}: the mod's speed is over");
+            let end = if held { SPRINT_SPEED } else { 1.0 };
+            assert!((last - end).abs() < 0.01, "on {on} held {held}: {last}");
+        }
     }
 
     /// The AP the drain leaves after `seconds` held from `ap`, spending as the system does.

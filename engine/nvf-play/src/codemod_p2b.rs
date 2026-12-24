@@ -3137,6 +3137,20 @@ pub type NavPathProvider =
 /// Thread-safe terrain sculpt evaluator wired from `Phase3bBridge`.
 pub type TerrainSculptProvider = Arc<dyn Fn(f32, f32, f32) -> f32 + Send + Sync>;
 
+/// What a mod may ask to be told that the engine works out only once asked: a bit each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Told {
+    /// `third-person-body.get-body-state`.
+    Body = 1,
+    /// `player-gait.get-gait-state`.
+    Gait = 2,
+    /// `first-person-feel.get-weapon-feel`.
+    Feel = 4,
+    /// `third-person-camera.get-posture`.
+    Posture = 8,
+}
+
 /// Shared lock-free-snapshot + queued-command bridge connecting `fnv_codemod::Host`
 /// to `nvf-play` (physics, input, camera, time-scale, events) and `nvforever` (animations).
 #[derive(Resource, Clone, Default)]
@@ -3146,14 +3160,11 @@ pub struct Phase2bBridge {
     nav_provider: Arc<RwLock<Option<NavPathProvider>>>,
     terrain_sculpt_provider: Arc<RwLock<Option<TerrainSculptProvider>>>,
     phase3g: Arc<RwLock<Option<crate::codemod_p3g::Phase3gBridge>>>,
-    /// A mod has asked for the third-person body's state, so it is worked out from then on.
-    body_asked: Arc<std::sync::atomic::AtomicBool>,
-    /// The same for how the player moves on foot (`player-gait`).
-    gait_asked: Arc<std::sync::atomic::AtomicBool>,
-    /// The same for the weapon in hand (`first-person-feel`).
-    feel_asked: Arc<std::sync::atomic::AtomicBool>,
-    /// The same for what the player does (`third-person-camera`).
-    posture_asked: Arc<std::sync::atomic::AtomicBool>,
+    /// What each mod instance has asked to be told ([`Told`] bits): the engine works those
+    /// out only while an instance that asked is there ([`Phase2bBridge::forget_asks`]).
+    asks: Arc<Mutex<BTreeMap<OwnerScope, u8>>>,
+    /// All of `asks` together, for the engine's look each frame.
+    asked: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl Phase2bBridge {
@@ -3231,13 +3242,51 @@ impl Phase2bBridge {
 }
 
 impl Phase2bBridge {
+    fn is_asked(&self, what: Told) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::Relaxed) & what as u8 != 0
+    }
+
+    fn note_ask(&self, owner: &OwnerScope, what: Told) {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let had = asks.get(owner).copied().unwrap_or(0);
+        if had & what as u8 == 0 {
+            asks.insert(owner.clone(), had | what as u8);
+            self.asked.fetch_or(what as u8, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// `owner` is gone: what no other instance asked for is worked out no more, and its
+    /// last answer is dropped, so the next mod to ask starts with none.
+    fn forget_asks(&self, owner: &OwnerScope) {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        if asks.remove(owner).is_none() {
+            return;
+        }
+        let left = asks.values().fold(0, |all, a| all | a);
+        self.asked.store(left, std::sync::atomic::Ordering::Relaxed);
+        let mut told = self.input.write().unwrap_or_else(PoisonError::into_inner);
+        let gone = |what: Told| left & what as u8 == 0;
+        if gone(Told::Body) {
+            told.body = None;
+        }
+        if gone(Told::Gait) {
+            told.gait = None;
+        }
+        if gone(Told::Feel) {
+            told.feel = None;
+        }
+        if gone(Told::Posture) {
+            told.posture = None;
+        }
+    }
+
     pub fn publish_camera_state(&self, camera: Option<fnv_codemod::phase2b::CameraState>) {
         self.input.write().unwrap_or_else(PoisonError::into_inner).camera = camera;
     }
 
     /// Whether a mod has asked how the player moves on foot (`publish_gait_state`).
     pub fn gait_state_asked(&self) -> bool {
-        self.gait_asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.is_asked(Told::Gait)
     }
 
     /// How the player moves on foot this frame (`crate::sprint::update`).
@@ -3247,7 +3296,7 @@ impl Phase2bBridge {
 
     /// Whether a mod has asked what the player does (`publish_posture`).
     pub fn posture_asked(&self) -> bool {
-        self.posture_asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.is_asked(Told::Posture)
     }
 
     /// What the player does this frame (`crate::control::detach_camera`).
@@ -3257,7 +3306,7 @@ impl Phase2bBridge {
 
     /// Whether a mod has asked about the weapon in hand (`publish_weapon_feel`).
     pub fn weapon_feel_asked(&self) -> bool {
-        self.feel_asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.is_asked(Told::Feel)
     }
 
     /// The weapon in hand and who holds it (`crate::inertia::follow_weapon`).
@@ -3267,7 +3316,7 @@ impl Phase2bBridge {
 
     /// Whether a mod has asked for the third-person body's state (`publish_body_state`).
     pub fn body_state_asked(&self) -> bool {
-        self.body_asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.is_asked(Told::Body)
     }
 
     /// The third-person body as posed this frame (nvforever's `player_body::drive_body`).
@@ -3277,23 +3326,23 @@ impl Phase2bBridge {
 }
 
 impl Phase2bHost for Phase2bBridge {
-    fn posture(&self) -> Option<fnv_codemod::phase2b::Posture> {
-        self.posture_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    fn posture(&self, owner: &OwnerScope) -> Option<fnv_codemod::phase2b::Posture> {
+        self.note_ask(owner, Told::Posture);
         self.input.read().unwrap_or_else(PoisonError::into_inner).posture
     }
 
-    fn weapon_feel(&self) -> Option<fnv_codemod::phase2b::WeaponFeel> {
-        self.feel_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    fn weapon_feel(&self, owner: &OwnerScope) -> Option<fnv_codemod::phase2b::WeaponFeel> {
+        self.note_ask(owner, Told::Feel);
         self.input.read().unwrap_or_else(PoisonError::into_inner).feel
     }
 
-    fn gait_state(&self) -> Option<fnv_codemod::phase2b::GaitState> {
-        self.gait_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    fn gait_state(&self, owner: &OwnerScope) -> Option<fnv_codemod::phase2b::GaitState> {
+        self.note_ask(owner, Told::Gait);
         self.input.read().unwrap_or_else(PoisonError::into_inner).gait
     }
 
-    fn body_state(&self) -> Option<fnv_codemod::phase2b::BodyState> {
-        self.body_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    fn body_state(&self, owner: &OwnerScope) -> Option<fnv_codemod::phase2b::BodyState> {
+        self.note_ask(owner, Told::Body);
         self.input.read().unwrap_or_else(PoisonError::into_inner).body
     }
 
@@ -3667,15 +3716,15 @@ fn drive_phase2b_play(
                         f.command(&owner, yaw);
                     }
                 }
-                Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner.mod_id, spot),
-                Phase2bCommand::SetFreeCamera { owner, camera: free } => camera.set_free_camera(&owner.mod_id, free),
-                Phase2bCommand::SetWeaponPace { owner, pace } => camera.set_weapon_pace(&owner.mod_id, pace),
-                Phase2bCommand::SetCameraMotion { owner, on } => camera.set_camera_motion(&owner.mod_id, on),
-                Phase2bCommand::SetClipSmoothing { owner, on } => camera.set_clip_smoothing(&owner.mod_id, on),
-                Phase2bCommand::SetGaitSprint { owner, sprint } => camera.set_sprint(&owner.mod_id, sprint),
-                Phase2bCommand::SetGroundWeight { owner, weight } => camera.set_ground_weight(&owner.mod_id, weight),
-                Phase2bCommand::SetBodyOffset { owner, offset } => camera.set_body_offset(&owner.mod_id, offset),
-                Phase2bCommand::SetCameraOrbit { owner, orbit } => camera.set_orbit(&owner.mod_id, orbit),
+                Phase2bCommand::SetCameraSpot { owner, spot } => camera.set_spot(&owner_scope_key(&owner), spot),
+                Phase2bCommand::SetFreeCamera { owner, camera: free } => camera.set_free_camera(&owner_scope_key(&owner), free),
+                Phase2bCommand::SetWeaponPace { owner, pace } => camera.set_weapon_pace(&owner_scope_key(&owner), pace),
+                Phase2bCommand::SetCameraMotion { owner, on } => camera.set_camera_motion(&owner_scope_key(&owner), on),
+                Phase2bCommand::SetClipSmoothing { owner, on } => camera.set_clip_smoothing(&owner_scope_key(&owner), on),
+                Phase2bCommand::SetGaitSprint { owner, sprint } => camera.set_sprint(&owner_scope_key(&owner), sprint),
+                Phase2bCommand::SetGroundWeight { owner, weight } => camera.set_ground_weight(&owner_scope_key(&owner), weight),
+                Phase2bCommand::SetBodyOffset { owner, offset } => camera.set_body_offset(&owner_scope_key(&owner), offset),
+                Phase2bCommand::SetCameraOrbit { owner, orbit } => camera.set_orbit(&owner_scope_key(&owner), orbit),
                 Phase2bCommand::PutWeaponAway { .. } => {
                     if let Some(c) = control.as_deref_mut() {
                         put_weapon_away(c);
@@ -4088,7 +4137,7 @@ fn drive_phase2b_play(
                         }
                     }
                 }
-                ScopeEvent::OwnerRetired { owner, .. } => {
+                ScopeEvent::OwnerRetired { owner, reason, .. } => {
                     let okey = owner_scope_key(&owner);
                     runtime.tethers.retain(|(o, _), _| o != &owner);
                     runtime.grabs.retain(|(o, _), _| o != &owner);
@@ -4111,7 +4160,11 @@ fn drive_phase2b_play(
                         }
                     }
                     consumed.retire_owner(&okey);
-                    camera.retire_owner(&okey);
+                    let orders = camera.retire_owner(&okey);
+                    if orders > 0 {
+                        info!("code mods: {} of {}'s camera, movement and body orders ended with it ({reason:?})", orders, owner.mod_id);
+                    }
+                    bridge.forget_asks(&owner);
                     time_scale.retire_owner(&okey);
                     hooks.retire_owner(&okey);
                     if let Some(p) = phys.as_deref_mut() {
@@ -4195,6 +4248,91 @@ mod tests {
         assert!(!layers.camera_motion() && !layers.clip_smoothing() && layers.weapon_pace().is_some());
         assert_eq!(layers.retire_owner("b"), 1);
         assert!(layers.is_empty());
+    }
+
+    /// The nine orders of the 0.4 camera, body, gait and first-person interfaces, sent as
+    /// commands through the play system, end with the mod instance that gave them: when it
+    /// is unloaded, stopped by a fault or reloaded, and another instance's stay.
+    #[test]
+    fn a_mods_orders_end_with_its_instance_through_the_play_system() {
+        use fnv_codemod::modifiers::{InstanceGeneration, SessionEpoch, TierKind};
+        use fnv_codemod::phase2b::{BodyOffset, BodyTurn, CameraOrbit, CameraSpot, FreeCamera, GaitSprint, WeaponPace};
+        use fnv_codemod::RetireReason;
+        type Held = (&'static str, fn(&OwnerScope) -> Phase2bCommand, fn(&CameraLayerState) -> bool);
+        let orders: [Held; 9] = [
+            ("camera spot", |o| Phase2bCommand::SetCameraSpot { owner: o.clone(), spot: Some(CameraSpot { right: 35.0, up: 5.0, max_distance: Some(70.0) }) }, |c| c.spot().is_some()),
+            ("orbit", |o| Phase2bCommand::SetCameraOrbit { owner: o.clone(), orbit: Some(CameraOrbit { turn: [5.0, 3.0], max_distance: Some(300.0) }) }, |c| c.orbit().is_some()),
+            ("detached camera", |o| Phase2bCommand::SetFreeCamera { owner: o.clone(), camera: Some(FreeCamera { body: BodyTurn::Travel, travel_share: 0.1, face_share: 0.2, lean: false }) }, |c| c.free_camera().is_some()),
+            ("body offset", |o| Phase2bCommand::SetBodyOffset { owner: o.clone(), offset: Some(BodyOffset { turn: 0.2, ..Default::default() }) }, |c| c.body_offset().is_some()),
+            ("sprint", |o| Phase2bCommand::SetGaitSprint { owner: o.clone(), sprint: Some(GaitSprint { share: 1.0, speed: 1.5, ..Default::default() }) }, |c| c.sprint().is_some()),
+            ("ground weight", |o| Phase2bCommand::SetGroundWeight { owner: o.clone(), weight: Some(0.5) }, |c| c.ground_weight().is_some()),
+            ("weapon pace", |o| Phase2bCommand::SetWeaponPace { owner: o.clone(), pace: Some(WeaponPace { draw: 0.5, aim_up: 0.6, aim_down: 0.5, hands: 1.0 }) }, |c| c.weapon_pace().is_some()),
+            ("camera motion", |o| Phase2bCommand::SetCameraMotion { owner: o.clone(), on: true }, |c| c.camera_motion()),
+            ("clip smoothing", |o| Phase2bCommand::SetClipSmoothing { owner: o.clone(), on: true }, |c| c.clip_smoothing()),
+        ];
+        let owner = |id: &str, generation| OwnerScope::new(SessionEpoch(1), id, InstanceGeneration(generation), TierKind::Gameplay);
+        let mut app = App::new();
+        app.init_resource::<Phase2bBridge>()
+            .init_resource::<Phase2bPlayRuntime>()
+            .init_resource::<DynamicInputRegistry>()
+            .init_resource::<ControlConsumeState>()
+            .init_resource::<CameraLayerState>()
+            .init_resource::<TimeScaleLayerState>()
+            .init_resource::<Phase2bEventQueue>()
+            .add_systems(Update, drive_phase2b_play);
+        let send = |app: &mut App, actions: Vec<Phase2bAction>| {
+            for a in actions {
+                app.world().resource::<Phase2bBridge>().apply_action(a);
+            }
+            app.update();
+        };
+        let give = |o: &OwnerScope| orders.iter().map(|(_, order, _)| Phase2bAction::Command(order(o))).collect::<Vec<_>>();
+        let gone = |o: &OwnerScope, reason| Phase2bAction::Scope(ScopeEvent::OwnerRetired { owner: o.clone(), reason, targets: Vec::new(), released: Vec::new() });
+        let first = owner("feel", 1);
+        for reason in [RetireReason::Unload, RetireReason::GameplayTrap] {
+            send(&mut app, give(&first));
+            for (name, _, held) in &orders {
+                assert!(held(app.world().resource::<CameraLayerState>()), "{name}: taken");
+            }
+            send(&mut app, vec![gone(&first, reason)]);
+            for (name, _, held) in &orders {
+                assert!(!held(app.world().resource::<CameraLayerState>()), "{name}: still on after {reason:?}");
+            }
+            assert!(app.world().resource::<CameraLayerState>().is_empty());
+        }
+        // A reload: the new instance's orders are its own, whenever the old one's end comes.
+        let second = owner("feel", 2);
+        send(&mut app, give(&first));
+        let mut reload = give(&second);
+        reload.push(gone(&first, RetireReason::Reload));
+        send(&mut app, reload);
+        for (name, _, held) in &orders {
+            assert!(held(app.world().resource::<CameraLayerState>()), "{name}: the new instance's");
+        }
+        send(&mut app, vec![gone(&second, RetireReason::Unload)]);
+        assert!(app.world().resource::<CameraLayerState>().is_empty());
+    }
+
+    /// What the engine works out for the mods that ask is worked out no more once the last
+    /// of them is gone, and its last answer is not kept for the next.
+    #[test]
+    fn what_a_mod_asked_for_stops_with_it() {
+        use fnv_codemod::modifiers::{InstanceGeneration, SessionEpoch, TierKind};
+        use fnv_codemod::phase2b::{BodyState, Phase2bHost, Posture};
+        let owner = |id: &str| OwnerScope::new(SessionEpoch(1), id, InstanceGeneration(1), TierKind::Gameplay);
+        let (a, b) = (owner("a"), owner("b"));
+        let bridge = Phase2bBridge::default();
+        assert!(!bridge.posture_asked() && bridge.posture(&a).is_none() && bridge.body_state(&a).is_none());
+        assert!(bridge.gait_state(&a).is_none() && bridge.weapon_feel(&a).is_none() && bridge.posture(&b).is_none());
+        assert!(bridge.posture_asked() && bridge.body_state_asked() && bridge.gait_state_asked() && bridge.weapon_feel_asked());
+        bridge.publish_posture(Some(Posture::default()));
+        bridge.publish_body_state(Some(BodyState::default()));
+        bridge.forget_asks(&a);
+        assert!(!bridge.body_state_asked() && !bridge.gait_state_asked() && !bridge.weapon_feel_asked());
+        assert!(bridge.posture_asked() && bridge.posture(&b).is_some(), "the other mod still asks");
+        assert!(bridge.body_state(&b).is_none(), "the old answer is not kept");
+        bridge.forget_asks(&b);
+        assert!(!bridge.posture_asked() && !bridge.body_state_asked());
     }
 
     #[test]

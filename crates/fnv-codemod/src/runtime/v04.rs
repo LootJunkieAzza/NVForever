@@ -90,10 +90,11 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, first_person, first_person_feel, greybox, motion_debug, motion_kernels, motion_types,
-    movement_control, physical_rig, pose_control, procedural_gfx, player_gait, radio_audio, third_person_body,
-    third_person_camera, vfx_render_v04, world_builder_v04, world_destruct,
+    anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats,
+    dialogue_v04, events_v04, external_bridge, first_person, first_person_feel, greybox,
+    motion_debug, motion_kernels, motion_types, movement_control, physical_rig, player_gait,
+    pose_control, procedural_gfx, radio_audio, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -2641,7 +2642,7 @@ impl first_person_feel::Host for Data {
     fn get_weapon_feel(&mut self) -> Result<Option<first_person_feel::WeaponFeel>, types::Error> {
         self.v04_read_stage("first-person-feel", "game.read")?;
         let host = self.scope.state().phase2b();
-        Ok(host.and_then(|h| h.weapon_feel()).map(|f| first_person_feel::WeaponFeel {
+        Ok(host.and_then(|h| h.weapon_feel(&self.scope.owner)).map(|f| first_person_feel::WeaponFeel {
             weapon_weight: f.weapon_weight,
             agility: f.agility,
             strength: f.strength,
@@ -2685,7 +2686,7 @@ impl player_gait::Host for Data {
     fn get_gait_state(&mut self) -> Result<Option<player_gait::GaitState>, types::Error> {
         self.v04_read_stage("player-gait", "game.read")?;
         let host = self.scope.state().phase2b();
-        Ok(host.and_then(|h| h.gait_state()).map(|g| player_gait::GaitState {
+        Ok(host.and_then(|h| h.gait_state(&self.scope.owner)).map(|g| player_gait::GaitState {
             ahead: g.ahead,
             aside: g.aside,
             sneaking: g.sneaking,
@@ -2750,7 +2751,7 @@ impl third_person_body::Host for Data {
     fn get_body_state(&mut self) -> Result<Option<third_person_body::BodyState>, types::Error> {
         self.v04_read_stage("third-person-body", "game.read")?;
         let host = self.scope.state().phase2b();
-        Ok(host.and_then(|h| h.body_state()).map(|b| third_person_body::BodyState {
+        Ok(host.and_then(|h| h.body_state(&self.scope.owner)).map(|b| third_person_body::BodyState {
             ready: b.ready,
             speed_right: b.speed_right,
             speed_ahead: b.speed_ahead,
@@ -2855,7 +2856,7 @@ impl third_person_camera::Host for Data {
     fn get_posture(&mut self) -> Result<Option<third_person_camera::Posture>, types::Error> {
         self.v04_read_stage("third-person-camera", "game.read")?;
         let host = self.scope.state().phase2b();
-        Ok(host.and_then(|h| h.posture()).map(|p| third_person_camera::Posture {
+        Ok(host.and_then(|h| h.posture(&self.scope.owner)).map(|p| third_person_camera::Posture {
             sneaking: p.sneaking,
             weapon_out: p.weapon_out,
             aiming: p.aiming,

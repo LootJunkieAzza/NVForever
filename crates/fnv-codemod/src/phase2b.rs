@@ -1061,22 +1061,22 @@ pub trait Phase2bHost: Send + Sync {
 
     /// The player's third-person body as last posed (`third-person-body`, API 0.4); `None`
     /// with no body in the world.
-    fn body_state(&self) -> Option<BodyState> {
+    fn body_state(&self, _owner: &OwnerScope) -> Option<BodyState> {
         None
     }
 
     /// How the player moves on foot (`player-gait`, API 0.4); `None` with no player.
-    fn gait_state(&self) -> Option<GaitState> {
+    fn gait_state(&self, _owner: &OwnerScope) -> Option<GaitState> {
         None
     }
 
     /// What the player does (`third-person-camera`, API 0.4); `None` with no player.
-    fn posture(&self) -> Option<Posture> {
+    fn posture(&self, _owner: &OwnerScope) -> Option<Posture> {
         None
     }
 
     /// The weapon in hand (`first-person-feel`, API 0.4); `None` with no player.
-    fn weapon_feel(&self) -> Option<WeaponFeel> {
+    fn weapon_feel(&self, _owner: &OwnerScope) -> Option<WeaponFeel> {
         None
     }
 
@@ -1340,6 +1340,19 @@ impl Phase2bHost for RecordingPhase2bHost {
         Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).velocity)
     }
 
+    fn sweep_box(
+        &self,
+        _center: [f32; 3],
+        _half_extents: [f32; 3],
+        _delta: [f32; 3],
+    ) -> Result<Option<SweepHit>, String> {
+        Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).sweep_hit.clone())
+    }
+
+    fn overlap_box(&self, _center: [f32; 3], _half_extents: [f32; 3]) -> Result<bool, String> {
+        Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).sweep_hit.is_some())
+    }
+
     fn sweep_capsule(
         &self,
         _from: [f32; 3],
@@ -1422,19 +1435,19 @@ impl Phase2bHost for RecordingPhase2bHost {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).camera
     }
 
-    fn body_state(&self) -> Option<BodyState> {
+    fn body_state(&self, _owner: &OwnerScope) -> Option<BodyState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).body
     }
 
-    fn gait_state(&self) -> Option<GaitState> {
+    fn gait_state(&self, _owner: &OwnerScope) -> Option<GaitState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).gait
     }
 
-    fn posture(&self) -> Option<Posture> {
+    fn posture(&self, _owner: &OwnerScope) -> Option<Posture> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).posture
     }
 
-    fn weapon_feel(&self) -> Option<WeaponFeel> {
+    fn weapon_feel(&self, _owner: &OwnerScope) -> Option<WeaponFeel> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).feel
     }
 
