@@ -118,17 +118,21 @@ Every count is the player's; others' deeds count nothing [design].
   the player at the start of the next rules frame, in its own variables (InstKey
   Challenge), never inside the hit or kill [design; hypothesis that every reward script
   is such an effect script, §2].
-- Corner messages [hypothesis: wording and icon; the masters hold no setting for them,
-  and no master CHAL record has an ICON (§1)]: "Challenge completed: <name>" and
-  "<name> <progress>/<threshold>" (each time progress passes a multiple of the interval)
-  both use the default Vault Boy corner-message icon (`glow_message_vaultboy_neutral.dds`,
-  127 × 127 in `InterfaceShared.tai`) [hypothesis: exact original mood face for challenge
-  completion is not yet observed in the running original game]. Earlier builds passed the
+- Corner messages: each time progress passes a multiple of the interval, and at the
+  completing step with the full count, the challenge's name and its count some spaces apart
+  ("<name>   3/5") and under them the CHAL description, beside
+  the smiling Vault Boy; no word of completion and no second message [observed: captures
+  `o50s_challenge_notice_9477`, 2026-12-23, and `o49e_quest_or_challenge_9041`, 2026-12-22,
+  #9477]. Both seen are recurring challenges; one that ends for good is shown the same
+  [hypothesis]. The gap is three spaces here [design]. The icon is the default Vault Boy
+  corner-message icon (`glow_message_vaultboy_neutral.dds`, 127 × 127 in
+  `InterfaceShared.tai`) [hypothesis: that this is the face seen; the masters hold no setting
+  for it, and no master CHAL record has an ICON (§1)]. Earlier builds passed the
   Pip-Boy perk illustration `interface\icons\pipboyimages\perks\perk_challenge.dds`
   (256 × 256, not in `InterfaceShared.tai`), which overflowed the corner bracket
   (issue #3433).
 - Log: `challenge: <name> <p>/<t>` for each step (damage challenges only at an interval),
-  `challenge: <name> <t>/<t>, completed`, `challenge notice: <text>`.
+  `challenge: <name> <t>/<t>, completed`, `challenge notice: <text>` (its lines joined by " / ").
 - Saved: `PlayerState::challenges` (progress, the part step, completed, times, unlocked,
   not recurring). The queued rewards are not saved.
 
