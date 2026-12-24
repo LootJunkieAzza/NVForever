@@ -1800,8 +1800,22 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
     - In the Divide the way back has several legs, with a round node at each door on the
       picture; its quest marker was not in view.
     - So the original's marker there shows no place the player can walk to; only the first
-      leg of the dotted line and the compass lead to the way out. NVForever draws neither the
-      marker nor a line for a target outside the map's family.
+      leg of the dotted line and the compass lead to the way out.
+    - **NVForever** (#9772) draws the dotted way as above, with every point outside the
+      map's family at its raw coordinates by the shown worldspace's numbers, but puts the
+      quest marker at the door out, the first door of the way that stands on the map shown
+      and the one the compass points at [design; owner-review.md; one switch,
+      `MARK_THE_DOOR_OUT` in `engine/nvf-play/src/pipboy/data.rs`]. The way is the
+      compass's (`fnv_game::quest_targets::DoorGraph`: the fewest doors, none locked unless
+      the target ignores locks). Doors inside an interior on the way count as points too, by
+      their coordinates there [hypothesis]. A target indoors ends its way at the door
+      outdoors into its building, where the original's marker was read. A door is placed as the
+      compass marks it (hud.md, #9314) [design]. While the player is
+      indoors the arrow stands outdoors, so the way starts at the first door outdoors
+      [design]. The faint line has 0.4 of a walk's strength and dots half as large [design:
+      the amounts]. No way there: no marker and no line [design]. Show Location centres on
+      the same marker when the quest has no target on this map [design]. Targets inside the
+      family, and the Local Map, are as before.
   - Not captured: whether the original keeps the marker in its saves (the capture's save
     was made before any marker existed) [hypothesis: it does]. NVForever saves it
     (`custom_map_marker` in the engine's part of a save, the worldspace or cell moved to
