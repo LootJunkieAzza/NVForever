@@ -28,6 +28,9 @@ mod wait_sandbox;
 #[path = "carry/use_weapon_heading.rs"]
 mod use_weapon_heading;
 
+#[path = "carry/unconscious_sleep.rs"]
+mod unconscious_sleep;
+
 #[path = "carry/door_swing_goal.rs"]
 mod door_swing_goal;
 
@@ -330,7 +333,9 @@ fn plugin_bytes() -> Vec<u8> {
         pack(P_STEADY, "TravelToBInCombat", flags::MUST_REACH_LOCATION | flags::CONTINUE_DURING_COMBAT, TRAVEL, (0, MARK_B, 0), None),
         pack(P_SB_D, "SandboxInD", 0, SANDBOX, (0, MARK_D, 450), None),
         pack(P_TO_LINKED, "TravelNearLinked", 0, TRAVEL, (6, 0, 64), None),
-        pack(P_EAT_D, "EatWhereItStands", 0, EAT, (3, 0, 64), None),
+        // Both chairs (or the cross in its own corner) must be within the authored
+        // radius so the tests exercise eligibility among in-range candidates.
+        pack(P_EAT_D, "EatWhereItStands", 0, EAT, (3, 0, 256), None),
         accompany(P_ACCOMPANY, "AccompanyTheTraveller", R_TRAVEL, 128),
         accompany(P_WITH_PLAYER, "AccompanyThePlayer", 0x14, 256),
         shoot(P_SHOOT, "ShootAtTheLoner", MARK_A, R_LONER),
@@ -611,7 +616,7 @@ struct Sim<'a> {
 
 fn sim<'a>(f: &'a Fixture, actors: &[u32]) -> Sim<'a> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
+    let game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
     let mut ai = Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() });
     for a in actors {
         ai.add(&game, FormId(*a)).unwrap();
@@ -675,6 +680,43 @@ fn a_travel_package_walks_through_the_door_and_meets_its_goal() {
     assert!(dist(st.pos, [5250.0, 5250.0, 50.0]) < 5.0);
     assert!(s.game.extra[&actor].package_goal_met);
     assert_eq!(s.game.package_held(actor), None);
+}
+
+/// #9863: an actor whose first choice found nothing, its package's hour not come, sets off
+/// for that package's place when the periodic choice takes it up in its hour: the choice is
+/// noticed, named by an event and carried out, from standing without any package. The same
+/// actor rooted chooses it too, and neither walks nor logs, which is how the nightkin of
+/// Novac stood through its hour.
+#[test]
+fn a_package_taken_up_after_a_first_choice_that_found_nothing_is_walked_to() {
+    let mut f = fixture();
+    let actor = FormId(R_TRAVEL);
+    f.data.actors.get_mut(&FormId(N_TRAVEL)).unwrap().packages = vec![FormId(P_TRAVEL_B)];
+    let schedule = &mut f.data.package_defs.get_mut(&FormId(P_TRAVEL_B)).unwrap().schedule;
+    (schedule.hour, schedule.duration) = (0, 0);
+    for rooted in [false, true] {
+        let mut s = sim(&f, &[R_TRAVEL]);
+        let hour = s.game.world.calendar().unwrap().hour;
+        s.game.world.advance_hours(f64::from(23.5 - hour).rem_euclid(24.0)).unwrap();
+        if rooted {
+            s.ai.root(&s.game, actor);
+        }
+        s.run(15.0);
+        assert_eq!(s.game.current_package(actor), None, "before its hour");
+        assert!(s.events(R_TRAVEL).is_empty(), "{:?}", s.events(R_TRAVEL));
+        s.game.world.advance_hours(0.6).unwrap();
+        s.run(12.0);
+        assert_eq!(s.game.current_package(actor), Some(FormId(P_TRAVEL_B)), "in its hour");
+        if rooted {
+            assert!(s.events(R_TRAVEL).is_empty(), "{:?}", s.events(R_TRAVEL));
+            continue;
+        }
+        let ev = s.events(R_TRAVEL);
+        assert!(matches!(ev[0], AiEvent::Package { package: Some(p) } if p.0 == P_TRAVEL_B), "{ev:?}");
+        assert!(matches!(ev[1], AiEvent::Trip { space: B, .. }), "{ev:?}");
+        s.run(30.0);
+        assert_eq!(s.ai.agents[&actor].activity, Activity::There);
+    }
 }
 
 /// #2123: the extender's OnActivate hears an actor the AI walks through a door once a
@@ -2858,7 +2900,7 @@ fn an_accompanying_actor_follows_its_target_through_a_door() {
 fn a_follower_stands_when_its_running_target_stops() {
     let f = fixture();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
+    let game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
     let mut s = Sim { game, ai: Ai::new(AiConfig { walk_speed: 77.0, run_speed: 308.0, ..AiConfig::default() }), nav: nav() };
     let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
     for r in [player, mate] {
@@ -2896,7 +2938,7 @@ fn a_follower_stands_when_its_running_target_stops() {
 fn a_follower_keeps_step_with_a_walking_target() {
     let f = fixture();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
+    let game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
     let mut s = Sim { game, ai: Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() }), nav: nav() };
     let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
     // Both in the large cell C, the companion 200 units behind the player.
@@ -3001,6 +3043,104 @@ fn a_follower_whose_target_stays_out_of_reach_gives_up_after_the_cap() {
     let ev = s.events(R_COMPANION);
     assert!(ev.iter().any(|e| matches!(e, AiEvent::Unreachable { package: p, .. } if *p == package)), "{ev:?}");
     assert!(set_aside(&s), "{ev:?}");
+}
+
+/// #9535: the short way is cut by an obstacle that stands now, so the walk goes a long way
+/// round: the log names the obstacle, once for that place.
+#[test]
+fn a_long_way_round_says_what_cuts_the_direct_one() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_RUN]);
+    // A wall along x = 100..200, open at its near end and 5,900 units off.
+    let mut m = grid(1, [0.0, 0.0], 60, 0.0);
+    for j in 1..59 {
+        for h in 0..2 {
+            m.triangles[(j * 60 + 1) * 2 + h].flags |= tri_flags::DELETED;
+        }
+    }
+    s.nav = NavGraph::assemble(&[(&m, Some(CELL_A), Some(A))]);
+    let block = fnv_nav::obstacles::Obstacle { reference: 0x5B0, space: A, position: [150.0, 50.0, 0.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0, bounds: ([-30.0, -30.0, 0.0], [30.0, 30.0, 90.0]), initially_enabled: false };
+    s.nav.set_obstacles(vec![block], |_| true);
+    s.run(2.0);
+    let detours = |s: &Sim<'_>| s.events(R_RUN).into_iter().filter(|e| matches!(e, AiEvent::Detour { .. })).cloned().collect::<Vec<_>>();
+    let said = detours(&s);
+    let [AiEvent::Detour { straight, length, direct: Some(d), .. }] = &said[..] else { panic!("{:?}", s.events(R_RUN)) };
+    assert!(*straight < 500.0 && *length > 11_000.0 && d.length < 700.0, "{said:?}");
+    assert_eq!(d.obstacles, [0x5B0]);
+    assert_eq!(s.ai.agents[&FormId(R_RUN)].activity, Activity::Travelling);
+    // Planned again for the same place: not said again.
+    s.game.evaluate_package(FormId(R_RUN));
+    s.ai.agents.get_mut(&FormId(R_RUN)).unwrap().activity = Activity::None;
+    s.run(2.0);
+    assert_eq!(detours(&s).len(), 1);
+}
+
+/// Cell A in two parts that only cell B joins, a door to it from each (#9509): one
+/// at the origin with DOOR_A, the other 2,000 east of it with a door of its own.
+fn two_parts_joined_by_cell_b() -> NavGraph {
+    const UP: u32 = 0x8D3;
+    const UP_B: u32 = 0x8D4;
+    let mut low = grid(1, [0.0, 0.0], 4, 0.0);
+    let mut high = grid(5, [2000.0, 0.0], 4, 0.0);
+    let mut b = grid(2, [5000.0, 5000.0], 12, 50.0);
+    let last = b.triangles.len() - 2;
+    low.door_links.push(DoorLink { door: DOOR_A, triangle: 30 });
+    high.door_links.push(DoorLink { door: UP, triangle: 0 });
+    b.door_links.push(DoorLink { door: DOOR_B, triangle: 0 });
+    b.door_links.push(DoorLink { door: UP_B, triangle: last as u16 });
+    let input = [(&low, Some(CELL_A), Some(A)), (&high, Some(CELL_A), Some(A)), (&b, Some(CELL_B), Some(B))];
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        DOOR_A => Some((DOOR_B, [5050.0, 5030.0, 50.0], 0.5, B)),
+        DOOR_B => Some((DOOR_A, [340.0, 340.0, 0.0], 3.0, A)),
+        UP => Some((UP_B, [6160.0, 6130.0, 50.0], 0.5, B)),
+        UP_B => Some((UP, [2060.0, 30.0, 0.0], 3.0, A)),
+        _ => None,
+    });
+    g
+}
+
+/// #9509: the player is seen now on one part of a cell's navmesh, now on the other, and the
+/// follower's ways after them lead through a load door and straight back. After one such
+/// round trip the door is left out, until the player leaves the cell; and the log says the
+/// door a way planned on the go takes.
+#[test]
+fn a_follower_makes_one_round_trip_through_a_door_and_no_more() {
+    let f = fixture();
+    let mut s = sim(&f, &[]);
+    s.nav = two_parts_joined_by_cell_b();
+    let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
+    let (near, up) = ([390.0, 10.0, 0.0], [2390.0, 390.0, 0.0]);
+    for (r, pos) in [(player, near), (mate, [10.0, 390.0, 0.0])] {
+        let p = s.game.world.get(r).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_A)), pos, [0.0; 3]);
+    }
+    s.ai.add(&s.game, mate).unwrap();
+    s.run(1.0);
+    let through = |s: &Sim<'_>, d: u32| s.events(R_COMPANION).iter().filter(|e| matches!(e, AiEvent::Door { door, .. } if door.0 == d)).count();
+    // The player on the upper part when it is in cell A, back down once it is in cell B.
+    let swap = |s: &mut Sim<'_>, seconds: usize| {
+        for _ in 0..seconds {
+            let pos = if s.ai.agents[&mate].walker.space == A { up } else { near };
+            s.game.world.get(player).unwrap().pos = pos;
+            s.run(1.0);
+        }
+    };
+    swap(&mut s, 120);
+    let ev = s.events(R_COMPANION);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Follow { doors, .. } if doors.first() == Some(&FormId(DOOR_A)))), "{ev:?}");
+    assert_eq!((through(&s, DOOR_A), through(&s, DOOR_B)), (1, 1), "{ev:?}");
+    assert_eq!(ev.iter().filter(|e| matches!(e, AiEvent::RoundTrip { door, target } if door.0 == DOOR_A && *target == player)).count(), 1, "{ev:?}");
+    // It says why it finds no way up.
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::FollowNoWay { why, .. } if why.contains("came straight back"))), "{ev:?}");
+    // The player goes into cell B: it follows through that very door.
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos) = (Some(FormId(CELL_B)), [6100.0, 5100.0, 50.0]);
+    }
+    s.run(60.0);
+    assert_eq!(through(&s, DOOR_A), 2, "{:?}", s.events(R_COMPANION));
+    assert_eq!(s.ai.agents[&mate].walker.space, B);
 }
 
 /// A way found again before the cap starts the count over: a follower whose target goes
@@ -3460,7 +3600,7 @@ fn a_reset_saved_before_the_ai_took_it_is_carried_out_after_the_load() {
     // Loaded: a new game and a new AI from the text.
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&game_text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let game = Game::restore(&f.data, world, s.game.cfg, &back).unwrap();
+    let game = fnv_extender::restore(&f.data, world, s.game.cfg, &back).unwrap();
     assert!(game.extra[&actor].ai_reset);
     let mut ai = Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, actor).unwrap();
@@ -3476,7 +3616,7 @@ fn a_reset_saved_before_the_ai_took_it_is_carried_out_after_the_load() {
     // Without the reset the same save resumes at the saved point.
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&game_text.replace("\"ai_reset\":true", "\"ai_reset\":false")).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let game = Game::restore(&f.data, world, s.game.cfg, &back).unwrap();
+    let game = fnv_extender::restore(&f.data, world, s.game.cfg, &back).unwrap();
     let mut ai = Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() });
     ai.add(&game, actor).unwrap();
     ai.restore(serde_json::from_str(&progress_text).unwrap());
@@ -3599,6 +3739,40 @@ fn an_idle_marker_turns_the_actor_its_way() {
         }
     }
     assert!(at_marker);
+}
+
+/// #8373: a chair another actor's package names (R_TO_CHAIR's, to CHAIR_C) is spoken for:
+/// a sandboxer passes over it, before that actor has got there as after, so the two never
+/// stand or sit in one spot (Colin Moriarty's sandbox took Billy Creel's stool). The
+/// sandboxer still uses its idle marker, and the chair once that actor is rooted.
+#[test]
+fn a_sandboxer_leaves_a_chair_another_actors_package_names() {
+    // Billy was still on his way when Moriarty's sandbox chose the stool: R_TO_CHAIR is put
+    // back at the far corner of the room every second, so it is always on its way; the
+    // sandboxer starts beside the chair.
+    let mut f = fixture();
+    f.refs.refs.get_mut(&FormId(R_SB_OBJECTS)).expect("the sandboxer").pos = [10650.0, 10450.0, 0.0];
+    let mut s = sim(&f, &[R_SB_OBJECTS, R_TO_CHAIR]);
+    let held_back = |s: &mut Sim| s.ai.agents.get_mut(&FormId(R_TO_CHAIR)).expect("listed").walker.feet = [10050.0, 10950.0, 0.0];
+    for _ in 0..600 {
+        held_back(&mut s);
+        s.run(1.0);
+        assert_ne!(s.ai.agents[&FormId(R_SB_OBJECTS)].using, Some(FormId(CHAIR_C)), "the sandboxer took the spoken-for chair");
+    }
+    let did = doings(&s, R_SB_OBJECTS);
+    assert!(!did.iter().any(|d| matches!(d, Doing::Sitting(c) if c.0 == CHAIR_C)), "{did:?}");
+    assert!(did.iter().any(|d| matches!(d, Doing::AtIdleMarker(m) if m.0 == IDLE_C)), "{did:?}");
+    assert_eq!(s.ai.spoken_for(&s.game, FormId(R_SB_OBJECTS)), vec![(FormId(CHAIR_C), FormId(R_TO_CHAIR))]);
+    assert!(s.ai.spoken_for(&s.game, FormId(R_TO_CHAIR)).is_empty(), "its own package does not hold it from itself");
+    // Rooted, its package moves it nowhere: the chair is the sandbox's again.
+    s.ai.root(&s.game, FormId(R_TO_CHAIR));
+    assert!(s.ai.spoken_for(&s.game, FormId(R_SB_OBJECTS)).is_empty());
+    let mut sat = false;
+    for _ in 0..600 {
+        s.run(1.0);
+        sat |= s.ai.agents[&FormId(R_SB_OBJECTS)].using == Some(FormId(CHAIR_C));
+    }
+    assert!(sat, "{:?}", doings(&s, R_SB_OBJECTS));
 }
 
 #[test]
@@ -3935,6 +4109,28 @@ fn an_alerted_actor_searches_where_the_alarm_is_and_goes_back_after() {
     assert!(matches!(ev[over + 1], AiEvent::SearchBack { .. }), "{ev:?}");
     assert!(dist(s.feet(R_RADIUS), [350.0, 350.0, 0.0]) <= 150.0);
     assert!(s.ai.agents[&FormId(R_RADIUS)].search.is_none());
+}
+
+/// #8958: an actor searching for the player when an hour is waited does not walk the
+/// search to where the player waits; its alert has run out in the hour, and it is back
+/// at its package's place, in Normal, when the menu closes.
+#[test]
+fn an_hour_waited_ends_an_alert_and_the_searcher_walks_no_search() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_RADIUS]);
+    s.run(30.0);
+    assert_eq!(s.ai.agents[&FormId(R_RADIUS)].activity, Activity::There);
+    let stood = s.feet(R_RADIUS);
+    let player_at = [150.0, 100.0, 0.0];
+    alert(&mut s, R_RADIUS, player_at);
+    s.game.open_menu(1012);
+    s.game.choose_packages_now();
+    s.ai.pass_time(&mut s.game, &s.nav, 120.0, 0.5);
+    let state = s.game.awareness.state(FormId(R_RADIUS));
+    assert!(!matches!(state, State::Alert | State::Combat | State::Lost), "{state:?}");
+    assert!(!s.events(R_RADIUS).iter().any(|e| matches!(e, AiEvent::Search { .. })), "{:?}", s.events(R_RADIUS));
+    assert!(dist(s.feet(R_RADIUS), stood) < 5.0, "{:?} {stood:?}", s.feet(R_RADIUS));
+    assert!(dist(s.feet(R_RADIUS), player_at) > 100.0);
 }
 
 #[test]
@@ -7758,7 +7954,7 @@ fn people_are_never_ruled_out_by_what_a_folder_lacks() {
 /// pass as a person.
 #[test]
 fn what_an_actor_is_comes_from_its_own_record_and_its_skeleton_from_its_template() {
-    use fnv_game::nvse_nx::{is_creature, skeleton_model};
+    use fnv_extender::nvse_nx::{is_creature, skeleton_model};
     let f = fixture();
     let s = sim(&f, &[]);
     for (actor, creature, skeleton) in [
@@ -8692,7 +8888,7 @@ fn wide_c() -> NavGraph {
 /// Returns the sim and the gap at each update while the player stands.
 fn walk_then_stand(f: &Fixture, walk: f32, dt: f64) -> (Sim<'_>, Vec<f32>) {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: dt, package_interval: Some(10.0), ..GameConfig::default() });
+    let game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: dt, package_interval: Some(10.0), ..GameConfig::default() });
     let mut s = Sim { game, ai: Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() }), nav: wide_c() };
     let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
     for (r, y) in [(player, 10300.0), (mate, 10200.0)] {
@@ -8771,7 +8967,7 @@ fn a_follower_with_a_short_distance_stops_as_before() {
 fn a_follower_standing_within_the_slack_stays() {
     let f = companion_at(330);
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let game = Game::new(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
+    let game = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, frame_seconds: 0.5, package_interval: Some(10.0), ..GameConfig::default() });
     let mut s = Sim { game, ai: Ai::new(AiConfig { walk_speed: 100.0, run_speed: 400.0, ..AiConfig::default() }), nav: wide_c() };
     let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
     for (r, y) in [(player, 10683.0), (mate, 10300.0)] {
@@ -8851,9 +9047,12 @@ fn continue_during_combat_guard_pursues_only_inside_its_radius() {
 }
 
 
-/// [design, #2538] A cold load door inherits the authored lock across its XTEL.
+/// [hypothesis, #9013] A load door with no lock of its own lets an actor out though its
+/// partner is locked (the Mechanist leaving Forge03, whose elevator's Forge01 side is
+/// locked): each side of the graph holds its own lock only. The other way stays closed
+/// until the lock is opened, through either side (#2538: an unlock changes the source).
 #[test]
-fn load_door_lock_reaches_both_nav_directions_and_resyncs() {
+fn a_load_door_with_no_lock_of_its_own_lets_actors_out_past_its_partners_lock() {
     use fnv_sim::refs::{Lock, Teleport};
     let mut f = fixture();
     let mut a = f.refs.get(FormId(DOOR_A)).unwrap().clone();
@@ -8868,19 +9067,17 @@ fn load_door_lock_reaches_both_nav_directions_and_resyncs() {
     f.refs.refs.insert(b.id, b);
     let mut s = sim(&f, &[R_TRAVEL]);
     assert!(s.game.world.peek(FormId(DOOR_A)).is_none());
-    assert!(s.ai.apply_door_locks(&mut s.game, &mut s.nav).is_some());
-    for d in [DOOR_A, DOOR_B] {
-        assert_eq!(s.nav.door_locks[&d], DoorLock { level: 255, key: None });
-    }
-    s.run(30.0);
-    assert_eq!(s.feet(R_TRAVEL), START);
+    assert!(s.game.world.lock_of(FormId(DOOR_A)).is_some_and(|l| l.locked), "the player's activation still reads the partner's lock");
+    s.ai.apply_door_locks(&mut s.game, &mut s.nav);
+    assert!(!s.nav.door_locks.contains_key(&DOOR_A), "no lock of its own on this side");
+    assert_eq!(s.nav.door_locks[&DOOR_B], DoorLock { level: 255, key: None });
+    s.run(40.0);
+    assert_eq!(s.ai.agents[&FormId(R_TRAVEL)].walker.space, B, "it walked out through the side with no lock");
     s.game.world.unlock(FormId(DOOR_A)).unwrap();
     assert!(s.ai.apply_door_locks(&mut s.game, &mut s.nav).is_some());
     for d in [DOOR_A, DOOR_B] {
-        assert!(!s.nav.door_locks.contains_key(&d));
+        assert!(!s.nav.door_locks.contains_key(&d), "unlocked through the side with none");
     }
-    s.run(40.0);
-    assert_eq!(s.ai.agents[&FormId(R_TRAVEL)].walker.space, B);
 }
 
 #[test]
@@ -9357,6 +9554,539 @@ fn a_target_moving_on_the_ground_is_never_out_of_reach() {
     assert!(reach_events(&s).is_empty(), "{:?}", s.events(R_SB_NOTHING));
 }
 
+#[test]
+fn returning_to_normal_clears_combat_no_way_retry_so_next_fight_attempts_immediately() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    let actor = FormId(R_SB_NOTHING);
+    s.run(1.0);
+    // Fight 1: target far off the navmesh fails close_in once and starts the retry backoff.
+    let off_nav = [20000.0, 20000.0, 0.0];
+    reach_fight(&mut s, off_nav, 0.5);
+    assert!(out_of_reach(&s).is_none());
+    let closes = |s: &Sim| s.events(R_SB_NOTHING).iter().filter(|e| matches!(e, AiEvent::Close { .. })).count();
+    assert_eq!(closes(&s), 0, "{:?}", s.events(R_SB_NOTHING));
+
+    // Return to State::Normal before NO_WAY_RETRY_SECONDS (2.0 s) expires.
+    s.game.stop_combat(actor);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(actor), State::Normal);
+
+    // Fight 2 against the same target with the route now open, still inside the old retry
+    // window: must attempt a fresh path immediately, matching a fresh agent.
+    let on_nav = [10500.0, 10900.0, 0.0];
+    reach_fight(&mut s, on_nav, 0.5);
+    assert_eq!(closes(&s), 1, "fresh fight after Normal must not suppress open path: {:?}", s.events(R_SB_NOTHING));
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+}
+
+#[test]
+fn returning_to_normal_resets_reach_fails_so_new_fight_needs_full_reach_tries() {
+    // Part A: NoWay failure -> Normal -> new fight with NoWay must require REACH_TRIES (2)
+    // failures in the new fight, not combine with Fight 1's single failure.
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    let actor = FormId(R_SB_NOTHING);
+    s.run(1.0);
+    let off_nav = [20000.0, 20000.0, 0.0];
+    reach_fight(&mut s, off_nav, 0.5);
+    assert!(out_of_reach(&s).is_none());
+    assert!(reach_events(&s).is_empty());
+
+    s.game.stop_combat(actor);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(actor), State::Normal);
+
+    // Fight 2 failure #1: starts fresh at 1 failure, so not out of reach yet.
+    reach_fight(&mut s, off_nav, 0.5);
+    assert!(out_of_reach(&s).is_none(), "Fight 2's first failure must not combine with Fight 1's: {:?}", s.events(R_SB_NOTHING));
+    assert!(reach_events(&s).is_empty());
+    // Fight 2 failure #2 after NO_WAY_RETRY_SECONDS hits REACH_TRIES.
+    reach_fight(&mut s, off_nav, 2.5);
+    assert!(out_of_reach(&s).is_some(), "Fight 2's second failure reaches REACH_TRIES: {:?}", s.events(R_SB_NOTHING));
+    assert_eq!(reach_events(&s), vec![fnv_ai::alert::ReachWhy::NoWay]);
+
+    // Part B: WayEndsShort failure (where no_way_to is None and only reach_fails was 1)
+    // must also reset on Normal.
+    let mut s2 = sim(&f, &[R_SB_NOTHING]);
+    s2.run(1.0);
+    let roof = [10500.0, 10900.0, 400.0];
+    reach_fight(&mut s2, roof, 0.5);
+    assert!(out_of_reach(&s2).is_none());
+    s2.game.stop_combat(actor);
+    s2.run(0.5);
+    assert_eq!(s2.game.awareness.state(actor), State::Normal);
+
+    reach_fight(&mut s2, roof, 0.5);
+    assert!(out_of_reach(&s2).is_none(), "WayEndsShort count must reset on Normal: {:?}", s2.events(R_SB_NOTHING));
+    assert!(reach_events(&s2).is_empty());
+}
+
+#[test]
+fn same_chase_backoff_is_preserved_during_combat_and_lost_search() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    let actor = FormId(R_SB_NOTHING);
+    s.run(1.0);
+    let off_nav = [20000.0, 20000.0, 0.0];
+    let on_nav = [10500.0, 10900.0, 0.0];
+    let closes = |s: &Sim| s.events(R_SB_NOTHING).iter().filter(|e| matches!(e, AiEvent::Close { .. })).count();
+
+    // Fail once in Combat; staying in Combat before NO_WAY_RETRY_SECONDS must keep holding.
+    reach_fight(&mut s, off_nav, 0.5);
+    assert_eq!(closes(&s), 0);
+    reach_fight(&mut s, on_nav, 1.0);
+    assert_eq!(closes(&s), 0, "same-chase backoff must hold while inside retry window: {:?}", s.events(R_SB_NOTHING));
+    // Once the retry window expires, close_in searches again and closes in.
+    reach_fight(&mut s, on_nav, 1.5);
+    assert!(closes(&s) >= 1, "retry succeeds after backoff window: {:?}", s.events(R_SB_NOTHING));
+
+    // Combat -> Lost -> Combat without returning to State::Normal must preserve both the
+    // retry timer and the prior failure count.
+    let mut s2 = sim(&f, &[R_SB_NOTHING]);
+    s2.run(1.0);
+    reach_fight(&mut s2, off_nav, 0.5);
+    assert!(out_of_reach(&s2).is_none());
+
+    // Transition to State::Lost (target hidden/lost) without returning to State::Normal.
+    let now = s2.game.time;
+    let t = Timers::default();
+    let a = s2.game.awareness.actors.get_mut(&actor).unwrap();
+    a.state = State::Lost;
+    a.since = now;
+    if let Some(tgt) = a.targets.get_mut(&FormId::PLAYER_REF) {
+        tgt.band = Band::Hidden;
+        tgt.value = -50.0;
+        tgt.hidden_since = Some(now);
+    }
+    a.alarm(FormId::PLAYER_REF, off_nav, -50.0, Cause::LostTarget, now, &t);
+    s2.run(0.5);
+    assert_eq!(s2.game.awareness.state(actor), State::Lost);
+
+    // Re-enter Combat against the open route before the 2.0 s retry window expires:
+    // backoff from before Lost is still active!
+    reach_fight(&mut s2, on_nav, 0.5);
+    assert_eq!(closes(&s2), 0, "backoff must survive Lost -> Combat without Normal: {:?}", s2.events(R_SB_NOTHING));
+    // Once the retry window expires against off_nav, this second failure completes REACH_TRIES.
+    reach_fight(&mut s2, off_nav, 1.5);
+    assert!(out_of_reach(&s2).is_some(), "reach_fails must survive Lost -> Combat: {:?}", s2.events(R_SB_NOTHING));
+}
+
+#[test]
+fn returning_to_normal_preserves_unrelated_non_combat_follow_retries() {
+    let f = fixture();
+    let mut s = sim(&f, &[]);
+    let (mate, player, package) = (FormId(R_COMPANION), FormId::PLAYER_REF, FormId(P_WITH_PLAYER));
+    for (r, y) in [(player, 10250.0), (mate, 10050.0)] {
+        let p = s.game.world.get(r).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10100.0, y, 0.0], [0.0; 3]);
+    }
+    s.ai.add(&s.game, mate).unwrap();
+    s.run(1.0);
+    // Player steps off Cell C's navmesh; accumulate follow backoff near FOLLOW_NO_WAY_GIVE_UP.
+    s.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+    s.run(fnv_ai::carry::FOLLOW_NO_WAY_GIVE_UP - 20.0);
+    let follow_no_ways = |s: &Sim<'_>| s.events(R_COMPANION).iter().filter(|e| matches!(e, AiEvent::FollowNoWay { .. })).count();
+    let no_ways_before = follow_no_ways(&s);
+    assert!(no_ways_before >= 1, "{:?}", s.events(R_COMPANION));
+
+    // Brief combat (with close_in running on an in-cell enemy position), then return to Normal.
+    fighting(&mut s, R_COMPANION, [10500.0, 10500.0, 0.0]);
+    s.game.awareness.engage.insert(mate, (100.0, 150.0));
+    s.run(0.5);
+    s.game.stop_combat(mate);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(mate), State::Normal);
+
+    // Follow's backoff and `since` cap must NOT be clobbered: the follower still gives up
+    // on schedule once total unreachable duration crosses FOLLOW_NO_WAY_GIVE_UP.
+    s.run(40.0);
+    let ev = s.events(R_COMPANION);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Unreachable { package: p, .. } if *p == package)), "{ev:?}");
+    assert!(s.game.extra.get(&mate).is_some_and(|e| e.package_blocked.contains_key(&package)), "{ev:?}");
+}
+
+#[test]
+fn mid_combat_root_weapon_orders_and_unload_preserve_backoff_while_relocate_clears() {
+    use fnv_game::use_weapon::WeaponUse;
+    let f = fixture();
+    let actor = FormId(R_SB_NOTHING);
+    let off_nav = [20000.0, 20000.0, 0.0];
+    let on_nav = [10500.0, 10900.0, 0.0];
+    let closes = |s: &Sim| s.events(R_SB_NOTHING).iter().filter(|e| matches!(e, AiEvent::Close { .. })).count();
+
+    // A) Rooting and unrooting mid-combat must not clear combat backoff or reach_fails.
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(1.0);
+    reach_fight(&mut s, off_nav, 0.5);
+    assert_eq!(closes(&s), 0);
+    assert!(out_of_reach(&s).is_none());
+    s.ai.root(&s.game, actor);
+    s.run(0.5);
+    s.ai.unroot(actor);
+    reach_fight(&mut s, on_nav, 0.5);
+    assert_eq!(closes(&s), 0, "root/unroot mid-combat must keep retry backoff: {:?}", s.events(R_SB_NOTHING));
+    reach_fight(&mut s, off_nav, 2.0);
+    assert!(out_of_reach(&s).is_some(), "root/unroot mid-combat must keep reach_fails: {:?}", s.events(R_SB_NOTHING));
+
+    // B) Repeated new scripted weapon orders mid-combat must not bypass retry window or reset reach_fails.
+    let mut s2 = sim(&f, &[R_SB_NOTHING]);
+    s2.run(1.0);
+    reach_fight(&mut s2, off_nav, 0.5);
+    assert_eq!(closes(&s2), 0);
+    assert!(out_of_reach(&s2).is_none());
+    s2.game.give_weapon_use(actor, WeaponUse::of_script(None, None, FormId::PLAYER_REF, 1, false, false, true, true, None));
+    s2.run(0.5);
+    s2.game.give_weapon_use(actor, WeaponUse::of_script(None, None, FormId::PLAYER_REF, 1, false, false, true, true, None));
+    s2.game.weapon_uses.get_mut(&actor).unwrap().reach = Some([100.0, 150.0]);
+    s2.run(0.5);
+    s2.game.drop_weapon_use(actor);
+    reach_fight(&mut s2, on_nav, 0.5);
+    assert_eq!(closes(&s2), 0, "repeated scripted weapon orders mid-combat must not clear backoff: {:?}", s2.events(R_SB_NOTHING));
+    reach_fight(&mut s2, off_nav, 2.0);
+    assert!(out_of_reach(&s2).is_some(), "repeated scripted weapon orders mid-combat must not reset reach_fails: {:?}", s2.events(R_SB_NOTHING));
+
+    // C) Leaving and re-entering the loaded area mid-combat must preserve combat backoff and reach_fails.
+    let mut s3 = sim(&f, &[R_SB_NOTHING]);
+    s3.run(1.0);
+    reach_fight(&mut s3, off_nav, 0.5);
+    assert!(s3.ai.set_high(&s3.game, actor, false));
+    assert!(s3.ai.set_high(&s3.game, actor, true));
+    reach_fight(&mut s3, on_nav, 0.5);
+    assert_eq!(closes(&s3), 0, "leave_loaded_area mid-combat must keep retry backoff: {:?}", s3.events(R_SB_NOTHING));
+    reach_fight(&mut s3, off_nav, 2.0);
+    assert!(out_of_reach(&s3).is_some(), "leave_loaded_area mid-combat must keep reach_fails: {:?}", s3.events(R_SB_NOTHING));
+
+    // D) Physical relocation (`relocate`) moves the actor to a new position and therefore
+    // genuinely invalidates prior pathability and reach-retry backoff even mid-combat.
+    let mut s4 = sim(&f, &[R_SB_NOTHING]);
+    s4.run(1.0);
+    reach_fight(&mut s4, off_nav, 0.5);
+    assert_eq!(closes(&s4), 0);
+    s4.game.set_actor_place(actor, Some(FormId(CELL_C)), [10200.0, 10200.0, 0.0], 0.0).unwrap();
+    s4.ai.relocate(&mut s4.game, actor);
+    reach_fight(&mut s4, on_nav, 0.5);
+    assert_eq!(closes(&s4), 1, "physical relocation mid-combat must allow an immediate fresh path attempt: {:?}", s4.events(R_SB_NOTHING));
+}
+
+#[test]
+fn normal_reached_during_continuing_weapon_order_clears_combat_retry_but_preserves_melee_order_backoff() {
+    use fnv_game::use_weapon::WeaponUse;
+    let f = fixture();
+    let actor = FormId(R_SB_NOTHING);
+    let off_nav = [20000.0, 20000.0, 0.0];
+    let on_nav = [10500.0, 10900.0, 0.0];
+    let closes = |s: &Sim| s.events(R_SB_NOTHING).iter().filter(|e| matches!(e, AiEvent::Close { .. })).count();
+
+    // Part A: Combat -> continuing scripted ranged weapon order -> Normal -> drop order -> Fight 2
+    // inside the old retry window: stale combat `no_way_to` and `reach_fails` must already be cleared.
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(1.0);
+    reach_fight(&mut s, off_nav, 0.5);
+    assert!(out_of_reach(&s).is_none());
+    s.game.give_weapon_use(actor, WeaponUse::of_script(None, None, FormId::PLAYER_REF, 1, false, false, true, true, None));
+    s.run(0.5);
+    // Transition to Normal while the scripted weapon order is continuing (`ordered == true`).
+    s.game.stop_combat(actor);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(actor), State::Normal);
+    s.game.drop_weapon_use(actor);
+    // Fight 2 against an open route inside the old 2.0 s window closes in immediately.
+    reach_fight(&mut s, on_nav, 0.5);
+    assert_eq!(closes(&s), 1, "Normal during continuing weapon order must clear combat backoff: {:?}", s.events(R_SB_NOTHING));
+
+    // Also verify `reach_fails` was cleared during the continuing weapon order so Fight 2 needs REACH_TRIES.
+    let mut s2 = sim(&f, &[R_SB_NOTHING]);
+    s2.run(1.0);
+    reach_fight(&mut s2, off_nav, 0.5);
+    s2.game.give_weapon_use(actor, WeaponUse::of_script(None, None, FormId::PLAYER_REF, 1, false, false, true, true, None));
+    s2.run(0.5);
+    s2.game.stop_combat(actor);
+    s2.run(0.5);
+    s2.game.drop_weapon_use(actor);
+    reach_fight(&mut s2, off_nav, 0.5);
+    assert!(out_of_reach(&s2).is_none(), "Normal during continuing weapon order must clear reach_fails: {:?}", s2.events(R_SB_NOTHING));
+
+    // Part B: Persistent scripted melee movement staying in Normal preserves its own backoff
+    // after the one-shot combat-to-Normal transition cleanup.
+    let mut s3 = sim(&f, &[R_SB_NOTHING]);
+    s3.run(1.0);
+    s3.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), off_nav, 0.0).unwrap();
+    reach_fight(&mut s3, off_nav, 0.5);
+    s3.game.give_weapon_use(actor, WeaponUse::of_script(None, None, FormId::PLAYER_REF, 1, false, false, true, true, None));
+    s3.game.weapon_uses.get_mut(&actor).unwrap().reach = Some([100.0, 150.0]);
+    s3.run(0.5);
+    // Enter Normal while the scripted melee order continues: stale combat retry clears once,
+    // and the melee order's own `close_in` against `off_nav` starts a fresh 2.0 s backoff.
+    s3.game.stop_combat(actor);
+    s3.run(0.5);
+    assert_eq!(s3.game.awareness.state(actor), State::Normal);
+    assert_eq!(closes(&s3), 0);
+    // Move player back onto navmesh inside the 2.0 s window while staying in Normal on the
+    // SAME scripted melee order: same-order backoff must hold!
+    s3.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), on_nav, 0.0).unwrap();
+    s3.run(1.0);
+    assert_eq!(closes(&s3), 0, "same scripted melee order in Normal must preserve its own backoff: {:?}", s3.events(R_SB_NOTHING));
+    // Once the 2.0 s retry window expires, the melee order retries and closes in.
+    s3.run(1.5);
+    assert_eq!(closes(&s3), 1, "scripted melee order should retry after backoff window: {:?}", s3.events(R_SB_NOTHING));
+}
+
+#[test]
+fn normal_reached_during_overriding_walk_up_clears_combat_retry() {
+    let f = fixture();
+    let actor = FormId(R_SB_NOTHING);
+    let off_nav = [20000.0, 20000.0, 0.0];
+    let on_nav = [10500.0, 10900.0, 0.0];
+    let closes = |s: &Sim| s.events(R_SB_NOTHING).iter().filter(|e| matches!(e, AiEvent::Close { .. })).count();
+
+    // Part A: `no_way_to` cleared when Normal is reached during an overriding walk-up.
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(1.0);
+    reach_fight(&mut s, off_nav, 0.5);
+    assert_eq!(closes(&s), 0);
+    let from = s.feet(R_SB_NOTHING);
+    s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), [from[0] + 450.0, from[1], 0.0], 0.0).unwrap();
+    assert!(s.game.walk_up_greet(actor, None), "walk-up should start");
+    s.run(0.5);
+    // End combat while walk-up is actively overriding `alert_step`.
+    s.game.stop_combat(actor);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(actor), State::Normal);
+    assert!(s.game.walk_up_pending(actor).is_some(), "walk-up must still be active when Normal is processed");
+    s.game.walk_up_greets.remove(&actor);
+    // Fight 2 inside the old 2.0 s retry window must attempt immediately.
+    reach_fight(&mut s, on_nav, 0.5);
+    assert_eq!(closes(&s), 1, "Normal during walk-up must clear combat backoff: {:?}", s.events(R_SB_NOTHING));
+
+    // Part B: `reach_fails` is also cleared when Normal is reached during walk-up.
+    let mut s2 = sim(&f, &[R_SB_NOTHING]);
+    s2.run(1.0);
+    reach_fight(&mut s2, off_nav, 0.5);
+    let from2 = s2.feet(R_SB_NOTHING);
+    s2.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), [from2[0] + 450.0, from2[1], 0.0], 0.0).unwrap();
+    assert!(s2.game.walk_up_greet(actor, None));
+    s2.run(0.5);
+    s2.game.stop_combat(actor);
+    s2.run(0.5);
+    assert!(s2.game.walk_up_pending(actor).is_some());
+    s2.game.walk_up_greets.remove(&actor);
+    reach_fight(&mut s2, off_nav, 0.5);
+    assert!(out_of_reach(&s2).is_none(), "Normal during walk-up must clear reach_fails: {:?}", s2.events(R_SB_NOTHING));
+}
+
+#[test]
+fn follow_no_way_invalidates_on_package_switch_target_switch_unload_and_root() {
+    let mut f = fixture();
+    let pkg_a = FormId(P_WITH_PLAYER);
+    let pkg_b = FormId(0x8F0);
+    let def_b = f.data.package_defs[&pkg_a].clone();
+    f.data.package_defs.insert(pkg_b, def_b);
+
+    let (mate, player) = (FormId(R_COMPANION), FormId::PLAYER_REF);
+    let setup_companion = |s: &mut Sim<'_>| {
+        for (r, y) in [(player, 10250.0), (mate, 10050.0)] {
+            let p = s.game.world.get(r).unwrap();
+            (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10100.0, y, 0.0], [0.0; 3]);
+        }
+        s.ai.add(&s.game, mate).unwrap();
+        s.run(1.0);
+        // Player steps off Cell C's navmesh; accumulate follow backoff close to FOLLOW_NO_WAY_GIVE_UP.
+        s.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+        s.run(fnv_ai::carry::FOLLOW_NO_WAY_GIVE_UP - 20.0);
+    };
+
+    // (a) Package A -> Package B with the SAME target invalidates package A's retry timer and `since`.
+    let mut s = sim(&f, &[]);
+    setup_companion(&mut s);
+    s.game.other.package_lists.insert(FormId(N_COMPANION), vec![pkg_b]);
+    assert_eq!(s.game.evaluate_package(mate), Some(pkg_b));
+    s.run(0.5);
+    let pkg_b_first_retry = s.events(R_COMPANION).iter().find_map(|e| match e {
+        AiEvent::FollowNoWay { package, target, retry, .. } if *package == pkg_b && *target == player => Some(*retry),
+        _ => None,
+    });
+    assert_eq!(
+        pkg_b_first_retry,
+        Some(fnv_ai::alert::NO_WAY_RETRY_SECONDS),
+        "package B with same target must attempt immediately with fresh retry window: {:?}",
+        s.events(R_COMPANION)
+    );
+    // Running 40 s (past pkg_a's original FOLLOW_NO_WAY_GIVE_UP) must NOT give up pkg_b early.
+    s.run(40.0);
+    assert!(
+        !s.events(R_COMPANION).iter().any(|e| matches!(e, AiEvent::Unreachable { package, .. } if *package == pkg_b)),
+        "package B must not inherit package A's give-up timer: {:?}",
+        s.events(R_COMPANION)
+    );
+
+    // (b) Target A -> B -> A clears target A's retry state when switching to / walking to target B.
+    let mut s2 = sim(&f, &[]);
+    let (leader, dog1, dog2) = (FormId(R_TRAVEL), FormId(R_DOG), FormId(R_DOG2));
+    // Place leader on Cell C's navmesh, dog1 closer to leader, dog2 farther, so column order
+    // is [dog1, dog2] and dog2 follows dog1 (target A). Keep dog1 restrained so it stays a
+    // column member at the coordinates we put it in.
+    let p = s2.game.world.get(leader).unwrap();
+    (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10900.0, 10900.0, 0.0], [0.0; 3]);
+    let p = s2.game.world.get(dog1).unwrap();
+    (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10600.0, 10600.0, 0.0], [0.0; 3]);
+    let p = s2.game.world.get(dog2).unwrap();
+    (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10100.0, 10050.0, 0.0], [0.0; 3]);
+    s2.game.extra.entry(dog1).or_default().restrained = true;
+    s2.ai.add(&s2.game, dog1).unwrap();
+    s2.ai.add(&s2.game, dog2).unwrap();
+    s2.run(0.5);
+    // Move dog1 (target A) off Cell C's navmesh so dog2 accumulates follow_no_way on dog1.
+    s2.game.set_actor_place(dog1, Some(FormId(CELL_C)), [12000.0, 10500.0, 0.0], 0.0).unwrap();
+    s2.ai.relocate(&mut s2.game, dog1);
+    s2.run(fnv_ai::carry::FOLLOW_NO_WAY_GIVE_UP - 20.0);
+    let dog2_fails_a = |s: &Sim<'_>| {
+        s.events(R_DOG2)
+            .iter()
+            .filter_map(|e| match e {
+                AiEvent::FollowNoWay { target, retry, .. } if *target == dog1 => Some(*retry),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before_b = dog2_fails_a(&s2);
+    assert!(before_b.last().is_some_and(|&r| r > fnv_ai::alert::NO_WAY_RETRY_SECONDS), "{before_b:?}");
+    // Put dog1 into Cell A so `ahead_in_column` passes over dog1 and dog2 switches to leader (target B)
+    // and walks towards leader on Cell C's navmesh.
+    s2.game.set_actor_place(dog1, Some(FormId(CELL_A)), [150.0, 50.0, 0.0], 0.0).unwrap();
+    s2.ai.relocate(&mut s2.game, dog1);
+    s2.run(0.5);
+    assert!(
+        s2.events(R_DOG2).iter().any(|e| matches!(e, AiEvent::Follow { target, .. } if *target == leader)),
+        "dog2 must switch to and walk towards leader (target B): {:?}",
+        s2.events(R_DOG2)
+    );
+    // Return dog1 to Cell C off navmesh so dog2 switches back to dog1 (A -> B -> A):
+    // prior retry backoff and `since` for dog1 must have been cleared.
+    s2.game.set_actor_place(dog1, Some(FormId(CELL_C)), [12000.0, 10500.0, 0.0], 0.0).unwrap();
+    s2.ai.relocate(&mut s2.game, dog1);
+    s2.run(0.5);
+    let after_b = dog2_fails_a(&s2);
+    assert!(after_b.len() > before_b.len(), "returning to target A must attempt immediately: {after_b:?}");
+    assert_eq!(
+        after_b.last().copied(),
+        Some(fnv_ai::alert::NO_WAY_RETRY_SECONDS),
+        "returning to target A after walking to target B must reset backoff: {after_b:?}"
+    );
+    s2.run(40.0);
+    assert!(
+        !s2.events(R_DOG2).iter().any(|e| matches!(e, AiEvent::Unreachable { .. })),
+        "returning to target A after walking to target B must reset give-up timer: {:?}",
+        s2.events(R_DOG2)
+    );
+
+    // (c) Loaded-area departure and resumption invalidates `follow_no_way` (fresh backoff & `since`).
+    let mut s3 = sim(&f, &[]);
+    setup_companion(&mut s3);
+    let fails_before = s3.events(R_COMPANION).iter().filter(|e| matches!(e, AiEvent::FollowNoWay { .. })).count();
+    assert!(s3.ai.set_high(&s3.game, mate, false));
+    assert!(s3.ai.set_high(&s3.game, mate, true));
+    s3.run(0.5);
+    let retries_after: Vec<f64> = s3
+        .events(R_COMPANION)
+        .iter()
+        .filter_map(|e| match e {
+            AiEvent::FollowNoWay { retry, .. } => Some(*retry),
+            _ => None,
+        })
+        .skip(fails_before)
+        .collect();
+    assert_eq!(
+        retries_after.first().copied(),
+        Some(fnv_ai::alert::NO_WAY_RETRY_SECONDS),
+        "resuming after leaving loaded area must attempt immediately with fresh retry window: {retries_after:?}"
+    );
+    s3.run(40.0);
+    assert!(
+        !s3.events(R_COMPANION).iter().any(|e| matches!(e, AiEvent::Unreachable { package, .. } if *package == pkg_a)),
+        "resuming after leaving loaded area must reset give-up timer: {:?}",
+        s3.events(R_COMPANION)
+    );
+}
+
+#[test]
+fn stationary_follow_regaining_proximity_clears_follow_no_way_only_within_height_band() {
+    let f = fixture();
+    let (mate, player, package) = (FormId(R_COMPANION), FormId::PLAYER_REF, FormId(P_WITH_PLAYER));
+
+    // Part A: Leader steps off navmesh -> accumulates follow_no_way near FOLLOW_NO_WAY_GIVE_UP
+    // -> leader moves within horizontal range BUT > 256 units vertically (must NOT clear) ->
+    // leader moves off navmesh again -> still gives up on the original schedule!
+    let mut s_high = sim(&f, &[]);
+    for (r, y) in [(player, 10250.0), (mate, 10050.0)] {
+        let p = s_high.game.world.get(r).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10100.0, y, 0.0], [0.0; 3]);
+    }
+    s_high.ai.add(&s_high.game, mate).unwrap();
+    s_high.run(1.0);
+    s_high.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+    s_high.run(fnv_ai::carry::FOLLOW_NO_WAY_GIVE_UP - 20.0);
+    assert_eq!(s_high.ai.agents[&mate].activity, Activity::There);
+    // Horizontally within keep + FOLLOW_SLACK, but 400 units above (> 256.0 height band).
+    s_high.game.world.get(player).unwrap().pos = [10100.0, 10150.0, 400.0];
+    s_high.run(1.0);
+    assert_eq!(s_high.ai.agents[&mate].activity, Activity::There);
+    // Back off navmesh: original `since` was NOT cleared, so it gives up within 40 s.
+    s_high.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+    s_high.run(40.0);
+    assert!(
+        s_high.events(R_COMPANION).iter().any(|e| matches!(e, AiEvent::Unreachable { package: p, .. } if *p == package)),
+        "leader > 256 units vertically above must not clear stationary follow_no_way: {:?}",
+        s_high.events(R_COMPANION)
+    );
+
+    // Part B: Leader walks back within BOTH horizontal (keep + FOLLOW_SLACK) and vertical
+    // (<= 256.0) proximity while follower stays stationary (`Activity::There`), then becomes
+    // unreachable again: new failure starts fresh at NO_WAY_RETRY_SECONDS with fresh 180 s `since`.
+    let mut s = sim(&f, &[]);
+    for (r, y) in [(player, 10250.0), (mate, 10050.0)] {
+        let p = s.game.world.get(r).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_C)), [10100.0, y, 0.0], [0.0; 3]);
+    }
+    s.ai.add(&s.game, mate).unwrap();
+    s.run(1.0);
+    s.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+    s.run(fnv_ai::carry::FOLLOW_NO_WAY_GIVE_UP - 20.0);
+    assert_eq!(s.ai.agents[&mate].activity, Activity::There);
+    let fails_before = s.events(R_COMPANION).iter().filter(|e| matches!(e, AiEvent::FollowNoWay { .. })).count();
+    assert!(fails_before >= 1);
+
+    // Leader walks back within following distance and height band while follower stays stationary.
+    s.game.world.get(player).unwrap().pos = [10100.0, 10200.0, 0.0];
+    s.run(0.5);
+    assert_eq!(s.ai.agents[&mate].activity, Activity::There);
+
+    // Leader steps off navmesh again: must attempt immediately with initial NO_WAY_RETRY_SECONDS
+    // and must NOT give up within 40 s (fresh FOLLOW_NO_WAY_GIVE_UP window).
+    s.game.world.get(player).unwrap().pos = [12000.0, 10500.0, 0.0];
+    s.run(0.5);
+    let retries_after: Vec<f64> = s
+        .events(R_COMPANION)
+        .iter()
+        .filter_map(|e| match e {
+            AiEvent::FollowNoWay { retry, .. } => Some(*retry),
+            _ => None,
+        })
+        .skip(fails_before)
+        .collect();
+    assert_eq!(
+        retries_after.first().copied(),
+        Some(fnv_ai::alert::NO_WAY_RETRY_SECONDS),
+        "regaining proximity while stationary must reset retry backoff: {retries_after:?}"
+    );
+    s.run(40.0);
+    assert!(
+        !s.events(R_COMPANION).iter().any(|e| matches!(e, AiEvent::Unreachable { package: p, .. } if *p == package)),
+        "regaining proximity while stationary must reset FOLLOW_NO_WAY_GIVE_UP timer: {:?}",
+        s.events(R_COMPANION)
+    );
+}
+
 // ---- #5544: what others hold, and idle markers off the sandbox ---------------------
 
 /// The player on `chair` (state 3, seated), or up again.
@@ -9721,4 +10451,134 @@ fn a_fighter_held_by_its_guard_package_does_not_follow_through_a_door() {
     assert_eq!(s.game.door_pursuit(loner), None);
     run_taking_moves(&mut s, 4.0);
     assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_A)));
+}
+
+/// Helper: simulate a seamless door crossing (`Game::complete_door_crossing`) from the
+/// player's current cell into `to_cell` at `to_pos` through `door`, leaving the old cell
+/// staged in the AI's high process.
+fn seamless_cross(s: &mut Sim, door: u32, to_cell: u32, to_pos: [f32; 3]) -> f64 {
+    let player = FormId::PLAYER_REF;
+    let from = s.game.world.peek(player).map(|p| (p.cell, p.pos));
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(to_cell)), to_pos, [0.0; 3]);
+    }
+    s.game.complete_door_crossing(FormId(door), Some(FormId(to_cell)), from);
+    s.game.time
+}
+
+/// Seamless doors (#5580, #5771): a fighter fighting the player in the place left follows
+/// through a seamless crossing (`Game::complete_door_crossing`) after `DOOR_PURSUIT_DELAY`,
+/// runs to the door on the staged place's navmesh (`AiEvent::ToDoor`), arrives beside the
+/// player with `brought_along` set, and continues fighting in the destination cell.
+#[test]
+fn a_fighter_follows_the_player_through_a_seamless_door_after_a_delay() {
+    use fnv_game::door_pursuit::{DOOR_PURSUIT_APART, DOOR_PURSUIT_DELAY, DOOR_PURSUIT_RUN_SPEED};
+    const START_LONER: [f32; 3] = [350.0, 50.0, 0.0];
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    let (loner, player) = (FormId(R_LONER), FormId::PLAYER_REF);
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_A)), [60.0, 60.0, 0.0], [0.0; 3]);
+    }
+    assert!(s.game.start_combat(loner, player));
+    s.run(0.5);
+
+    let crossed = seamless_cross(&mut s, SCRIPT_DOOR, CELL_B, SCRIPT_DEST);
+    assert_eq!(s.game.door_pursuit(loner), Some(FormId(SCRIPT_DOOR)));
+    let mut came = None;
+    for _ in 0..12 {
+        run_taking_moves(&mut s, 0.5);
+        if came.is_none() && s.game.cell_of(loner) == Some(FormId(CELL_B)) {
+            came = Some(s.game.time - crossed);
+        }
+    }
+    let came = came.expect("the fighter followed through the seamless door into cell B");
+    let latest = DOOR_PURSUIT_DELAY + f64::from(dist(START_LONER, [0.0; 3]) / DOOR_PURSUIT_RUN_SPEED) + 0.5;
+    assert!(came >= DOOR_PURSUIT_DELAY && came <= latest, "came through {came:.1} s after crossing");
+    assert!(s.events(R_LONER).iter().any(|e| matches!(e, AiEvent::ToDoor { target, .. } if *target == player)), "ran to the door");
+    assert!(s.game.brought_along.contains(&loner));
+    assert!(s.game.awareness.state(loner).in_combat());
+    assert!(s.game.awareness.get(loner).is_some_and(|a| a.targets.contains_key(&player)));
+    assert_eq!(s.game.door_pursuit(loner), None);
+    let (at, pp) = (s.game.world.peek(loner).unwrap().pos, s.game.world.peek(player).unwrap().pos);
+    assert!(dist(at, pp) >= DOOR_PURSUIT_APART - 0.5, "{at:?} against the player at {pp:?}");
+}
+
+/// Stepping back across a seamless door into the staged place before `earliest`/`latest`
+/// cancels the pending pursuit immediately so the fighter does not keep running to the door
+/// past the player.
+#[test]
+fn a_seamless_door_pursuit_is_cancelled_immediately_when_the_player_steps_back() {
+    let mut f = fixture();
+    f.refs.refs.get_mut(&FormId(SCRIPT_DEST_DOOR)).unwrap().teleport = Some(fnv_sim::refs::Teleport {
+        door: FormId(SCRIPT_DOOR),
+        pos: [60.0, 60.0, 0.0],
+        rot: [0.0; 3],
+        no_alarm: false,
+    });
+    let mut s = sim(&f, &[R_LONER]);
+    let (loner, player) = (FormId(R_LONER), FormId::PLAYER_REF);
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_A)), [60.0, 60.0, 0.0], [0.0; 3]);
+    }
+    assert!(s.game.start_combat(loner, player));
+    s.run(0.5);
+
+    seamless_cross(&mut s, SCRIPT_DOOR, CELL_B, SCRIPT_DEST);
+    assert_eq!(s.game.door_pursuit(loner), Some(FormId(SCRIPT_DOOR)));
+    run_taking_moves(&mut s, 0.5);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_A)), "still on the staged side before delay");
+
+    // Step back across the partner door well before DOOR_PURSUIT_DELAY (1.7 s).
+    seamless_cross(&mut s, SCRIPT_DEST_DOOR, CELL_A, [60.0, 60.0, 0.0]);
+    assert_eq!(s.game.door_pursuit(loner), None, "cancelled immediately at step-back");
+    run_taking_moves(&mut s, 3.0);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_A)), "stays fighting in cell A");
+    assert!(!s.game.brought_along.contains(&loner));
+    assert!(s.game.awareness.state(loner).in_combat());
+}
+
+/// A pursuer that just came through a seamless door is not dragged right back within
+/// `DOOR_PURSUIT_COOLDOWN`, and becomes eligible again once the cooldown elapses.
+#[test]
+fn a_seamless_door_pursuit_cooldown_prevents_door_thrashing() {
+    use fnv_game::door_pursuit::DOOR_PURSUIT_COOLDOWN;
+    let mut f = fixture();
+    f.refs.refs.get_mut(&FormId(SCRIPT_DEST_DOOR)).unwrap().teleport = Some(fnv_sim::refs::Teleport {
+        door: FormId(SCRIPT_DOOR),
+        pos: [60.0, 60.0, 0.0],
+        rot: [0.0; 3],
+        no_alarm: false,
+    });
+    let mut s = sim(&f, &[R_LONER]);
+    let (loner, player) = (FormId(R_LONER), FormId::PLAYER_REF);
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_A)), [60.0, 60.0, 0.0], [0.0; 3]);
+    }
+    assert!(s.game.start_combat(loner, player));
+    s.run(0.5);
+
+    seamless_cross(&mut s, SCRIPT_DOOR, CELL_B, SCRIPT_DEST);
+    run_taking_moves(&mut s, 4.0);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_B)));
+
+    // Step back immediately while still inside DOOR_PURSUIT_COOLDOWN.
+    seamless_cross(&mut s, SCRIPT_DEST_DOOR, CELL_A, [60.0, 60.0, 0.0]);
+    assert_eq!(s.game.door_pursuit(loner), None, "cooldown blocks immediate re-pursuit");
+    run_taking_moves(&mut s, DOOR_PURSUIT_COOLDOWN + 0.5);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_B)), "did not follow during cooldown");
+
+    // Return to CELL_B, re-engage, then cross back to CELL_A after cooldown has expired.
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos) = (Some(FormId(CELL_B)), SCRIPT_DEST);
+    }
+    assert!(s.game.start_combat(loner, player));
+    s.run(0.2);
+    seamless_cross(&mut s, SCRIPT_DEST_DOOR, CELL_A, [60.0, 60.0, 0.0]);
+    assert_eq!(s.game.door_pursuit(loner), Some(FormId(SCRIPT_DEST_DOOR)), "eligible again after cooldown");
 }
