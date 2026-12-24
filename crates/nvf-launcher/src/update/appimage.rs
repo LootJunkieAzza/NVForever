@@ -150,11 +150,13 @@ impl ImageFile {
 
     /// The version just put in place did not start: `current`, which was kept a moment ago, gets
     /// the name back. The other one is not kept, it does not run here.
-    pub fn put_back(&self, current: &str, game: Option<&GameInstall>) -> Result<(), String> {
+    pub fn put_back(&mut self, current: &str, game: Option<&GameInstall>) -> Result<(), String> {
         guard_write(&self.path, game).map_err(|e| e.to_string())?;
         let _lock = self.lock()?;
         let kept = self.kept_as(current);
         fs::rename(&kept, &self.path).map_err(|e| format!("{}: {e}", kept.display()))?;
+        // The same file as before where it was kept as a hard link, else a copy of it.
+        self.id = file_id(&self.path);
         self.sync_dir();
         Ok(())
     }
@@ -553,13 +555,21 @@ mod tests {
         let d = tmp("put");
         let file = d.join("apps").join(APPIMAGE_FILE);
         image(&file, "1.0.0", "");
-        let own = ImageFile::new(&file);
+        let mut own = ImageFile::new(&file);
         own.install(&ready(&d, "1.1.0", ""), "1.0.0", None).unwrap();
         assert_eq!(own.put_back("1.0.0", None), Ok(()));
         assert_eq!((is(&file), names(&d.join("apps"))), ("1.0.0".into(), vec![APPIMAGE_FILE.to_string()]));
         assert_eq!(own.check(None), Ok(()), "the very file this launcher runs from");
         assert!(own.put_back("1.0.0", None).is_err(), "none is kept now");
         assert_eq!(is(&file), "1.0.0");
+        // A file system without hard links keeps a copy: another file with the same version.
+        own.install(&ready(&d, "1.1.0", ""), "1.0.0", None).unwrap();
+        let kept = own.kept_as("1.0.0");
+        let copy = d.join("copy");
+        fs::copy(&kept, &copy).unwrap();
+        fs::rename(&copy, &kept).unwrap();
+        assert_eq!(own.put_back("1.0.0", None), Ok(()));
+        assert_eq!(own.check(None), Ok(()), "the next update can go in");
         let _ = fs::remove_dir_all(&d);
     }
 

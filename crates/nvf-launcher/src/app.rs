@@ -1474,7 +1474,8 @@ impl App {
         self.upd = Upd::Idle;
         self.upd_open = false;
         let (new, old) = (shown_version(new), shown_version(version()));
-        let back = self.image.as_ref().map_or(Ok(()), |i| i.put_back(version(), self.game().as_ref()));
+        let game = self.game();
+        let back = self.image.as_mut().map_or(Ok(()), |i| i.put_back(version(), game.as_ref()));
         self.message = Some((
             match back {
                 Ok(()) => format!("{new} did not start ({e}), so {old} was put back."),
