@@ -124,3 +124,37 @@ fn a_slide_up_and_across_climbs_onto_a_ledge_it_rises_over() {
     assert!((c.feet[0] + 10.0).abs() < 0.01, "back across: x {}", c.feet[0]);
     assert!(c.feet[2] < 3.0, "down on the floor: z {}", c.feet[2]);
 }
+
+#[test]
+fn a_slide_into_and_out_of_water_starts_and_ends_swimming() {
+    let mut w = floor_world();
+    let p = CharacterParams::default();
+    let surface = 300.0;
+    w.set_water(crate::WaterArea::Interior, Some(surface));
+    let dt = w.params.dt;
+    let mut c = w.add_character(1, p, [0.0, 0.0, surface + 50.0]);
+    let go = |w: &mut PhysWorld, c: &mut Character, dz: f32| {
+        w.slide_character(c, [0.0, 0.0, dz], dt);
+        w.step();
+    };
+    go(&mut w, &mut c, -60.0);
+    assert!(!c.swimming, "wading in the air's edge, 10 under");
+    go(&mut w, &mut c, -p.swim_depth);
+    assert!(c.swimming && !c.grounded, "deep enough");
+    go(&mut w, &mut c, 50.0);
+    assert!(c.swimming, "still in the water");
+    go(&mut w, &mut c, -1000.0);
+    assert!(c.swimming && !c.grounded && c.feet[2] < 5.0, "on the deep bed, z {}", c.feet[2]);
+    go(&mut w, &mut c, surface + 20.0);
+    assert!(!c.swimming, "out of the water");
+    // A bed shallower than the wading depth: standing there ends it.
+    w.set_water(crate::WaterArea::Interior, Some(p.wade_depth - 10.0));
+    c.swimming = true;
+    go(&mut w, &mut c, -1000.0);
+    assert!(!c.swimming && c.grounded, "stands on the shallow bed");
+    // No water at all.
+    w.set_water(crate::WaterArea::Interior, None);
+    c.swimming = true;
+    go(&mut w, &mut c, 0.0);
+    assert!(!c.swimming);
+}

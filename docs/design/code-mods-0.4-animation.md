@@ -1267,6 +1267,12 @@ landings (a parkour controller ported to a mod) needs all of the motion. [design
   controller's gap and `SLIDE_GROUND_REACH` (2 units) under it, which footsteps, the
   intent's `ground` and other rules read. A cell not loaded yet holds the player, as the
   engine's own step does. A stunned player is held still (`hold_still`). [design]
+- **Water.** The move stays the mod's in water too (no strokes, no float), but the
+  character swims or not by the depths the engine's controller goes by (`swim_depth`,
+  `wade_depth`), so the intent's stance, the clips and the breath tell the truth; the feet
+  above the surface end it. [design]
+- **A script's velocity** (`SetActorVelocity`, #8370) on the player is dropped under the
+  claim, as under a pass-through; an actor's acts for the frame's steps as always. [design]
 - **Where it acts.** `codemod_p4a::pick_root_motion_mode` gives the mode with the mover's
   output; `RootMotionOverride::player_full` carries the frame's displacement to
   `player::step`, which moves the capsule by it spread over the frame's physics steps,
@@ -1325,6 +1331,12 @@ each side above 0 and at most 20000 units, colour channels 0 to 1, 1024 solids p
 (`ScopeEvent::OwnerRetired`). They are not saved; a mod builds them again when it
 starts. After a travel the engine puts every collider back (`PhysState::travel_serial`),
 as a travel may rebuild the physics world.
+
+**A solid belongs to no place.** It has coordinates and no cell or worldspace, so it stands
+there, drawn and solid, in every worldspace and interior the player goes to until the mod
+takes it out. A mod for one place watches where the player is (`world-builder-v04.current-place`
+or `game-query`) and removes its solids on leaving. A place given with the solid would be
+a new function beside this one. [design]
 
 ## 35. `first-person`: the posed body in first person, at the mod's eye (2026-12-17) [design]
 

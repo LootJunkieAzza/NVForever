@@ -327,8 +327,16 @@ impl Phase4aBridge {
     }
 
     /// The mods' `greybox` solids by (owner, token), with a count that changes whenever
-    /// they do (§34).
-    pub fn solids(&self) -> (u64, Vec<OwnedSolid>) {
+    /// they do (§34); nothing, and nothing copied, while the count is still `seen`.
+    pub fn solids_since(&self, seen: Option<u64>) -> Option<(u64, Vec<OwnedSolid>)> {
+        if seen == Some(self.lock().solids_rev) {
+            return None;
+        }
+        Some(self.solids())
+    }
+
+    /// All the solids, with their count.
+    fn solids(&self) -> (u64, Vec<OwnedSolid>) {
         let inner = self.lock();
         (inner.solids_rev, inner.solids.iter().map(|(k, v)| (k.clone(), *v)).collect())
     }
@@ -1898,10 +1906,10 @@ pub struct GreyboxColliders {
 }
 
 impl GreyboxColliders {
-    /// A free synthetic FormID.
-    fn free_id(&self) -> Option<u32> {
+    /// The synthetic FormIDs free now, lowest first.
+    fn free_ids(&self) -> impl Iterator<Item = u32> {
         let used: std::collections::BTreeSet<u32> = self.installed.values().map(|(id, _)| *id).collect();
-        (GREYBOX_SOLID_FORM_BASE..GREYBOX_SOLID_FORM_END).find(|id| !used.contains(id))
+        (GREYBOX_SOLID_FORM_BASE..GREYBOX_SOLID_FORM_END).filter(move |id| !used.contains(id))
     }
 }
 
@@ -1913,11 +1921,8 @@ pub fn sync_greybox_colliders(
     mut state: ResMut<GreyboxColliders>,
 ) {
     let (Some(bridge), Some(mut phys)) = (bridge, phys) else { return };
-    let (rev, solids) = bridge.solids();
     let travelled = phys.travel_serial != state.travel;
-    if state.rev == Some(rev) && !travelled {
-        return;
-    }
+    let Some((rev, solids)) = bridge.solids_since(state.rev.filter(|_| !travelled)) else { return };
     state.rev = Some(rev);
     state.travel = phys.travel_serial;
     let wanted: BTreeMap<_, _> = solids.into_iter().collect();
@@ -1932,11 +1937,12 @@ pub fn sync_greybox_colliders(
         state.installed.remove(&k);
     }
     let mut added = 0;
+    let mut free = state.free_ids();
     for (k, s) in wanted {
         if state.installed.contains_key(&k) {
             continue;
         }
-        let Some(id) = state.free_id() else {
+        let Some(id) = free.next() else {
             warn!("codemod greybox: no free collider id for another solid ({} in the world)", state.installed.len());
             break;
         };
@@ -2043,7 +2049,11 @@ mod tests {
             assert!(GREYBOX_SOLID_FORM_END <= fnv_codemod::phase2c1::CODEMOD_QUEST_FORM_BASE);
             assert!(GREYBOX_SOLID_FORM_END <= crate::radio::CODEMOD_RADIO_SYNTH_START);
         }
-        assert_eq!(GreyboxColliders::default().free_id(), Some(GREYBOX_SOLID_FORM_BASE));
+        let mut colliders = GreyboxColliders::default();
+        assert_eq!(colliders.free_ids().next(), Some(GREYBOX_SOLID_FORM_BASE));
+        let solid = Solid { min: [0.0; 3], max: [1.0; 3], color: [0.0; 3] };
+        colliders.installed.insert((owner("a"), HandleToken::new(1).unwrap()), (GREYBOX_SOLID_FORM_BASE + 1, solid));
+        assert_eq!(colliders.free_ids().take(2).collect::<Vec<_>>(), [GREYBOX_SOLID_FORM_BASE, GREYBOX_SOLID_FORM_BASE + 2], "each once, none taken");
     }
 
     #[test]
@@ -2061,6 +2071,9 @@ mod tests {
         let (rev1, two) = bridge.solids();
         assert_eq!(two.len(), 2);
         assert_ne!(rev0, rev1, "a change shows in the count");
+        assert!(bridge.solids_since(Some(rev1)).is_none(), "nothing copied while nothing changed");
+        assert!(bridge.solids_since(Some(rev0)).is_some_and(|(r, s)| r == rev1 && s.len() == 2));
+        assert!(bridge.solids_since(None).is_some(), "asked for whatever the count (a travel)");
         assert_eq!(two[0].1, Solid { min: [0.0; 3], max: [10.0, 20.0, 30.0], color: [1.0, 0.0, 0.0] });
         bridge.apply_actions(&[Phase4aAction::Command { owner: a.clone(), command: Phase4aCommand::RemoveSolid { token: t(1) } }]);
         assert_eq!(bridge.solids().1.len(), 1);

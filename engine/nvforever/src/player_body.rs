@@ -5916,9 +5916,6 @@ impl Seen {
     }
 }
 
-/// Show the camera `seen` of the third-person rig, and the first-person rig or not.
-///
-/// `hidden` (photo mode's Hide Player): neither is seen, whatever the view.
 /// What first person sees of the body under a code mod's first-person body (§35): all
 /// of it, arms, hands and weapon included, but the head (the camera is inside it).
 /// `no_hands`: through a scope or while the classic VATS chooses targets, the arms and
@@ -5927,6 +5924,9 @@ fn mod_first_seen(out_of_view: bool, no_hands: bool) -> Seen {
     Seen { body: !out_of_view, head: false, arms: !no_hands, weapon: !no_hands }
 }
 
+/// Show the camera `seen` of the third-person rig, and the first-person rig or not.
+///
+/// `hidden` (photo mode's Hide Player): neither is seen, whatever the view.
 fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&mut Visibility>, seen: Seen, first: bool, hidden: bool) {
     let (seen, first) = if hidden { (Seen { body: false, head: false, arms: false, weapon: false }, false) } else { (seen, first) };
     let third = &mut body.third;

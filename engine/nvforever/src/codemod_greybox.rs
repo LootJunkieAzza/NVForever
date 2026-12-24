@@ -26,10 +26,7 @@ pub fn draw_greybox(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(bridge) = bridge else { return };
-    let (rev, solids) = bridge.solids();
-    if state.rev == Some(rev) {
-        return;
-    }
+    let Some((rev, solids)) = bridge.solids_since(state.rev) else { return };
     state.rev = Some(rev);
     for e in state.entities.drain(..) {
         commands.entity(e).try_despawn();

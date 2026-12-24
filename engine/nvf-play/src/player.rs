@@ -2246,9 +2246,16 @@ fn step(
         if !phys.ready_at(feet) {
             meter.skip();
             status.waiting_frames += 1;
+            // Nothing steps: a pending `SetActorVelocity` is dropped, as on the engine's
+            // own waiting frames below (#8370) [design].
+            phys.player_script_vel.clear();
+            clear_npc_script_vel(&mut phys.npcs);
             return;
         }
         lunge.knock = None;
+        // The mod owns the whole movement: a script's velocity on the player is dropped,
+        // as under the pass-through; the others' acts for this frame's steps (#8370).
+        phys.player_script_vel.clear();
         intent.jump = false;
         player.placed = None;
         // The mod turns the player too (`motion-out.facing`), as in the pass-through.
@@ -2264,6 +2271,9 @@ fn step(
         let steps = n.max(1);
         let part = [d[0] / steps as f32, d[1] / steps as f32, d[2] / steps as f32];
         let step_dt = if n > 0 { p.world.params.dt } else { time.delta_secs() };
+        if n > 0 {
+            apply_npc_script_z(&mut p.npcs);
+        }
         for _ in 0..steps {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
@@ -2275,6 +2285,9 @@ fn step(
                 p.world.step();
                 meter.tick(began, p.npcs.len(), listed);
             }
+        }
+        if n > 0 {
+            clear_npc_script_vel(&mut p.npcs);
         }
         p.player_lift.reset();
         inertia.reset();

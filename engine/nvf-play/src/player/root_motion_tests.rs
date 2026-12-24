@@ -168,3 +168,55 @@ fn a_mod_moving_the_player_whole_turns_them_by_its_facing() {
     walk(&mut app, 3);
     assert!((heading(&app) + 0.5).abs() < 1e-6, "kept {}", heading(&app));
 }
+
+/// `SetActorVelocity` under a mod's whole movement (#8370): the player's is dropped, an
+/// actor's acts for one stepped frame, and neither is left to fire later.
+#[test]
+fn a_script_velocity_under_a_whole_movement_claim_lasts_one_frame() {
+    let mut app = walk_scene_with(RootMotionOverride {
+        player_full: Some([0.0; 3]),
+        ..Default::default()
+    });
+    let start = walk(&mut app, 5);
+    let npc_start = npc_feet(&app);
+    {
+        let mut phys = app.world_mut().resource_mut::<PhysState>();
+        assert!(phys.apply_script_velocity(fnv_sim::FormId::PLAYER_REF.0, [Some(300.0), None, Some(300.0)]));
+        assert!(phys.apply_script_velocity(NPC, [Some(300.0), None, None]));
+    }
+    let dt = app.world().resource::<PhysState>().world.params.dt;
+    let after = walk(&mut app, 1);
+    assert!((0..3).all(|i| (after[i] - start[i]).abs() < 0.5), "the mod moves the player: {start:?} {after:?}");
+    let npc_after = npc_feet(&app);
+    let gone = npc_after[0] - npc_start[0];
+    assert!((gone - 300.0 * dt).abs() < 300.0 * dt * 0.2, "one frame of it: {gone}");
+    {
+        let phys = app.world().resource::<PhysState>();
+        assert!(phys.player_script_vel.is_empty() && phys.npcs[&NPC].script_vel.is_empty(), "neither stays pending");
+    }
+    // The claim over: the game's own movement does not find the old velocity.
+    app.world_mut().resource_mut::<RootMotionOverride>().player_full = None;
+    let later = walk(&mut app, 10);
+    assert!((later[0] - start[0]).abs() < 1.0, "thrown late: {start:?} {later:?}");
+    assert!((npc_feet(&app)[0] - npc_after[0]).abs() < 1.0, "the actor stopped");
+}
+
+/// A cell not loaded yet holds the player under the claim, and drops what is pending.
+#[test]
+fn a_script_velocity_waiting_for_a_cell_under_the_claim_is_dropped() {
+    let mut app = walk_scene_with(RootMotionOverride {
+        player_full: Some([0.0; 3]),
+        ..Default::default()
+    });
+    walk(&mut app, 2);
+    {
+        let mut phys = app.world_mut().resource_mut::<PhysState>();
+        phys.cells.clear();
+        assert!(phys.apply_script_velocity(fnv_sim::FormId::PLAYER_REF.0, [Some(300.0), None, None]));
+        assert!(phys.apply_script_velocity(NPC, [Some(300.0), None, None]));
+    }
+    walk(&mut app, 1);
+    assert_eq!(app.world().resource::<Status>().waiting_frames, 1);
+    let phys = app.world().resource::<PhysState>();
+    assert!(phys.player_script_vel.is_empty() && phys.npcs[&NPC].script_vel.is_empty());
+}

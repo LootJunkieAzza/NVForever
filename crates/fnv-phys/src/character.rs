@@ -864,7 +864,7 @@ impl PhysWorld {
     /// controller's next [`Self::move_character`] goes on from it (a jump keeps rising, a
     /// run keeps its speed); `grounded` is whether the move ended within
     /// [`SLIDE_GROUND_REACH`] of something the slope limit would let the character stand on
-    /// (not for a move straight up).
+    /// (not for a move straight up). `swimming` follows the water's depth where it ended.
     pub fn slide_character(&mut self, c: &mut Character, delta: [f32; 3], dt: f32) -> CharacterStep {
         self.update_queries_for(crate::world::QueryConsumer::Controller);
         let k = self.k;
@@ -917,6 +917,19 @@ impl PhysWorld {
         c.grounded = floor && (delta[2] <= 0.0 || delta[0].hypot(delta[1]) > 1e-3);
         if c.grounded {
             c.vertical_speed = 0.0;
+        }
+        // Swimming or not, by the depths the controller goes by, for what reads it (the
+        // clips, the breath, the mod's own `intent`); the move stays the mod's. The feet
+        // over the surface end it here: no sinking back to the float under the mod.
+        let depth = self.water_surface_for(c.feet).map(|s| s - c.feet[2]);
+        c.swimming = match depth {
+            None => false,
+            Some(d) if c.grounded => d >= c.params.wade_depth,
+            Some(d) => d >= c.params.swim_depth || (c.swimming && d > 0.0),
+        };
+        if c.swimming {
+            // A swimmer is never on the ground, as in `move_character` [design].
+            c.grounded = false;
         }
         c.held = None;
         c.perch_base = None;
