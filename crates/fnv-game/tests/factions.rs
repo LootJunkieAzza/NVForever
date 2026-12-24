@@ -301,7 +301,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(CELL)));
     g
 }
@@ -692,6 +692,85 @@ fn an_ally_that_sees_a_fight_helps() {
     fighting(&mut g, OWN_REF, SPAWN_HIGH_REF);
     assert_eq!(g.call_allies(), 0);
     assert!(!g.would_attack(helper, FormId(SPAWN_HIGH_REF)));
+}
+
+/// A detection round keeps each actor's Aggression and kinship facts while allies take up
+/// fights (`Game::call_allies`); outside a round each is read afresh. Random fights among
+/// the fixture's actors, with grudges, teammates, cowards and frenzied actors among them:
+/// who joins, in what order, and everything noted is the same.
+#[test]
+fn allies_join_the_same_fights_with_the_rounds_kept_facts_and_without() {
+    const SET_AV: u16 = 0x100F;
+    const ACTORS: [u32; 16] = [
+        LEADER_REF, MEMBER_REF, SECOND_REF, OWN_REF, SPAWN_REF, SPAWN_HIGH_REF, LIST_REF, HELPER_REF, BANDIT_REF, WATCHMAN_REF, LOAFER_REF, GANGER_A_REF, GANGER_B_REF, COWARD_REF, LURKER_REF,
+        HOUND_REF,
+    ];
+    let f = fixture();
+    let (mut joins, mut cowards, mut dangers) = (0, 0, 0);
+    for seed in 0..300u64 {
+        let run = |in_round: bool| {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut below = |n: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 16) % n
+            };
+            let mut g = game(&f);
+            for r in ACTORS {
+                // Mostly aggressive, now and then frenzied; every Assistance; cowards too.
+                let aggression = [0, 1, 1, 2, 2, 3][below(6) as usize];
+                for (code, v) in [(av::AGGRESSION, aggression), (av::ASSISTANCE, below(3)), (av::CONFIDENCE, below(4))] {
+                    call(&mut g, SET_AV, r, &[ArgValue::Enum(code), ArgValue::Value(Value::Num(v as f64))]);
+                }
+                match below(16) {
+                    0 => g.extra.entry(FormId(r)).or_default().teammate = true,
+                    1 => g.extra.entry(FormId(r)).or_default().dead = true,
+                    _ => {}
+                }
+            }
+            let any = |n: u64| if n == 16 { PLAYER } else { ACTORS[n as usize] };
+            for _ in 0..8 {
+                let (a, b) = (any(below(16)), any(below(17)));
+                if a != b {
+                    fighting(&mut g, a, b);
+                }
+            }
+            for _ in 0..3 {
+                let (a, b) = (any(below(16)), any(below(17)));
+                g.provocations.grudges.insert((FormId(a), FormId(b)), Grudge { why: Why::Assault, since: g.time });
+            }
+            for a in ACTORS {
+                for b in ACTORS.into_iter().chain([PLAYER]) {
+                    if a != b && below(3) > 0 {
+                        g.detection.pairs.insert((FormId(a), FormId(b)), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+                    }
+                }
+            }
+            g.provocations.take_notes();
+            let mut joined = Vec::new();
+            // The second time finds the grudges of the first.
+            for _ in 0..2 {
+                if in_round {
+                    g.begin_detection_round();
+                    g.end_detection_hostility();
+                }
+                joined.push(g.call_allies());
+                // Nothing kept outlasts the step: the rest of the round reads afresh.
+                let kept: Vec<bool> = ACTORS.iter().flat_map(|&a| ACTORS.map(|b| (a, b))).map(|(a, b)| g.would_attack(FormId(a), FormId(b))).collect();
+                g.end_detection_round();
+                let afresh: Vec<bool> = ACTORS.iter().flat_map(|&a| ACTORS.map(|b| (a, b))).map(|(a, b)| g.would_attack(FormId(a), FormId(b))).collect();
+                assert_eq!(kept, afresh, "seed {seed}");
+            }
+            (joined, g.provocations.grudges.clone(), g.provocations.stayed_out.clone(), g.provocations.take_notes(), g.awareness.actors.clone())
+        };
+        let (kept, afresh) = (run(true), run(false));
+        assert_eq!(kept, afresh, "seed {seed}");
+        joins += kept.0.iter().sum::<usize>();
+        cowards += kept.2.len();
+        dangers += kept.1.values().filter(|g| matches!(g.why, Why::Assault)).count().saturating_sub(3);
+    }
+    assert!(joins > 1000 && cowards > 100 && dangers > 10, "too little happened: {joins} joins, {cowards} cowards, {dangers} dangers");
 }
 
 #[test]
@@ -1130,6 +1209,57 @@ fn a_shared_faction_does_not_make_enemies_kin() {
     let (a, b) = (FormId(GANGER_A_REF), FormId(GANGER_B_REF));
     assert!(!g.kin(a, b));
     assert!(g.would_attack(a, b) && !g.would_attack(b, a));
+}
+
+#[test]
+fn a_negative_record_rank_is_no_membership_of_a_divided_faction() {
+    // Peer review on #8814: an actor record listing the Idlers at a negative rank is not an
+    // idler (GetInFaction 0, `factions_of`), so with every listing negative the Idlers hold
+    // no one and are no divided faction.
+    let mut f = fixture();
+    for a in f.data.actors.values_mut() {
+        for (_, rank) in a.factions.iter_mut().filter(|(faction, _)| *faction == FormId(IDLERS)) {
+            *rank = -1;
+        }
+    }
+    assert!(!f.data.divided_faction(FormId(IDLERS)));
+}
+
+#[test]
+fn kin_by_a_faction_that_takes_no_side_do_not_take_up_each_others_fights() {
+    // #8576: the bandit (a raider and an idler) fights the player, its faction's enemy.
+    // The Idlers name no reactions and hold the bandit and the watchman, whose factions
+    // are at war: no side of a fight. The loafer is an idler only, so its records take
+    // no side. It is the bandit's kin (they never fight each other), but it neither
+    // joins the bandit's fight on seeing it nor hears its alarm, though it Helps Friends
+    // and Allies. (Honest Hearts: a Sorrow in NVDLC02TribalsFaction alone and a White
+    // Leg.) The Rats name no reactions either, but hold no enemies: a side as before.
+    const SET_AV: u16 = 0x100F;
+    use fnv_game::awareness::Change;
+    use fnv_game::provocation::{ALLY, NEUTRAL};
+    let f = fixture();
+    let mut g = game(&f);
+    let (bandit, loafer, own, helper, player) = (FormId(BANDIT_REF), FormId(LOAFER_REF), FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[BANDIT_REF, LOAFER_REF]);
+    call(&mut g, SET_AV, LOAFER_REF, &[ArgValue::Enum(av::ASSISTANCE), ArgValue::Value(Value::Num(2.0))]);
+    assert!(f.data.divided_faction(FormId(IDLERS)) && !f.data.divided_faction(FormId(RATS)) && !f.data.divided_faction(FormId(RAIDERS)));
+    assert!(g.kin(loafer, bandit) && g.kin_takes_no_side(loafer, bandit) && g.kin_takes_no_side(bandit, loafer));
+    assert!(!g.would_attack(loafer, bandit) && !g.would_attack(bandit, loafer), "still never each other's foe");
+    assert_eq!((g.reaction_to(loafer, bandit), g.help_reaction(loafer, bandit), g.help_reaction(bandit, loafer)), (ALLY, NEUTRAL, NEUTRAL));
+    // Kin by a faction that names reactions, or of one base, stand together as before.
+    assert!(g.kin(helper, own) && !g.kin_takes_no_side(helper, own));
+    assert_eq!(g.help_reaction(helper, own), ALLY);
+    assert!(g.would_attack(bandit, player) && !g.would_attack(loafer, player));
+    fighting(&mut g, BANDIT_REF, PLAYER);
+    let now = g.time;
+    g.detection.pairs.insert((loafer, bandit), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+    g.detection.pairs.insert((loafer, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+    assert_eq!(g.call_allies(), 0, "sees the fight and stays out");
+    g.awareness.changes.push(Change { actor: bandit, from: State::Normal, to: State::Combat, time: now, about: Some(player), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
+    let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(bandit, [0.0, 0.0, 0.0]), (loafer, [1000.0, 0.0, 0.0]), (player, [500.0, 0.0, 0.0])].into_iter().collect();
+    assert_eq!(g.raise_alarms(&near), 0, "hears no alarm");
+    assert!(!g.would_attack(loafer, player) && !g.provocations.holds(loafer, player));
+    assert!(g.awareness.get(loafer).is_none_or(|a| a.alarms.is_empty()));
 }
 
 #[test]
@@ -2241,7 +2371,7 @@ fn a_planted_kill_counts_for_the_weapon_the_player_holds() {
 fn restore_plants<'a>(f: &'a Fixture, g: &Game) -> Game<'a> {
     let snap: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    Game::restore(&f.data, world, g.cfg, &snap).unwrap()
+    fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap()
 }
 
 #[test]
@@ -2416,7 +2546,7 @@ fn live_units_follow_the_saved_plants() {
     let inv = snap.sim.refs.get_mut(&victim).unwrap().inventory.as_mut().unwrap();
     assert_eq!(inv.set_live_count(item, 0), 0);
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert_eq!(units(&h, victim, item), (2, 1, 1));
     h.time += 10.0;
     assert_eq!(h.tick_planted().len(), 1);
@@ -2426,7 +2556,7 @@ fn live_units_follow_the_saved_plants() {
     let mut snap = g.snapshot();
     snap.planted.clear();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert_eq!(units(&h, victim, item), (2, 0, 2));
     // A plant whose unit is not carried still loads, reserving nothing.
     let mut g = game(&f);
@@ -2452,7 +2582,7 @@ fn an_old_save_reserves_a_planted_grenade_its_victim_had_put_on() {
     assert!(inv.set_equipped(item));
     assert!(!serde_json::to_string(&*inv).unwrap().contains("live"), "the old format");
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert_eq!(units(&h, victim, item), (1, 1, 0));
     assert!(!h.world.peek(victim).unwrap().inventory.as_ref().unwrap().is_equipped(item), "taken off");
     h.time += 10.0;
@@ -2492,7 +2622,7 @@ fn an_old_save_has_no_live_plants_and_empty_plants_are_omitted() {
     assert!(value.as_object_mut().unwrap().remove("planted").is_some());
     let snap: fnv_game::game::GameSnapshot = serde_json::from_value(value).unwrap();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert!(h.pickpocket.planted.is_empty());
     h.time += 10.0;
     assert!(h.tick_planted().is_empty());
@@ -2907,11 +3037,11 @@ fn set_combat_disabled_blocks_combat_entry_allows_being_attacked_and_resets_on_l
     let snap = g.snapshot();
     let session = g.take_session();
 
-    let mut fresh = Game::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
+    let mut fresh = fnv_extender::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
     assert_eq!(eval_on(&mut fresh, bandit, "GetCombatDisabled"), 0.0);
     assert!(fresh.would_attack(bandit, player));
 
-    let mut same_run = Game::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
+    let mut same_run = fnv_extender::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
     same_run.put_session(session);
     assert_eq!(eval_on(&mut same_run, bandit, "GetCombatDisabled"), 0.0);
     assert!(same_run.would_attack(bandit, player));
@@ -3303,7 +3433,7 @@ fn start_combat_ignores_allies_and_friends_unless_frenzied() {
     assert_eq!(g.combat_target_of(ganger_a), Some(player));
 
     // Non-script caller: ITR2 ForceCombatTarget still forces combat against an Ally.
-    let res = fnv_game::nvse::call(
+    let res = fnv_extender::nvse::call(
         &mut g,
         &Default::default(),
         "forcecombattarget",

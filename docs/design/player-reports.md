@@ -143,6 +143,7 @@ The summary's fields:
 | `loads` | count and p50/p95 of load times (new game, save load, door, fast travel) | loading regressions |
 | `warnings` | counts of warning/error log lines grouped by their message with numbers stripped (top 50 groups, each with one example line, redacted) | the most common problems without the whole log |
 | `script_stubs` | names of unimplemented script functions/commands called, with counts | what mods and quests still need |
+| `script_misses` | what the scripts asked for and did not get (#7896, `fnv_game::script_misses`, schema `nvf.script-misses/1`): `not_built_calls` and `not_built_functions` with `not_built` (calls by function name, the 100 most called: the dispatcher's unhandled functions and the extender calls the script VM skipped as "not built yet"), `fell_back_units` with `fell_back` (the first 50 unit keys whose source did not compile, which kept their extender bytes); absent before the scripts run. The same object ends the log's `scripts: at exit:` line | a release that raises them is visible (#6809: `script_loop` rose with no known cause) |
 
 | `events` | the flight recorder's anomaly events of the session (§4.4), up to 500, each with time, cell, position and its context snapshot | soft bugs that never crash: stuck actors, falls through the world, stalled quests |
 | `log` | the whole run log, redacted, zstd-compressed, as a separate part (cap 2 MiB compressed; when its gzip is over that, the first 500 and last 5,000 lines, each cut to 4 KiB, then fewer last lines until the gzip fits, #8617) | the owner wants as much as helps (2026-11-10); the log is the richest source we have |
@@ -187,10 +188,14 @@ collection is still attempted when writing the text fails.
   The run log's crash line names the module the code was in and the offset in it (its
   file name only: the folder can be the player's), as the Linux line does. A module that
   is a known overlay another program injects to draw over the picture gets a second line
-  naming that program and telling the player to turn its overlay off or exclude
-  `nvforever.exe` from it; the next start repeats that line as a warning [documented:
-  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`, #4958: RTSS's `RTSSHooks64.dll` so
-  far; more as the store shows them].
+  naming that program and telling the player what to do (turn its overlay off or exclude
+  `nvforever.exe` from it; for ReShade, that it is not supported and how to remove it); the
+  next start repeats that line as a warning, and the launcher shows it when the game ends
+  (`crates/nvf-launcher/src/watch.rs` `OVERLAY_MARKER`) [documented:
+  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`: RTSS's `RTSSHooks64.dll` (#4958) and
+  ReShade's `reshade64.dll` (#9767) so far; more as the store shows them]. While the game
+  runs, the log also names each of them once it is loaded, wherever from (`overlay loaded in
+  the game: ReShade, in reshade64.dll. …`, `foreign_modules.rs`).
 
   Code other programs put into the game (#6058): the handler unwinds the crashing
   thread from the exception's context, and when none of its frames are in
@@ -203,6 +208,12 @@ collection is still attempted when writing the text fails.
   dxgi.dll (stands in for Windows' own), OptiScaler\libxess.dll, …`;
   `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
   overlay mod in its folder is told apart at once.
+
+  When those frames are only a graphics driver's and Windows' own modules (NVIDIA's
+  `nvoglv64.dll`, `KERNEL32.DLL`, `ntdll.dll`), the line says it crashed in the graphics
+  driver and gives the driver advice instead, as a driver's worker thread runs no NVForever
+  code by design; it points at the `foreign modules` line only when that line was written
+  in the run (#9503, `crash.rs` `GPU_DRIVER_MODULES`).
 
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
@@ -292,8 +303,12 @@ tells them apart is the process's exit code, which only another process can read
   frames in flight usually panic first on the dead device, so from Bevy's loss line on a
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:
   <reason>`, `at: reported by wgpu`, with the panic that followed and its backtrace under
-  `backtrace:`. The session's `end` is `panic` as before; the message, and so the
-  signature, is the loss's whatever panic followed. With no panic the handler Bevy asks
+  `backtrace:`. When a GPU allocation failed before the loss (#9620) the message is `graphics
+  device out of memory` instead, with the loss under `backtrace:`, and the player is told so.
+  The session's `end` is `panic` as before; the message, and so the
+  signature, is the loss's whatever panic followed. While Blend meshes into ground is on, on
+  a card of its known-crash rule (#8607, `mesh_blend_rule.rs`), the message ends with words
+  that say so, so those losses have a signature of their own. With no panic the handler Bevy asks
   writes the same report. The player gets a message saying the graphics driver stopped
   responding and what to try (not in unattended runs), as for GPU memory running out.
 - The run then ends within a few seconds (#4926, `engine/nvforever/src/lost_exit.rs`).
@@ -346,8 +361,8 @@ and the log's tick boxes; without reports on there is no summary, only the snaps
 no install ID. Sending follows §8: never from a developer or test run without
 `NVF_REPORTS_ENDPOINT`, the project's server only from an official build. The screenshot
 is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written for the
-report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
-[our choice: the player's text may be in any script]. Both fields have a caret (#6975):
+report under `<home>\reports\form\` and deleted once sent. The menus' sharp font draws
+the form, with the interface's Chinese and Korean fallback (`fonts.md` §2.3, #9748). Both fields have a caret (#6975):
 arrows, Home/End (Ctrl: the whole field) and Delete move and edit at it, drawn as a lit
 block over the character it stands before.
 
@@ -521,7 +536,7 @@ per unchanged lock. The detectors are registered only while reports are enabled.
 | player stuck | movement input held for 5 s with < 16 units moved, not in a menu |
 | controls locked (`controls_locked`) | [design, #2403] unchanged dialogue, menu or scripted control groups for 60 real seconds, with at least 5 key/mouse/controller button press edges in the trailing 60 seconds |
 | path failure | pathfinding fails 3 times in a row for one actor |
-| script loop | one script runs > 5 ms in a frame, or the same script errors 100 times. The event (`script_loop`) says the `script` (its unit: `Plugin.esm\|SCPT 0x…`, or for an extender handler the handler and the function it runs, such as `JIP main-loop callback (Mod.esp\|SCPT 0x…)`), the first `error`, the `last_error` when it differs (each cut to 200 characters, what the store keeps of a trimmed event) and the `function` the error's text names, if it names one (`anomaly.rs` `named_function`) [design, #6809]. The > 5 ms rule is not built |
+| script loop | one script runs > 5 ms in a frame, or the same script errors 100 times. The event (`script_loop`) says the `script` (its unit: `Plugin.esm\|SCPT 0x…`, or for an extender handler the handler and the function it runs, such as `JIP main-loop callback (Mod.esp\|SCPT 0x…)`), the first `error`, the `last_error` when it differs (each cut to 200 characters, what the store keeps of a trimmed event) and the `function` the error's text names, if it names one (`anomaly.rs` `named_function`) [design, #6809]. A repeated error is logged the 1st, 10th, 100th … time, each line with how many went unsaid (nvf-play `script_error_log.rs`), and those count too [design, #9619]. The > 5 ms rule is not built |
 | hitch | a frame > 250 ms outside a load; frames with the game away (window unfocused, covered or minimised, app suspended, the second after each, or a frame of 30 s or more: the machine slept) count neither as hitches nor in the places' frame times [design, #3043] |
 | slow load | a load longer than 20 s. For the initial new game or save load, time before the window opens counts toward the limit. Those reports include `before_window` (startup phase timings in milliseconds) and `total_ms` (the combined pre-window and loading-screen time in milliseconds). Reports also describe each wait's end, the longest frame, the files read and the time in the reads (docs/design/loading-screen.md §1 step 7, #2407) |
 | memory | RAM or VRAM within 10 % of the budget, once a game is loaded (not at the start, when the RAM in use is other programs') |
@@ -588,7 +603,7 @@ ineffective presses still raise one finding. The detector does not inspect pixel
 arbitrary scripted tile values; a page change entirely inside a mod's tile tree is not
 currently a progress signal.
 
-[design, #2403 / file refs: `reports/controls.rs`, `fnv-game/src/nvse_other.rs`]
+[design, #2403 / file refs: `reports/controls.rs`, `fnv-extender/src/nvse_other.rs`]
 The finding names the menu or speaker (reference and bounded name) and the current topic,
 INFO and response, if a line is active, plus up to ten offered topic IDs. It includes the
 locked groups, their known source API, and up to ten Alt-lock plugin sources, plus an

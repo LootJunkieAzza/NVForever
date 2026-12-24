@@ -142,7 +142,13 @@ point].
   too) while the keys keep their meaning (`keys_for_body`), and once within half a degree
   the camera is behind the player again; while a special idle plays on the player (the
   game's IsIdlePlaying, `Game::idle_playing`) and Pause 360 during special idles is on (the
-  default), the body keeps its heading and moves the way the keys push. First person or the
+  default), the body keeps its heading and moves the way the keys push. Firing with the
+  weapon out (Use held: shots, melee swings and throws) turns it to the camera's heading the
+  same way, whatever the rows, while the trigger is held and for 2 s after it is let go
+  (`FIRE_HOLD`, `control::fire_hold`; a held automatic counts from its last frame held, and a
+  new pull restarts the 2 s), then 360-degree movement resumes, so with 360 with the weapon
+  out on a shot from the hip goes where the crosshair points [design: owner 2026-12-16,
+  #8374]. First person or the
   switch off turns the player to the camera's heading at once. The crosshair follows the
   camera's line meanwhile. The log says `detached camera: …` when what it does changes, how
   long each turn to the camera took, and an exit summary (`detached camera summary: …`)
@@ -213,10 +219,9 @@ bobs, one dip per footstep: the Varmint Rifle, raised fists (on the `mt` clips) 
 pistol with a crippled leg (whose `hurt\1hp*` clips move nothing) [observed: videos of
 the original, 2026-11-28, animation.md §9.5]. So the bob is made by code as well
 [hypothesis]. With Weapon Inertia off, ours bobs only from the clips, so a rifle, fists
-and a limping pistol stay still (#4682, #4940). The executable names
-`fFirstPersonHandFollowMult`, `fFirstPersonHandChaseSeconds` and
-`fFirstPersonHandChaseSecondsAttack` [observed: its strings], so the hands chase the
-view by code [hypothesis; the values are not known]. NVForever's sway
+and a limping pistol stay still (#4682, #4940). How the original's code moves the hands
+is not known; no setting for it is in the masters or `Fallout_default.ini` [observed].
+NVForever's sway
 (`engine/nvforever/src/view_sway.rs`) [design, constants tuned by eye]:
 
 Since the movement-inertia work (owner, 2026-11-13: the gun "moves with the direction
@@ -527,6 +532,11 @@ off by default since 2026-11-16) [design]:
   0.15 s into the air lifted it 9 units ("sometimes still", the tenth playtest; trace
   `movement-inertia-trace-crouch-jump`). A drop off a ledge still eases the view down
   over it (physics' step lift, `nvf_play::phys::step_lift`), up to about 10 units behind.
+  The body drawn in first person (§1.5) keeps the crouch with the arms (#9768): its jump
+  clips stood it up while the view stayed at the crouched eye, which put the body in front
+  of the camera. In third person it still jumps with its own clips. Smoke test:
+  `first-person-body-crouch-jump`, which reads how far the body's eyes stood over the
+  view's from the exit summary.
 - The Pip-Boy with movement inertia on: its clip is played into its hold at the `Hit` key
   (0.33 s) and out of it along a cubic that keeps the clip's own speed at the far ends and
   has none at the hold (`player_body::pipboy_clip_time`), in the clip's own time. Held at
@@ -560,7 +570,7 @@ settings-page.md) [design]:
 
 | Heading | Key | Switch | What it covers |
 |---|---|---|---|
-| Advanced Movement | `advanced-movement` | Global Toggle | Over every switch below (`--no-advanced-movement`, `MovementInertia::advanced`): off, none acts, as in the original; each keeps its own choice |
+| Advanced Movement | `advanced-movement` | Global Toggle | Over every switch below but Advanced Recoil and Weapon Inertia, which go by their own alone [owner 2026-12-23, #9744] (`--no-advanced-movement`, `MovementInertia::advanced`): off, none acts, as in the original; each keeps its own choice. It switched those two off as well until then: an INI saved with it off reads as both off (`settings_layout::freed_rows_off`) until the game saves the rows with the line `recoil-and-inertia-apart=1` |
 | | `movement-weight` | Movement Weight | A dropdown, 25 % / 50 % / 75 % / 100 % (`MovementInertia::weight`, 100 % by default): Movement Inertia's times (start, stop, crouch, the landing's stand-up and lost speed) at that share, so 25 % is four times as quick; of Weapon Handling's draw, holster, aim and hand-back only the time over the original's is cut, so a weapon is never quicker than the original's at the same attributes (owner, 2026-11-15) |
 | *(an empty line)* | | | |
 | Gameplay | `movement-inertia` | Movement Inertia | The ground speed's springs (starting, gliding to a stop, braking before turning back; the movement clips following a glide); the first-person stance cross-over (1.0 s / 1.1 s) and crouched jumps staying crouched; the view's take-off and landing dip, deeper for a higher fall (`hard_landing`), the longer landing clip (`land_stretch`) and the speed a hard landing takes (`MovementInertia::land`) (`--no-movement-inertia`) |
@@ -576,7 +586,8 @@ settings-page.md) [design]:
 The empty lines are `settings_layout::Section::gap` (`ViewEntry::Gap`), used only here, so
 the other tabs' lines are as they were. Smoke: `advanced-movement-menu` (the tab's lines in
 this order), `advanced-movement-switches` (every switch off part-way through a draw and on
-again while aimed), `advanced-movement-parts` (Camera Motion off: Movement Inertia's glide
+again while aimed), `advanced-movement-off-keeps-weapon-inertia` (the Global Toggle off,
+Weapon Inertia still moving the arms), `advanced-movement-parts` (Camera Motion off: Movement Inertia's glide
 and eased crouch stay, the view no longer bobs), `advanced-movement-off` (the Global Toggle
 off), `movement-inertia-off`, `weapon-handling-attributes`, `weapon-handling-off-agility`.
 
@@ -704,7 +715,8 @@ start):
 The exit summary says when the sway last moved the arms and the head's springs the view
 off the clips' pose (`player body summary: off the clips' pose, the arms last moved by
 Weapon Inertia at <s> s, the view by the head's springs ... at <s> s`, or `never`). Smoke
-`advanced-movement-off-exact-weapon-inertia`, `-global` and `-defaults` reach the owner's
+`advanced-movement-off-exact-weapon-inertia`, `-global` (the Global Toggle and, since #9744,
+Weapon Inertia too) and `-defaults` reach the owner's
 three states on the settings page from every part on, then walk, aim, fire, jump and
 crouch: the last times must be within the fades after the switch (about 6 s), not during
 the motion after it.
@@ -774,7 +786,11 @@ by eye; the speed and the AP rate the request's in #3000].
 - **First person**: the gun goes into a sprint pose by the share (`sprint_view::pose`: the
   Lower Weapon pose's kind, further: 14° down, 16° in, 14° of cant, 1.5 units lower; rifles
   0.8 of it, heavy weapons and launchers 0.35, fists 0.5), faded through its own 0.3 s spring
-  under the Pip-Boy or an idle. The head bob grows to 1.4 × the run's (Camera Motion) and the
+  under the Pip-Boy or an idle. Upright melee weapons (`1hm`, `2hm`) take it, and the Lower
+  Weapon pose near a wall, without the turn in (`weapon_lower::turns_in`, #8382): the clip
+  holds the machete upright on the right, and the turn carried its blade across the middle
+  of the view (from about 0.35 right of the middle to 0; without it, about 0.2–0.4 right,
+  next to a wall too) [design; `2hm` held the same way: hypothesis until looked at in game]. The head bob grows to 1.4 × the run's (Camera Motion) and the
   gun's bob to 1.6 × (Weapon Inertia).
 - **Side sway** (the request in #3000: "make the camera shake/rotate to the sides also but only
   a little"; Camera Motion): the first-person view rolls up to 0.6° each way once a stride,

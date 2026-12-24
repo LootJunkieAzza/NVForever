@@ -64,6 +64,7 @@ mod codemod_anim_ik;
 mod codemod_motion;
 mod codemod_motion_debug;
 mod codemod_destruct;
+mod codemod_procedural;
 mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;
@@ -129,6 +130,7 @@ mod cpu_placement;
 mod crash;
 /// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
 /// that faults on NVIDIA (#3065, #1825).
+use fnv_extender::traits::*;
 pub use crash::exit_now;
 mod events_log;
 mod creature_pace;
@@ -188,6 +190,7 @@ mod game_digest;
 mod graphics;
 mod grass;
 mod grass_fire_fx;
+mod ground_dust;
 mod head_look;
 mod rigid_head_probe;
 mod idles;
@@ -203,6 +206,7 @@ mod cloud_archetypes;
 mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
+mod environment_light;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -222,6 +226,7 @@ mod pipeline_gate;
 mod backend_note;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
+mod door_prewarm;
 mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
@@ -256,6 +261,7 @@ mod combat_tactics;
 mod console_toggles;
 #[cfg(windows)]
 mod launch_console;
+mod left_out;
 mod npc_combat;
 mod destroyed;
 mod npc_grenades;
@@ -354,6 +360,7 @@ mod texture_streaming;
 mod profile;
 mod perf_overlay;
 mod place_layers;
+mod placed_rigs;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -362,6 +369,7 @@ mod env_light_log;
 mod rooms;
 mod terrain;
 mod terrain_surface;
+mod mesh_blend_rule;
 mod mesh_terrain_blend;
 mod terrain_lod;
 mod terrain_parallax_ab;
@@ -563,6 +571,10 @@ struct Args {
     /// LOD chunks (docs/design/generated-lod.md).
     #[arg(long)]
     no_lodgen: bool,
+    /// Generate distant terrain even where a mod ships its own; by default the mod's is
+    /// drawn there (docs/design/generated-lod.md).
+    #[arg(long)]
+    lodgen_over_mods: bool,
     /// Generated terrain replaces the game's level-4 LOD within this many 4-cell chunks.
     #[arg(long, default_value_t = 4)]
     lodgen_radius: i32,
@@ -738,11 +750,11 @@ struct Args {
     #[arg(long)]
     latency_reduction: bool,
     /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
-    /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's Frame
-    /// generation row wins over this flag, as for every row.
+    /// each two real frames from optical flow and the motion the upscaler gets (frame_gen.rs; needs
+    /// --upscaler fsr or dlss, any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation
+    /// through Streamline (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and
+    /// vsync off), or `off`. Turns latency reduction on with it. Once any setting is saved,
+    /// NVForever.ini's Frame generation row wins over this flag, as for every row.
     #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
     frame_generation: Option<frame_gen::FrameGenKind>,
     /// With --play: draw the text overlay (the developer's position, loading counts and
@@ -1237,9 +1249,10 @@ struct Args {
     #[arg(long, requires = "play")]
     no_third_person_motion: bool,
     /// No advanced movement: none of the settings page's Advanced movement switches acts
-    /// (inertia, eased crouch, smooth weapon animations, weapon sway, head bob, the breath,
-    /// soft recoil, landing weight, hit jolt; nvf_play::inertia::MovementInertia::advanced),
-    /// as in the original; the main switch of that section.
+    /// (inertia, eased crouch, smooth weapon animations, head bob, the breath, landing weight,
+    /// hit jolt; nvf_play::inertia::MovementInertia::advanced), as in the original; the main
+    /// switch of that section. Weapon Inertia and Advanced Recoil have their own
+    /// (`--no-weapon-sway`, `--no-advanced-recoil`).
     #[arg(long, requires = "play")]
     no_advanced_movement: bool,
     /// Movement Inertia: speeding up, gliding to a stop, an eased crouch, landings that dip
@@ -1419,6 +1432,7 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen:
         params,
         cache,
         mips: Default::default(),
+        over_mods: args.lodgen_over_mods,
     })
 }
 
@@ -1503,8 +1517,8 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     let counts: Vec<String> = fnv_vfs::archive_list().iter().filter_map(|n| Some(format!("{n} {}", data.vfs.archive_file_count(n)?))).collect();
     info!("base archive files: {}", counts.join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
-    for (name, why) in data.vfs.skipped() {
-        warn!("skipped {name}: cannot be read: {why}");
+    for line in data.vfs.skipped_lines() {
+        warn!("{line}");
     }
     for d in &world.dropped_plugins {
         warn!("{d}");
@@ -1561,6 +1575,12 @@ static BUILT_FROM: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLo
 /// build.rs `commit_file`), before [`run`]: the first log line says it.
 pub fn built_from(commit: Option<&'static str>) {
     let _ = BUILT_FROM.set(commit);
+}
+
+/// The commit [`built_from`] was told, when the executable's stamp holds one (the
+/// benchmark report's build, #5089).
+pub(crate) fn build_commit() -> Option<&'static str> {
+    BUILT_FROM.get().copied().flatten()
 }
 
 /// The first log line: `nvforever: built from commit <sha>`, which the smoke runner and a
@@ -1704,6 +1724,11 @@ fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDe
     }
 }
 
+// [design, #8317] Metal can create pipelines synchronously on the render thread.
+fn door_prewarm_enabled(apple_metal: bool, value: Option<&str>) -> bool {
+    !apple_metal && value != Some("0")
+}
+
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
     let mut line = with_default_mode(line);
@@ -1805,7 +1830,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("warning: language file skipped: {problem}");
     }
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
-    let install = match setup::game_install(args.data.as_deref(), benchmarking) {
+    // A home Windows refuses writes to is told in a message box, naming the folder (#9225).
+    let handoff_run = args.handoff.is_some();
+    let install = match setup::game_install(args.data.as_deref(), benchmarking, &|text| crash::tell_player_at_start(text, handoff_run)) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1911,7 +1938,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     crash::install(args.data(), args.handoff.is_some());
     let pre_window_start = std::time::Instant::now();
     let mut pre_window = start_times::PreWindowTimes::default();
-    reports::decide(developer_data, args.handoff.is_some());
+    reports::decide(developer_data, args.handoff.is_some(), args.data());
     let fail = |e: String| {
         eprintln!("error: {e}");
         crash::early_exit(&e);
@@ -1977,6 +2004,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    // The plugins left out, told to the player over the main menu (left_out.rs, #9500).
+    let left_out_notice = left_out::notice(
+        left_out::Run {
+            unattended: std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)),
+            automatic: benchmark.is_some() || !args.pilot.is_empty() || args.pilot_follow || args.pilot_batch.is_some() || args.screenshot.is_some() || args.timelapse.is_some(),
+            player_two: std::env::var_os(split::P2_ENV).is_some(),
+        },
+        std::mem::take(&mut opened.left_out),
+        left_out::record(),
+        crash::run_log_path().map(|p| crash::redact(&p.display().to_string()).into_owned()),
+    );
     if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
         return exit;
     }
@@ -2375,7 +2413,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Err(e) => return fail(e),
         }
     };
-    let lod_origin = lod::grid_origin(&game, &world);
+    let lod_grids = lod::lod_grids(&game, &world);
     pre_window.lod = t0.elapsed().as_secs_f64();
     let actors_t0 = (!args.no_actors).then(std::time::Instant::now);
     let actor_world = (!args.no_actors).then(|| {
@@ -2655,7 +2693,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("{line}"));
     }
     // Under Physical lighting the line says which of the two has the environment map: the cube
-    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // only once the reflection gate goes in (lights.rs logs it; environment_light.rs logs the
     // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
@@ -2670,13 +2708,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
-    // scene, fixed at the start with the row; it needs Authored materials too, and under
-    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
-    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // scene, fixed at the start with the row; it needs Authored materials too, and is added
+    // in either lighting (under Physical lighting the bound capture takes the synthetic
+    // cube's specular place beside the sky's diffuse light, #6467 slice 3a,
+    // environment_light.rs). Otherwise nothing of it is added; a start that asked for it says
     // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
-    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
     // Only with the capture installed is the bound capture's room left without a room probe
     // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
@@ -2686,10 +2725,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
         |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
     );
-    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, scene_aid.as_deref()) {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The views' environment light (environment_light.rs, #6467 slice 1): the one writer of
+    // Bevy's `EnvironmentMapLight`, in every run (the reflection field's camera A included).
+    // The mount's reflecting sets are asked only under Physical lighting, where `run_switch`
+    // asked them above with both rows on: with the display-value lighting asking here would
+    // build the mount's set index before the log exists and lose its line, and every pair the
+    // table gives there needs the synthetic cube, which reflection_sky.rs makes only where the
+    // mount has a reflecting set (`decide`).
+    app.add_plugins(environment_light::EnvironmentLightPlugin(environment_light::EnvironmentLightRun {
+        lighting: if physical_pbr { environment_light::Lighting::Physical } else { environment_light::Lighting::Display },
+        rows: environment_light::Rows { reflections, authored, scene: scene_mode.is_some() },
+        reflecting_sets: !physical_pbr || reflection_run,
+        gate: nvf_assets::reflection_cube::gate_state,
+    }));
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
     // change of the world camera's environment sources, each source's light up, toward the
     // horizon and down in one unit; only in a build with the aids, and nothing is added without it.
@@ -2725,6 +2777,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if startup.loads_streamline() {
         app.add_plugins(dlss::DlssInitPlugin);
     }
+    // Split screen's games on Linux ask for an X11 window before the window plugin builds
+    // its event loop (split.rs `window_system_at_start`); logged once the log is up.
+    let window_system_note = split::window_system_at_start(args.split || args.split_p2.is_some() || split::is_p1());
     let default_plugins = DefaultPlugins
         .set(task_pools(cpu_placed.pool_threads))
         // Bevy's own renderer plugin, with the GPU the DLSS loader checked asked for by
@@ -2814,6 +2869,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (apple/gamepad.rs).
     #[cfg(uikit)]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
+    // Select the door pipeline path once, before registering systems in either world.
+    let door_prewarm = play.is_some()
+        && door_prewarm_enabled(cfg!(apple_metal), std::env::var("NVF_DOOR_PREWARM").ok().as_deref());
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
@@ -2900,7 +2958,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(sky_state)
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
-    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_origin(lod_origin))
+    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_grids(lod_grids))
     // What each object block holds by cell (#3014, the distant objects read it).
     .init_resource::<lod::BlockContents>()
     .insert_resource(TerrainSettings { tile: args.terrain_tile })
@@ -3049,7 +3107,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(distant_objects::DistantObjectsPlugin)
     // Test aid NVF_PLAY_TEST_GAME_DIGEST: the game's state at given times (game_digest.rs).
     .add_plugins(game_digest::GameDigestPlugin)
-    .add_systems(Update, (doors::script_drawn, doors::register, doors::open_all.run_if(move || open_doors), doors::pose).chain().after(nvf_play::doors::DoorSystems).after(advance_animations))
+    .add_systems(Update, (placed_rigs::script_drawn, doors::register, doors::open_all.run_if(move || open_doors), doors::pose).chain().after(nvf_play::doors::DoorSystems).after(advance_animations))
+    .add_systems(Update, doors::ajar_leaf_pose.after(nvf_play::PlaySet::Physics))
     .init_resource::<locomotion::ActorAnimCost>()
     .add_systems(PreUpdate, actors::take_background_work)
     .init_resource::<world::LateMeshes>()
@@ -3057,11 +3116,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
-    // Clips that drive actors' part materials (the Securitron screens), once posed.
-    .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
-    .add_systems(Update, actor_materials::pose_own.run_if(nvf_play::photo_mode::view_live))
-    .init_resource::<actor_materials::PlayerRigMaterials>()
-    .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
+    .add_plugins(actor_materials::plugin)
     .add_systems(Update, timelapse.after(sky::update_sky))
     // Only the sun's casters that can shade the view's slice of each cascade (#1378).
     // Placed models' and effect models' billboard nodes face the camera (#2549).
@@ -3075,6 +3130,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Startup, move || {
         if let Some(w) = &known_crash_warning {
             warn!("{w}");
+        }
+        if let Some(n) = &window_system_note {
+            info!("{n}");
         }
     })
     .add_plugins(start_times::StartTimesPlugin);
@@ -3130,6 +3188,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(p) = pending {
         app.insert_resource(p);
     }
+    if let Some(notice) = left_out_notice {
+        app.insert_resource(notice);
+    }
     if args.menu {
         app.insert_resource(nvf_play::main_menu::MainMenuStart);
     } else if args.play {
@@ -3169,6 +3230,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
             .add_systems(Update, world::loading_gate.after(world::draw_waiting_actors))
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
+        if door_prewarm {
+            app.add_plugins(door_prewarm::DoorPrewarmPlugin);
+        }
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
         // Owned Code Mods 0.2 Phase 2B animation clip layers, bone-attached props, and weather-tick observer.
@@ -3244,8 +3308,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(vigor_view::VigorViewPlugin);
             app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
-            // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
-            // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
+            // Advanced Movement's parts are off unless switched on, Advanced Recoil on
+            // [design: the owner, 2026-11-16, "make sure all advanced
             // movement features are off by default except the improved/advanced recoil"];
             // Weapon Inertia (`PlayerBody`, above) is on too since the owner's decision of
             // 2026-11-30 (#4682, #4940).
@@ -3261,7 +3325,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Co-op: idle until a lobby is opened or joined.
             // Split screen's player 2 joins the lobby player 1's game opened for this PC.
             let p2_join = args.split_p2.as_deref().and_then(split::p2_join).map(|(at, secret)| split::join_text(at.port(), secret));
-            let coop_name = if args.split_p2.is_some() { split::P2_NAME.to_string() } else { "Courier".to_string() };
+            let coop_name = if args.split_p2.is_some() {
+                split::P2_NAME.to_string()
+            } else {
+                nvf_coop::prefs::set_username(&settings::username_at_start());
+                nvf_coop::prefs::username()
+            };
             app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: p2_join.or_else(|| args.join.clone()), name: coop_name }));
             // Emotes on the player's body and the other players' puppets (emote_play.rs).
             app.add_plugins(emote_play::EmotePlayPlugin);
@@ -4042,6 +4111,16 @@ fn install_code_mods(
         launch.set_phase4b_bridge(bridge4b.clone());
         app.insert_resource(bridge4b);
         app.add_plugins(codemod_destruct::CodemodDestructPlugin);
+        let bridge4c_proc = nvf_play::codemod_p4c_procedural::Phase4cProceduralBridge::new();
+        launch.set_phase4c_procedural_bridge(bridge4c_proc.clone());
+        app.insert_resource(bridge4c_proc);
+        app.add_plugins(codemod_procedural::CodemodProceduralPlugin);
+        let bridge4c_net = nvf_play::codemod_p4c_bridge::Phase4cBridge::new();
+        launch.set_phase4c_bridge(bridge4c_net.clone());
+        app.insert_resource(bridge4c_net);
+        let bridge4c_world = nvf_play::codemod_p4c_world::Phase4cWorldBridge::new();
+        launch.set_phase4c_world_bridge(bridge4c_world.clone());
+        app.insert_resource(bridge4c_world);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }
@@ -4140,9 +4219,10 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         bevy::core_pipeline::prepass::DepthPrepass,
         // The world, the water (which the reflection camera leaves out), the player's
         // first-person arms and seen body, the impact decals (which need this
-        // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, and the volumetric clouds
-        // (this camera alone marches them, #2991).
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, the volumetric clouds
+        // (this camera alone marches them, #2991) and photo mode's light markers (this
+        // camera alone too, #7450).
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER, photo_lights::MARKER_LAYER]),
         // On the current seamless doors place's slot (place_layers.rs).
         place_layers::SlotAware,
     )).id();
@@ -4345,7 +4425,7 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     }
     report_script_weather(g, &sky);
     // The scripts' wind and lightning (SetWindDirection, TriggerLightningFX;
-    // `fnv_game::nvse_jip12`); their climate and moons: `worldspace::script_sky`.
+    // `fnv_extender::nvse_jip12`); their climate and moons: `worldspace::script_sky`.
     let wind = g.script_wind();
     if sky.script_wind != wind {
         sky.script_wind = wind;
@@ -4597,6 +4677,16 @@ mod codemod_args_tests;
 mod tests {
     use super::{quality_governor, restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
     use clap::Parser;
+
+    #[test]
+    fn door_prewarm_is_disabled_on_apple_metal_and_for_an_explicit_zero() {
+        for value in [None, Some("0"), Some("1")] {
+            assert!(!super::door_prewarm_enabled(true, value));
+        }
+        assert!(!super::door_prewarm_enabled(false, Some("0")));
+        assert!(super::door_prewarm_enabled(false, None));
+        assert!(super::door_prewarm_enabled(false, Some("1")));
+    }
 
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();

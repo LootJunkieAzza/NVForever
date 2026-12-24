@@ -80,6 +80,66 @@ impl Compiled {
         calls.contains_key(&IS_ANIM_PLAYING)
     }
 
+    /// Whether every OnActivate block of the script passes the activation on: whatever
+    /// its conditions come to, the block reaches a bare `Activate` (no reference before
+    /// it, no arguments: the default action for whoever activated it [documented: GECK
+    /// wiki Activate]), so the block adds to the default action and never replaces or
+    /// blocks it (`PrimmResidentScript`, FalloutNV.esm SCPT 0x000E4490: notes the
+    /// citizen, then `Activate` [observed: `fnvtool script decompile`], #9700). `false`
+    /// without an OnActivate block.
+    ///
+    /// Read from the program, top to bottom [design, #9700: the narrow rule]: a bare
+    /// `Activate` in the block's own list of statements is reached unless something
+    /// before it may end the block; an `If` reaches it when it has an `Else` and every
+    /// arm does; a loop's body may never run, so it does not count. A `Return` that can
+    /// run first, a `GoTo`, a stray branch marker or a statement the decoder could not
+    /// explain make the answer no: where the block goes is not known.
+    pub fn on_activate_passes_on(&self) -> bool {
+        use fnv_script::ir::Stmt;
+        const ACTIVATE: u16 = 0x100D;
+        #[derive(PartialEq)]
+        enum Reach {
+            /// A bare `Activate` ran on every path.
+            Always,
+            /// The list ended without one; what follows it decides.
+            Falls,
+            /// The block may end, or go somewhere unknown, without one.
+            Never,
+        }
+        fn reach(body: &[Stmt]) -> Reach {
+            for st in body {
+                match st {
+                    Stmt::Call { call } if call.opcode == ACTIVATE && call.on.is_none() && call.args.is_empty() => return Reach::Always,
+                    Stmt::Return | Stmt::GoTo { .. } | Stmt::GoToExpr { .. } | Stmt::Unmatched { .. } | Stmt::Raw { .. } => return Reach::Never,
+                    // The rest of a loop's round is left; the loop itself is judged below.
+                    Stmt::Break | Stmt::Continue => return Reach::Falls,
+                    Stmt::If { arms, otherwise } => {
+                        let mut all = otherwise.is_some();
+                        for arm in arms.iter().map(|a| a.body.as_slice()).chain(otherwise.as_deref()) {
+                            match reach(arm) {
+                                Reach::Never => return Reach::Never,
+                                Reach::Falls => all = false,
+                                Reach::Always => {}
+                            }
+                        }
+                        if all {
+                            return Reach::Always;
+                        }
+                    }
+                    Stmt::While { body, .. } | Stmt::ForEach { body, .. } => {
+                        if reach(body) == Reach::Never {
+                            return Reach::Never;
+                        }
+                    }
+                    Stmt::Set { .. } | Stmt::Call { .. } | Stmt::Let { .. } | Stmt::Eval { .. } | Stmt::Label { .. } => {}
+                }
+            }
+            Reach::Falls
+        }
+        let mut blocks = self.program.blocks.iter().filter(|b| b.event == crate::game::event::ON_ACTIVATE).peekable();
+        blocks.peek().is_some() && blocks.all(|b| reach(&b.body) == Reach::Always)
+    }
+
     /// Whether a GameMode block of the script tests that a reference is not in the
     /// player's cell: an If condition with `GetInSameCell … 0 ==` or `GetInSameCell … 1 !=`
     /// (`Game::run_far_frame`'s rule). Such a branch can only do anything while the
@@ -1054,13 +1114,20 @@ struct GameDataRuntimeOverlay {
     template_base: HashMap<FormId, u32>,
     leveled_actor_injections: HashMap<FormId, Vec<(u64, FormId, u16, u16)>>,
     recipes: HashMap<FormId, crate::crafting::RecipeDef>,
+    /// The perks code mods registered (`content.define`'s `define-perk`), by FormID.
+    /// A definition lives as long as the game's data does, so a reader holds it as it
+    /// holds a plugin's ([`GameData::perk`]).
+    perks: HashMap<FormId, &'static PerkDef>,
+    /// Every definition [`Self::perks`] has held: a perk registered again with the same
+    /// values (each game session) takes its entry here and nothing new is kept.
+    perk_pool: Vec<&'static PerkDef>,
 }
 
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
-    pub(crate) itr_cover_source: crate::itr_cover::CoverMeshSource,
-    pub(crate) itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
+    pub itr_cover_source: crate::itr_cover::CoverMeshSource,
+    pub itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
     pub load_order: Vec<String>,
     /// The plugins (load-order indices) that hold each form more than one plugin
     /// defines or overrides, in load order (LU's GetFormMods, [`GameData::form_plugins`]).
@@ -1348,6 +1415,8 @@ pub struct GameData {
     camera_path_tree: OnceLock<crate::camera_paths::CameraPathTree>,
     /// [`GameData::attached_models`], found the first time it is asked.
     attached_models: OnceLock<Vec<String>>,
+    /// [`GameData::divided_faction`]'s factions, found the first time it is asked.
+    divided_factions: OnceLock<HashSet<FormId>>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2335,6 +2404,7 @@ impl GameData {
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
+            divided_factions: OnceLock::new(),
             camera_path_tree: OnceLock::new(),
             attached_models: OnceLock::new(),
         };
@@ -2786,6 +2856,33 @@ impl GameData {
         self.story_reads.get_or_init(|| crate::coop::story_reads(self))
     }
 
+    /// Whether `faction` names no reactions and the records put it on actors whose other
+    /// factions are at war: two actor records that list it (their own SNAM lists; a
+    /// record that takes its factions from a template is left to the template's) have
+    /// factions one of which names the other's Enemy. Such a faction is no side of a
+    /// fight (`Game::kin_takes_no_side`) [engineering choice, #8576:
+    /// NVDLC02TribalsFaction on White Legs, Dead Horses and Sorrows; GeneralIdleFaction
+    /// on NCR troopers and Fiends: observed]. Found once, from the records; reactions
+    /// and memberships scripts change later do not count. A SNAM entry of a negative rank
+    /// is no membership, as everywhere else (`functions::actor::factions_of`, GetInFaction:
+    /// a rank below 0 is not in the faction, factions.md §1) [design, peer review on #8814].
+    pub fn divided_faction(&self, faction: FormId) -> bool {
+        self.divided_factions
+            .get_or_init(|| {
+                let names_none = |f: &FormId| self.faction_reactions.get(f).is_none_or(|v| v.is_empty());
+                let mut beside: HashMap<FormId, HashSet<FormId>> = HashMap::new();
+                for a in self.actors.values().filter(|a| !a.template_factions) {
+                    let member = || a.factions.iter().filter(|(_, rank)| *rank >= 0);
+                    for (f, _) in member().filter(|(f, _)| names_none(f)) {
+                        beside.entry(*f).or_default().extend(member().map(|x| x.0).filter(|o| o != f));
+                    }
+                }
+                let enemy = |a: &FormId, b: &FormId| self.faction_reactions.get(a).is_some_and(|v| v.iter().any(|x| x.0 == *b && x.1 == 1));
+                beside.into_iter().filter(|(_, others)| others.iter().any(|a| others.iter().any(|b| a != b && enemy(a, b)))).map(|(f, _)| f).collect()
+            })
+            .contains(&faction)
+    }
+
     /// The camera path tree (`crate::camera_paths::CameraPathTree`), built once the first
     /// time it is asked. Callers must not mutate `self.camera_paths` after the first call,
     /// or the cached tree will be stale.
@@ -2889,8 +2986,17 @@ impl GameData {
         None
     }
 
+    /// The form with this Editor ID: a plugin's, else one a code mod registered under it
+    /// (`content.define`: the form's key), so a plugin's name is never taken over.
     pub fn by_edid(&self, edid: &str) -> Option<FormId> {
-        self.edids.get(&edid.to_ascii_lowercase()).copied()
+        let key = edid.to_ascii_lowercase();
+        if let Some(&id) = self.edids.get(&key) {
+            return Some(id);
+        }
+        if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.runtime_overlay.read().ok().and_then(|ov| ov.edids.get(&key).copied());
+        }
+        None
     }
 
     /// The AVIF record of a S.P.E.C.I.A.L. or skill code. The masters' AVIF FormIDs run
@@ -2998,6 +3104,58 @@ impl GameData {
         self.sigs.get(&id).copied()
     }
 
+    /// A perk's definition: a code mod's registered perk (`content.define`), else the
+    /// plugins' PERK record. Read perks through this, not `perks`, which holds the
+    /// plugins' only.
+    pub fn perk(&self, id: FormId) -> Option<&PerkDef> {
+        if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                if let Some(&p) = ov.perks.get(&id) {
+                    return Some(p);
+                }
+            }
+        }
+        self.perks.get(&id)
+    }
+
+    /// Whether `id` is a perk: a plugin's, or one a code mod registered.
+    pub fn is_perk(&self, id: FormId) -> bool {
+        self.perk(id).is_some()
+    }
+
+    /// Every perk's FormID: the plugins', then the ones code mods registered (in FormID
+    /// order, so a list made from them does not change from run to run).
+    pub fn perk_ids(&self) -> Vec<FormId> {
+        let mut ids: Vec<FormId> = self.perks.keys().copied().collect();
+        if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                let mut extra: Vec<FormId> = ov.perks.keys().copied().filter(|id| !self.perks.contains_key(id)).collect();
+                extra.sort_unstable_by_key(|f| f.0);
+                ids.extend(extra);
+            }
+        }
+        ids
+    }
+
+    /// Register (or replace) a code mod's perk, so the engine treats it as any PERK:
+    /// the level-up list, the Pip-Boy, the perk functions. The form's signature, Editor
+    /// ID and name go through [`Self::upsert_runtime_form_meta`];
+    /// [`Self::remove_runtime_form_meta`] takes the perk away again.
+    pub fn upsert_runtime_perk(&self, id: FormId, def: PerkDef) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            let kept = match ov.perk_pool.iter().find(|p| ***p == def) {
+                Some(&p) => p,
+                None => {
+                    let p: &'static PerkDef = Box::leak(Box::new(def));
+                    ov.perk_pool.push(p);
+                    p
+                }
+            };
+            ov.perks.insert(id, kept);
+            self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// Look up a runtime-only actor definition from the Code Mods 0.2 overlay.
     pub(crate) fn runtime_overlay_actor(&self, id: FormId) -> Option<ActorDef> {
         if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3069,10 +3227,12 @@ impl GameData {
             ov.full_names.remove(&id);
             ov.actors.remove(&id);
             ov.template_base.remove(&id);
+            ov.perks.remove(&id);
             ov.edids.retain(|_, v| *v != id);
             let active = !ov.sigs.is_empty()
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
+                || !ov.perks.is_empty()
                 || !ov.recipes.is_empty();
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
@@ -3099,6 +3259,7 @@ impl GameData {
             let active = !ov.sigs.is_empty()
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
+                || !ov.perks.is_empty()
                 || !ov.recipes.is_empty();
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
@@ -3119,6 +3280,7 @@ impl GameData {
             let active = !ov.sigs.is_empty()
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
+                || !ov.perks.is_empty()
                 || !ov.recipes.is_empty();
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }

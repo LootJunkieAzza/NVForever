@@ -501,6 +501,35 @@ meshes were baked by a tool that composed the root]. Reproduce with
 blocks and chunks) keeps the root transform [hypothesis: their roots are identity in
 practice].
 
+**Tilted waterfall effects in Zion (#8970).** `HDWaterJet01`
+(`meshes\effects\nv\hdwaterjet01.nif`, Fallout - Meshes.bsa) is one rigid model: the
+falling jet strips (`WaterJet:0`, `WaterJet01:0`), and at the jet's foot a flat splash disc
+(`Cylinder02:0`: unlit, `textures\vehicles\b29\b29Water01.dds` scrolled along V, blended,
+material alpha 0.5, vertex alpha 0 at the inner and outer rims, normals straight up, local
+z −4064 to −4002) and four flat spray squares (`Plane01`–`Plane04`, `WaterSpray.dds`,
+local z −3984 to −3872) [observed: decoded with `fnvtool nif decode`]. Honest Hearts
+places it four times in Zion Canyon at scale 0.11, the worldspace's water at 5000
+[observed: `fnvtool world refs` / `world list`]. The FormIDs below are given with mod index
+01, as a load order of FalloutNV.esm then HonestHearts.esm numbers them. The first byte is
+the file's slot in the load order in use (02 with Dead Money loaded before it, for
+instance); the last six digits stay the same:
+
+| Reference | Cell | Rotation (x, y, z) | Disc z | Squares z |
+|---|---|---|---|---|
+| 0x0100CE52 | (1, 8) | (0, 0, 4.998) | 4997 | 5008 |
+| 0x0100CE53 | (1, 8) | (−0.232, −0.665, 5.078) | 4777–5135 | 4782–5135 |
+| 0x0100CE4B | (2, 8) | (0, 0, 3.142) | 4993 | 5004 |
+| 0x0100CE49 | (2, 8) | (0.698, 0, 3.142) | 4773–5131 | 4778–5131 |
+
+(heights by the convention above; every other ordering of the angles leaves the tilted
+discs as steep or steeper.) The two level ones lay disc and squares on the pool's surface;
+the two tilted ones (their jets tilted to follow the rock) stand disc and squares up to
+135 units out of the water at an angle, through the rubble pile at the foot of the falls.
+NVForever draws those parts as a flat, light-grey slanted sheet cutting the rocks: the
+"grey faceted rocks past the waterfall" of #8970 [observed: `--hide waterjet` removes
+them; LOD on or off changes nothing]. Whether the original draws the same parts there is
+not known (observer check `8970-zion-waterjet-splash-tilt`).
+
 ## 5. Field layouts used by the world commands
 
 All little-endian; text is Windows-1252, NUL-terminated (esm.md). FormIDs inside a record
@@ -2183,6 +2212,13 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   u32 4, u32 32, u32 128, i16 −64, i16 −64, i16 63, i16 63, u32 4 [observed], read as
   smallest and largest level, grid size in cells, south-west and north-east cells, and
   object LOD level [hypothesis: matches the files present].
+  The object blocks need not stand on that grid: Tale of Two Wastelands ships blocks for
+  `WashMonTop` at x 11, 15, 19, 23, 27, 31 and y −25 … 3, while the settings file
+  (Fallout 3's) names (4, −25) [observed: the archives' file names and the settings file,
+  #9322]. Ours: when no level-4 block file stands on the settings file's grid, the blocks
+  are looked for on the grid most of the files are on; the terrain keeps the settings
+  file's grid. What the original does with such a set is not known [hypothesis: it draws
+  them; observer check 9322-blocks-off-the-lod-grid].
 - **Coarser levels** [observed: level4.x12.y8, level8.x8.y8, level16.x0.y0,
   level32.x0.y0 and level32.x−32.y−32 decoded]: every level is laid out like level 4 —
   the root translated to the chunk's south-west corner (level32.x−32.y−32 → −131,072,
@@ -2494,8 +2530,14 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   lighting is unchanged: ambient (46, 36, 27) from their template StatesmanHotelTemplate
   (LNAM bit 0), the 13th floor's fog (74, 57, 43) 512..6,000 power 1 and clip 8,000, the
   suite's fog (32, 47, 81) 64..6,500 (template) power 0.8 and clip 2,048 [observed: `esm
-  decode`]. Still drawn: the renderer's interior water plane at XCLW (above the ceiling
-  in these cells). Against the original [observed: capture `tops_suite_door`,
+  decode`]. The renderer's interior water plane at XCLW is no longer drawn either
+  (#8305, 2026-12-20) [hypothesis: the original's drawing not checked; it swims only in
+  placed water]: Point Lookout's Bog Entrance (`DLC04BogEntrance`, XCLW 6,414, its placed
+  swamp water `DLC04SeaCaveWater` at the same height) showed the plane as a dark sheet
+  over the cave path where the floor dips below it. Of 1,017 interiors with an XCLW in
+  the TTW load order, 32 hold it within the height of their references and 27 of those
+  have placed water; the other five are `OVWestSewers03`/`03c`, `NVDLC03SLBloatFlyCave`
+  and TTW's two train stations [observed: `world refs --interiors`]. Against the original [observed: capture `tops_suite_door`,
   2026-11-06 21:55, save nvfairport, hour 21, from (1990, 1216, 8040) heading 90; frame
   private]: the original lights the suite evenly to its far wall (bar, pillars, the
   wall's bands of light, posters, sofa and rug); ours from the same spot showed the rug

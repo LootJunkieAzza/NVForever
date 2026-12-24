@@ -85,6 +85,7 @@ const HIGH_HP_NPC: u32 = 0x89C;
 const STIM_ETYP11: u32 = 0x87A;
 const FOOD_ETYP_NONE: u32 = 0x87B;
 const DIRTY_WATER: u32 = 0x87C;
+const ADDICTIONS: u32 = 0x87D;
 
 const P: FormId = FormId::PLAYER_REF;
 const STRENGTH: u16 = 5;
@@ -311,6 +312,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"MGEF", &mgefs),
         top(b"SPEL", &spels),
         top(b"ALCH", &alchs),
+        top(b"FLST", &record(b"FLST", 0, ADDICTIONS, &[sub(b"EDID", z("TestAddictions")), sub(b"LNAM", u32s(&[WITHDRAWAL])), sub(b"LNAM", u32s(&[WITHDRAWAL_HELD]))])),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
     ]
     .concat()
@@ -338,7 +340,7 @@ fn fixture() -> Fixture {
 /// The player with Health 100, Strength 5, Medicine 15 and Survival 55.
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(CELL)));
     for (code, v) in [(HEALTH, 100.0), (STRENGTH, 5.0), (MEDICINE, 15.0), (SURVIVAL, 55.0), (RAD_LEVEL, 0.0)] {
         set_actor_value_current(&mut g, P, code, v).unwrap();
@@ -349,6 +351,9 @@ fn game(f: &Fixture) -> Game<'_> {
 fn av(g: &mut Game, code: u16) -> f64 {
     actor_value(g, P, code).unwrap()
 }
+
+#[path = "aid/health_endurance.rs"]
+mod health_endurance;
 
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
@@ -408,6 +413,22 @@ fn a_stimpak_restores_at_once_with_medicine_potency() {
     // Never past the permanent value.
     g.ingest(P, FormId(STIM));
     assert!(near(av(&mut g, HEALTH), 100.0));
+}
+
+/// #9784: a script's CastImmediateOnSelf of a Medicine item heals what using it heals; a
+/// spell cast the same way keeps its record's magnitude.
+#[test]
+fn a_stimpak_cast_by_a_script_heals_as_a_used_one() {
+    let f = fixture();
+    let healed = |by: &dyn Fn(&mut Game)| {
+        let mut g = game(&f);
+        add_actor_value_damage(&mut g, P, HEALTH, 60.0);
+        by(&mut g);
+        av(&mut g, HEALTH) - 40.0
+    };
+    assert!(near(healed(&|g| { g.ingest(P, FormId(STIM)); }), 39.0));
+    assert!(near(healed(&|g| { call(g, 0x11D9, &[form(STIM)]); }), 39.0));
+    assert!(near(healed(&|g| { call(g, 0x11D9, &[form(REGEN_CAST)]); }), 5.0));
 }
 
 /// A Stimpak on one limb (the Pip-Boy's CND page) gives that limb the whole amount and
@@ -715,6 +736,47 @@ fn addiction_follows_usage_and_is_cured() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::AddictionCured { .. })));
 }
 
+/// A cure that walks a form list of addictions and Dispels each, as Tale of Two
+/// Wastelands' doctors do (#9321): the addictions, their effects and what they took are
+/// gone and stay gone, also once a chem that sated one has run out; a disease, an ability
+/// and the chem's own effect are left (aid-items.md §5.4).
+#[test]
+fn dispel_of_each_addiction_in_a_list_cures_them() {
+    let f = fixture();
+    let mut g = game(&f);
+    for s in [WITHDRAWAL, WITHDRAWAL_HELD, THIRST1, ABILITY] {
+        call(&mut g, 0x101C, &[form(s)]);
+    }
+    let on = |g: &Game, s: u32| g.effects.iter().any(|e| e.target == P && e.source == FormId(s));
+    // Three points of Strength taken, one given; the chem sates one addiction and gives 2.
+    assert_eq!(str_end(&mut g), (3.0, 4.0));
+    g.ingest(P, FormId(BUFF));
+    g.frames(1);
+    assert_eq!(str_end(&mut g), (6.0, 4.0));
+    g.run_query(
+        "int iLeft\nref rAddiction\nBegin Function {}\nlet iLeft := ListGetCount TestAddictions\nwhile (iLeft -= 1) >= 0\nlet rAddiction := ListGetNthForm TestAddictions iLeft\nPlayerREF.Dispel rAddiction\nloop\nEnd\n",
+        Default::default(),
+    )
+    .unwrap();
+    assert!(g.addictions(P).is_empty());
+    assert!(!on(&g, WITHDRAWAL) && !on(&g, WITHDRAWAL_HELD));
+    assert!(on(&g, THIRST1) && on(&g, ABILITY) && on(&g, BUFF));
+    assert_eq!(str_end(&mut g), (7.0, 5.0));
+    // No withdrawal comes back when the chem ends.
+    chem_runs_out(&mut g);
+    assert_eq!(str_end(&mut g), (5.0, 5.0));
+    // Another permanent spell's effects stay on a Dispel; one more on an addiction that is
+    // not there does nothing.
+    call(&mut g, 0x1142, &[form(THIRST1)]);
+    call(&mut g, 0x1142, &[form(WITHDRAWAL)]);
+    g.frames(90);
+    assert!(on(&g, THIRST1));
+    assert_eq!(str_end(&mut g), (5.0, 5.0));
+    // An addiction met again takes hold as before.
+    call(&mut g, 0x101C, &[form(WITHDRAWAL)]);
+    assert_eq!((g.addictions(P), str_end(&mut g)), (vec![FormId(WITHDRAWAL)], (4.0, 5.0)));
+}
+
 /// Strength and Endurance, the two values the conditional withdrawal takes.
 fn str_end(g: &mut Game) -> (f64, f64) {
     (av(g, STRENGTH), av(g, ENDURANCE))
@@ -951,6 +1013,32 @@ fn a_sleep_outside_hardcore_restores_health() {
     assert_eq!(av(&mut g, HEALTH), 100.0);
 }
 
+/// #9002 (player report: Health full, torso 88, right arm 96.1, nothing crippled): limbs
+/// that are hurt but not crippled heal as crippled ones do. A Stimpak used at full Health
+/// still gives every limb its share; a wait mends nothing; a sleep outside Hardcore takes
+/// away every limb's damage, though it names no limb healed (none was crippled).
+#[test]
+fn healing_reaches_limbs_hurt_but_not_crippled() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (torso, right_arm) = (PERCEPTION_CONDITION + 1, PERCEPTION_CONDITION + 3);
+    add_actor_value_damage(&mut g, P, torso, 12.0);
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    g.ingest(P, FormId(STIM));
+    let share = 39.0 * fnv_game::aid::PARTS_LIMB_SHARE;
+    assert!(near(av(&mut g, torso), 88.0 + share), "{}", av(&mut g, torso));
+    assert!(near(av(&mut g, right_arm), 100.0), "never past the whole limb");
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    let waited = g.pass_hours(1.0, false);
+    assert!(waited.limbs_healed.is_empty());
+    assert!(near(av(&mut g, torso), 88.0 + share) && near(av(&mut g, right_arm), 96.1));
+    let slept = g.pass_hours(1.0, true);
+    assert!(slept.limbs_healed.is_empty(), "no limb was crippled");
+    assert_eq!((av(&mut g, torso), av(&mut g, right_arm)), (100.0, 100.0));
+}
+
 /// Hardcore Tweaks: sleep heals as its option says, in Hardcore or out of it.
 #[test]
 fn the_hardcore_tweaks_set_sleep_healing_apart_from_the_mode() {
@@ -1086,6 +1174,31 @@ fn god_mode_keeps_damaging_effects_off_the_player() {
     g.toggles.god_mode = false;
     g.ingest(P, FormId(NUKA));
     assert!(near(av(&mut g, RAD_LEVEL), 10.0));
+}
+
+/// #9272 (player report: a Hardcore Doctor's Bag's card read "Head +54"): a Limb
+/// Condition effect, which names no actor value and restores every limb, gets a line of
+/// its own on the card, not the first limb's (Perception Condition, whose AVIF short name
+/// is "Head"); its amount is the potency's, as the use gives every limb.
+#[test]
+fn a_limb_condition_effect_reads_as_every_limb_on_the_card() {
+    use fnv_game::item_text::{ALL_LIMBS, ALL_LIMBS_LABEL};
+    let f = fixture();
+    let mut g = game(&f);
+    // Medicine 15: potency 1.3, floor(36 * 1.3) = 46.
+    assert_eq!(g.aid_preview(P, FormId(DRBAG)), vec![(ALL_LIMBS, 46.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(DRBAG)), format!("{ALL_LIMBS_LABEL} +46"));
+    // Hydra: 10 a second for 6 seconds, no Medicine flag.
+    assert_eq!(g.aid_preview(P, FormId(HYDRA)), vec![(ALL_LIMBS, 60.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(HYDRA)), format!("{ALL_LIMBS_LABEL} +60"));
+    // The use restores every limb by what the card said.
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        add_actor_value_damage(&mut g, P, limb, 100.0);
+    }
+    g.ingest(P, FormId(DRBAG));
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        assert!(near(av(&mut g, limb), 46.0), "limb {limb}");
+    }
 }
 
 /// The card writes a value that grows the way it moves (#6599, player report R-8E5EREHW):
@@ -1466,7 +1579,7 @@ fn a_regeneration_is_saved() {
         let text = serde_json::to_string(&s).unwrap();
         let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
         let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-        let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+        let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
         assert!(near(av(&mut h, HEALTH), before), "old {old}");
         h.frames(300);
         assert_eq!(h.effects.iter().filter(|e| e.target == P && e.effect == FormId(REGEN)).count(), 1);
@@ -1572,7 +1685,7 @@ fn grab_triggers_theft_respects_min_value_and_stack_count() {
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
     let world = World::new(&forms, &refs, SimConfig::default());
-    let mut g = Game::new(&data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&data, world, GameConfig::default());
 
     // Tweak off: never triggers.
     assert!(!g.grab_triggers_theft(FormId(VAL15), 1));
@@ -1717,7 +1830,7 @@ fn growing_av_base_survives_restore_and_drains_via_aid_and_restore_av() {
     let world_snap = g.world.snapshot();
     let game_snap = g.snapshot();
     let restored_world = World::restore(&f.forms, &f.refs, &world_snap).unwrap();
-    let mut restored = Game::restore(&f.data, restored_world, GameConfig::default(), &game_snap).unwrap();
+    let mut restored = fnv_extender::restore(&f.data, restored_world, GameConfig::default(), &game_snap).unwrap();
 
     assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap(), [150.0, 0.0, 0.0]);
     assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, DEHYDRATION).unwrap(), [220.0, 0.0, 0.0]);
