@@ -2,7 +2,7 @@
 
 Status: phase 1 (custom colours, the editor, the way back, the update popup) is built in #6950, on top
 of the built-in themes (#6752); phase 2 (the background picture) is built in #7078; phase 3 (button
-pictures, the window icon) is built in #7134. The maintainer answered #6949's questions on 2026-12-09. Everything here is [design]: no value or
+pictures, the window icon) is built in #7134; phase 4 (launcher styles) is built for #6949. The maintainer answered #6949's questions on 2026-12-09. Everything here is [design]: no value or
 behaviour is read from the games. The built-in themes are `docs/design/launcher-themes.md`. Code:
 `src/theme.rs` (the palette at run time), `src/readable.rs` (the readability table, Simple mode),
 `src/custom_theme.rs` (files, names, theme.json), `src/app/themes.rs` (the dropdown, editor, popup).
@@ -36,7 +36,8 @@ always one click.
 
 ## Anti-goals
 
-- Shipping pictures. NVForever ships none; pictures players add are their own files, and the docs say
+- Shipping pictures for themes. The only looks with pictures NVForever ships are the styles of phase 4,
+  drawn for it (`CREDITS` in each style's folder); pictures players add are their own files, and the docs say
   not to use or share game art (LEGAL.md).
 - An unreadable launcher by default: Simple mode can't make one, and the way back always stays readable.
 - Writing anywhere but the launcher's home (`EngineHome`, the folder of `NVForever.ini`).
@@ -306,7 +307,8 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     as it needs to be: the least alpha at which the label keeps 4.5:1 (the table's "text on the
     button-picture plate" row) over the darkest and the brightest colour the picture can show, tint
     included, and on the plate's side of the label's brightness. If the picture is already easy to read on
-    there is no plate. The same bounds as phase 2's floor (`theme_picture::Range`, over `bg` and `panel`).
+    there is no plate. The same bounds as phase 2's floor (`theme_picture::Range`), worked out
+    over `bg`, `panel` and `card`, since a button also stands on a card.
   - A theme with no button pictures draws exactly as before (a test compares the shapes with egui's own
     button).
 - **Window icon** (built, #7134): theme.json's `icon` is `{ "file", "copied" }` (file `icon.<ext>`,
@@ -316,7 +318,8 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   theme without an icon, or with one that does not load, puts NVForever's icon back. The window gets the
   icon through an egui viewport command, which on Windows changes the title bar's icon only; there the
   launcher sets the title bar's and the taskbar's through winit, in a frame where the window has the
-  focus (eframe sets the icon the window opened with in the first such frame). The editor shows the icon as a
+  focus (eframe sets the icon the window opened with in the first such frame
+  [documented: eframe 0.37, `src/native/app_icon.rs`]). A picture that is not square is centred in one. The editor shows the icon as a
   thumbnail and says that some Linux desktops (Wayland ones) do not let a program set its window icon. The
   NVForever logo in the top bar is not swappable.
 - **The editor** has a "Button pictures and window icon" section in Advanced mode, under the background

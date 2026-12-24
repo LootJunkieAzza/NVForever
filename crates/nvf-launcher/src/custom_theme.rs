@@ -253,8 +253,8 @@ impl Custom {
         self.part_map(part).and_then(|m| m.get(copied)) == Some(&Value::Bool(true))
     }
 
-    /// Whether theme.json has a `file` for picture `part` that is not a string (it shows
-    /// nothing, and stays until the player removes or replaces it).
+    /// Whether theme.json has a `file` for picture `part`, a string or not. One that is not a
+    /// string shows nothing, and stays until the player removes or replaces it.
     pub fn part_named(&self, part: usize) -> bool {
         part_keys(part).is_some_and(|(file, _)| self.part_map(part).is_some_and(|m| m.contains_key(file)))
     }

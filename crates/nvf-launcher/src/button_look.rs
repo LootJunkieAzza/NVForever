@@ -136,13 +136,15 @@ fn choose(look: &Look, state: State) -> (Pic, State) {
     }
 }
 
-/// The darkest and the brightest colour a button picture shows, over the panels it sits on.
+/// The darkest and the brightest colour a button picture shows, over what it sits on: the page, a
+/// bar or a card.
 fn bounds(range: Range) -> (Color32, Color32) {
     let p = theme::p();
-    let (d1, l1) = range.over(p.bg);
-    let (d2, l2) = range.over(p.panel);
     let of = |f: fn(u8, u8) -> u8, a: Color32, b: Color32| Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()));
-    (of(u8::min, d1, d2), of(u8::max, l1, l2))
+    [p.panel, p.card].into_iter().fold(range.over(p.bg), |(dark, light), back| {
+        let (d, l) = range.over(back);
+        (of(u8::min, dark, d), of(u8::max, light, l))
+    })
 }
 
 /// The darkest and brightest colour `pic` shows once `tint` is laid over it.
@@ -362,6 +364,23 @@ mod tests {
     /// A picture stretched whole.
     fn whole(id: u64, range: Range) -> Pic {
         Pic { id: TextureId::Managed(id), range, slice: None, ink: None }
+    }
+
+    /// A card can be lighter than the page and the bars, and shows through a see-through picture.
+    #[test]
+    fn a_label_reads_over_a_see_through_picture_on_a_card_too() {
+        let grey = Color32::from_gray;
+        let pal = theme::Palette { bg: Color32::BLACK, panel: Color32::BLACK, card: grey(0x3A), button: grey(0x20), text: grey(0xCF), ..theme::builtin("classic").palette };
+        theme::set_palette(pal);
+        // White at 20 %.
+        let see_through = Range { lo: [51; 3], hi: [51; 3], alpha_lo: 51, alpha_hi: 51 };
+        for make in [whole as fn(u64, Range) -> Pic, cut] {
+            let a = backing(&only(make(7, see_through)), State::Normal, pal.button, pal.text);
+            let face = pal.card.blend(Color32::from_rgba_premultiplied(51, 51, 51, 51));
+            let face = if a == 0 { face } else { crate::readable::over(face, pal.button, a) };
+            let ratio = theme::contrast(pal.text, face);
+            assert!(ratio >= TEXT_RATIO, "{ratio} on {face:?} with a plate of {a}");
+        }
     }
 
     /// A picture of 32 x 24 pixels, cut 8 from the left and right and 6 from the top and bottom.

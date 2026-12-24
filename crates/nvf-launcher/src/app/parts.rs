@@ -25,6 +25,22 @@ pub fn default_icon() -> Option<IconData> {
     eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-64.png")).ok()
 }
 
+/// The pixels of `icon` in a square of `side` pixels: a picture that is not square stands in the
+/// middle with nothing beside it, never squashed. Scaled with its colours premultiplied, so that
+/// the black of see-through pixels does not darken its edge.
+#[cfg(any(windows, test))]
+fn icon_at(icon: &IconData, side: u32) -> Option<Vec<u8>> {
+    use image::{imageops, RgbaImage};
+    let mut picture = RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone())?;
+    for p in picture.pixels_mut() {
+        p.0 = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array();
+    }
+    let long = icon.width.max(icon.height);
+    let mut square = RgbaImage::new(long, long);
+    imageops::replace(&mut square, &picture, ((long - icon.width) / 2).into(), ((long - icon.height) / 2).into());
+    Some(super::pictures::straight(&imageops::resize(&square, side, side, imageops::FilterType::Lanczos3)))
+}
+
 /// Gives the window `icon`.
 #[cfg(not(windows))]
 fn set_window_icon(ctx: &egui::Context, _frame: &eframe::Frame, icon: Arc<IconData>) {
@@ -38,13 +54,11 @@ fn set_window_icon(ctx: &egui::Context, _frame: &eframe::Frame, icon: Arc<IconDa
 /// window opens with.
 #[cfg(windows)]
 fn set_window_icon(_ctx: &egui::Context, frame: &eframe::Frame, icon: Arc<IconData>) {
-    use image::{imageops, RgbaImage};
     use winit::{platform::windows::WindowExtWindows, window::Icon};
     let Some(window) = frame.winit_window() else { return };
-    let Some(picture) = RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone()) else { return };
     let sized = |side: f64| {
         let side = (side * window.scale_factor()).round() as u32;
-        Icon::from_rgba(imageops::resize(&picture, side, side, imageops::FilterType::Lanczos3).into_raw(), side, side).ok()
+        Icon::from_rgba(icon_at(&icon, side)?, side, side).ok()
     };
     if let (Some(small), Some(large)) = (sized(16.0), sized(32.0)) {
         window.set_window_icon(Some(small));
@@ -87,8 +101,9 @@ impl App {
     /// NVForever's own back.
     pub(super) fn window_icon(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         // On Windows eframe sets the icon the window opened with in the first frame that finds the
-        // window active, over any set before it, so a theme's waits for the focus.
-        if cfg!(windows) && ctx.input(|i| i.viewport().focused) != Some(true) {
+        // window active, over any set before it [documented: eframe 0.37, src/native/app_icon.rs],
+        // so a theme's waits for the focus. It waits for the window too: `icon_change` gives it once.
+        if cfg!(windows) && (ctx.input(|i| i.viewport().focused) != Some(true) || frame.winit_window().is_none()) {
             return;
         }
         let Some(icon) = self.pictures.icon_change() else { return };
@@ -138,6 +153,40 @@ impl App {
                     ed.picks[i..end].fill(None);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(rgba: &[u8], side: usize, x: usize, y: usize) -> [u8; 4] {
+        rgba[(y * side + x) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn an_icon_that_is_not_square_keeps_its_shape() {
+        let red = [200, 40, 40, 255];
+        for (width, height) in [(64, 32), (32, 64)] {
+            let icon = IconData { rgba: red.repeat(64 * 32), width, height };
+            let out = icon_at(&icon, 16).unwrap();
+            assert_eq!(out.len(), 16 * 16 * 4);
+            assert_eq!(pixel(&out, 16, 8, 8), red, "{width} x {height}");
+            let (edge, end) = if width > height { ((8, 1), (1, 8)) } else { ((1, 8), (8, 1)) };
+            // The scaling leaves a trace of a step or two there.
+            assert!(pixel(&out, 16, edge.0, edge.1)[3] < 4, "{width} x {height}: nothing beside it");
+            assert_eq!(pixel(&out, 16, end.0, end.1), red, "{width} x {height}: as long as the square");
+        }
+    }
+
+    #[test]
+    fn an_icon_with_see_through_corners_gets_no_dark_rim() {
+        // A light disc; the pixels round it are black and see-through, as the loader gives them.
+        let disc = |i: i32| if (i % 64 - 32).pow(2) + (i / 64 - 32).pow(2) < 900 { [240, 240, 240, 255] } else { [0; 4] };
+        let icon = IconData { rgba: (0..64 * 64).flat_map(disc).collect(), width: 64, height: 64 };
+        for p in icon_at(&icon, 16).unwrap().as_chunks::<4>().0 {
+            assert!(p[3] < 32 || p[0] >= 230, "a dark pixel at the edge: {p:?}");
         }
     }
 }

@@ -370,7 +370,9 @@ in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While
 [design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
 
 **Styles** in the same dropdown are looks: frames, bars, buttons and icons, drawn in the colours of
-the theme in use. A theme and a style are picked apart and neither changes the other. One style or
+the theme in use. A theme and a style are picked apart: picking one never changes the other's setting.
+On screen they meet half way, the theme's colours leaning to the style and the style's pictures to
+the theme (launcher-custom-themes.md, "Phase 4"). One style or
 none is on, and clicking the ticked one turns it off: `[Launcher] Style=<id>` (missing, empty or
 unknown: none, the default). The group is hidden while no style is built in (`src/skin.rs`). While
 one is on, a player theme's background and button pictures rest; while the theme editor's **Show** is
