@@ -381,6 +381,20 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   cast that way keeps its magnitudes.
 - A new character (Medicine 15) heals 30 × 1.3 = 39 with a Stimpak, and 6 × 6 = 36 with
   the Hardcore one.
+- **An ingestible cast by a script scales as a normal use does** [observed: capture
+  `p50b_script_stimpak_9784`, save nvfgsout, Lonesome Road loaded, health 100 of 1000,
+  2026-12-24, #9784]. The health gained, the same in both of two rounds and there in full at
+  the first sample after:
+
+  | | Medicine 117 | Medicine 17 | Medicine 117, Better Healing |
+  |---|---|---|---|
+  | `EquipItem` of the Stimpak (a use) | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of the Stimpak | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of `NVDLC04AutoInjectStimpak` | 90 | 40 | 108 |
+
+  (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 is 30 × 3, so
+  the skill counts no further than 100; 40 is 30 × 1.34 rounded down. Whether a cast rolls
+  for addiction was not tried.
 
 ## 5. Usage, addiction and withdrawal
 
