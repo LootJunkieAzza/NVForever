@@ -17,8 +17,8 @@ Temporary clones and the record a retired one leaves in a save are described in
 ## Shared scene clones (#9437)
 
 - A placed reference of a temporary clone is shared with the guests when the clone can be drawn
-  as plain scenery: a static, a movable static or a projectile record without a script, whose
-  changed fields are all ones the receiving game supports. Any other clone, and a clone in an
+  as plain scenery: a static, a movable static, a miscellaneous item or a projectile record
+  without a script, whose changed fields are all ones the receiving game supports. Any other clone, and a clone in an
   inventory, stays in its own game [design].
 - The host sends such a placement as one description: the record it was cloned from, the changed
   fields, the cell, place, scale and count, and whether it is enabled. It goes only to a player
