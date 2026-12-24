@@ -138,13 +138,15 @@ impl Game<'_> {
         let owned: Vec<(FormId, u8)> = self.player.perks.iter().map(|(&p, &r)| (p, r)).collect();
         for (perk, rank) in owned {
             let edited = self.lu3.perk_edits.get(&perk).cloned();
-            let Some(def) = edited.as_ref().or_else(|| data.perks.get(&perk)) else { continue };
-            for e in def.entries.iter().filter(|e| e.rank < rank.max(1)) {
+            let Some(def) = edited.as_ref().or_else(|| data.perk(perk)) else { continue };
+            for (place, e) in def.entries.iter().enumerate().filter(|(_, e)| e.rank < rank.max(1)) {
                 let PerkEffect::EntryPoint(ep) = &e.effect else { continue };
                 if ep.point != ACTIVATE || ep.function != ADD_ACTIVATE_CHOICE || ep.unit.is_none() {
                     continue;
                 }
-                let Some(conds) = ep.conditions.as_ref() else { continue };
+                let Some(record) = ep.conditions.as_ref() else { continue };
+                // Pages a script changed (One111's SetConditionFormThree…, `crate::nvse_one111`).
+                let conds = self.perk_entry_conditions(perk, place, record);
                 let label = format!("{} activate choice", data.name(perk));
                 let tab = |t: i8| conds.iter().filter(|(k, _)| *k == t).map(|(_, c)| c.clone()).collect::<Vec<_>>();
                 if conds.iter().any(|(t, _)| !matches!(t, 0 | 1)) {
@@ -213,7 +215,7 @@ impl Game<'_> {
     /// Run a choice's script on `target` (module notes). Whether it had one.
     pub fn run_activate_choice(&mut self, target: FormId, c: &ActivateChoice) -> bool {
         let data = self.data;
-        let unit = data.perks.get(&c.perk).and_then(|p| p.entries.iter().find(|e| e.ordinal == c.entry)).and_then(|e| match &e.effect {
+        let unit = data.perk(c.perk).and_then(|p| p.entries.iter().find(|e| e.ordinal == c.entry)).and_then(|e| match &e.effect {
             PerkEffect::EntryPoint(ep) => ep.unit,
             _ => None,
         });

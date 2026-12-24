@@ -77,7 +77,7 @@ impl Game<'_> {
     /// `SetCellEncounterZone` / `SetWorldspaceEncounterZone`, saved `SetZoneRespawns`,
     /// and session `SetZoneFlag` changes.
     pub fn cell_never_resets(&self, cell: FormId) -> bool {
-        let Some(z) = crate::nvse_jg5::cell_zone(self, cell) else {
+        let Some(z) = self.world.cell_zone_of(cell) else {
             return false;
         };
         self.zone(z).map_or_else(|| self.world.cell_never_resets(cell), |d| d.never_resets)

@@ -67,8 +67,9 @@ pub enum CombatRequest {
     /// Set off the placed explosives of this actor that detonate
     /// (`DetonatePlacedExplosives`).
     Detonate(FormId),
-    /// `from` fires one shot of `weapon` from its centre, straight ahead (`FireWeapon`).
-    Fire { from: FormId, weapon: FormId, muzzle: Option<[f32; 3]> },
+    /// `from` fires one shot of `weapon` from its centre, straight ahead (`FireWeapon`);
+    /// from `muzzle` when given, and along `aim` (a unit vector) when given.
+    Fire { from: FormId, weapon: FormId, muzzle: Option<[f32; 3]>, aim: Option<[f32; 3]> },
     /// Dismember the part at `location` (GetHitLocation's numbering) of a dead actor:
     /// KillActor's limb argument. The engine knows the actor's body parts
     /// (docs/spec-notes/dismemberment.md §5).
@@ -367,7 +368,7 @@ pub fn worn_armor_class(world: &fnv_sim::World, id: FormId) -> fnv_sim::forms::A
 }
 
 /// Settings with their documented defaults (GECK wiki Experience Settings).
-pub(crate) fn setting(g: &Game, name: &str, default: f64) -> f64 {
+pub fn setting(g: &Game, name: &str, default: f64) -> f64 {
     g.world.setting_f32(name).map_or(default, |v| v as f64)
 }
 
@@ -771,7 +772,7 @@ impl Game<'_> {
     /// 2; a world built without the setting, as in tests, keeps the old timing]. The
     /// player's own OnDeath does not wait [hypothesis: only NPC deaths were captured].
     pub(crate) fn on_death(&mut self, r: FormId, killer: Option<FormId>) {
-        self.jg_event(crate::nvse_jip3::JgEvent::Dying, Some(r));
+        (crate::ext_calls::EXTENDER.jg_event)(self, crate::ext_state::nvse_jip3::JgEvent::Dying, Some(r));
         let wait = self.dying_seconds(r);
         if wait > 0.0 {
             self.dying.retain(|d| d.0 != r);
@@ -916,7 +917,7 @@ impl Game<'_> {
     /// Health damage an effect does (a burn, a poison): as a hit's, kept at 1 for an
     /// essential actor (who falls unconscious) and killing the others at 0, the effect's
     /// caster the killer (docs/spec-notes/hit-effects.md §4).
-    pub(crate) fn effect_health_damage(&mut self, target: FormId, amount: f64, caster: Option<FormId>) {
+    pub fn effect_health_damage(&mut self, target: FormId, amount: f64, caster: Option<FormId>) {
         if self.is_dead(target) || self.is_immune(target) {
             return;
         }
@@ -1357,7 +1358,7 @@ impl Game<'_> {
         if was != out {
             let already_fired = self.showoff.unholster_pending.remove(&actor).is_some();
             if out && !already_fired {
-                self.showoff_on_weapon_unholster(actor);
+                (crate::ext_calls::EXTENDER.showoff_on_weapon_unholster)(self, actor);
             }
             self.extra.entry(actor).or_default().weapon_out = out;
         } else if !out {
@@ -1609,7 +1610,7 @@ impl Game<'_> {
         // JohnnyGuitar's limb handlers: (actor, limb) (`crate::nvse_jg8`).
         for &(l, _) in new {
             let (a, limb) = (fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(f64::from(l)));
-            self.jg8_fire(crate::nvse_jg8::Ev::LimbGone, &[a.clone(), limb.clone()], vec![a, limb]);
+            (crate::ext_calls::EXTENDER.jg8_fire)(self, crate::ext_state::nvse_jg8::Ev::LimbGone, &[a.clone(), limb.clone()], vec![a, limb]);
         }
     }
 
@@ -1792,9 +1793,10 @@ impl Game<'_> {
     /// [documented: SetOnFireWeaponEventHandler], and fire ShowOff's
     /// `ShowOff:OnFireWeapon` event (`nvse_showoff.rs`). Returns whether an OnFire block ran.
     pub fn weapon_fired(&mut self, actor: FormId, weapon: FormId) -> bool {
+        self.note_shot(actor);
         let ran = self.item_event(actor, weapon, event::ON_FIRE, None);
         self.fire_weapon_jip_event(actor, weapon, false);
-        self.showoff_on_fire_weapon(actor, weapon, false);
+        (crate::ext_calls::EXTENDER.showoff_on_fire_weapon)(self, actor, weapon, false);
         ran
     }
 

@@ -1475,8 +1475,8 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             lab = l.clone();
         }
         Action::Query { script, label: l, text } => {
-            let step = crate::ext_probes::QueryStep { script: script.clone(), label: l.clone(), text: *text };
-            obs.extend(crate::ext_probes::run_step(g, &step));
+            let step = crate::ext_state::ext_probes::QueryStep { script: script.clone(), label: l.clone(), text: *text };
+            obs.extend((crate::ext_calls::EXTENDER.run_query_step)(g, &step));
             lab = Some(l.clone());
         }
         Action::CallUntil { line, max_frames, label: l } => {
@@ -1726,7 +1726,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 let dv = g.dialogue_view();
                 let def = dv.info(&i).ok_or_else(|| format!("{name} is not a dialogue line"))?;
                 let sp = s.or(def.speaker);
-                let conds = g.condition_list(crate::nvse_one111::ListKey::One(i), &def.conditions);
+                let conds = g.condition_list(crate::ext_state::nvse_one111::ListKey::One(i), &def.conditions);
                 let pass = g.conditions_pass(&conds, sp, Some(FormId::PLAYER_REF), &format!("INFO {i}"));
                 if pass {
                     g.run_info(i, s, true)?;
@@ -3179,7 +3179,8 @@ mod given_control_lock_tests {
     }
 
     #[test]
-    fn snapshot_restore_reconstructs_story_locked_and_reconciles_control_holds() {
+fn snapshot_restore_reconstructs_story_locked_and_reconciles_control_holds() {
+        use crate::traits::*;
         let f = fixture();
         let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
         assert!(g.set_stage(FormId(Q_B), 0));

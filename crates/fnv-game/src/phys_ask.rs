@@ -7,7 +7,7 @@
 //! machine (#7900). Without an answerer (headless) the view follows from the next frame
 //! the engine tells it, as before.
 
-use crate::nvse_jip13::PhysView;
+use crate::ext_state::nvse_jip13::PhysView;
 use fnv_sim::FormId;
 use std::cell::Cell;
 
