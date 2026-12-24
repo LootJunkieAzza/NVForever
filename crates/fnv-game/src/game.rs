@@ -2776,6 +2776,12 @@ pub struct Game<'a> {
     /// The host's own are saved (`GameSnapshot::perk_triggers_spent`), the others' are
     /// kept for the session and dropped with the player.
     pub coop_trigger_spent: BTreeSet<(FormId, FormId)>,
+    /// A co-op host's: how many units of its own copy of an item whose pickup moves the
+    /// story were counted for guests, by where the item lay and the item
+    /// (`crate::coop_story_items`). Saved.
+    pub coop_story_counted: BTreeMap<(FormId, FormId), i32>,
+    /// The half of an item's `OnAdd` block being run (`crate::coop_story_items`).
+    pub(crate) coop_story_run: Option<crate::coop_story_items::StoryRun>,
     /// The perk trigger run now and the player it runs for (`Game::ref_blocks`).
     pub(crate) coop_trigger_run: Option<(FormId, FormId)>,
     /// This game is a co-op guest's (`crate::coop`): the host runs the world and its
@@ -3617,6 +3623,10 @@ pub struct GameSnapshot {
     /// saves, whose triggers already disabled stay disabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub perk_triggers_spent: Vec<FormId>,
+    /// `Game::coop_story_counted`: where the item lay, the item, the units counted for
+    /// guests. Absent in a game no guest took such an item in, and in older saves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coop_story_counted: Vec<(FormId, FormId, i32)>,
     /// Saved by a build that runs template-scripted actors' OnLoad when their cell loads
     /// (#3228 on), so their OnLoad has run. Absent in older saves, whose living
     /// placeholders may never have run it: a load of one queues them all
@@ -3930,6 +3940,7 @@ impl GameSnapshot {
             p.seen_by.retain(|w| !gone(*w) && !dropped.contains(w));
         }
         self.awareness.retain(|id, _| !dropped.contains(id));
+        self.coop_story_counted.retain(|(s, i, _)| !gone(*s) && !dropped.contains(s) && !gone(*i));
         // A pin that names a gone entry is dropped whole: the actor is pinned again from
         // the lists as they stand at the load, as in a save without pins [design]. (A gone
         // list's key the remap already dropped.)
@@ -4642,6 +4653,8 @@ impl<'a> Game<'a> {
             coop_notices: Vec::new(),
             coop_player_vars: BTreeMap::new(),
             coop_trigger_spent: BTreeSet::new(),
+            coop_story_counted: BTreeMap::new(),
+            coop_story_run: None,
             coop_trigger_run: None,
             coop_guest: false,
             coop_no_friendly_fire: false,
@@ -10706,6 +10719,36 @@ impl<'a> Game<'a> {
         ran
     }
 
+    /// Run the world's half of `item`'s `OnAdd` blocks for a guest that took it
+    /// (`crate::coop_story_items`): with variables of its own for the run, and handing out to
+    /// the guests what the host's own pickup would.
+    pub(crate) fn run_item_story(&mut self, item: FormId, script: FormId, calls: BTreeSet<u16>) -> bool {
+        let data = self.data;
+        let Some(unit) = data.enabled_script(script) else { return false };
+        let player = FormId::PLAYER_REF;
+        let key = InstKey::Item { holder: player, item };
+        if self.script_blocked(key, script, event::ON_ADD) {
+            return false;
+        }
+        let opened = self.coop_rewards.on && self.open_coop_script(key, script);
+        let outer = self.coop_story_run.replace(crate::coop_story_items::StoryRun { unit: unit.shared_key().clone(), depth: self.depth + 1, world: true, calls });
+        let mut ran = false;
+        for b in unit.program.blocks.iter().filter(|b| b.event == event::ON_ADD) {
+            if !self.block_accepts(unit, key, b, Some(Value::Ref(player.0))) {
+                continue;
+            }
+            ran = true;
+            if self.exec(unit, &b.body, Locals::Temp(BTreeMap::new()), RunCtx { self_ref: None, action_ref: Some(player), quest: None }) {
+                break;
+            }
+        }
+        self.coop_story_run = outer;
+        if opened {
+            self.coop_rewards.close_script();
+        }
+        ran
+    }
+
     fn item_event_with(
         &mut self,
         holder: FormId,
@@ -10725,7 +10768,14 @@ impl<'a> Game<'a> {
             use fnv_script::vm::XVal;
             self.dispatch_event("onactorunequip", vec![XVal::Ref(holder.0), XVal::Ref(item.0)], None);
         }
+        // An item whose story half ran when a guest took its copy: the host's own take runs
+        // the taker's half alone (`crate::coop_story_items`).
+        let counted = if ev == event::ON_ADD && holder == FormId::PLAYER_REF { self.story_counted_already(item, world_ref) } else { None };
+        let half = counted.map(|run| self.coop_story_run.replace(run));
         let ran = self.item_block_only(holder, item, ev, subject);
+        if let Some(outer) = half {
+            self.coop_story_run = outer;
+        }
         if ev == event::ON_UNEQUIP {
             self.queue_code_mod_event(crate::code_mod::Event::Equip { actor: holder, item, equipped: false });
         }
@@ -11874,6 +11924,7 @@ impl<'a> Game<'a> {
             time: self.time,
             pending_onload: self.pending_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             restored_onload: self.restored_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
+            coop_story_counted: self.coop_story_counted.iter().map(|((s, i), n)| (*s, *i, *n)).collect(),
             perk_triggers_spent: self.coop_trigger_spent.iter().filter(|(_, p)| *p == FormId::PLAYER_REF).map(|(t, _)| *t).collect(),
             template_onloads_run: true,
             rng_word_pos: self.rng.get_word_pos().to_string(),
@@ -12036,6 +12087,7 @@ impl<'a> Game<'a> {
         g.time = s.time;
         g.pending_onload = s.pending_onload.clone();
         g.restored_onload = s.restored_onload.clone();
+        g.coop_story_counted = s.coop_story_counted.iter().map(|&(s, i, n)| ((s, i), n)).collect();
         g.coop_trigger_spent = s.perk_triggers_spent.iter().map(|t| (*t, FormId::PLAYER_REF)).collect();
         g.forms = s.forms.clone();
         g.names_changed();
@@ -12772,6 +12824,10 @@ impl Host for Exec<'_, '_> {
     }
 
     fn set_var(&mut self, var: &VarRef, value: Value) -> Result<(), String> {
+        // The other half of an item's story (`crate::coop_story_items`).
+        if (var.on.is_some() || matches!(var.var, VarSlot::Global { .. })) && self.game.story_leaves_out_write(self.unit.shared_key()) {
+            return Ok(());
+        }
         let short = |l| matches!(l, fnv_script::ir::VarLetter::Short);
         match (var.on, var.var) {
             (_, VarSlot::Global { global }) => {
@@ -12847,6 +12903,10 @@ impl Host for Exec<'_, '_> {
     }
 
     fn call(&mut self, opcode: u16, on: Option<Value>, args: &[ArgValue]) -> Result<Value, String> {
+        // The other half of an item's story (`crate::coop_story_items`).
+        if self.game.story_leaves_out_call(self.unit.shared_key(), opcode, on) {
+            return Ok(Value::ZERO);
+        }
         let _profiled = self.profile_opcode(opcode);
         let on = match on {
             Some(v) => match v.as_form() {
