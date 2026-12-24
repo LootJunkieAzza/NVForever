@@ -162,7 +162,7 @@ pub fn registered_legacy_mods(g: &Game<'_>) -> Vec<LegacyMcmMod> {
         if form.0 == 0 || !seen.insert(form) {
             continue;
         }
-        let name = crate::nvse::shown_name(g, form);
+        let name = crate::live_reads::shown_name(g, form);
         let display = if name.trim().is_empty() {
             let idx = (form.0 >> 24) as usize;
             g.data
@@ -174,7 +174,7 @@ pub fn registered_legacy_mods(g: &Game<'_>) -> Vec<LegacyMcmMod> {
             name
         };
         let mod_index = form.0 >> 24;
-        let mod_index2 = match crate::nvse::record_value(g, form, "DATA", "value") {
+        let mod_index2 = match crate::live_reads::record_value(g, form, "DATA", "value") {
             Some(fnv_script::vm::XVal::Num(v)) => v as i32,
             _ => 0,
         };

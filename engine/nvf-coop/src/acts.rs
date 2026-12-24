@@ -100,7 +100,8 @@ pub enum What {
     Dies { location: Option<u8>, point: [i32; 3], dv: [i16; 3] },
 }
 
-/// The last hit location [observed: the body part numbers of BPTD, 0 to 14].
+/// The last hit location, the weapon's (`BodyPart::location` in `fnv-combat`) [documented:
+/// xEdit wbBodyLocationEnum; GECK wiki GetHitLocation].
 pub const LOCATION_LAST: u8 = 14;
 /// [`What::Dies`] of a blow that struck no place.
 const NO_LOCATION: u8 = u8::MAX;
