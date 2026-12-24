@@ -153,9 +153,9 @@ mod tests {
             0,
             CHAL_ID,
             &[
-                sub(b"EDID", b"TestLimberJack\0"),
-                sub(b"FULL", b"Limber Jack\0"),
-                sub(b"DESC", b"Cripple limbs.\0"),
+                sub(b"EDID", b"TestChallenge\0"),
+                sub(b"FULL", b"Test Challenge\0"),
+                sub(b"DESC", b"A made-up description.\0"),
                 sub(b"DATA", &data),
             ],
         );
@@ -183,13 +183,13 @@ mod tests {
         let step_notices = game.take_challenge_notices();
         assert_eq!(step_notices, vec![Notice::Progress { challenge: id, progress: 75, threshold: 100 }]);
         let progress = notice_note(&game, &step_notices[0]);
-        assert_eq!(progress, Note { text: "Limber Jack   75/100\nCripple limbs.".into(), ..Note::default() });
+        assert_eq!(progress, Note { text: "Test Challenge   75/100\nA made-up description.".into(), ..Note::default() });
 
         game.challenge_step(id, 25.0);
         let done_notices = game.take_challenge_notices();
         assert_eq!(done_notices, vec![Notice::Completed { challenge: id }]);
         let completed = notice_note(&game, &done_notices[0]);
-        assert_eq!(completed, Note { text: "Limber Jack   100/100\nCripple limbs.".into(), ..Note::default() }, "the same box with the full count (#9477)");
+        assert_eq!(completed, Note { text: "Test Challenge   100/100\nA made-up description.".into(), ..Note::default() }, "the same box with the full count (#9477)");
 
         let mut corner = CornerMessages::default();
         assert!(corner.push(completed.clone()));

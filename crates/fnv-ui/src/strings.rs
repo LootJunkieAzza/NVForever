@@ -115,7 +115,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sLoadSavedGame", "Load Game", "setting name + load_menu.xml: the corner title"),
     ("sLockLevelText", "Lock Level", "setting name + lockpick_menu.xml: an information row's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
     ("sLockpickSkillText", "Lockpick Skill", "setting name + lockpick_menu.xml: an information row's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
-    ("sMadeAt", "Made at ...", "setting name + recipe_menu.xml: a title beside the workbench's name [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 recipe_camp_hover]"),
+    ("sMadeAt", "Made at ...", "setting name + recipe_menu.xml: a title over the workbench's name, which is a line of its own under it [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 recipe_camp_hover]"),
     ("sMakeActiveQuest", "Set Active", "setting name + map_menu.xml: a page's A button title"),
     ("sMedicineSkill", "Medicine", "setting name + surgerymenu.xml: the skill's card"),
     ("sNavigate", "Navigate", "setting name + companion_wheel_menu.xml, trait_select_menu.xml: a key callout"),
