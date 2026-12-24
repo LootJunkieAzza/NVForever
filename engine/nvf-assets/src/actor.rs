@@ -220,8 +220,8 @@ pub struct PreparedPart {
     /// lobby]).
     pub projectile_nodes: Vec<(String, Affine3A)>,
     /// Where a held weapon's shots leave: the first node named as in [`MUZZLE_NODES`],
-    /// in the part's space, root transform included (as nvforever `weapons::spawn_muzzle`
-    /// placed it from the file prepared again as a model). Read here, on the part's
+    /// placed below the root, whose own transform a held weapon leaves out (nvforever
+    /// `weapons::spawn_model`, `weapons::spawn_muzzle`; #9461). Read here, on the part's
     /// worker thread, for the same reason as `projectile_nodes` (#3057: 28-30 ms of the
     /// frame an armed NPC was drawn in [observed 2026-11-20, `profile hitch` spans]).
     pub muzzle: Option<Affine3A>,
@@ -1113,7 +1113,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
     let muzzle_named = |n: &str| MUZZLE_NODES.iter().any(|m| n.eq_ignore_ascii_case(m));
     if objects.iter().any(|o| o.is_node && o.name.as_deref().is_some_and(muzzle_named)) {
         let (nodes, _) = crate::model::model_nodes(&objects);
-        out.muzzle = crate::model::node_path(&nodes, &MUZZLE_NODES).map(|path| path.iter().fold(out.root, |m, &j| m * nodes[j].local));
+        out.muzzle = crate::model::node_path(&nodes, &MUZZLE_NODES).map(|path| path.iter().fold(Affine3A::IDENTITY, |m, &j| m * nodes[j].local));
     }
     let mut upb = HashMap::new();
     for o in objects.iter().filter(|o| o.is_node) {
@@ -1544,8 +1544,10 @@ pub fn spawn_actor(commands: &mut Commands, parent: Entity, transform: Transform
 }
 
 /// On a drawn shape of an actor's part: the shape's name in its model, lower case (what
-/// `SwapTexture` names; nvforever `texture_swap.rs`).
+/// `SwapTexture` names; nvforever `texture_swap.rs`). Immutable: a new name is a new insert,
+/// which is how nvforever's `actor_materials` learns that a shape it missed has come.
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
+#[component(immutable)]
 pub struct ShapeName(pub String);
 
 /// Spawn every part's shapes on the skeleton nodes of `out` (an actor spawned already:

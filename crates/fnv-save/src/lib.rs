@@ -356,9 +356,9 @@ impl<G> SaveBody<G> {
 /// RNG positions) and isolating optional Code Mods sections as raw JSON spans
 /// before whole-body `Value` materialization.
 #[derive(Debug, Deserialize)]
-pub struct RemappableSaveBody {
+pub struct RemappableSaveBody<G = serde_json::Value> {
     pub format: String,
-    pub game: serde_json::Value,
+    pub game: G,
     pub engine: serde_json::Value,
     #[serde(default, deserialize_with = "codemod_limits::records")]
     pub codemods: BTreeMap<String, CodeModSaveState>,
@@ -370,7 +370,7 @@ pub struct RemappableSaveBody {
     codemod_vehicles_v1: Option<Box<serde_json::value::RawValue>>,
 }
 
-impl RemappableSaveBody {
+impl<G> RemappableSaveBody<G> {
     /// Decode the isolated optional Code Mods sections with the same deferred
     /// typed recovery and warning behavior as [`SaveBody`].
     pub fn decode_optional_sections(
@@ -2313,6 +2313,21 @@ mod tests {
         assert_eq!(back.format, BODY_FORMAT);
         assert_eq!(back.engine.format, ENGINE_FORMAT);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A perk a code mod registered and the player took (#6540): loaded with the mod
+    /// off, the rank and its place in the order go and the plugins' perks stay; loaded
+    /// with the form under another id, both follow it.
+    #[test]
+    fn a_taken_registered_perk_goes_with_its_mod_and_follows_its_form() {
+        let body = || serde_json::json!({"player": {"perks": {"0x00031DB4": 2, "0xFE7F8000": 1}, "perk_order": ["0xFE7F8000", "0x00031DB4"]}});
+        let mut off = body();
+        let report = rebind_runtime_forms_json(&mut off, &BTreeMap::new(), &std::collections::BTreeSet::from([0xFE7F_8000]));
+        assert_eq!(off, serde_json::json!({"player": {"perks": {"0x00031DB4": 2}, "perk_order": ["0x00031DB4"]}}));
+        assert_eq!((report.dropped_refs, report.dropped_items), (1, 1));
+        let mut moved = body();
+        rebind_runtime_forms_json(&mut moved, &BTreeMap::from([(0xFE7F_8000, 0xFE7F_8005)]), &std::collections::BTreeSet::new());
+        assert_eq!(moved, serde_json::json!({"player": {"perks": {"0x00031DB4": 2, "0xFE7F8005": 1}, "perk_order": ["0xFE7F8005", "0x00031DB4"]}}));
     }
 
     #[test]
