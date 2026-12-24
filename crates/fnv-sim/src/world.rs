@@ -252,7 +252,7 @@ pub struct RefState {
     /// no DLL or source consulted; hypothesis: X/Y axes and save persistence].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub made_rot: Option<[f32; 3]>,
-    /// A shot's temporary reference for scripts (`fnv_game::nvse_proj`): the engine draws
+    /// A shot's temporary reference for scripts (`fnv_extender::nvse_proj`): the engine draws
     /// the shot's flying model along its flight, so this reference is neither drawn nor
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -745,6 +745,9 @@ pub struct World<'a> {
     /// ([`World::set_renamed`]) so the menus, which see only the world, show them (#7305).
     /// Not saved; the stamp is the game layer's count of rename changes.
     renamed: (u64, std::sync::Arc<BTreeMap<FormId, String>>),
+    /// What decides the items' pictures besides their records (`crate::item_icons`, #9643):
+    /// copied from the game layer as `renamed` is, not saved.
+    pub(crate) item_icons: crate::item_icons::ItemIcons,
     /// The player's key is not used on a lock: the engine sets it while the player's
     /// Pick Locks Even With Key tweak and Shift are on (NVForever's tweaks,
     /// docs/design/tweaks.md); not saved.
@@ -871,6 +874,7 @@ impl<'a> World<'a> {
             power_armor_training: false,
             player_equips_broken: false,
             renamed: (0, std::sync::Arc::default()),
+            item_icons: Default::default(),
             player_ignores_keys: false,
             no_lock_encounter_zone_levels: false,
             zone_levels: BTreeMap::new(),
@@ -1595,6 +1599,11 @@ impl<'a> World<'a> {
             self.clone_items.insert(clone, item);
         }
         ok
+    }
+
+    /// The item `item` was cloned from ([`World::add_clone_item`]); itself for any other.
+    pub(crate) fn clone_original(&self, item: FormId) -> FormId {
+        self.clone_items.get(&item).copied().unwrap_or(item)
     }
 
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
@@ -3078,7 +3087,35 @@ impl<'a> World<'a> {
         if !id.is_dynamic() || self.refs.contains_key(&id) || self.placed.get(id).is_some() {
             return Err(SimError::Taken(id));
         }
-        self.put_new(id, base, cell, pos, rot, 1)
+        let made = self.put_new(id, base, cell, pos, rot, 1)?;
+        // A guest's pre-join save may have retired this number. Only a successful
+        // placement supersedes that tombstone. A save cannot contain both (#9436).
+        self.deleted_created.remove(&id);
+        Ok(made)
+    }
+
+    /// Keep only the tombstone of a created reference that is deleted, as a save does
+    /// ([`Snapshot::deleted_created`]), so [`World::place_as`] can use its number in the
+    /// session that deleted it too [design]. Whether it was one.
+    pub fn retire_deleted(&mut self, id: FormId) -> bool {
+        if !id.is_dynamic() || self.transient_refs.contains(&id) {
+            return false;
+        }
+        let Some(base) = self.refs.get(&id).filter(|s| s.deleted).map(|s| s.base) else { return false };
+        if let Some(t) = self.touched.as_mut() {
+            t.insert(id);
+        }
+        self.refs.remove(&id);
+        self.touched_refs.insert(id);
+        self.sorted_refs.remove(&id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
+        self.non_actor_created.remove(&id);
+        self.note_presence(Some(id));
+        self.ref_levels.remove(&id);
+        self.temporary_scene_ref_models.remove(&id);
+        self.note_dynamic_touch(id, None);
+        self.deleted_created.insert(id, base);
+        true
     }
 
     /// Move the dynamic counter to at least `next`: references created from now on are

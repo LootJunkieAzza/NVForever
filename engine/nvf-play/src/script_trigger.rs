@@ -26,12 +26,19 @@
 //! - **Who**: every actor in the loaded cells, not only the player [documented: any actor
 //!   fires a trigger, a block parameter such as `Begin OnTriggerEnter player` limits it to
 //!   that reference; GECK tutorials, docs/spec-notes/level-design.md §11.2 T1]. The
-//!   actors are the player and the placed NPCs and creatures (ACHR, ACRE) of the loaded
-//!   cells that are present and alive, at their physics body's feet (else the
+//!   actors are the player and the placed NPCs and creatures (ACHR, ACRE) standing in the
+//!   loaded cells now, wherever they were placed and with or without a script of their own
+//!   (#9861: the NCR's radio ranger, who has none, walked into the trigger that takes him
+//!   out of the world and was never seen by it), that are present and alive, at their physics body's feet (else the
 //!   simulation's position, else their placed one). The runtime matches the
 //!   block parameter against the subject, which is the actor; the action reference is
-//!   the actor too. Non-actors (thrown items, projectiles) do not fire them here
-//!   [hypothesis for the default; the ActorZone / Projectile flags are not read, T5].
+//!   the actor too. Non-actors (thrown items, projectiles) do not fire the placed
+//!   volumes [hypothesis for the default; the ActorZone / Projectile flags are not read,
+//!   T5]. A trap's volumes from its model (a pressure plate, a tripwire, a bear trap; not
+//!   a gas cloud) are fired by loose objects too: a dynamic body overlapping the volume
+//!   enters it, the object the subject and action reference ([`objects_on_traps`])
+//!   [hypothesis, #9035: TTW's Jury Street grocery chains its traps through drums falling
+//!   on its second plate].
 //! - **How**: the actor's collision capsule against the volume ([`Capsule`],
 //!   [`crate::script_events::TriggerShape::touches`]) [documented: a collision check of
 //!   the object against the volume, T2; hypothesis: the capsule sizes, the player's
@@ -273,7 +280,7 @@ fn lookup(play: &PlayWorld, rt: &Runtime, r: FormId, pose: Pose) -> Lookup {
     let Some(placed) = rt.game.world.placed.get(r) else { return Lookup::Shapes(Vec::new()) };
     let (pos, rot, scale) = pose;
     let rot = ref_rotation(rot);
-    // AddPrimitive's and SetPrimitiveBound's (`fnv_game::nvse_jip14`) before the record's.
+    // AddPrimitive's and SetPrimitiveBound's (`fnv_extender::nvse_jip14`) before the record's.
     if let Some((sphere, b)) = rt.game.script_primitive(r) {
         let kind = if sphere { TriggerKind::Sphere { radius: b[0].abs() } } else { TriggerKind::Box { half_extents: b.map(f32::abs) } };
         return Lookup::Shapes(vec![TriggerShape { pos, rot, scale, kind }]);
@@ -327,8 +334,14 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         ids.extend(list.iter().copied());
     }
     let g = &rt.game;
-    // Actors a script moved in from elsewhere.
-    ids.extend(g.moved.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
+    // Actors standing in these cells now who were placed elsewhere: walked in, or moved in
+    // by a script, whether or not they have a script of their own (`Game::moved` lists only
+    // those that do: #9861).
+    let mut here = Vec::new();
+    for &c in &g.loaded_cells {
+        g.world.changed_in_cell(c, &mut here);
+    }
+    ids.extend(here.into_iter().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
     let npc = CharacterParams::default();
     let mut out = vec![(FormId::PLAYER_REF, player)];
     for r in ids {
@@ -441,7 +454,50 @@ pub fn crossed_projectile_zones(vols: &[(FormId, TriggerShape)], from: [f32; 3],
 /// is the player's capsule; `None` when the player has no position yet: the volumes are
 /// looked up but nobody enters or leaves. `assets`: the archives a model not read yet
 /// is read from (none: such a model has no volumes).
-pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Option<&nvf_assets::GameData>, player: Option<Capsule>, joining: bool) {
+/// Loose objects (dynamic bodies of references) in a trap's trigger volumes from its model
+/// (pressure plates, tripwires, bear traps; not the gas clouds, nor the placed primitives,
+/// the level designers' story triggers): (trigger, object) pairs, from the volumes built
+/// by the last [`update`] [hypothesis, #9035: a trap's plate is pressed by what falls on
+/// it. TTW's Jury Street grocery sets its second plate (0x0A0CC323,
+/// `TrapGenericPressurePlateSCRIPT`, whose OnTriggerEnter turns away only creatures with
+/// base flag 5, a Light Step perk and the owner) beside drums its swing trap knocks over;
+/// drums carried there and dropped did not set it off].
+pub fn objects_on_traps(t: &Triggers, game: &fnv_game::Game, phys: &mut PhysState) -> Vec<(FormId, FormId)> {
+    if t.guest {
+        return Vec::new();
+    }
+    let traps: Vec<(FormId, TriggerShape)> = t
+        .shapes
+        .iter()
+        .filter(|(r, _)| t.from_model.contains(r) && !t.gas.contains_key(r) && game.present(**r))
+        .flat_map(|(r, (_, _, v))| v.iter().map(move |s| (*r, *s)))
+        .collect();
+    if traps.is_empty() {
+        return Vec::new();
+    }
+    let filter = fnv_phys::world::Filter { no_actors: true, only_dynamic: true, ..Default::default() };
+    let q = phys.world.queries();
+    let mut out = Vec::new();
+    for (trap, s) in traps {
+        let k = s.scale_or_one();
+        let shape = match s.kind {
+            TriggerKind::Box { half_extents: h } => fnv_collide::Shape::Box { half_extents: h.map(|v| v * k) },
+            TriggerKind::Sphere { radius } => fnv_collide::Shape::Sphere { radius: radius * k },
+        };
+        let at = fnv_collide::Iso { translation: s.pos, rotation: s.rot };
+        for o in q.overlap(&shape, &at, &filter).unwrap_or_default() {
+            if let fnv_phys::world::Owner::Ref { form_id, .. } = o {
+                let r = FormId(form_id);
+                if r != trap && !out.contains(&(trap, r)) {
+                    out.push((trap, r));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Option<&nvf_assets::GameData>, player: Option<Capsule>, joining: bool, objects: &[(FormId, FormId)]) {
     rt.game.player.live_capsule = player.map(|c| [c.radius, c.height]);
     let guest = rt.triggers.held_for_guest(rt.game.coop_guest, joining);
     let data = rt.game.data;
@@ -569,6 +625,10 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
                 }
             }
         }
+        // Loose objects on the traps' plates ([`objects_on_traps`]).
+        if !guest {
+            now.extend(objects.iter().copied().filter(|(t, o)| rt.triggers.from_model.contains(t) && rt.game.present(*o)));
+        }
     }
     // The pairs kept while their trigger's cell was out of reach: those whose cell is
     // loaded again come back now (below: a Leave, then an Enter for one still touching);
@@ -602,14 +662,17 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     }
     // Each trigger's OnTrigger is its script's run for this frame, once however many
     // actors are inside (`Game::trigger_frame`: GetSecondsPassed counts from it).
-    let running: BTreeSet<FormId> = ch.inside.iter().map(|&(t, _)| t).collect();
+    // Co-op: the player's runs wait while a conversation is open that the world runs on
+    // behind (`Game::trigger_waits_for_talk`, #6807).
+    let inside: Vec<(FormId, FormId)> = ch.inside.iter().copied().filter(|&(t, a)| a != FormId::PLAYER_REF || !g.trigger_waits_for_talk(t)).collect();
+    let running: BTreeSet<FormId> = inside.iter().map(|&(t, _)| t).collect();
     for &t in &running {
         g.trigger_frame(t);
     }
     // The runs for the second and later actors inside one trigger come 0 s after its
     // first (`Game::trigger_again`, issue #2455).
     let mut ran = BTreeSet::new();
-    for &(t, a) in &ch.inside {
+    for &(t, a) in &inside {
         if !ran.insert(t) {
             g.trigger_again(t);
         }
@@ -909,6 +972,9 @@ mod tests {
         /// no `XTRI`) far from the other references, for #7547.
         const TRIG_REF: FormId = FormId(0xA35);
         const TRIG_AT: [f32; 3] = [1000.0, -1000.0, 0.0];
+        const NO_SCRIPT_BASE: FormId = FormId(0xA24);
+        /// An NPC without a script, placed in [`CELL_B`], which is not loaded (#9861).
+        const NO_SCRIPT_REF: FormId = FormId(0xA36);
 
         fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
             Subrecord { sig: *sig, data, extended: false }
@@ -974,6 +1040,8 @@ mod tests {
                 NPC_BASE.0,
                 &[sub(b"EDID", z("ScriptedNpc")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec()), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())],
             );
+            let no_script = record(b"NPC_", 0, NO_SCRIPT_BASE.0, &[sub(b"EDID", z("NoScriptNpc")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+            let cell_b_refs = placed_rec(b"ACHR", NO_SCRIPT_REF, "NoScriptRef", NO_SCRIPT_BASE, [0.0; 3], None, None);
             let crea = record(b"CREA", 0, CREA_BASE.0, &[sub(b"EDID", z("ScriptedCrea")), sub(b"SCRI", SCPT_HIT_WITH.0.to_le_bytes().to_vec())]);
             let acti = [
                 record(b"ACTI", 0, ACTI_BASE.0, &[sub(b"EDID", z("ScriptedActi")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec())]),
@@ -995,11 +1063,11 @@ mod tests {
                 placed_rec(b"REFR", TRIG_REF, "TriggerRef", ACTI_TRIG_BASE, TRIG_AT, Some([50.0, 50.0, 50.0]), None),
             ]
             .concat();
-            let cells_inner = [cell_entry(CELL_A, "CacheCellA", &cell_a_refs), cell_entry(CELL_B, "CacheCellB", &[])].concat();
+            let cells_inner = [cell_entry(CELL_A, "CacheCellA", &cell_a_refs), cell_entry(CELL_B, "CacheCellB", &cell_b_refs)].concat();
             let cell_top = grup(*b"CELL", 0, &grup(0i32.to_le_bytes(), 2, &grup(0i32.to_le_bytes(), 3, &cells_inner)));
             let raw = [
                 header,
-                grup(*b"NPC_", 0, &[player, npc].concat()),
+                grup(*b"NPC_", 0, &[player, npc, no_script].concat()),
                 grup(*b"CREA", 0, &crea),
                 grup(*b"SCPT", 0, &scpts),
                 grup(*b"ACTI", 0, &acti),
@@ -1050,7 +1118,7 @@ mod tests {
             assert!(cell_scripted.contains(&OTHER_LAYER_REF));
             assert!(cell_scripted.contains(&PLAIN_REFR));
 
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false, &[]));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "only the 3 non-actor REFRs decode XPRM once; ACHR/ACRE are skipped");
             assert!(!rt.triggers.projectile_zones.contains_key(&NPC_REF), "ACHR is skipped");
             assert!(!rt.triggers.projectile_zones.contains_key(&CREA_REF), "ACRE is skipped");
@@ -1065,9 +1133,61 @@ mod tests {
                     s.pos = [base_x + dx, 200.0 + dx, 64.0];
                     s.rot = [0.0, 0.0, step as f32 * 0.25];
                 }
-                with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
+                with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false, &[]));
             }
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "pose changes on actors and non-layer-23 REFRs must not re-decode XPRM");
+        }
+
+        /// #9861: an NPC without a script, placed in a cell that is not loaded, enters a
+        /// trigger where it stands now, once, and leaves it when it is gone from there.
+        #[test]
+        fn an_npc_without_a_script_that_came_from_another_cell_enters_a_trigger() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            let far = Capsule { feet: [0.0, 5000.0, 0.0], radius: 22.0, height: 128.0 };
+            let pair = (TRIG_REF, NO_SCRIPT_REF);
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, Some(far), false, &[]));
+            assert!(!rt.triggers.inside.contains(&pair), "still in its own cell");
+            with_world(rt, &mut sim, |rt| rt.game.set_actor_place(NO_SCRIPT_REF, Some(CELL_A), TRIG_AT, 0.0).unwrap());
+            assert!(!rt.game.moved.contains(&NO_SCRIPT_REF), "control: only scripted references are listed as moved");
+            let before = rt.triggers.entered;
+            for _ in 0..3 {
+                with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, Some(far), false, &[]));
+                assert!(rt.triggers.inside.contains(&pair));
+            }
+            assert_eq!(rt.triggers.entered, before + 1, "entered once");
+            with_world(rt, &mut sim, |rt| rt.game.set_actor_place(NO_SCRIPT_REF, Some(CELL_B), [0.0; 3], 0.0).unwrap());
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, Some(far), false, &[]));
+            assert!(!rt.triggers.inside.contains(&pair));
+            assert_eq!(rt.triggers.left, 1);
+        }
+
+        /// #9861: one already standing in a trigger as its cell loads (a save of the radio
+        /// ranger at the gate) enters it on the first frame, once; a disabled one does not,
+        /// and an actor both placed in the cell and with a state there is listed once.
+        #[test]
+        fn an_npc_without_a_script_standing_in_a_trigger_as_its_cell_loads_enters_it() {
+            let far = Capsule { feet: [0.0, 5000.0, 0.0], radius: 22.0, height: 128.0 };
+            let pair = (TRIG_REF, NO_SCRIPT_REF);
+            for disabled in [false, true] {
+                let (mut state, mut sim, play, phys) = build_harness();
+                let rt = state.rt.as_mut().unwrap();
+                with_world(rt, &mut sim, |rt| {
+                    rt.game.set_actor_place(NO_SCRIPT_REF, Some(CELL_A), TRIG_AT, 0.0).unwrap();
+                    rt.game.set_actor_place(NPC_REF, Some(CELL_A), TRIG_AT, 0.0).unwrap();
+                    if disabled {
+                        rt.game.world.set_enabled(NO_SCRIPT_REF, false).unwrap();
+                    }
+                    let listed = actors(rt, &phys, far);
+                    assert_eq!(listed.iter().filter(|(a, _)| *a == NPC_REF).count(), 1, "placed there and with a state there: once");
+                });
+                let before = rt.triggers.entered;
+                for _ in 0..3 {
+                    with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, Some(far), false, &[]));
+                    assert_eq!(rt.triggers.inside.contains(&pair), !disabled);
+                }
+                assert_eq!(rt.triggers.entered, before + if disabled { 1 } else { 2 }, "each present one entered once");
+            }
         }
 
         /// A co-op guest's stand-in counts for a trigger only while living: a downed one
@@ -1108,7 +1228,7 @@ mod tests {
         fn moving_layer23_projectile_zone_updates_pose_without_redecoding() {
             let (mut state, mut sim, play, phys) = build_harness();
             let rt = state.rt.as_mut().unwrap();
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false, &[]));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3);
 
             let vols = with_world(rt, &mut sim, |rt| projectile_zones(rt));
@@ -1117,7 +1237,7 @@ mod tests {
 
             // Move the layer-23 zone to X = 600 and run update again.
             sim.world.get(ZONE_REF).unwrap().pos = [600.0, 200.0, 64.0];
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false, &[]));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "moving a cached layer-23 zone updates pose in place without re-decoding XPRM");
 
             let vols = with_world(rt, &mut sim, |rt| projectile_zones(rt));
@@ -1131,7 +1251,7 @@ mod tests {
         fn unloading_cell_prunes_projectile_zones_cache() {
             let (mut state, mut sim, play, phys) = build_harness();
             let rt = state.rt.as_mut().unwrap();
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false, &[]));
             assert_eq!(rt.triggers.projectile_zones.len(), 3, "Zone + 2 NotZone entries cached for loaded CELL_A");
 
             // Unload CELL_A by moving the player into CELL_B; pruning removes all CELL_A entries.
@@ -1146,14 +1266,14 @@ mod tests {
             with_world(rt, &mut sim, |rt| {
                 rt.game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(CELL_A);
                 rt.game.player_entered(Some(CELL_A));
-                update(rt, &play, &phys, None, None, false);
+                update(rt, &play, &phys, None, None, false, &[]);
             });
             assert_eq!(rt.triggers.projectile_zones.len(), 3, "re-entering CELL_A re-populates cache");
 
             with_world(rt, &mut sim, |rt| {
                 rt.game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(CELL_B);
                 rt.game.player_entered(Some(CELL_B));
-                update(rt, &play, &phys, None, None, false);
+                update(rt, &play, &phys, None, None, false, &[]);
             });
             assert!(rt.triggers.projectile_zones.is_empty(), "update() prunes unloaded cell entries");
         }
@@ -1167,7 +1287,7 @@ mod tests {
         /// One update with the player still: the frame's (entered, left) counts.
         fn frame(rt: &mut Runtime, sim: &mut SimState, play: &PlayWorld, phys: &PhysState) -> (u64, u64) {
             let (e, l) = (rt.triggers.entered, rt.triggers.left);
-            with_world(rt, sim, |rt| update(rt, play, phys, None, Some(still_player()), false));
+            with_world(rt, sim, |rt| update(rt, play, phys, None, Some(still_player()), false, &[]));
             (rt.triggers.entered - e, rt.triggers.left - l)
         }
 

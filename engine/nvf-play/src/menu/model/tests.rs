@@ -5,6 +5,7 @@
 #[path = "search_tests.rs"]
 mod search_tests;
 
+use fnv_extender::traits::*;
 use super::*;
 use fnv_esm::raw::{write_subrecords, Subrecord};
 use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -600,6 +601,128 @@ fn nameless_items_are_listed_nowhere() {
     assert!(crate::menu::model::shown(w.forms, FormId(RIFLE), false), "a named item is shown");
 }
 
+const LAMP: u32 = 0x1A0; // LIGH, not "Can be Carried", no name (as GomorrahLightAmbWarm)
+const LANTERN: u32 = 0x1A1; // LIGH "Lantern", "Can be Carried"
+const WALL: u32 = 0x1A2; // STAT: never an item
+const LAMP_REF: u32 = 0x309; // LAMP lying loose in CELL, owned by CAN
+const UNKNOWN: u32 = 0xABC; // no record at all
+
+/// [`fixture`] with the lights, the static and [`LAMP_REF`] added.
+fn fixture_with_lights() -> Fixture {
+    // DATA: time, radius, colour, flags (bit 1 "Can be Carried"), falloff, FOV, value, weight.
+    let data = |flags: u32| {
+        cat(&[&(-1i32).to_le_bytes(), &200u32.to_le_bytes(), &[255u8, 200, 150, 0], &flags.to_le_bytes(), &1f32.to_le_bytes(), &90f32.to_le_bytes(), &7u32.to_le_bytes(), &1f32.to_le_bytes()])
+    };
+    let [e, f] = named("TestLantern", "Lantern");
+    let lights = cat(&[
+        &record(b"LIGH", 0, LAMP, &[sub(b"EDID", z("TestLamp")), sub(b"DATA", data(0))]),
+        &record(b"LIGH", 0, LANTERN, &[e, f, sub(b"DATA", data(2))]),
+    ]);
+    let wall = record(b"STAT", 0, WALL, &[sub(b"EDID", z("TestWall"))]);
+    let bytes = cat(&[&plugin_bytes(), &top(b"LIGH", &lights), &top(b"STAT", &wall)]);
+    let plugins = vec![Plugin::parse(&bytes, "Test.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let s = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let mut refs = RefTable::build(&lo, &s);
+    let mut lamp = refs.refs[&FormId(BOOK_LOOSE_REF)].clone();
+    (lamp.id, lamp.base) = (FormId(LAMP_REF), FormId(LAMP));
+    refs.refs.insert(FormId(LAMP_REF), lamp);
+    refs.by_cell.get_mut(&FormId(CELL)).unwrap().push(FormId(LAMP_REF));
+    Fixture { forms: FormStore::build(&lo, &s), refs }
+}
+
+/// The box and the player each carry the lamp, the static, the lantern and an unknown form.
+fn give_lights(w: &mut World<'_>) {
+    for holder in [FormId(BOX_REF), PLAYER] {
+        for item in [LAMP, WALL, LANTERN, UNKNOWN] {
+            w.inventory_mut(holder).unwrap().add(FormId(item), 1);
+        }
+    }
+}
+
+#[test]
+fn only_a_record_that_is_no_item_is_left_out() {
+    // #9520: an Omerta thug's body listed its ambient light as "0x0011995F".
+    let f = fixture_with_lights();
+    assert!(f.forms.issues.is_empty(), "{:?}", f.forms.issues.to_json());
+    let shown = |id: u32| [true, false].map(|players| super::shown(&f.forms, FormId(id), players));
+    assert_eq!(shown(LAMP), [false; 2], "a light that cannot be carried");
+    assert_eq!(shown(WALL), [false; 2], "a type that is never an item");
+    assert_eq!(shown(BOX), [false; 2], "a named base form that is no item");
+    assert_eq!(shown(LANTERN), [true; 2], "a light that can be carried");
+    assert_eq!(shown(CAN), [true; 2]);
+    assert_eq!(shown(UNKNOWN), [true; 2], "no record at all: by its FormID, as before");
+}
+
+#[test]
+fn a_body_or_container_lists_no_carried_light() {
+    let f = fixture_with_lights();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    give_lights(&mut w);
+    // The quick-loot box draws this model's rows and counts them too.
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    let unknown = FormId(UNKNOWN).to_string();
+    let box_rows = [(unknown.as_str(), 1), ("Bottle Cap", 200), ("Lantern", 1), ("Varmint Rifle", 1), ("anvil", 1), ("tin can", 2)];
+    assert_eq!(names(m.list(Side::Container)), box_rows);
+    assert_eq!(m.list(Side::Container).hidden, 2, "the lamp and the static");
+    let own_rows = [(unknown.as_str(), 1), ("Aid", 2), ("Ammo", 10), ("Bottle Cap", 5), ("Lantern", 1), ("Pistol", 1)];
+    assert_eq!(names(m.list(Side::Player)), own_rows);
+    m.apply(&mut w, Command::TakeAll);
+    assert_eq!(m.status.as_deref(), Some("Took everything (206 items)"));
+    assert!(m.list(Side::Container).rows.is_empty());
+    assert_eq!((count(&mut w, BOX_REF, LAMP), count(&mut w, BOX_REF, WALL)), (1, 1), "they stay with their holder");
+    assert_eq!((count(&mut w, 0x14, LAMP), count(&mut w, 0x14, WALL)), (1, 1), "the player's own alone");
+    let inv = MenuModel::open_inventory(&mut w).unwrap();
+    assert!(inv.list(Side::Player).rows.iter().all(|r| ![FormId(LAMP), FormId(WALL)].contains(&r.item)));
+}
+
+#[test]
+fn a_pocket_lists_no_carried_light() {
+    let f = fixture_with_lights();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    give_lights(&mut w);
+    let mut m = pocket(&mut w, true);
+    m.refresh(&mut w).unwrap();
+    for side in [Side::Container, Side::Player] {
+        let rows = &m.list(side).rows;
+        assert_eq!(rows.len(), 6, "{:?}", names(m.list(side)));
+        assert!(rows.iter().all(|r| ![FormId(LAMP), FormId(WALL)].contains(&r.item)));
+        assert!(rows.iter().any(|r| r.item == FormId(UNKNOWN)));
+    }
+}
+
+/// ShowBarterMenu's discount is in the prices shown and not in GetBarterPriceMult's figures
+/// [observed: capture job `p53f_discount_prices_7355`, #9879].
+#[test]
+fn the_plain_multipliers_leave_the_discount_out() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut open = |discount: i32| MenuModel::open_barter(&mut w, FormId(BOX_REF), FormId(BOX_REF), FormId(CAPS), 20.0, discount).unwrap().trade.unwrap();
+    let normal = open(0);
+    assert_eq!(normal.plain_mults(), normal.mults());
+    for discount in [20, 50, -50] {
+        let t = open(discount);
+        assert_eq!(t.plain_mults(), normal.mults(), "discount {discount}");
+        assert_ne!(t.mults(), normal.mults(), "discount {discount}");
+    }
+}
+
+#[test]
+fn barter_lists_no_carried_or_loose_light() {
+    let f = fixture_with_lights();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    give_lights(&mut w);
+    // The tin can owns the loose lamp, as in barter_offers_the_merchants_owned_loose_items.
+    let loose = owned_loose(&w, FormId(CAN_REF));
+    assert!(loose.contains(&FormId(BOOK_LOOSE_REF)) && !loose.contains(&FormId(LAMP_REF)), "{loose:?}");
+    let m = MenuModel::open_barter(&mut w, FormId(CAN_REF), FormId(BOX_REF), FormId(CAPS), 100.0, 0).unwrap();
+    let unknown = FormId(UNKNOWN).to_string();
+    let stock = [(unknown.as_str(), 1), ("Lantern", 1), ("Paradise Lost", 2), ("Platinum Chip", 1), ("Varmint Rifle", 1), ("anvil", 1), ("tin can", 2)];
+    assert_eq!(names(m.list(Side::Container)), stock);
+    let own = [(unknown.as_str(), 1), ("Aid", 2), ("Ammo", 10), ("Lantern", 1), ("Pistol", 1)];
+    assert_eq!(names(m.list(Side::Player)), own);
+}
+
 #[test]
 fn non_playable_weapons_show_only_in_the_players_inventory() {
     let mut f = fixture();
@@ -761,6 +884,43 @@ fn barter_merchant_pays_from_its_own_caps_when_its_stock_has_none() {
     m.apply(&mut w, Command::Accept);
     assert!(count(&mut w, BOX_REF, CAPS) > 0, "{:?}", m.status);
     assert_eq!(count(&mut w, OWNED_BOX_REF, CAPS), own);
+}
+
+/// The container a merchant without a merchant container trades from (#9777, Contreras and
+/// Doctor Kemp): one it owns in place that respawns; not a box that does not respawn, one a
+/// script gave it, one that was moved in, another's, or a disabled one. It sells its goods,
+/// pays from its caps and keeps what it buys there.
+#[test]
+fn a_merchant_without_a_container_trades_from_its_own_respawning_one() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let (can, shop) = (FormId(CAN_REF), FormId(OWNED_BOX_REF));
+    assert_eq!(owned_shop(&w, can), None, "its box does not respawn");
+    w.set_container_respawns(FormId(BOX), true);
+    assert_eq!(owned_shop(&w, can), Some(shop));
+    assert_eq!(owned_shop(&w, FormId(CHIP_LOOSE_REF)), None, "another's");
+    // Only an owner the plugin gives, that still is the owner.
+    w.get(FormId(BOX_REF)).unwrap().extra.owner = Some(FormId(CAN));
+    assert_eq!(owned_shop(&w, can), Some(shop), "a box given to it at run time is not the one");
+    w.get(shop).unwrap().extra.owner = None;
+    assert_eq!(owned_shop(&w, can), None);
+    w.get(shop).unwrap().extra.owner = Some(FormId(CAN));
+    w.get(FormId(MOVED_BOX_REF)).unwrap().cell = Some(FormId(CELL));
+    assert_eq!(owned_shop(&w, can), Some(shop), "nor one moved in");
+
+    w.add_item(PLAYER, FormId(CAPS), 100).unwrap();
+    let mut m = MenuModel::open_barter(&mut w, can, shop, FormId(CAPS), 100.0, 0).unwrap();
+    assert!(names(m.list(Side::Container)).contains(&("tin can", 2)));
+    assert_eq!(m.trade.as_ref().unwrap().purse[Side::Container as usize], 200, "the box's caps");
+    select(&mut m, Side::Container, "tin can");
+    m.apply(&mut w, Command::One);
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    assert_eq!((count(&mut w, OWNED_BOX_REF, CAN), count(&mut w, OWNED_BOX_REF, PISTOL)), (1, 1), "{:?}", m.status);
+
+    w.set_enabled(shop, false).unwrap();
+    assert_eq!(owned_shop(&w, can), None, "disabled");
 }
 
 /// A merchant also sells the goods of the containers in its cell that a faction of it
@@ -1062,6 +1222,34 @@ fn stacks_of_more_than_five_ask_how_many() {
     select(&mut m, Side::Container, "tin can");
     m.apply(&mut w, Command::One);
     assert_eq!((m.quantity, count(&mut w, 0x14, CAN)), (None, 1));
+}
+
+/// #9597: a script's RefreshItemsList can list the rows anew under the prompt.
+#[test]
+fn the_quantity_prompt_moves_its_own_item_when_the_list_changes_under_it() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    select(&mut m, Side::Container, "Bottle Cap");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Amount(12));
+    // Another row goes first: the prompt's item is still what moves.
+    let rows = &mut m.lists[Side::Container as usize].rows;
+    let at = rows.iter().position(|r| r.item == FormId(CAPS)).unwrap();
+    let last = rows.len() - 1;
+    assert!(last > 0);
+    rows.swap(at, if at == 0 { last } else { 0 });
+    let a = m.apply(&mut w, Command::AmountOk);
+    assert_eq!(a.taken, vec![(FormId(CAPS), 12)]);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 188);
+    // Gone from the list: nothing moves, the prompt closes.
+    select(&mut m, Side::Container, "Bottle Cap");
+    m.apply(&mut w, Command::One);
+    m.lists[Side::Container as usize].rows.clear();
+    let a = m.apply(&mut w, Command::AmountOk);
+    assert!(!a.changed && m.quantity.is_none());
+    assert_eq!(m.status.as_deref(), Some("Nothing selected"));
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 188);
 }
 
 #[test]
@@ -2119,6 +2307,27 @@ fn barter_hides_keys_on_both_sides_in_all_and_misc_while_inventory_and_container
     assert!(has(&inv, Side::Player, FormId(KEY_A)) && has(&inv, Side::Player, FormId(KEY_VALUED)));
     inv.apply(&mut w, Command::SetCategory(Side::Player, Category::Misc));
     assert!(names(inv.list(Side::Player)).contains(&("Keyring", 3)));
+}
+
+#[test]
+fn row_key_all_matches_indexed_keys_for_duplicates_references_and_ysi_folders() {
+    let row = |item: u32, at: Option<f32>, mods: u8, folder: Option<FolderRow>, reference: Option<FormId>| Row {
+        item: FormId(item), at, name: format!("Item {item}"), count: 1, weight: None, value: None,
+        kind: None, equipped: false, quest: false, condition: None, icon: None, price: None,
+        bartered: false, loaded: false, dim: false, mods, mods_value: 0, folder, reference, live: false, source: None, ysi: None,
+    };
+    let rows = vec![
+        row(1, None, 0, None, None),
+        row(1, None, 1, None, None),
+        row(1, None, 0, None, Some(FormId(9))),
+        row(1, Some(0.5), 0, None, None),
+        row(1, None, 0, Some(FolderRow::Open(Folder::Ysi(7))), None),
+        row(1, None, 0, None, None),
+        row(1, None, 0, Some(FolderRow::Open(Folder::Keys)), None),
+    ];
+    let indexed: Vec<RowKey> = (0..rows.len()).map(|i| RowKey::at(&rows, i).unwrap()).collect();
+    assert_eq!(RowKey::all(&rows), indexed);
+    assert_eq!(indexed.iter().map(|key| key.nth).collect::<Vec<_>>(), [0, 0, 0, 0, 0x8000_0007, 1, 2]);
 }
 
 /// #3442: ammo the weapon cannot fire is dim; the weapon's other kinds and every
