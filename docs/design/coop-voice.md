@@ -126,8 +126,12 @@ original has no voice chat, and nothing here is read from it.
   worldspace is not heard. A sound retires when its speaker becomes inaudible, leaves, the room
   changes, or it has been unwanted for 1 s. Its replacement gets a fresh line so the old decoder
   can finish its fade independently. Packets that precede the first pose are kept for up to 1 s
-  after the last arrival. Voice does not pass through walls differently: only distance and reverb
-  shape it. [design]
+  after the last arrival.
+  The speaker's sound is a `sfx::SoundAt` at their head, so it goes through Sound occlusion
+  (`occlusion::occlude`, #6028) like any placed sound: with the switch on (off by default), a wall,
+  floor or closed door between the head and the nearer listener (the second one of split screen
+  too) muffles the voice (low-pass and a loss of level), following the speaker and listener as
+  they move; with it off, only distance and reverb shape it. [design]
 - **Speaking icon** (`icon.rs`): three amber bars over the head of a player who played a frame in
   the last 0.3 s, and in a corner of your own HUD while you send. [design]
 - **Test aid** `NVF_PLAY_TEST_VOICE=<file.wav>`: the file (any rate and channels, looped) is sent in
