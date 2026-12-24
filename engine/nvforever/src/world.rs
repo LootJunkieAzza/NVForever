@@ -2515,7 +2515,9 @@ pub fn travel(
     // caches are pressed and the release sweep (`Last`, this frame: the despawns above are
     // applied at the end of `Update`) drops what the place left alone used, behind the
     // loading screen, before the place entered loads; the load is then watched.
-    crate::memory_budget::at_travel(budget.as_deref_mut(), trim.as_deref_mut(), limits.as_deref_mut());
+    if crate::memory_budget::at_travel(budget.as_deref_mut(), trim.as_deref_mut(), limits.as_deref_mut()) {
+        lod.let_go_meshes();
+    }
     // The destination appears at once, as after a loading screen.
     streamer.fades.clear();
     streamer.settled = false;

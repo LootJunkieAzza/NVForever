@@ -3770,7 +3770,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Measurements: docs/design/frame-rate-audit.md, section 9.
     // Android unified-RAM mesh slab cap (#7981): keep MeshAllocator slabs <= 64 MiB so
     // exterior loads never trigger 86.5 MiB / 129.8 MiB dedicated slab reallocations and
-    // synchronous GPU copy stalls under mobile memory pressure. Desktop defaults stay untouched.
+    // synchronous GPU copy stalls under mobile memory pressure. On desktop the cap follows the
+    // GPU budget (memory_budget.rs, "Mesh slabs", #7877).
+    if !cfg!(target_os = "android") {
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            let slabs = memory_budget::mesh_slabs_at_start();
+            info!("mesh allocator: slabs of at most {} MiB", slabs.slab_allocator_settings.max_slab_size >> 20);
+            render_app.insert_resource(slabs);
+        }
+    }
     if cfg!(target_os = "android") {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.insert_resource(android_mesh_allocator_settings());

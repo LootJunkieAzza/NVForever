@@ -724,6 +724,15 @@ impl LodState {
         self.blocks = 0;
     }
 
+    /// Let go of the meshes kept for chunks and blocks chosen again (#7877). Only
+    /// [`update_lod`] drops them, and it does not run indoors, so an interior held the
+    /// distant land of the worldspace left. They are made again when next drawn; for a
+    /// travel, whose [`Self::set_enabled`] removes what draws them.
+    pub fn let_go_meshes(&mut self) {
+        self.meshes.clear();
+        self.pieces.clear();
+    }
+
     /// Terrain chunks drawn per level, for the overlay and logs.
     pub fn describe(&self) -> String {
         let l = self.levels;

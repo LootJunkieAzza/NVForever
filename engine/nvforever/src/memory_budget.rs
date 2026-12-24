@@ -77,14 +77,26 @@
 //! entered loads. One line says the plan either way. The load is then watched
 //! ([`TravelWatch`]): checks every [`TRAVEL_CHECK_SECS`] until the loading screen is down
 //! and [`TRAVEL_WATCH_SECS`] have passed, a tight travel's press held all along and its
-//! loading screen no bar to a step of [`next_shed`]; at the end one line says the use, the
+//! loading screen no bar to a step of [`next_shed`], which then comes at the first check over
+//! [`SHED_SHARE`] and every [`TIGHT_SHED_WAIT_SECS`] ([`shed_due`]: the crash logs of #7877
+//! read "almost full" 1-3 s before the stop, so at the usual pace a load got one step at
+//! most). A tight travel lets go of the distant land's meshes too
+//! (`lod::LodState::let_go_meshes`): behind an interior nothing else drops them. At the end one line says the use, the
 //! load's peak and what it added, which the next travel's plan takes. With no reading of
 //! this process's use (no extension and no amdgpu fdinfo, an integrated GPU), nothing
 //! changes.
 //!
+//! **Mesh slabs** [design, #7877]: the renderer packs meshes into buffers (slabs) that grow
+//! by half into a new buffer, the old one held until the copy is done, up to 512 MiB: the
+//! last growth needs about 850 MiB at once (341 and 512), and a slab does not shrink. A
+//! slab's growth was among the first failed allocations of #5439. So a slab is at most about
+//! 1/32 of the budget the run before read ([`mesh_slab_max`]): 256 MiB under 16 GiB, 128
+//! under 8, 64 under 4. More, smaller slabs draw the same picture.
+//!
 //! **A byte bound on unused textures** [design]: with a GPU budget known
 //! (read, or the test aid's), the start sets `nvf_assets::release::TextureByteBound` to
-//! [`TEXTURE_IDLE_SHARE`] of it ([`texture_bound_for`]); the release sweep then lets the
+//! [`TEXTURE_IDLE_SHARE`] of it ([`texture_bound_for`]), and each check again from the budget
+//! it read (other programs take from it: 11.5 GB at a start was 7.9 GB later, #5439); the release sweep then lets the
 //! longest unused textures go while the unused ones hold more, none unused for less than a
 //! few seconds. An integrated GPU, whose budget is not read, takes half the machine's RAM
 //! as the budget here ([`shared_memory_mb`], #9620): with its use unknown, only the RAM
@@ -113,7 +125,14 @@
 //! after, and the player is told in a corner message what was lowered. The change is made as the settings page's own rows make it, so the page shows
 //! the lower value; it is kept in `NVForever.ini` only if the player saves the settings
 //! page afterwards [design: on that card the lower value is the one that fits]. Nothing
-//! is raised again in the run.
+//! is raised again in the run. With no step left the log says so once, with what is held
+//! (#5439: with an upscaler and 2048 maps it said nothing).
+//!
+//! **What is held** ([`say_held`]), when the caches are pressed, memory is almost full or no
+//! step is left: the main world's assets, the texture ledger, and the GPU allocator's own
+//! figures ([`allocator_text`]): what is in use, the blocks it sits in and the largest
+//! holders. Blocks far over the use are room the allocator keeps; use that climbs while the
+//! ledger does not is something else holding on.
 //!
 //! Test aids, since there is no small machine to test on: `NVF_PLAY_TEST_VRAM_MB=<MB>` and
 //! `NVF_PLAY_TEST_RAM_MB=<MB>` take the GPU budget and the RAM as at most that (the RAM's
@@ -169,6 +188,10 @@ pub const SHED_AFTER_CHECKS: u32 = 2;
 /// The least time between two steps, seconds [design: the memory of the step before is
 /// back by then; checked in `gpu-sheds-over-budget`].
 pub const SHED_WAIT_SECS: f64 = 10.0;
+/// [`SHED_WAIT_SECS`] while a tight travel's load is watched, seconds [design, #7877: the
+/// stop came 1-3 s after "almost full"; a step's targets are made again within a few frames,
+/// so the check after it reads the use without them].
+pub const TIGHT_SHED_WAIT_SECS: f64 = 2.0;
 /// The share of the GPU budget a travel's load is expected to peak at ([`TravelPlan`])
 /// over which the travel lets go first: the caches are pressed and drop at once what the
 /// place left no longer uses (module notes, #5439, #7877) [design: the share that presses
@@ -244,6 +267,19 @@ pub fn next_shed(shadow_side: usize, lamps: usize, msaa_drawn: Option<bevy::rend
     }
 }
 
+/// How many checks in a row over [`SHED_SHARE`] a step takes: one while a tight travel's
+/// load is watched, else [`SHED_AFTER_CHECKS`].
+fn shed_checks(tight_travel: bool) -> u32 {
+    if tight_travel { 1 } else { SHED_AFTER_CHECKS }
+}
+
+/// Whether a step is due after `over_checks` checks in a row over [`SHED_SHARE`], the last
+/// step taken at `shed_at` (real seconds).
+pub fn shed_due(over_checks: u32, shed_at: Option<f64>, now: f64, tight_travel: bool) -> bool {
+    let wait = if tight_travel { TIGHT_SHED_WAIT_SECS } else { SHED_WAIT_SECS };
+    over_checks >= shed_checks(tight_travel) && shed_at.is_none_or(|t| now - t >= wait)
+}
+
 /// Take the next step of [`next_shed`] in `world`, if there is one, as the settings
 /// page's rows would.
 fn shed_one(world: &mut World) -> Option<Shed> {
@@ -296,6 +332,34 @@ pub fn hints_for(vram_mb: Option<u64>, said: Option<&str>) -> Blocks {
     }
 }
 
+/// The largest a mesh slab may grow for a GPU budget of `vram_mb` (the run before's), bytes
+/// (module notes, "Mesh slabs"): 1/32 of it, rounded down to a power of two, 64 to 512 MiB
+/// (Bevy's default). Not known (a first run): 256 MiB.
+pub fn mesh_slab_max(vram_mb: Option<u64>) -> u64 {
+    let mb = vram_mb.map_or(256, |mb| {
+        let share = (mb / 32).clamp(64, 512);
+        1 << share.ilog2()
+    });
+    mb * MB
+}
+
+/// The mesh allocator's settings for this run, from the budget [`hints_at_start`] goes by.
+/// A mesh of half a slab or more gets a buffer of its own, as with Bevy's defaults.
+pub fn mesh_slabs_at_start() -> bevy::render::mesh::allocator::MeshAllocatorSettings {
+    let (aid, kept) = budget_before();
+    let mut s = bevy::render::mesh::allocator::MeshAllocatorSettings::default();
+    s.slab_allocator_settings.max_slab_size = mesh_slab_max(aid.or(kept));
+    s.slab_allocator_settings.large_threshold = s.slab_allocator_settings.max_slab_size / 2;
+    s
+}
+
+/// The GPU budget known before the device is made, MB: the test aid's, and the run before's.
+fn budget_before() -> (Option<u64>, Option<u64>) {
+    let aid = std::env::var("NVF_PLAY_TEST_VRAM_MB").ok().and_then(|v| parse_remembered(&v));
+    let kept = remembered_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_remembered(&t));
+    (aid, kept)
+}
+
 /// Where the GPU budget is kept from run to run: in NVForever's cache, which on Windows
 /// with the default home is the local data folder, not Documents (`EngineHome::user`), as
 /// the rest of the cache is (#9225: a Documents folder Windows refused writes to kept it
@@ -316,8 +380,7 @@ static BLOCKS_AT_START: std::sync::OnceLock<(Blocks, String)> = std::sync::OnceL
 /// once, before the renderer starts.
 pub fn hints_at_start() -> bevy::render::settings::MemoryHints {
     let said = std::env::var(BLOCKS_ENV).ok();
-    let aid = std::env::var("NVF_PLAY_TEST_VRAM_MB").ok().and_then(|v| parse_remembered(&v));
-    let kept = remembered_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_remembered(&t));
+    let (aid, kept) = budget_before();
     let blocks = hints_for(aid.or(kept), said.as_deref());
     let why = match (said.as_deref().map(str::trim), aid, kept) {
         (Some(s @ ("large" | "small")), _, _) => format!("{BLOCKS_ENV}={s}"),
@@ -377,6 +440,8 @@ pub struct MemoryBudget {
     shed_at: Option<f64>,
     /// The steps taken, in order.
     pub shed: Vec<Shed>,
+    /// No step was left to take, and the log said so (once a run).
+    spent: bool,
     /// The step just taken and the use before it (MB), said with the next check's use.
     shed_before: Option<(Shed, u64)>,
     /// A travel's load watched, and the most one added (#7877).
@@ -554,23 +619,24 @@ impl TravelWatch {
 /// ([`travel_plan`]) and, when its peak would pass [`TRAVEL_PEAK_SHARE`] of the GPU budget,
 /// press the caches ([`PRESSED`]) and ask the release sweep for a travel trim, both before
 /// the place entered loads; then watch the load ([`TravelWatch`]). One line says the plan.
-pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets::release::TravelTrim>, limits: Option<&mut KeepLimits>) {
-    let Some(budget) = budget else { return };
+/// Whether the travel is tight.
+pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets::release::TravelTrim>, limits: Option<&mut KeepLimits>) -> bool {
+    let Some(budget) = budget else { return false };
     if !USE_GPU_PRESSURE {
         // Where the GPU figures do not drive pressure (Android's unified heap), they do not
         // press the caches before a travel either.
         debug!("memory budget: a travel: the GPU figures do not drive pressure here: nothing let go first");
-        return;
+        return false;
     }
     let Some(plan) = travel_plan(budget.vram_use_mb, budget.travel.most_growth_mb) else {
         debug!("memory budget: a travel with no reading of this process's GPU use: nothing let go first");
-        return;
+        return false;
     };
     let tight = plan.tight();
     budget.travel.start(plan.used_mb, tight);
     if !tight {
         info!("memory budget: a travel: {}: room enough, nothing let go first", plan.text());
-        return;
+        return false;
     }
     info!(
         "memory budget: a travel: {}: over {:.0} %, so the caches are pressed and trimmed before the place entered loads",
@@ -593,6 +659,7 @@ pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets
             *l = PRESSED;
         }
     }
+    true
 }
 
 /// One memory heap from `VK_EXT_memory_budget`: device-local or not, its budget and this
@@ -1003,7 +1070,7 @@ fn watch_use(
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapterInfo>>,
     mut budget: ResMut<MemoryBudget>,
-    mut limits: ResMut<KeepLimits>,
+    (mut limits, bound): (ResMut<KeepLimits>, Option<ResMut<nvf_assets::release::TextureByteBound>>),
     (mut corner, mut commands, loading): (Option<ResMut<nvf_play::corner_messages::CornerMessages>>, Commands, Option<Res<nvf_play::loading::Loading>>),
     mut last: Local<f64>,
 ) {
@@ -1037,8 +1104,12 @@ fn watch_use(
     }
     budget.ram_share = ram.map(|r| ram_share(r, budget.aid_ram));
     let mut shares = Vec::new();
-    if let Some((_, used)) = gpu {
+    if let Some((b, used)) = gpu {
         budget.vram_peak_mb = budget.vram_peak_mb.max(used);
+        // The bound on unused textures follows the budget as other programs take from it.
+        if let Some(mut bound) = bound {
+            bound.set_if_neq(texture_bound_for(Some(b)));
+        }
     }
     if let Some((b, used)) = gpu_for_pressure(gpu, USE_GPU_PRESSURE) {
         let share = used as f64 / b.max(1) as f64;
@@ -1055,11 +1126,18 @@ fn watch_use(
             info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
         }
         budget.over_checks = if share > SHED_SHARE && (!loading_now || tight_travel) { budget.over_checks + 1 } else { 0 };
-        if budget.over_checks >= SHED_AFTER_CHECKS && budget.shed_at.is_none_or(|t| now - t >= SHED_WAIT_SECS) {
+        if shed_due(budget.over_checks, budget.shed_at, now, tight_travel) {
             budget.shed_at = Some(now);
+            let checks = shed_checks(tight_travel);
             commands.queue(move |world: &mut World| {
-                let Some(step) = shed_one(world) else { return };
-                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {SHED_AFTER_CHECKS} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
+                let Some(step) = shed_one(world) else {
+                    if !std::mem::replace(&mut world.resource_mut::<MemoryBudget>().spent, true) {
+                        warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) and no step left that gives memory back (said once)", SHED_SHARE * 100.0);
+                        say_held(world, "no step left");
+                    }
+                    return;
+                };
+                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {checks} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
                 let mut m = world.resource_mut::<MemoryBudget>();
                 m.shed.push(step);
                 m.shed_before = Some((step, used));
@@ -1114,6 +1192,57 @@ fn say_held(world: &mut World, why: &str) {
     if let Some(l) = world.get_resource::<nvf_assets::release::GpuLedger>() {
         info!("memory budget: the engine's own count when {why}: {}", l.text());
     }
+    if let Some(r) = world.get_resource::<RenderDevice>().and_then(|d| d.wgpu_device().generate_allocator_report()) {
+        info!("memory budget: the GPU allocator when {why}: {}", allocator_text(&r));
+    }
+}
+
+/// The largest holders [`allocator_text`] names.
+const HOLDERS_NAMED: usize = 10;
+
+/// An allocation's holder for the log: a texture file's first two folders
+/// (`textures\\architecture`), another label with its numbers as `#`
+/// (`general mesh slab # (vertex buffer)`), so that like ones add up.
+fn holder(label: &str) -> String {
+    if label.is_empty() {
+        return "(no label)".to_string();
+    }
+    let path = label.replace('/', "\\").to_ascii_lowercase();
+    if path.starts_with("textures\\") {
+        let folders: Vec<&str> = path.split('\\').collect();
+        return folders[..(folders.len() - 1).min(2)].join("\\");
+    }
+    let mut out = String::new();
+    for c in label.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
+}
+
+/// The GPU allocator's figures: `<MB> MB in use in <n> allocations, <MB> MB of blocks held
+/// (<n>); most: <holder> <MB> MB in <n>, ...`. Host-visible memory counts too, so the
+/// blocks can come to more than the process's use of the GPU budget.
+fn allocator_text(r: &wgpu::AllocatorReport) -> String {
+    let mut by: std::collections::HashMap<String, (u64, usize)> = std::collections::HashMap::new();
+    for a in &r.allocations {
+        let e = by.entry(holder(&a.name)).or_default();
+        *e = (e.0 + a.size, e.1 + 1);
+    }
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    let most: Vec<String> = by.iter().take(HOLDERS_NAMED).map(|(l, (bytes, n))| format!("{l} {} MB in {n}", bytes / MB)).collect();
+    format!(
+        "{} MB in use in {} allocations, {} MB of blocks held ({}); most: {}",
+        r.total_allocated_bytes / MB,
+        r.allocations.len(),
+        r.total_reserved_bytes / MB,
+        r.blocks.len(),
+        most.join(", ")
+    )
 }
 
 /// At the exit: the most of the GPU budget the run held.
@@ -1327,14 +1456,14 @@ mod tests {
         let mut trim = nvf_assets::release::TravelTrim::default();
         let mut limits = KeepLimits::default();
         let mut room = MemoryBudget { vram_use_mb: Some((3000, 12_000)), ..default() };
-        at_travel(Some(&mut room), Some(&mut trim), Some(&mut limits));
+        assert!(!at_travel(Some(&mut room), Some(&mut trim), Some(&mut limits)));
         assert!(!trim.busy() && !room.pressed && limits == KeepLimits::default(), "room: nothing let go");
         assert!(room.travel.watching() && !room.travel.tight(), "but the load is watched");
         let mut unread = MemoryBudget::default();
-        at_travel(Some(&mut unread), Some(&mut trim), Some(&mut limits));
+        assert!(!at_travel(Some(&mut unread), Some(&mut trim), Some(&mut limits)));
         assert!(!trim.busy() && !unread.travel.watching(), "no reading: nothing");
         let mut tight = MemoryBudget { vram_use_mb: Some((4000, 6000)), ..default() };
-        at_travel(Some(&mut tight), Some(&mut trim), Some(&mut limits));
+        assert!(at_travel(Some(&mut tight), Some(&mut trim), Some(&mut limits)));
         assert!(trim.busy(), "tight: a trim asked");
         assert!(tight.pressed && limits == PRESSED, "and the caches pressed before the load");
         assert!(tight.travel.tight() && tight.travel.fresh(), "the watch's first check is due at once");
@@ -1378,6 +1507,59 @@ mod tests {
         assert!(!w.tight() && w.fresh());
         w.check(401.0, Some(1300), false);
         assert_eq!(w.check(411.0, None, false).map(|e| (e.used_at_travel_mb, e.peak_mb)), Some((1200, 1300)));
+    }
+
+    /// #7877: while a tight travel's load is watched a step comes at the first check over the
+    /// share and again 2 s later; otherwise after two checks and 10 s, as before.
+    #[test]
+    fn a_tight_travels_load_sheds_at_once_and_faster() {
+        assert!(!shed_due(0, None, 50.0, true), "not over: nothing is lowered");
+        assert!(shed_due(1, None, 50.0, true));
+        assert!(!shed_due(1, Some(49.0), 50.0, true), "the step before may not be back yet");
+        assert!(shed_due(1, Some(48.0), 50.0, true));
+        assert!(!shed_due(1, None, 50.0, false), "in play one check is a moment's peak");
+        assert!(shed_due(2, None, 50.0, false));
+        assert!(!shed_due(5, Some(41.0), 50.0, false));
+        assert!(shed_due(5, Some(40.0), 50.0, false));
+        // The three steps of a card with an upscaler on, over the share from the first
+        // check on, come within 4 s of a tight load, not 20.
+        let (mut at, mut taken, mut now) = (None, 0, 0.0);
+        while taken < 3 {
+            if shed_due(1, at, now, true) {
+                (at, taken) = (Some(now), taken + 1);
+            }
+            now += TRAVEL_CHECK_SECS;
+        }
+        assert!(at.unwrap() <= 4.0, "{at:?}");
+    }
+
+    /// #7877: a mesh slab's largest size follows the budget, and stays Bevy's where there
+    /// is plenty.
+    #[test]
+    fn mesh_slabs_are_at_most_a_32nd_of_the_budget() {
+        let mib = |mb| mesh_slab_max(mb) / MB;
+        assert_eq!((mib(Some(1_500)), mib(Some(3_600)), mib(Some(4_096))), (64, 64, 128));
+        assert_eq!((mib(Some(7_400)), mib(Some(8_192)), mib(Some(13_600))), (128, 256, 256));
+        assert_eq!((mib(Some(16_384)), mib(Some(24_000))), (512, 512));
+        assert_eq!(mib(None), 256, "a first run");
+        assert_eq!(bevy::render::slab_allocator::SlabAllocatorSettings::default().max_slab_size / MB, 512, "Bevy's own");
+    }
+
+    /// #7877: the allocator's line adds like allocations up and names the largest first.
+    #[test]
+    fn the_allocators_line_names_the_largest_holders() {
+        assert_eq!(holder("textures\\architecture\\goodsprings\\a.dds"), "textures\\architecture");
+        assert_eq!(holder("Textures/a.dds"), "textures");
+        assert_eq!(holder("general mesh slab 14 (vertex buffer)"), "general mesh slab # (vertex buffer)");
+        assert_eq!(holder(""), "(no label)");
+        let a = |name: &str, mb: u64| wgpu::wgt::AllocationReport { name: name.into(), offset: 0, size: mb * MB };
+        let r = wgpu::AllocatorReport {
+            allocations: vec![a("mesh slab 1", 100), a("textures\\clutter\\x.dds", 150), a("mesh slab 2", 200)],
+            blocks: Vec::new(),
+            total_allocated_bytes: 450 * MB,
+            total_reserved_bytes: 600 * MB,
+        };
+        assert_eq!(allocator_text(&r), "450 MB in use in 3 allocations, 600 MB of blocks held (0); most: mesh slab # 300 MB in 2, textures\\clutter 150 MB in 1");
     }
 
     /// T2.1: the byte bound on unused textures is a quarter of a known GPU budget, and
