@@ -149,8 +149,8 @@ screen's height):
   | sold: `PreordArmorVault13Armored` | 59 | 70 (its value) | 29 |
 
   At Barter 27 and D 20 the two were 286 and 48. JIP's `GetBarterPriceMult` returns the
-  multiplier without the discount [observed: the same job]. Ours still applies the discount
-  after the limits (`engine/nvf-play/src/menu/barter.rs`); the change is held in #7435.
+  multiplier without the discount [observed: the same job]. Ours does the same since
+  #9878 (`engine/nvf-play/src/menu/barter.rs`).
 - **The merchant's goods and caps** are its merchant container's (the XMRC of its
   reference) [observed: Chet's `VendorContainerChet` holds his stock and two vendor caps
   lists of 300; his own inventory holds a few items and pocket change]. The merchant's
