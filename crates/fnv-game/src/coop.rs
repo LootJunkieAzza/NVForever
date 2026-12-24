@@ -1873,8 +1873,9 @@ impl Game<'_> {
     /// shared quest progress there (its claim ledger has Still in the Dark, VMS55), its own
     /// world is at that state (VMS55 stage 1 or 2 done, set where the escort's box takes
     /// the gear) and that world can still open the container (HVStripContainer enabled,
-    /// or VMS55 stage 10 not done yet: the deal's line enables it) [observed: FalloutNV.esm
-    /// SCPT 0x0015E57A, INFO 0x000E2849, INFO 0x0016329B, SCPT 0x00176982, script records].
+    /// or VMS55 stage 10 not done yet: the deal's line sets that stage and enables it; the arrival
+    /// script after the capture enables it too) [observed: FalloutNV.esm SCPT 0x0015E57A,
+    /// INFO 0x000E2849, INFO 0x0016329B, SCPT 0x00176982, fnvtool script decompile, 2026-12-24].
     /// Otherwise it gives the gear back ([`hidden_valley_strip_kept_on_solo_load`]).
     pub fn coop_hidden_valley_kept_on_solo_load(&self) -> bool {
         let Some(quest) = self.data.by_edid("VMS55") else { return false };

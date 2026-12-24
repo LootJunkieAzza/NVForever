@@ -128,15 +128,20 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 
 ## Hidden Valley's strip
 
-- [observed: FalloutNV.esm SCPT 0x0015E57A, INFO 0x000E2849] The bunker's box, or the capture
-  line, takes the player's gear into HVStripContainer (0x000E3669). No script gives it back:
-  the deal with the Elder enables the footlocker and the player loots it [observed: INFO
-  0x0016329B, SCPT 0x00176982].
+- [observed: FalloutNV.esm SCPT 0x0015E57A, INFO 0x000E2849, fnvtool script decompile,
+  2026-12-24] The bunker's box, or the capture line, takes the player's gear into
+  HVStripContainer (0x000E3669).
+- [observed: FalloutNV.esm INFO 0x0016329B, SCPT 0x00176982, fnvtool script decompile,
+  2026-12-24] Either the line that makes the deal with the Elder or the arrival script after
+  the capture enables the footlocker, and the player loots it.
+- [observed: all script units of FalloutNV.esm, fnvtool script decompile, 2026-12-24] No script
+  gives the gear back: only those four records name the container, and none of them moves
+  anything out of it.
 - [design, owner 2026-12-11] With shared progression a guest is stripped with the host. The
   strip takes only the agreeing guests in the host's place that share quest progress and do not
   sit out the Brotherhood of Steel questline. The others keep their gear. No gear is handed out
   here, so nothing is lent, unlike in Dead Money, whose strip takes everyone there.
-- [observed: SCPT 0x0015E57A] The box takes the gear and moves the player to the floor below in
+- [observed: FalloutNV.esm SCPT 0x0015E57A, fnvtool script decompile, 2026-12-24] The box takes the gear and moves the player to the floor below in
   one script run. [design] So the party is counted where the host's player stood before the
   frame.
 - [design] Each guest gets its own back when the host's player opens the footlocker, or when it
