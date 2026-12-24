@@ -1477,8 +1477,12 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
   first seen together by FormID from the highest [hypothesis: fits the screenshot's
   order, the add-ons' quests (01…–04…) on top, "Back in the Saddle" (0010A214) before
   "They Went That-a-Way" (000842DD), the completed "Ain't That a Kick in the Head" last].
-  "Newest" is when NVForever first saw the quest listed (looked at four times a second;
-  not saved). Done quests are drawn at half strength [hypothesis: greyed on the
+  In the original too the quest started last is first, the order is the same after a save and
+  a load, and a completed quest leaves its place among the running ones [observed: captures
+  `o50i_notes_quests_9600`, `o50d_notes_loaded_9600`, 2026-12-23, #9600]. "Newest" is when
+  NVForever first saw the quest listed (looked at four times a second; saved as
+  `quests_listed` in the engine's part; a save without it lists all as first seen together)
+  [design]. Done quests are drawn at half strength [hypothesis: greyed on the
   screenshot]. The active quest's square is filled; a click or Enter on a running quest
   makes it active [hypothesis: the PC's form of "Make Active Quest"]; until the player
   picks one, the newest running quest is active [design]. When the page comes up the
@@ -1505,7 +1509,16 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
     the track above or below the marker a page, and the marker held follows the pointer
     [design]; a note's arrows step 20 a click [design].
   - "Show Location" shows the World Map [design: the quest's place is not centred].
-- **Misc**: the player's notes (AddNote; `NOTE` records) by name [hypothesis]; "(6 of 6)"
+- **Misc**: the player's notes (AddNote; `NOTE` records), the newest first
+  (`PlayerState::note_order`, saved), a read one grey in its place [observed: captures
+  `o50i_notes_quests_9600`, `o50d_notes_loaded_9600`, 2026-12-23, #9600: the order and the
+  grey hold after closing the Pip-Boy and after a save and a load]. The pointer over a row
+  shows the note's text and leaves the row bright; a click reads it: the row turns grey at
+  once and the filled square stands before it [observed: `o50i_notes_quests_9600`]. Moving
+  onto a note with the keys or the controller reads it too, as neither has another way to
+  pick a text note [hypothesis]; the square goes when the page is left [design]. Notes got at
+  an unknown time (a save from before #9600; an imported one, as the order of the original
+  save's list is not known; a code mod's) follow the others by name [design]. "(6 of 6)"
   is part of the note's name [observed: `VMQ01CourierNote` FULL "Mojave Express Delivery
   Order (6 of 6)"]. A text note's text is `TNAM`, a NUL-ended string [observed; the schema
   does not read `TNAM` of `NOTE`]: font 1, broken at 400, in a window 17 left of the item

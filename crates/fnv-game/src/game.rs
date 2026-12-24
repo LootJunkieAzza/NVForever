@@ -997,6 +997,23 @@ pub struct ControlHold {
 }
 
 impl PlayerState {
+    /// The player gets `note`, the newest of their notes; `false` when they had it, which
+    /// keeps its place.
+    pub fn add_note(&mut self, note: FormId) -> bool {
+        if !self.notes.insert(note) {
+            return false;
+        }
+        self.note_order.retain(|n| *n != note);
+        self.note_order.push(note);
+        true
+    }
+
+    /// The player no longer has `note`; `false` when they had not.
+    pub fn remove_note(&mut self, note: FormId) -> bool {
+        self.note_order.retain(|n| *n != note);
+        self.notes.remove(&note)
+    }
+
     pub(crate) fn same_hold_owner(a: &ControlsCaller, b: &ControlsCaller) -> bool {
         if a.quest.is_some() || a.reference.is_some() || b.quest.is_some() || b.reference.is_some() {
             a.quest == b.quest && a.reference == b.reference
@@ -1235,6 +1252,26 @@ impl PlayerState {
 mod table_release_tests {
     use super::*;
 
+    /// #9600: notes keep the order they were got in, one got again is the newest, and a save
+    /// from before the order was kept still reads.
+    #[test]
+    fn notes_keep_the_order_they_were_got_in() {
+        let mut p = PlayerState::default();
+        for n in [0x30, 0x10, 0x20] {
+            assert!(p.add_note(FormId(n)));
+        }
+        assert!(!p.add_note(FormId(0x30)), "had already: its place stays");
+        assert_eq!(p.note_order, [FormId(0x30), FormId(0x10), FormId(0x20)]);
+        assert!(p.remove_note(FormId(0x30)) && !p.remove_note(FormId(0x30)));
+        assert!(p.add_note(FormId(0x30)));
+        assert_eq!(p.note_order, [FormId(0x10), FormId(0x20), FormId(0x30)]);
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert_eq!(serde_json::from_value::<PlayerState>(v.clone()).unwrap(), p);
+        v.as_object_mut().unwrap().remove("note_order");
+        let old: PlayerState = serde_json::from_value(v).unwrap();
+        assert_eq!((old.notes.len(), old.note_order.len()), (3, 0));
+    }
+
     fn held(r: u32) -> PlayerState {
         PlayerState { controls_disabled: [true, true, true, true, false, false, false], controls_disabled_by: Some(ControlsCaller { unit: "table".into(), quest: None, reference: Some(FormId(r)) }), ..PlayerState::default() }
     }
@@ -1335,6 +1372,13 @@ pub struct PlayerState {
     pub teammate_perks: BTreeSet<FormId>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub notes: BTreeSet<FormId>,
+    /// The notes in the order they were got, the newest last: the Pip-Boy lists them newest
+    /// first, after a save and a load too [observed: captures `o50i_notes_quests_9600`,
+    /// `o50d_notes_loaded_9600`, 2026-12-23, docs/spec-notes/pipboy.md §5.3]. A note the
+    /// player has that is not here (a save from before #9600, an imported one) came at an
+    /// unknown time. Change it with [`Self::add_note`] and [`Self::remove_note`].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub note_order: Vec<FormId>,
     /// Notes read in the Pip-Boy (GetNoteRead, `Game::mark_note_read`), and those
     /// SetNoteRead marked with `serialize` 1 [documented: SetNoteRead].
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
@@ -4884,7 +4928,7 @@ impl<'a> Game<'a> {
     /// [documented: issue #1163, the owner's request; hypothesis: that the original
     /// shows it for script-added notes too, docs/handoff/observer-checks.md].
     pub fn file_note(&mut self, note: FormId) -> bool {
-        if !self.player.notes.insert(note) {
+        if !self.player.add_note(note) {
             return false;
         }
         // A result script's AddNote is a hand-out for co-op guests like an AddItem
