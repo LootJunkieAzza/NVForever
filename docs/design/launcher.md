@@ -344,6 +344,22 @@ Graphics, the launcher on High performance [design].
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
 
+## Spacing
+
+[design] The launcher keeps little empty space, so that more of a page shows at once and all ten
+entries of the side bar fit in the smallest window (900x560).
+
+- Rows are 6 points apart; a card has 12 points at its sides and 10 above and below.
+- Without a style the top bar is one row, the side bar is 180 points wide and the page's margin is
+  12 by 8. A style says its own sizes (its `metrics`), kept close to those: a top bar of 64, a side
+  bar of 190 and a page margin of 16 to 20, the least that its frames need.
+- A label on a style's button stays 3 points off the frame, or 1 in a row that sets its buttons close
+  together (`button_look::room`).
+- Controls that belong together share one row, which wraps when the window is too narrow
+  (`app::control_row`).
+- The Code Mods page has "Refresh" beside its search box and keeps room there for "Checking…", so that
+  nothing below moves while it shows.
+
 ## Fonts
 
 The system's own interface font, read from its font folder at start and never shipped (Windows:
@@ -366,9 +382,47 @@ passes the same contrast tests (`src/theme.rs`); the Android launcher stays Clas
 theme editor: **Simple** (a Background and an Accent; the rest is worked out to stay readable) or
 **Advanced** (every colour and the look switches), **Show** to see the edits across the launcher,
 **Save & Apply** to keep them. Player themes live in `<home>\themes\<name>\theme.json`, are listed
-in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use a
-**Reset** button beside the dropdown goes back to the built-in it was made from
+in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use
+**Back to …** in the dropdown goes back to the built-in it was made from
 [design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
+
+**Styles** in the same dropdown are looks: frames, bars, buttons and icons, drawn in the colours of
+the theme in use. A theme and a style are picked apart: picking one never changes the other's setting.
+On screen they meet half way, the theme's colours leaning to the style and the style's pictures to
+the theme (launcher-custom-themes.md, "Phase 4"). One style or
+none is on, and clicking the ticked one turns it off: `[Launcher] Style=<id>` (missing, empty or
+unknown: none, the default). The group is hidden while no style is built in (`src/skin.rs`). While
+one is on, a player theme's background and button pictures rest; while the theme editor's **Show** is
+on, the style does [design: #6949].
+
+### Adding to the launcher
+
+What is added to the launcher has to look right in every theme, in every style and without one. That
+works by itself when each thing is made in its one place. The guard is what stops a change that goes
+round it: clippy, the compiler or a test [design: #6949].
+
+| Added | Make it with | Guard |
+|---|---|---|
+| Button, choice, "…" menu | `theme::button`, `theme::selectable`, `theme::selectable_value`, `theme::menu_button` | `clippy.toml` |
+| Text box in one line | `theme::text_line` (one with more lines: add a wrapper beside it) | `clippy.toml` |
+| Page heading | `skin_paint::heading`; `skin_paint::name` for one that is a name, such as a mod's | `clippy.toml` |
+| Colour on a page | `theme::p()` | test `the_pages_have_no_colours_of_their_own` |
+| Colour of the palette | a field of `Palette`, in `fields!` (`src/theme.rs`) and in a group in `blend.rs` | the compiler |
+| Entry of the side bar | `nav_pages` or `NAV_LINKS` (`src/app.rs`) | test `nav_icons_have_a_key_each` |
+| Part of a style | `PARTS` (`src/skin.rs`) and a picture in every built-in style | tests in `src/skin.rs` |
+| Theme or style | `THEMES`, `STYLES` | the tests run over all of them |
+
+- An entry of the side bar without a picture is drawn like the others, in one line and without the
+  picture, so nothing breaks before the art is there. The test asks for the picture or for the entry's
+  name in `WITHOUT_PICTURE`.
+- A choice (`theme::selectable`, `theme::selectable_value`) wears a page button's pictures in a style that
+  has none for a regular button that is on, so the one that is made is the bright one.
+- No guard watches these, so look for them in a review: a card is `skin_paint::card`, the small title
+  over a group `skin_paint::section`, a warning on a page `skin_paint::warning`, and words on a bar go
+  through `skin_paint::words`, which picks a colour that can be read on the bar's picture.
+- A style dresses the pages and the bars only. The same wrappers draw plain in dialogs, menus, popups
+  and the theme editor, so they can be used everywhere.
+- Look at a change without a style and in every style, at the usual window size and at the smallest.
 
 ## Rules it keeps
 

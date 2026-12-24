@@ -1,6 +1,8 @@
 //! Turning installed code mods on and off (#8187): the buttons' prompts and writes.
 
 use super::store::permission_list;
+use crate::skin_paint;
+use crate::theme;
 use super::*;
 use crate::codemods::needs::{self, Blocked, TurnOn};
 
@@ -153,7 +155,7 @@ impl Browser {
             let height = (ui.ctx().content_rect().height() - 120.0).max(120.0);
             let label = match &prompt {
                 Prompt::On(plan) => {
-                    ui.heading(format!("Turn on {}", local.name(&plan.id)));
+                    skin_paint::name(ui, format!("Turn on {}", local.name(&plan.id)));
                     // A bar that stays while there is more below.
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                     egui::ScrollArea::vertical()
@@ -163,14 +165,14 @@ impl Browser {
                     Some("Turn on all")
                 }
                 Prompt::Blocked(id, blocked) => {
-                    ui.heading(format!("Can't turn on {}", local.name(id)));
+                    skin_paint::name(ui, format!("Can't turn on {}", local.name(id)));
                     ui.label(blocked_words(local, blocked));
                     if let Blocked::Missing { id, .. }
                     | Blocked::Version { id, .. }
                     | Blocked::Unusable { id, .. } = blocked
                     {
                         if let Some(key) = self.listing(id) {
-                            if ui.button("Open its card").clicked() {
+                            if ui.add(theme::button(theme::Kind::Regular, "Open its card")).clicked() {
                                 open = Some(key);
                             }
                         }
@@ -178,7 +180,7 @@ impl Browser {
                     None
                 }
                 Prompt::Off(id, dependents) => {
-                    ui.heading(format!("Turn off {}", local.name(id)));
+                    skin_paint::name(ui, format!("Turn off {}", local.name(id)));
                     ui.label("These code mods need it and are on:");
                     for other in dependents {
                         ui.label(format!("• {}", local.name(other)));
@@ -188,10 +190,10 @@ impl Browser {
             };
             ui.horizontal(|ui| {
                 if let Some(label) = label {
-                    apply = ui.add_enabled(can_change, egui::Button::new(label)).clicked();
-                    ui.button("Cancel").clicked()
+                    apply = ui.add_enabled(can_change, theme::button(theme::Kind::Regular, label)).clicked();
+                    ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked()
                 } else {
-                    ui.button("Close").clicked()
+                    ui.add(theme::button(theme::Kind::Regular, "Close")).clicked()
                 }
             })
             .inner

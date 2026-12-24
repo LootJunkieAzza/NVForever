@@ -396,7 +396,8 @@ fn only_the_rows_in_view_are_drawn_and_tab_and_enter_open_a_card() {
     browser.catalogs = vec![made_up("Community/CodeMods", 120, |_| {})];
     let mut window = Window::new();
     let names = mod_names(&window.settle(&mut browser, &home));
-    assert!((2..=8).contains(&names.len()), "{names:?}");
+    // At most three rows of three.
+    assert!((2..=9).contains(&names.len()), "{names:?}");
     // Tab walks on past the rows in view, and Enter opens what it reached.
     for _ in 0..40 {
         window.key(&mut browser, &home, egui::Key::Tab);
@@ -859,19 +860,24 @@ fn more_filters_counts_each_permission_and_finds_the_mods_that_have_it() {
 #[test]
 fn the_toolbar_does_not_wrap_inside_a_phrase() {
     let (_temp, home, mut browser) = developer_browser();
+    let mut window = Window::new();
+    let idle = window.settle(&mut browser, &home);
     let (_send, receive) = mpsc::channel();
     browser.refresh = Some(receive);
-    let mut window = Window::new();
     let words = window.settle(&mut browser, &home);
-    let toolbar = words.iter().find(|(w, _)| w == "Manage sources…").unwrap().1.y;
+    let heading = words.iter().find(|(w, _)| w == "Installed").unwrap().1.y;
     let checking = words
         .iter()
         .find(|(w, _)| w == "Checking…")
         .expect("status")
         .1
         .y;
-    assert!((checking - toolbar).abs() < 4.0, "{words:?}");
-    // The card row is where it was.
+    assert!((checking - heading).abs() < 4.0, "{words:?}");
+    // Every control, and so the card row under them, is where it was.
+    for control in ["Search code mods", "More filters", "Manage sources…", "Refresh", "Developer options…"] {
+        let at = |words: &[(String, egui::Pos2)]| words.iter().find(|(w, _)| w == control).unwrap().1;
+        assert_eq!(at(&words), at(&idle), "{control}");
+    }
     assert!(
         words.iter().any(|(w, _)| w == "Checking sources…"),
         "{words:?}"
