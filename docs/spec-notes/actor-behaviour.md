@@ -250,6 +250,40 @@ detectors at 690 units read fighter 64 / watcher 56; the fighter closing to 610 
 69 (PASS). With both detection.rs files reverted to upstream main, fighter 84-88 /
 watcher 91 in all five pairs (FAIL).
 
+### 2.1b What each term of §2.1 rests on (#9907)
+
+The formula came from one page, which is marked incomplete. This table says which terms the
+running original has confirmed. "Fits" means: worked out from §2.1 and compared with the
+original's own readings by `tools/capture/detection_fit.py`, held by
+`tools/capture/tests/test_detection_jobs.py`. The readings are those of #7031 (probes
+w7_s1_03 and w7_s1_04, 1.4.0.525) and of §2.1a (run15b_t1, run15b_t2).
+
+| Term | Evidence beside the wiki page |
+|---|---|
+| The settings' values | [observed: probe w7_s1_01, log in #7030; capture o49a] |
+| Base −35 | [observed: −35 beyond the reach, #7031] |
+| Distance falloff outdoors | [observed: run15b, 547 to 695 units]; nearer and farther only roughly (jip_detection, observer-jip-audit-2026-10-25.md §3.2) |
+| Distance falloff indoors | one distance [observed: −14 at 250 units with the back turned; the formula gives −14.75] |
+| Line of sight and the 95° view | [observed: 90° seen, 95° not, one side only, #7031] |
+| Sneak counts one for one, halved, seen or not | [observed: at 15, 50 and 100, #7031]. The three fit together only if the player had 15 points more than the probe set and the sum stops at 100 [hypothesis: a tagged skill] |
+| Level and start bonus | one pair of levels, 1 and 1 [observed: the same readings] |
+| fSneakAlertMod, fSneakCombatMod | [observed: run15b; 1.2 against its own target and 0.8 against others fit, the page's formula does not] |
+| Light as a factor | the light at the player is [observed: detection.md §3]; what it does to the value was read at one level only |
+| Perception, armour class, Night Eye | not confirmed |
+| Movement sound, armour weight, the walls' 0.1, the running and moving light factors | not confirmed |
+| Action sound | the ratio of Silent to Normal [observed: #7418]; not its size |
+| Cloak: no visual term | [observed: detection.md §9]; the values were not compared |
+| Asleep | not confirmed |
+| NPC against NPC | not confirmed: every reading above has the player as the target |
+
+`GetDetectionValue` seems to drop the fraction, not round it: −14.75 read −14 and −87.5 read
+−87 [hypothesis: from #7031's readings and the formula; NVForever rounds].
+
+**The value does not decide the reaction alone.** With a Stealth Boy on, the original read a
+detected player and began no fight (detection.md §9). Whether that is a rule about cloaks,
+or one about targets that are heard and not seen, is not known; ours treats the cloak alone
+(§2.3) [design]. Observer check 9907-detection-full-pass settles it and the rows above.
+
 ### 2.2 Detection events
 
 - An event has an owner (the actor who caused it), an action rating (its loudness, which

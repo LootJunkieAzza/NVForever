@@ -52,6 +52,9 @@ leaves open:
   controlled probes above contradict it; why that capture showed no difference is not
   known [hypothesis: the probe's sneak state or Sneak value did not take].
 
+Which terms the original has confirmed, and which rest on the wiki page alone:
+actor-behaviour.md §2.1b. The captures for the rest: observer check 9907-detection-full-pass.
+
 ## 3. What the engine measures
 
 Each is also listed in the module notes of `detection.rs`.
