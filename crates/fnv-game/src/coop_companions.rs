@@ -864,8 +864,8 @@ impl Game<'_> {
     /// (`VVeronicaBoSRepWarn1`, GLOB 0x00167161, above 0); Boone's (0x0015F30D) answers
     /// CraigBooneComeWithMe, a topic his quest's talk teaches (INFO 0x00096526's Add
     /// Topics) [observed: FalloutNV.esm, `fnvtool esm decode` of those records].
-    /// A line said before (a talk already walked there, a Party-mode guest's) counts though Say Once holds it back now
-    /// ([`Game::player_link_lines`]).
+    /// A line said before (a talk already walked there, a Party-mode guest's) counts
+    /// though Say Once holds it back now ([`Game::player_link_lines`]).
     pub fn coop_hire_way(&mut self, actor: FormId, info: FormId) -> Option<Vec<FormId>> {
         let greeting = self.data.greeting?;
         let dv = self.dialogue_view();
@@ -931,7 +931,13 @@ impl Game<'_> {
         }
         let list: Vec<String> = unsaid.iter().map(|l| l.to_string()).collect();
         tracing::info!("co-op companions: {name}'s talk up to {info} runs first, unsaid in the host's world: {}", list.join(", "));
-        for line in unsaid {
+        self.coop_run_lines(actor, &unsaid)
+    }
+
+    /// `actor`'s lines, as a talk says them: their result scripts, the topics they teach,
+    /// said for Say Once.
+    fn coop_run_lines(&mut self, actor: FormId, lines: &[FormId]) -> Result<(), String> {
+        for &line in lines {
             self.run_info(line, Some(actor), false)?;
             self.mark_said(actor, line, true);
             let added = self.dialogue_view().info(&line).map(|d| d.add_topics.clone()).unwrap_or_default();
@@ -942,6 +948,24 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// The hire or fire line that `actor`'s line `info` comes to with no choice between:
+    /// `info` itself, else the first among its follow-ups ([`Game::next_follow_up`]), with
+    /// the lines said before it. Veronica's last introduction choice is answered with INFO
+    /// 0x00147788, which goes on to her hire line 0x00147789 [observed: FalloutNV.esm, TCFU,
+    /// `fnvtool esm decode`].
+    pub(crate) fn coop_companion_line_after(&mut self, actor: FormId, info: FormId) -> Option<(Vec<FormId>, FormId)> {
+        let dv = self.dialogue_view();
+        let (mut before, mut at) = (Vec::new(), info);
+        while !before.contains(&at) {
+            if self.coop_companion_lines().lines.contains_key(&at) {
+                return Some((before, at));
+            }
+            before.push(at);
+            at = self.next_follow_up(actor, dv.info(&at)?)?;
+        }
+        None
+    }
+
     /// `leader` picked `info`, a line of the companion `actor` (module notes): the host
     /// checks it and runs the line as the original does. Returns whether the companion
     /// joined (true) or left the party (false).
@@ -949,6 +973,18 @@ impl Game<'_> {
         &mut self,
         leader: CharacterId,
         actor: FormId,
+        info: FormId,
+    ) -> Result<bool, Refusal> {
+        self.coop_companion_line_from(leader, actor, &[], info)
+    }
+
+    /// [`Game::coop_companion_line`] for a Party-mode pick that says the lines `before`
+    /// first ([`Game::coop_companion_line_after`]): their results run before the line's.
+    pub(crate) fn coop_companion_line_from(
+        &mut self,
+        leader: CharacterId,
+        actor: FormId,
+        before: &[FormId],
         info: FormId,
     ) -> Result<bool, Refusal> {
         let line = *self
@@ -970,11 +1006,14 @@ impl Game<'_> {
         // they changed may have closed the way for a new talk.
         let walked = self.party_led_to(leader, actor, info);
         let ran = self.coop_with_leader(leader, |g| {
-            if walked && (g.is_dead(actor) || !g.can_say(actor, Some(FormId::PLAYER_REF), info)) {
+            let first = before.first().copied().unwrap_or(info);
+            if walked && (g.is_dead(actor) || [first, info].into_iter().any(|l| !g.can_say(actor, Some(FormId::PLAYER_REF), l))) {
                 return Err(format!("the offered hire {info} is no longer available"));
             }
             if line.hires && !walked {
                 g.coop_hire_walk(actor, info)?;
+            } else {
+                g.coop_run_lines(actor, before)?;
             }
             g.run_info(info, Some(actor), false)
         });
