@@ -112,7 +112,7 @@ below 30).
 - **Asked again** [hypothesis: owner report 2026-10-18, the game hands the mirror over
   once]: the opening asks Doc Mitchell for `VCG01DocGiveMirror` twice, by stage 30's
   `PlayIdle` and 3 s later (the stage's `fQuestTimer`, then stage 35's `SayTo`) as the
-  speaker idle of "How'd I do?" (INFO 0x00104BF8) [observed: VCG01 stage scripts, INFO
+  speaker idle of his question (INFO 0x00104BF8) [observed: VCG01 stage scripts, INFO
   0x00104BF7 end script `SetStage VCG01 30`]. The clip lasts 3.00 s, so the second ask
   comes while the first holds its last pose and fades out; started over, Doc handed the
   mirror over a second time. Ours: an idle asked by a script or a dialogue line while
@@ -412,7 +412,7 @@ words, with where ours stands:
   `SpecialIdle_NVCG01DocGiveMirror.kf` (3.00 s, text keys start and end only) has,
   beside the body tracks, a `Weapon` track and a track for `##Dummy01_Reflectron01`
   (B-spline translation, rotation and scale). Drawn rigid, the mirror hung 2 m from his
-  hand, out of sight (owner report 2026-10-18: not shown before "How'd I do?"). Ours:
+  hand, out of sight (owner report 2026-10-18: not shown before that question). Ours:
   the node of an object's model that the idle's clip has a track for is posed by that
   track every frame, under the `Prn` bone with the transforms above it in the model
   (`anim_objects.rs`; log `anim object: … node ##Dummy01_Reflectron01 follows the
