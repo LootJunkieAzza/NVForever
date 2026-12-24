@@ -94,16 +94,25 @@ Robot Compliance "Deactivate" (0x0100C88F, the same entry as Robotics Expert's).
 ## 3. The acts
 
 - **StartCannibal eater** on a victim: GetCannibal 1 on the eater at once and for the
-  clip's 7.667 s (`3rdP_Cannibal.kf`) [documented: "while in the cannibalism animation";
-  observed: capture ac4, 1 at once and still 1 after 600 frames, the player not at the
-  corpse; by the perk's own choice beside it, below, it lasts 8.4 to 8.6 s];
-  HasBeenEaten 1 once the act is over, saved [design; in the original it is 1 already 0.2 s
-  after the choice, below; ac4, away from the corpse: still 0 after 600 frames]; the eater plays the StartCannibal
+  next 8.5 s [documented: "while in the cannibalism animation"; observed: `p52m`, below;
+  capture ac4, 1 at once and still 1 after 600 frames, the player not at the corpse], 0.8 s
+  past the clip's 7.667 s (`3rdP_Cannibal.kf`), or until the eater dies [design];
+  HasBeenEaten 1 from the start of the act, saved [observed: 1 already 0.2 s after the
+  choice, below; ac4, away from the corpse, still 0 after 600 frames: not copied]; the eater plays the StartCannibal
   idle and its sound [hypothesis by name]. "A crime against nature" when seen [documented:
   Cannibal's DESC]: every witness turns on the player as for an assault [hypothesis].
   The catalogue says the eater "regains some health" [documented], but StartCannibal
   itself changed neither health nor karma [observed: ac4]: both come from the perk
   scripts' RestoreAV and RewardKarma [observed].
+- **NVForever's player in the act** (#9523; `idles.rs` `hold_activate_idle`): third person
+  from the choice to the act's end, then the view as it was; the weapon is put away and
+  stays away; moving, activating and the view key are turned down [observed, below], and so
+  are the Pip-Boy, V.A.T.S., drawing, weapon swaps and crouching or standing up, as for a
+  drink (idles.md §16) [design]. Looking about stays free [design: not captured]. A death,
+  a load or a knockdown ends the hold: the view is the player's own again (after a load the
+  save's, after a knockdown once they are up) [design]. A save made during the act keeps the
+  player's own view [design]. Mister Sandman's act has a third-person clip too and does not
+  switch the view: not captured.
 - **What the player sees of the Cannibal act in the original** [observed: capture job
   `p52l_cannibal_ai_on_9523` (three corpses, a pistol drawn) and
   `p52m_cannibal_view_key_9523` (four corpses), 2026-12-24, save nvfairport, sneaking,

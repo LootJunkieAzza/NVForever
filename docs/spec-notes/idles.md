@@ -1210,6 +1210,8 @@ the original plays one. The tree holds it under a root of its own that nothing a
     so the crossing's snapshot holds the drink's bits, `release_ended` keeps them while the
     drink goes on, and `lock_holder` still names the crossing first for overlapping groups
     [design].
+  - The player's Cannibal act is held by the same system, in third person and with looking
+    about left free (`control::HeldBy::Devour`; perk-activation.md §3, #9523).
   - The log says `idle: the player's drink holds controls until it ends (Activate)` and
     `idle: the player's drink lets go of controls`. Unlike a scripted idle that drives the
     camera node (§4), it does not hold the position (`PlayerIdles::held` stays empty): the
