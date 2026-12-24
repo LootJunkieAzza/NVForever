@@ -1688,6 +1688,16 @@ wetness and rainfall as two packed UNORM16 values. Keep the matching
 original WebGL2 padding. Ordinary views and non-Faithful RTGI looks set
 `NVF_SURFACE_WEATHER` on the material fragment pipeline.
 
+[design] The shared CPU buffer also reserves 4,288 bytes after the 16-byte
+prefix for an optional weather grid. Keep two vec4s for parameters and
+origin, 256 packed uvec4 cells, eight vec4 impulses and two vec4 radius
+groups in that order. The uniform is 4,304 bytes in total even on dry
+frames. Dry frames update only the 16-byte prefix after allocation and
+after a one-time reset on deactivation. Only shaders with the weather
+definition read the additional data.
+The resource defaults to zero and a zero enable flag selects the original
+packed wetness path. The grid takes 16 rows of 16 cells in world XZ.
+
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the
@@ -2242,6 +2252,16 @@ fallbacks (an empty list, e.g. capabilities not read); upstream panics there (`u
 FIFO is the one present mode every Vulkan surface must offer [documented: Vulkan spec,
 `VkPresentModeKHR`]. Nothing else changes.
 
+Marks for the stall watch (marked `NVForever (#9254)` or by `crate::nvf_waits`; the new
+`src/nvf_waits.rs` holds them): counters around the calls that can hold a frame up
+(`block_on_render_pipeline`, a pipeline's compile task from its asking to its end, the
+swapchain's take and present, the frame's submissions, a screenshot's readback) and where the
+main and the render thread are in their frame (`pipelined_rendering.rs`). Relaxed atomics
+only, read by nvforever's `stall_watch.rs` from a thread of its own; nothing else changes.
+Since #3043 each call and each stage also adds up its time (two clock reads a call, one and an
+uncontended lock a stage), and the render thread's stages are marked too (`RENDER_PART`: before,
+in and after `render_system`), for a long frame's parts (nvforever `frame_parts.rs`).
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
@@ -2603,6 +2623,31 @@ keycode table instead (`NamedKey::Enter`, `NamedKey::Tab`), as it already did fo
 with no character (`DpadCenter`). Upstream gave `Key::Character("\n")`, which the
 console and other text fields drop as a control character, so Enter did not submit.
 Printable characters are unchanged.
+
+Third change (#9786, macOS mouse look), marked `NVForever pending pointer motion` in
+`src/platform_impl/macos/app_state.rs` (`drain_pointer_motion`, called in `cleared` before
+`RedrawRequested` and `AboutToWait`), with the `NSDate` feature of `objc2-foundation` in
+`Cargo.toml`: pointer motion AppKit already holds is handed over before the frame runs. A
+redraw asked for in the frame before wakes the run loop itself, and that wake-up can come
+round to the next frame before AppKit's events are served, so with frames slower than the
+mouse's reports a frame had no motion and the next twice as much [observed: 2026-12-23,
+Apple M1 Pro, macOS 27.3, about 41 fps, `NVF_PLAY_TEST_MOTION_TRACE`: of the frames between
+two that turned the same way, 34% sideways and 81% up and down had no motion; 1.4% and 0%
+with the change]. Only motion at the head of the queue is taken, so clicks and keys keep
+their order and a click's tracking loop never starts inside the run loop observer; nothing
+is taken outside the default run loop mode (a window dragged or resized, a menu open) [design].
+No other platform changes. Drop it when winit hands over pending events before a redraw.
+
+Fourth change (#9862, Windows), marked `NVForever invalid monitor handle` in
+`src/platform_impl/windows/monitor.rs` and `window.rs`: a monitor handle becomes invalid when
+its monitor is turned off, unplugged or set up anew, and upstream's `name`,
+`native_identifier`, `size` and `set_fullscreen` unwrap the failed `GetMonitorInfoW`
+[observed: crash report, error 1461 "Invalid monitor handle.", in `name`, after the window's
+surface changed size twice in a second]. Now an invalid handle has no name, an empty
+identifier, and the primary monitor's size, position and scale factor (upstream gave the
+origin and 1.0 for the last two); exclusive full screen on it becomes borderless on the
+window's own monitor [design]. Its refresh rate and video modes were none already. A valid
+handle answers as before. Drop it when winit handles these errors itself.
 
 ## rapier3d 0.36.1 (Apache-2.0, Dimforge)
 
