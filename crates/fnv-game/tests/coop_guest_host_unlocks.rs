@@ -37,6 +37,11 @@ const LIGHT_REF: u32 = 0x323;
 const OTHER_SCRIPT: u32 = 0x913;
 const OTHER: u32 = 0x924;
 const OTHER_REF: u32 = 0x324;
+/// A talking activator that activates itself too, but whose MenuMode reads a box's button, as
+/// the Sink's other appliances do.
+const BOX_SCRIPT: u32 = 0x916;
+const BOX: u32 = 0x927;
+const BOX_REF: u32 = 0x327;
 /// An NPC that gives something once.
 const GIVER_SCRIPT: u32 = 0x914;
 const GIVER: u32 = 0x925;
@@ -49,6 +54,7 @@ const PANEL_SRC: &str = "scn TPanelScript\nshort unlocked\nshort seen\nshort tal
 const SWITCH_SRC: &str = "scn TSwitchScript\nshort on\nshort seen\nbegin OnActivate player\n  set seen to on\n  set on to 1 - seen\nend\n";
 const LIGHT_SRC: &str = "scn TLightScript\nshort talk\nbegin OnActivate player\n  set talk to 1\nend\nbegin GameMode\n  if talk == 1\n    set talk to 0\n    Activate\n  endif\nend\n";
 const OTHER_SRC: &str = "scn TOtherScript\nshort talk\nbegin OnActivate player\n  set talk to 1\nend\nbegin GameMode\n  if talk == 1\n    set talk to 0\n    TPanelREF.Activate player\n  endif\nend\n";
+const BOX_SRC: &str = "scn TBoxScript\nshort talk\nshort button\nbegin OnActivate player\n  set talk to 1\nend\nbegin GameMode\n  if talk == 1\n    set talk to 0\n    Activate\n  endif\nend\nbegin MenuMode 1001\n  set button to GetButtonPressed\nend\n";
 const GIVER_SRC: &str = "scn TGiverScript\nshort gave\nshort seen\nbegin OnActivate player\n  set seen to gave\nend\n";
 const READER_SRC: &str = "scn TReaderScript\nshort n\nbegin OnActivate player\n  set n to TPanelREF.unlocked\n  set n to TSwitchREF.on\n  set n to TGiverREF.gave\nend\n";
 
@@ -111,6 +117,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         script(table, SWITCH_SCRIPT, "TSwitchScript", SWITCH_SRC),
         script(table, LIGHT_SCRIPT, "TLightScript", LIGHT_SRC),
         script(table, OTHER_SCRIPT, "TOtherScript", OTHER_SRC),
+        script(table, BOX_SCRIPT, "TBoxScript", BOX_SRC),
         script(table, GIVER_SCRIPT, "TGiverScript", GIVER_SRC),
         script(table, READER_SCRIPT, "TReaderScript", READER_SRC),
     ]
@@ -126,6 +133,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         place(b"REFR", SWITCH_REF, "TSwitchREF", SWITCH),
         place(b"REFR", LIGHT_REF, "TLightREF", LIGHT),
         place(b"REFR", OTHER_REF, "TOtherREF", OTHER),
+        place(b"REFR", BOX_REF, "TBoxREF", BOX),
         place(b"ACHR", GIVER_REF, "TGiverREF", GIVER),
     ]
     .concat();
@@ -136,7 +144,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         top(b"NPC_", &[record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]), base(b"NPC_", GIVER, "TGiver", GIVER_SCRIPT)].concat()),
         top(b"SCPT", &scpt),
         top(b"ACTI", &[base(b"ACTI", TWIN, "TTwin", PANEL_SCRIPT), base(b"ACTI", SWITCH, "TSwitch", SWITCH_SCRIPT), base(b"ACTI", READER, "TReader", READER_SCRIPT)].concat()),
-        top(b"TACT", &[base(b"TACT", PANEL, "TPanel", PANEL_SCRIPT), base(b"TACT", LIGHT, "TLight", LIGHT_SCRIPT), base(b"TACT", OTHER, "TOther", OTHER_SCRIPT)].concat()),
+        top(b"TACT", &[base(b"TACT", PANEL, "TPanel", PANEL_SCRIPT), base(b"TACT", LIGHT, "TLight", LIGHT_SCRIPT), base(b"TACT", OTHER, "TOther", OTHER_SCRIPT), base(b"TACT", BOX, "TBox", BOX_SCRIPT)].concat()),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
     ]
     .concat()
@@ -240,11 +248,61 @@ fn a_guests_own_write_counts_until_the_hosts_value_changes() {
     // The host turns it off: that is the news, whatever the guest did before.
     g.coop_host_story.vars.insert(on, Value::Num(0.0));
     assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
-    // Leaving forgets what was written against that host.
+}
+
+#[test]
+fn a_host_value_that_changed_and_went_back_does_not_bring_the_guests_old_one_back() {
+    let f = fixture();
+    let on = (FormId(SWITCH_REF), ix(&f, SWITCH_SCRIPT, "on"));
+    let mut g = game(&f, true);
+    g.coop_host_story = hosts(&f, &[]);
+    g.coop_host_story_heard();
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
+    // A page that changes nothing leaves the guest's own.
+    g.coop_host_story_heard();
+    assert_eq!(var(&f, &g, SWITCH_REF, SWITCH_SCRIPT, "on"), 1.0);
+    // On and off again at the host, while the guest is not at the switch.
+    for v in [1.0, 0.0] {
+        g.coop_host_story.vars.insert(on, Value::Num(v));
+        g.coop_host_story_heard();
+    }
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0, "off, as the host left it");
+}
+
+/// A guest's game that wrote on the switch itself, against a host that has it off.
+fn wrote_on_the_switch(f: &Fixture) -> Game<'_> {
+    let mut g = game(f, true);
+    g.coop_host_story = hosts(f, &[]);
+    g.coop_host_story_heard();
+    use_it(f, &mut g, SWITCH_REF, SWITCH_SCRIPT);
+    assert_eq!(var(f, &g, SWITCH_REF, SWITCH_SCRIPT, "on"), 1.0);
+    g
+}
+
+#[test]
+fn leaving_forgets_what_the_guest_wrote() {
+    let f = fixture();
+    let mut g = wrote_on_the_switch(&f);
+    // Nothing else of the host's is left: the note alone is a reason to forget.
+    g.coop_host_story = HostStory::default();
+    assert!(g.coop_holds_host_story());
     g.coop_forget_host_quests();
-    g.coop_host_story = hosts(&f, &[(SWITCH_REF, SWITCH_SCRIPT, "on", 1.0)]);
-    put(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT, "on", 0.0);
-    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 1.0);
+    assert!(!g.coop_holds_host_story());
+    // The next host has it off too: that is what counts, not the last game's write.
+    g.coop_host_story = hosts(&f, &[]);
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
+}
+
+#[test]
+fn loading_a_save_forgets_what_the_guest_wrote() {
+    let f = fixture();
+    let saved = wrote_on_the_switch(&f).snapshot();
+    let world = World::restore(&f.forms, &f.refs, &saved.sim).unwrap();
+    let mut g = Game::restore(&f.data, world, GameConfig::default(), &saved).unwrap();
+    g.coop_guest = true;
+    assert_eq!(var(&f, &g, SWITCH_REF, SWITCH_SCRIPT, "on"), 1.0, "the save has it");
+    g.coop_host_story = hosts(&f, &[]);
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0, "the host's counts again");
 }
 
 #[test]
@@ -265,13 +323,16 @@ fn a_write_before_the_hosts_first_word_stays_only_if_the_host_changed_nothing() 
 }
 
 #[test]
-fn a_device_the_guests_own_save_unlocked_is_not_locked_by_a_host_who_never_used_it() {
+fn a_device_only_the_guests_own_save_unlocked_is_locked_in_the_hosts_world() {
     let f = fixture();
     let mut g = game(&f, true);
+    g.world_logic_off = true;
     put(&f, &mut g, PANEL_REF, PANEL_SCRIPT, "unlocked", 1.0);
     g.coop_host_story = hosts(&f, &[]);
     assert_eq!(g.coop_host_story.vars.get(&(FormId(PANEL_REF), ix(&f, PANEL_SCRIPT, "unlocked"))), Some(&Value::Num(0.0)), "the host sends its 0");
-    assert_eq!(use_it(&f, &mut g, PANEL_REF, PANEL_SCRIPT), 1.0);
+    assert_eq!(use_it(&f, &mut g, PANEL_REF, PANEL_SCRIPT), 0.0);
+    assert!(!talked(&mut g, PANEL_REF), "locked: no talk opens");
+    assert_eq!(var(&f, &g, PANEL_REF, PANEL_SCRIPT, "unlocked"), 1.0, "its own save keeps its own");
 }
 
 /// Whether `r`'s default action, its talk, came for the player within a second.
@@ -292,6 +353,7 @@ fn a_talking_activator_that_activates_itself_talks_to_the_guest_who_used_it() {
     let shape = |s: u32| f.data.script(FormId(s)).unwrap().game_mode_activates_itself();
     assert!(shape(PANEL_SCRIPT) && shape(LIGHT_SCRIPT), "`Activate player` and a bare `Activate`");
     assert!(!shape(OTHER_SCRIPT) && !shape(SWITCH_SCRIPT), "another reference's Activate, and none");
+    assert!(!shape(BOX_SCRIPT), "one that reads a box's button");
     let guest = || {
         let mut g = game(&f, true);
         g.world_logic_off = true;
@@ -305,10 +367,10 @@ fn a_talking_activator_that_activates_itself_talks_to_the_guest_who_used_it() {
         assert!(talked(&mut g, r), "script 0x{script:X} opens its talk");
         assert!(!talked(&mut g, r), "once");
     }
-    // The same script on an ordinary activator, and a talking one that activates another
-    // reference: the host's world's, as before.
+    // The same script on an ordinary activator, a talking one that activates another
+    // reference, and one that asks with a box: the host's world's, as before.
     let mut g = guest();
-    for r in [TWIN_REF, OTHER_REF] {
+    for r in [TWIN_REF, OTHER_REF, BOX_REF] {
         g.activate(FormId::PLAYER_REF, FormId(r), ActMode::Hand).unwrap();
         assert!(!g.guest_own_refs.contains_key(&FormId(r)));
     }

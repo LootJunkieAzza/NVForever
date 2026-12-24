@@ -179,13 +179,17 @@ the device was locked. Now, on a guest:
   the guest's screen), not for an actor (what an NPC gave the host once it has not given the guest),
   not for a variable the host did not send.
 - What the object's own script wrote in the guest's game counts from then on, until the host's value
-  is another than it was at that write. With nothing heard from the host yet, the value before the
-  guest's first write stands for the host's. Leaving forgets these notes with the rest of the host's story.
-- Where the host's value is still 0 and the guest's own save has another, the guest's own counts: a
-  host who never came to the device does not lock what the guest's own story had unlocked.
+  is another than it was at that write; from then on the host's counts, also if it goes back
+  (`Game::coop_host_story_heard`). With nothing heard from the host yet, the value before the
+  guest's first write stands for the host's. Leaving and loading a save forget these notes.
+- Otherwise the host's value counts, 0 too: the guest plays the host's world, so a device only its own
+  save had unlocked is locked there.
 
-**Known limit**: a guest that puts its own holotape in unlocks the device in its own game only. The
-host and the other guests still find it locked, and the wares an upgrade adds are added to the
+A guest gets the use of what the host has installed; installing is the host's for now, and the
+holotapes are not handed out to guests.
+
+**Known limit**: a guest that has a holotape of its own and puts it in unlocks the device in its own game
+only. The host and the other guests still find it locked, and the wares an upgrade adds are added to the
 guest's copy of the stock. Without Party mode this holds for every such device; with it the devices whose
 script reads a message box's button already run on the host (§8).
 
@@ -268,7 +272,8 @@ Off, everything above and the guest's limits are as they were.
    join [design].
    A talking activator (an intercom, a Sink appliance) is talked to where it stands, while the
    actor that speaks through it may be rooms away. The request names that actor, as it always
-   did, because a host takes nothing but a placed actor there. The host then finds the activator
+   did, because a host's check on guests' messages drops one that names any other placed reference
+   (`engine/nvforever/src/coop/social.rs`, `Party`). The host then finds the activator
    within reach of the guest that speaks for it (`Game::party_talked_to`), and the guest's game keeps the
    one its player used for the camera and the voice [design, #9917]. No message changed: a host
    without this still refuses such a talk as too far, and a guest without it gets the talk

@@ -520,7 +520,8 @@ pub const HOST_STAGES_DONE: usize = 32;
 ///   the host unlocked is unlocked for the guest who uses it: the Sink's Central
 ///   Intelligence Unit and light switches keep that in a variable of their own [observed:
 ///   OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074], so a guest without the
-///   holotape was told they were locked after the host had put it in [design, #9917].
+///   holotape was told they were locked after the host had put it in. One the host has not
+///   unlocked is locked, whatever the guest's own save has [design, #9917].
 /// - Nothing is written into the guest's quests: its own game, and its saves, keep them
 ///   [design: `save::KeepSolo`]. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -971,21 +972,38 @@ impl Game<'_> {
     ///   ([`StoryReads`]);
     /// - where the script itself wrote it in this game, until the host's value is another
     ///   than it was at that write: a guest's own unlock or switch stays, and a later
-    ///   change of the host's counts;
-    /// - where the host's is still 0 and this game's is not, and was not written here
-    ///   since: a device the guest's own story had unlocked is not locked again by a host
-    ///   who never came to it.
+    ///   change of the host's counts, for good ([`Game::coop_host_story_heard`]).
+    ///
+    /// Else the host's counts, 0 too: the guest plays the host's world, so what only its own
+    /// save had unlocked is locked here.
     pub(crate) fn guest_hand_value(&self, own: &crate::game::InstKey, index: u16) -> Option<fnv_script::vm::Value> {
         let run = self.guest_hand_run?;
         if *own != (crate::game::InstKey::Ref { reference: run }) || self.world.placed.get(run).is_none_or(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) {
             return None;
         }
         let host = *self.host_story(Some(*own))?.vars.get(&(run, index))?;
-        let keeps = match self.guest_wrote_own.get(&(run, index)) {
-            Some(then) => *then == host,
-            None => host.num() == 0.0 && self.var(*own, index).num() != 0.0,
-        };
-        (!keeps).then_some(host)
+        (self.guest_wrote_own.get(&(run, index)) != Some(&host)).then_some(host)
+    }
+
+    /// A guest's: a page of the host's story came into [`Game::coop_host_story`]. What this
+    /// game's own scripts wrote on a reference counts no more once the host's value is another
+    /// than at that write, also if it later goes back ([`Game::guest_hand_value`])
+    /// [design, #9917].
+    pub fn coop_host_story_heard(&mut self) {
+        let host = &self.coop_host_story.vars;
+        self.guest_wrote_own.retain(|at, then| host.get(at).is_none_or(|now| now == then));
+    }
+
+    /// Whether this game still has anything of a host's quests or story, for one that is no guest
+    /// now to forget ([`Game::coop_forget_host_quests`]).
+    pub fn coop_holds_host_story(&self) -> bool {
+        self.coop_host_quest.is_some()
+            || !self.coop_host_ended.is_empty()
+            || self.coop_host_name.is_some()
+            || !self.coop_rewards_taken.is_empty()
+            || !self.guest_wrote.is_empty()
+            || !self.guest_wrote_own.is_empty()
+            || self.coop_host_story != HostStory::default()
     }
 
     /// A guest's: the script of `own` is about to write its variable `index`. What the host's

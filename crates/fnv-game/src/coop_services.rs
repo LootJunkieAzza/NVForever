@@ -60,7 +60,7 @@ const STOP_QUEST: u16 = 0x1037;
 const GET_SECONDS_PASSED: u16 = 0x100C;
 const APPLY_IMAGESPACE_MODIFIER: u16 = 0x1191;
 const IS_IMAGESPACE_ACTIVE: u16 = 0x1232;
-const ACTIVATE: u16 = 0x100D;
+pub(crate) const ACTIVATE: u16 = 0x100D;
 const EVALUATE_PACKAGE: u16 = 0x105E;
 const REMOVE_ALL_TYPED_ITEMS: u16 = 0x1249;
 const REMOVE_ALL_ITEMS: u16 = 0x10AD;
@@ -524,10 +524,13 @@ impl Game<'_> {
     /// guest (Vault 3, V03ControlPodScript, ACTI 0x000F2DF8). So has a talking activator
     /// whose GameMode block then activates itself for the player
     /// (`Compiled::game_mode_activates_itself`): that activation is its talk, which never
-    /// began for a guest (the Sink's Central Intelligence Unit and light switches,
-    /// OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074, #9917). The talk it opens is held
-    /// to a guest's rules as any other (`Game::open_dialogue`). Chosen from the script's
-    /// program, never by name. Does nothing outside a co-op guest's game.
+    /// began for a guest (the Sink's Central Intelligence Unit and light switches) [observed:
+    /// `fnvtool script decompile`, OldWorldBlues.esm SCPT 0x0100F075, 0x0100F073, 0x0100F074;
+    /// design, #9917]. Not one that reads a box's button: such a script takes the button in a
+    /// MenuMode block, which a guest's game does not run, so its GameMode block would show the box
+    /// again each time it is closed [observed: the Sink's jukebox, SCPT 0x0100D36B]. The talk it
+    /// opens is held to a guest's rules as any other (`Game::open_dialogue`). Chosen from the
+    /// script's program, never by name. Does nothing outside a co-op guest's game.
     pub(crate) fn guest_panel_activated(&mut self, target: FormId) {
         if !self.coop_guest {
             return;

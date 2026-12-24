@@ -70,8 +70,9 @@
 //!   [observed: reports R-LXEATMBF and R-ZTLSEJES, the refusals ran exactly while the
 //!   host's Pip-Boy was open, `menu 1002 open` to its close].
 //! - **A talking activator** (an intercom, the Sink's appliances) is talked to where it
-//!   stands. The request names the actor that speaks through it, as it always did (a host
-//!   takes no other reference), and that actor may stand rooms away. The host finds
+//!   stands. The request names the actor that speaks through it, as it always did: a host's
+//!   check on what guests send drops one that names any other placed reference before the
+//!   game sees it (`nvforever` coop/social.rs, `Party`), and that actor may stand rooms away. The host finds
 //!   the activator itself: one beside the guest whose talking actor the named one is
 //!   (`Game::party_talked_to`); the guest's game keeps the activator its player used
 //!   (`PartyState::opening_through`), so its camera and the voice are there [design, #9917]. No

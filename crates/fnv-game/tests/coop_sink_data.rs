@@ -109,6 +109,11 @@ fn a_guest_uses_the_sinks_unit_and_light_switch_the_host_unlocked() {
         let mut g = game(&l, true);
         g.coop_host_story = game(&l, false).story_view();
         assert!(!use_it(&mut g, r), "{name}: locked for all");
+        // The guest's own save has it unlocked, the host's world has not: locked.
+        let mut g = game(&l, true);
+        g.store(InstKey::Ref { reference: r }, Some(script), ix(&l, script, name), Value::Num(1.0), "test", true);
+        g.coop_host_story = game(&l, false).story_view();
+        assert!(!use_it(&mut g, r), "{name}: locked in the host's world");
         let mut g = game(&l, true);
         g.coop_host_story = story.clone();
         assert!(use_it(&mut g, r), "{name}: the guest without the holotape gets the talk");
