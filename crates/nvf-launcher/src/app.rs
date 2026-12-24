@@ -9491,7 +9491,7 @@ impl App {
         let files = plugin_backups(&home);
         control_row(ui, |ui| {
             // Close together: all of it on one line beside the mod list.
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             ui.spacing_mut().button_padding.x = 4.0;
             ui.label(RichText::new("Backups").small().color(theme::p().weak)).on_hover_text("The most load-order copies to keep. Not how many exist now.");
             self.backup_max_picker(ui);
@@ -9505,6 +9505,14 @@ impl App {
                 }
             });
             ui.spacing_mut().button_padding.x = 7.0;
+            // The two buttons stay beside each other: both on this row, or both on the next.
+            let pad = ui.spacing().button_padding;
+            let pad = crate::button_look::look_for(ui, theme::Kind::Regular).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let words: f32 = ["Load backup", "Save backup"].map(|t| ui.painter().layout_no_wrap(t.into(), font.clone(), Color32::WHITE).size().x).iter().sum();
+            if ui.available_size_before_wrap().x < words + 4.0 * pad + ui.spacing().item_spacing.x {
+                ui.end_row();
+            }
             if ui.add_enabled(self.backup_pick.is_some(), theme::button(theme::Kind::Regular, "Load backup")).on_hover_text("Writes a profile from this backup. Nothing is linked into Data.").clicked() {
                 self.load_dated_backup();
             }
