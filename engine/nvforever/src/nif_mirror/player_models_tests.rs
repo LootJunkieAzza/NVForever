@@ -1149,7 +1149,7 @@ fn a_non_player_rigs_root_is_told_in_the_references_own_frame() {
     let bone_node = published(&mut app, id, ModelView::Reference, "RigBone").expect("published bone");
     assert!((bone_node.translation[2] - bone_z).abs() < 1e-3, "{:?}", bone_node.translation);
     // node_place adds the reference's place once: world Z 1100, not 2100.
-    let world_z = fnv_game::nvse::call(
+    let world_z = fnv_extender::nvse::call(
         &mut app.world_mut().resource_mut::<TestGame>().0, &RunCtx::default(),
         "getnifblocktranslation", Some(id), &[XVal::Str("RigBone".into()), XVal::Str("Z".into()), XVal::Num(1.0)],
     ).unwrap().unwrap();

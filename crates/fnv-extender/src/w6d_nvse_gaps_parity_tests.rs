@@ -485,7 +485,7 @@ fn getispoison_rejects_non_alch_and_tracks_dynamic_addneweffect() {
 /// next frame wrote back.
 #[test]
 fn setposex_moves_the_player_through_the_position_path() {
-    use crate::trace::EventKind;
+    use fnv_game::trace::EventKind;
     let bytes = [tes4(), top(b"NPC_", &record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]))].concat();
     let f = build_fixture(&bytes, "W6dSetPosEx.esm");
     let mut g = game(&f);
