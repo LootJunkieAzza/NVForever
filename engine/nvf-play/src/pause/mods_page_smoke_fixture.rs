@@ -15,7 +15,7 @@ use crate::script::{with_world, ScriptState};
 use crate::tiles::mods::{self as mods, ModsPage};
 use fnv_game::game::GameSnapshot;
 use fnv_game::ui_loading;
-use fnv_ui::input::{no_measure, Input};
+use fnv_ui::input::{hit_candidates_by_locus, no_measure, Input};
 use fnv_ui::MemSource;
 
 const MCM: &str = "NVFModsPage.esp";
@@ -141,7 +141,10 @@ fn frame(g: &mut fnv_game::Game<'_>, page: &mut ModsPage, at: Option<(f64, f64)>
     crate::tiles::write_has_controller(&mut g.ui_tree, false);
     let menu = g.ui_tree.menu(mods::START_MENU).expect("the start menu");
     g.ui_pointer.click_steps = 2;
-    g.ui_pointer.step(&mut g.ui_tree, &[menu], &Input { at, press, ..Default::default() }, &no_measure);
+    // Matched against the places the Mods page draws by, as the game does: the ordinary
+    // placement let clicks through that missed in the game (a box without `locus`).
+    let resolved = Some(hit_candidates_by_locus(&g.ui_tree, menu, &no_measure));
+    g.ui_pointer.step(&mut g.ui_tree, &[menu], &Input { at, press, resolved, ..Default::default() }, &no_measure);
     mods::tick(g, page);
 }
 

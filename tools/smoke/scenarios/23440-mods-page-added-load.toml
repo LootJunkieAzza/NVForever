@@ -1,7 +1,7 @@
 [[scenario]]
 name = "mods-page-added-load"
 source = "issue #7901, the cause of #3283, #4722 (docs/spec-notes/mcm.md 6): the second half: MCM's quest, which the save knows nothing of, is started by the load and its window opens"
-note = "needs no mod in Data: the plugins, menu files and UIO list are the fixture home (its README.md). Not run yet when it was written (no game data there): engine/nvf-play/src/pause/mods_page_smoke_fixture.rs plays the same mod and clicks headless"
+note = "needs no mod in Data: the plugins, menu files and UIO list are the fixture home (its README.md). Run on 2026-12-24; engine/nvf-play/src/pause/mods_page_smoke_fixture.rs plays the same mod and clicks headless"
 areas = ["ui", "menus", "scripts", "save"]
 paths = ["engine/nvf-play/src/tiles/mods.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pause/mods_page_smoke_fixture.rs", "engine/nvf-play/src/script.rs", "crates/fnv-game/src/ui_loading.rs", "crates/fnv-game/src/ui_functions.rs", "crates/fnv-ui/src/**", "tools/smoke/fixtures/mods-page-home/**", "tools/smoke/smoke/esp.py"]
 env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/mods-page-home", NVF_PLAY_TEST_MOD_LOG = "1", NVF_PLAY_TEST_PAUSE = "10:24", NVF_PLAY_TEST_PAUSE_MENU = "11:mods,19:shot,21:back" }
