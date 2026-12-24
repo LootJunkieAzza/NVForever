@@ -72,7 +72,7 @@ pub struct Uniques {
     /// makes or unmakes the player's teammate (`<ref>.SetPlayerTeammate`, or the call in
     /// the actor's own script or in a line it speaks); a line's speaker is its GetIsID
     /// condition's actor, else its ANAM [design]. Not the perks a companion lends while
-    /// it follows (`crate::coop_perks::COMPANION_PERKS`, lent to every
+    /// it follows (`crate::coop_perks::lent_perks`, lent to every
     /// player while any player's companion follows; they are no unique reward at all). On the masters: Cass's, Raul's, Veronica's (with Elijah's two),
     /// Christine's, Dean's and Dog's [observed: `fnvtool coop uniques` on the masters].
     pub companion: BTreeSet<FormId>,
@@ -237,6 +237,11 @@ fn owners(data: &GameData) -> Vec<Option<Owner>> {
         .collect()
 }
 
+/// Which of `data.units` count: the winning records' ([`owners`]).
+pub(crate) fn units_that_count(data: &GameData) -> Vec<bool> {
+    owners(data).iter().map(Option::is_some).collect()
+}
+
 /// The uniques of the load order `data`, `forms` and `refs` were built from (module
 /// notes). Pure: the same data gives the same list.
 pub fn compute(data: &GameData, forms: &FormStore, refs: &RefTable) -> Uniques {
@@ -370,13 +375,10 @@ pub fn compute(data: &GameData, forms: &FormStore, refs: &RefTable) -> Uniques {
         }
     }
     // The perks a companion lends while it follows are no quest's reward: every player
-    // has them while any player's companion follows (`crate::coop_perks::COMPANION_PERKS`).
-    //
-    for e in crate::coop_perks::COMPANION_PERKS {
-        if let Some(p) = data.by_edid(e) {
-            out.companion.remove(&p);
-            out.by_form.remove(&p);
-        }
+    // has them while any player's companion follows (`crate::coop_perks::lent_perks`).
+    for p in crate::coop_perks::lent_perks(data) {
+        out.companion.remove(&p);
+        out.by_form.remove(&p);
     }
     out
 }
@@ -416,7 +418,23 @@ impl Game<'_> {
     pub fn coop_story_to_undo(&self) -> crate::coop_story::CoopStory {
         let uniques = self.coop_uniques();
         let claims = &self.player.claims;
-        self.coop_story.without(|f| !uniques.is_companion_perk(f) && uniques.quest_of(f).is_some_and(|q| claimed_any(claims, q))).with_hand_outs_settled(|h| hand_out_earned(claims, h))
+        self.coop_story.without(|f| !uniques.is_companion_perk(f) && uniques.quest_of(f).is_some_and(|q| claimed_any(claims, q))).with_hand_outs_settled(|h| hand_out_earned(claims, h) || self.coop_gear_held(h))
+    }
+
+    /// Whether `h` is gear of an add-on checkpoint that still holds this guest's items. It
+    /// stays in the guest's own save as the items stay out of it: a load inside the add-on
+    /// must not leave the guest stripped and with nothing. Whatever ends the hold takes it
+    /// back ([`Game::coop_check_out`], [`Game::coop_check_out_all`]).
+    fn coop_gear_held(&self, h: &crate::coop_story::HandOut) -> bool {
+        h.kind == crate::coop_story::HandOutKind::Item
+            && h.quest.is_some_and(|q| self.coop_checkpoint_gear.iter().any(|(c, gear)| c.0 >> 24 == q.0 >> 24 && gear.iter().any(|(item, _)| *item == h.item)))
+    }
+
+    /// The checkpoint gear a save marks as lent: what this guest was lent, and what it was
+    /// handed of a stage it did not claim, which leaves with the hold after a load too.
+    pub(crate) fn coop_lent_in_save(&self) -> BTreeSet<FormId> {
+        let unearned = self.coop_story.hand_outs.iter().filter(|h| self.coop_gear_held(h) && !hand_out_earned(&self.player.claims, h)).map(|h| h.item);
+        self.coop_checkpoint_lent.iter().copied().chain(unearned).collect()
     }
 }
 

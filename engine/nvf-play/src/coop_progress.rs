@@ -660,15 +660,19 @@ fn take_inbox(
                     continue;
                 };
                 let name = item_label(&rt.game.data.full_names, FormId(item), || rt.game.data.name(FormId(item)));
-                if !rt.game.coop_takes_quest((quest != 0).then_some(FormId(quest))) {
-                    info!("co-op: the host's hand-out {name} ({count}): not taken, this player does not sync {}", rt.game.data.name(FormId(quest)));
-                    continue;
+                let gift = fnv_game::coop_rewards::Gift { batch, item: FormId(item), count: count as i32, quest: (quest != 0).then_some(FormId(quest)), stage: (stage != u32::MAX).then_some(stage as i32) };
+                // Not shared: only the gear of an add-on checkpoint that holds this player's items.
+                if !rt.game.coop_takes_quest(gift.quest) {
+                    if !rt.game.coop_checkpoint_lends(&gift) {
+                        info!("co-op: the host's hand-out {name} ({count}): not taken, this player does not sync {}", rt.game.data.name(FormId(quest)));
+                        continue;
+                    }
+                    info!("co-op: the host's hand-out {name} ({count}): lent while the add-on's checkpoint holds this player's items, this player does not sync {}", rt.game.data.name(FormId(quest)));
                 }
                 // Caravan cards (Ringo's deck: 54 of them) join the player's cards; one
                 // corner line for the first, not one per card.
                 let card = rt.game.data.caravan_cards.contains_key(&FormId(item));
                 let first_card = card && rt.game.player.caravan.cards.is_empty();
-                let gift = fnv_game::coop_rewards::Gift { batch, item: FormId(item), count: count as i32, quest: (quest != 0).then_some(FormId(quest)), stage: (stage != u32::MAX).then_some(stage as i32) };
                 let done_here = rt.game.coop_gift_done_here(&gift);
                 // Into the played world, as the reward above; an online guest keeps its
                 // own.
@@ -827,7 +831,9 @@ fn take_inbox(
                     infamy: infamy.iter().map(|(r, d)| (FormId(*r), f64::from(*d))).collect(),
                 };
                 let got = rt.game.take_coop_kill_credit(&c);
-                info!("co-op: kill credit for {}: +{got} XP, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
+                // What the host sent and what this game made of it: its perks, XP tweak and
+                // code mods come between (the `xp:` line before this one) (#6327).
+                info!("co-op: kill credit for {}: +{got} XP of the {xp} the host sent, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
                 if got > 0.0 {
                     say(&mut corner, trf("+{xp} XP", &[("xp", &got)]));
                 }
@@ -1139,7 +1145,10 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
             warn!("co-op: a kill credit for {} was dropped: no player has that actor", c.player);
             continue;
         };
-        credits.push(Shared::KillCredit { to, target: c.target.0, target_base: c.target_base.map_or(0, |b| b.0), npc: c.npc, xp: c.xp.max(0.0).round() as u32, karma: c.karma.round() as i32, killer: c.killer, infamy: c.infamy.iter().map(|(r, d)| (r.0, d.round() as i32)).collect() });
+        let xp = c.xp.max(0.0).round() as u32;
+        // The guest logs the same number as it comes in (#6327).
+        info!("co-op: kill credit for {} to player {}: {xp} XP, karma {:+}{}", c.target, to + 1, c.karma, if c.killer { " (the kill)" } else { "" });
+        credits.push(Shared::KillCredit { to, target: c.target.0, target_base: c.target_base.map_or(0, |b| b.0), npc: c.npc, xp, karma: c.karma.round() as i32, killer: c.killer, infamy: c.infamy.iter().map(|(r, d)| (r.0, d.round() as i32)).collect() });
     }
     for h in rt.game.take_coop_hit_credits() {
         let Some(to) = id_of(h.player) else { continue };

@@ -376,6 +376,10 @@ pub(super) struct Repl {
     last_sweep: f32,
     /// The NPCs `share_npcs` found this frame, for the actor stream.
     pub host_npcs: Vec<NpcState>,
+    /// The host's: what its NPCs did since the last tick, for the guests near them ([`acts`]).
+    pub npc_acts: Vec<nvf_coop::acts::Act>,
+    /// A guest's: acts of NPCs no pose came of yet, and when they were heard.
+    early_acts: Vec<(nvf_coop::acts::Act, f32)>,
     /// The host's: its hurt NPCs' Health as `share_npcs` last read it ([`Vitals`]), by
     /// reference, and when (seconds of `Time`).
     pub host_vitals: HashMap<u32, Vitals>,
@@ -861,7 +865,7 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        // The guests that share quest progress with the host (a whole-gear strip takes only
+        // The guests that share quest progress with the host (Hidden Valley's strip takes only
         // them), each with the questlines it sits out.
         let sharing: Vec<(u8, fnv_game::coop_questlines::Mask)> = progress.as_deref().map(|p| p.joint_peers.iter().filter(|(_, (_, on))| *on).map(|(&id, _)| (id, p.joint_sat_out.get(&id).copied().unwrap_or(0))).collect()).unwrap_or_default();
         // Where the host's own player is, and where its travel takes it while its loading
@@ -996,6 +1000,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.impacts_in.clear();
         r.traps_in.clear();
         r.shots.clear();
+        r.npc_acts.clear();
         if let Some(g) = game {
             g.coop_effects = None;
             // Nobody to tell: the checks of a host playing alone are not kept for later, a
@@ -1108,6 +1113,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             info!("replication: the lobby settings go to the guests: {} row(s)", coop.lobby_rows.len());
             effects.push(Effect::Lobby { rows: coop.lobby_rows.clone() });
         }
+        // Dead Money's way out gives every guest its own back, not only the strip's party: a
+        // host that loaded a save since knows no party. One that holds nothing gets nothing.
+        let returned: Vec<FormId> = g.coop_checkpoints.iter().filter(|c| c.3).map(|c| c.0).collect();
+        for container in returned.into_iter().filter(|&c| g.coop_dead_money_strip() == Some(c)) {
+            for &id in coop.peers.keys().filter(|&&id| link.supports_peer(id, nvf_coop::net::WEAPON_CHECK_FEATURE)) {
+                r.parties.told_of_return(container.0, id);
+            }
+        }
         // The host's player at a checkpoint (a casino's weapon check): the guests with it hand
         // over their own, a guest coming in while the greeting plays too, and each gets its
         // own back when the container gives the host's back (`super::checkpoint`).
@@ -1121,7 +1134,12 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let placed: Vec<(u8, Place)> = known.iter().filter_map(|&id| super::checkpoint::placed_guest(id, &coop.peers[&id])).collect();
         // A guest that sits out the strip's questline plays its own story there.
         let strip_lines = if sharing.iter().any(|(_, out)| *out != 0) { g.coop_strip_lines() } else { Vec::new() };
+        // Dead Money's strip takes every guest there: one that shares nothing is lent the gear.
+        let dead_money = g.coop_dead_money_strip().map(|c| c.0);
         let shares = |container: u32, id: u8| {
+            if dead_money == Some(container) {
+                return true;
+            }
             let lines = strip_lines.iter().find(|(c, _)| c.0 == container).map_or(0, |(_, lines)| *lines);
             sharing.iter().any(|&(peer, out)| peer == id && out & lines == 0)
         };
@@ -1447,6 +1465,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     // What the host's game has destroyed (`SetDestroyed`, a destruction stage): the guests
     // must refuse it too (module notes).
     let destroyed: BTreeSet<u32> = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.destroyed_refs().into_iter().map(|r| r.0).collect()).unwrap_or_default();
+    let npc_acts = std::mem::take(&mut r.npc_acts);
     let rolls = aw.and_then(|w| w.rolls.lock().ok().map(|m| m.clone())).unwrap_or_default();
     let children = super::enable_children(sim.world.placed);
     for &(id, place, feet, yaw) in &guests {
@@ -1536,6 +1555,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 }
             }
         }
+        // What they did goes before the poses that count it.
+        let done: Vec<_> = npc_acts.iter().copied().filter(|a| scoped.iter().any(|(n, left)| left.is_none() && a.who == nvf_coop::acts::Who::Npc(n.reference))).collect();
+        if !done.is_empty() {
+            link.send_npc_acts(id, &done);
+        }
         // The compact actor stream.
         let mut poses = Vec::new();
         let eye = [feet[0], feet[1], feet[2] + 120.0];
@@ -1615,9 +1639,26 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
     r.loose_out.flush(|to, item| link.send_reliable(to, item));
     for e in std::mem::take(&mut r.inbox) {
         match e {
+            // What its NPCs did, in its place among their poses.
+            Event::Acts { acts, .. } => {
+                for a in &acts {
+                    if let nvf_coop::acts::Who::Npc(n) = a.who {
+                        match coop.npcs.get_mut(&n) {
+                            Some(t) => t.acts.told(a, now),
+                            // One that came near: its first pose is behind this.
+                            None => r.early_acts.push((*a, now)),
+                        }
+                    }
+                }
+            }
             Event::RelReset { .. } => {
                 info!("replication: the host's stream starts again");
                 r.hit_companions_in = None;
+                r.early_acts.clear();
+                // Its NPCs' attack counts may start again with it.
+                for t in coop.npcs.values_mut() {
+                    t.acts = acts::CopyActs::default();
+                }
                 // What it said of its hurt actors is said again.
                 if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
                     g.coop_vitals.clear();
@@ -1845,7 +1886,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 r.host_held.remove(&container);
                                 if super::checkpoint::host_back_returns(r.held_typed.get(&container).copied(), indoors) {
                                     r.held_typed.remove(&container);
-                                    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
+                                    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out_at_way_out(c));
                                     info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
                                 } else {
                                     info!("co-op: the checkpoint {c} gave the host's back: this player is still inside, its own come back at its own door out");
@@ -1904,6 +1945,9 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         info!("co-op trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
                     }
                     let t = coop.npcs.entry(p.reference).or_default();
+                    for (a, at) in r.early_acts.extract_if(.., |(a, _)| a.who == nvf_coop::acts::Who::Npc(p.reference)) {
+                        t.acts.told(&a, at);
+                    }
                     if t.samples.back().is_some_and(|(at, was)| {
                         was.space != n.space
                             || (now - *at > NPC_GAP && Vec3::from_array(was.feet).distance(Vec3::from_array(n.feet)) > NPC_JUMP)
@@ -1917,6 +1961,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
             _ => {}
         }
     }
+    r.early_acts.retain(|(_, at)| now - at < acts::WAIT);
     guest_drops(link, r, sim, phys, now);
     // The perks and traits of this game's character, for the host's scripts that run for
     // it (a perk trigger it walks into that asks `player.HasPerk`).
