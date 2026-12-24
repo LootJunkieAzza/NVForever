@@ -126,6 +126,19 @@ class AppRunTest(unittest.TestCase):
         # Never in NVFOREVER_HOME, which no separation check has looked at yet (C5).
         self.assertFalse(self.home.exists())
 
+    def test_no_notice_while_the_updater_tries_the_file_out(self):
+        # The launcher starts a downloaded AppImage before it takes the old one's place
+        # (update/appimage.rs) and shows what AppRun said itself.
+        shown = self.tmp / "shown"
+        (self.bin / "notify-send").write_text(f"#!/bin/sh\necho shown >'{shown}'\n")
+        (self.bin / "notify-send").chmod(0o755)
+        bad = dict(argv0="/b/bad", appimage="/b/x.AppImage")
+        r = self.run_apprun(**bad, NVFOREVER_NO_NOTICE="1")
+        self.assertEqual((r.returncode, shown.exists()), (2, False))
+        self.assertIn("Unknown name", r.stderr)
+        self.run_apprun(**bad)
+        self.assertTrue(shown.exists())
+
     def test_the_log_falls_back_to_home_and_is_skipped_without_one(self):
         fake_home = self.tmp / "player"
         r = self.run_apprun(argv0="/b/nvforever", appimage="/b/x.AppImage", XDG_STATE_HOME=None, HOME=str(fake_home))

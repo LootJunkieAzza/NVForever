@@ -1,8 +1,8 @@
 # NVForever as an AppImage (Linux)
 
 Every release has `NVForever-x86_64.AppImage` beside the Linux `.tar.gz` (#6630). Both hold
-the same programs. The AppImage is one file to start; the `.tar.gz` is a folder that the
-launcher can update itself.
+the same programs, and the launcher updates either one. The AppImage is one file to start; the
+`.tar.gz` is a folder.
 
 ## Starting it
 
@@ -46,7 +46,7 @@ launcher, put `--game` in its launch options.
   statically, tools/release/appimage.sh].
 
 **Without FUSE** (some containers, or Steam installed as a Flatpak [hypothesis, untested]):
-use the `.tar.gz`, which also updates itself from the launcher. Or unpack the AppImage once
+use the `.tar.gz`. Or unpack the AppImage once
 into a folder of your own and start it from there:
 
 ```
@@ -63,13 +63,23 @@ there that then runs as you [documented: type2-runtime 20251108 `runtime.c`].
 
 ## Updates
 
-The launcher does not replace the AppImage yet. When a new version is out, its update window
-says so and its **Release page** button opens the release: download the new
-`NVForever-x86_64.AppImage` and put it in place of the old one, under the same name, so menu
-entries and Steam shortcuts keep working. The `.tar.gz` updates itself from the launcher.
+When a new version is out, the launcher's update window says so. **Update now** downloads the
+new AppImage, checks it, starts it once to see that it runs on your system, and puts it in the
+old one's place. Then the new launcher opens. The file keeps the name you gave it, so menu
+entries and Steam shortcuts keep working. If anything goes wrong, the old version stays, or is
+put back.
+
+The version you had is kept beside the file, as `<the file's name>.previous-v<its version>`.
+**Roll back** on the launcher's Game folder page swaps the two; the next update removes the
+older one. You can delete the kept file when you do not want to go back.
+
+The launcher cannot replace the file in a folder you may not write to (for example `/opt`), and
+says so: download the new `NVForever-x86_64.AppImage` from the release page and put it in place
+of the old one. An update needs free space for the new file, in its folder and in
+`~/.cache/nvforever`.
 
 The AppImage has no update information for AppImageUpdate, AppImageLauncher or Gear Lever
-(their **Update** does nothing); update through the launcher's window as above.
+(their **Update** does nothing); update in the launcher, as above.
 AppImageLauncher moves an AppImage it integrates into `~/Applications`: a shortcut made
 before that points at the old place.
 

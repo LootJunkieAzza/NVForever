@@ -101,11 +101,10 @@ covered.
   `APPDIR` resolves to that tree, otherwise unpacked (an `APPIMAGE` inherited from another
   AppImage leaves an unpacked tree unpacked). `check_install` refuses both (an unpacked tree
   inside the game folder says so), and the start's `resume_interrupted` leaves the tree
-  alone before it reads any update journal,
-  so every updater entry point (the update window, Roll back) is off and the update window
-  says to download the new file from its Release page button (R2). The page is the
-  release's own (`html_url` from the release list), never `/releases/latest`, which leaves
-  pre-releases out (news.rs).
+  alone before it reads any update journal. The mounted one is updated as a file instead
+  ("Self-update" below); an unpacked one is not updated, and the update window says so (R2).
+  Its Release page button opens the release's own page (`html_url` from the release list),
+  never `/releases/latest`, which leaves pre-releases out (news.rs).
 - The DLSS card needs nothing of its own: the DLSS folder is an error off Windows, so there is
   no **Open dlss folder** button (install-layout.md).
 - **Add Source** links (`nvforever://`, protocol.rs): the launcher registers the AppImage file as
@@ -157,12 +156,41 @@ all in the home (`cache/gpu-budget.txt`, `cache/launcher-news.json`,
   tag): a test run must not publish, since every launcher is offered the newest release,
   pre-releases included (R13).
 
-## Later (PR 2 and after)
+## Self-update (#9864)
 
-- Self-update in place: download beside the file, test-run the new one (`--game --version`)
-  before the swap, keep the old one as `.previous` (link + rename, the folder fsynced), roll
-  back by itself when the new one does not start, a lock in the home, the updater's writes
-  through `guard_write`.
+`crates/nvf-launcher/src/update/appimage.rs` (`ImageFile`); the update window, the checks of the
+download and the restart are the updater's own (launcher.md, "Updater"), with the AppImage file as
+the thing replaced (`update::Place`).
+
+- **Which file.** `APPIMAGE` with its links resolved, so a link to the AppImage goes on pointing
+  at it. Its device and inode are read once at the start: when another file has the name later
+  (replaced by hand, or by a second launcher), or none has, the launcher refuses and says so.
+  It also refuses inside the game folder, and in a folder this user cannot write to.
+- **Download.** The release's `NVForever-x86_64.AppImage`, checked against `SHA256SUMS.txt`, into
+  the staging folder in the cache, as for an archive. It is not beside the file: a cut download
+  leaves nothing in the player's folder. The free space of both folders is checked first.
+- **Try-out.** The new file goes beside the old one as `<name>.nvf-new` (a hard link, or a copy
+  where the file system has none or the cache is on another one), gets the old one's permissions
+  and is run with `--game --version`: it has to mount, start and name the release's version
+  within 60 s. AppRun shows no desktop notice then (`NVFOREVER_NO_NOTICE`); the update window
+  quotes its last line.
+- **Swap.** The old file gets a second name, `<name>.previous-v<version>`, and one rename puts
+  the new one under the file's name; the folder is then synced. At every moment the name is a
+  whole AppImage. A launcher closed before the rename leaves `.nvf-new` and a kept file of its
+  own version, which the next start removes (`tidy`). Afterwards the older kept versions go.
+  Programs still running from the old file keep it (the mount holds the inode).
+- **Restart.** The launcher starts the file with `--updated`, without the runtime's variables of
+  its own mount, and stays open until the new launcher has run for 2 s. When that one ends with
+  an error first, the old version is put back and the message says so. This finds a
+  launcher that cannot start; it does not find one that opens and then goes wrong, for which
+  there is Roll back.
+- **Roll back** is the same swap with the kept file.
+- **Lock.** `flock` on the file's folder while files change, so that two launchers started from
+  one AppImage do not do that together. It is on the folder and not in the home (R2's plan): two
+  homes can share one AppImage. A file system without locks gives none, and the update goes on.
+
+## Later
+
 - Children the launcher starts (Tools tab, benchmark, FOMOD helpers, `xdg-open`) inherit
   the runtime's keepalive pipe and fd 1023 and keep the mount alive; close them and clear
   `APPIMAGE`/`APPDIR`/`ARGV0` for every child but the game.

@@ -15,7 +15,7 @@ default = ["desktop"]
 desktop = [
     "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
     "dep:egui_commonmark", "dep:ureq", "dep:sha2", "dep:zip", "dep:tar", "dep:flate2",
-    "dep:rfd", "dep:windows-sys", "dep:winit", "dep:winresource", "dep:trash", "dep:bytemuck",
+    "dep:rfd", "dep:windows-sys", "dep:winit", "dep:winresource", "dep:trash", "dep:bytemuck", "dep:rustix",
 ]
 mobile = ["dep:zip", "dep:tar", "dep:flate2"]
 # Developer testing of the Code Mods page only: NVF_LAUNCHER_CODEMODS_DIR reads sources from a
@@ -91,6 +91,13 @@ winit = { version = "0.30", default-features = false, optional = true }
 # Win32_Devices_DeviceAndDriverInstallation: the display adapters for the GPU row (src/gpu.rs, #6636).
 # #8454: Win32_System_Registry and Win32_Security expose RegCreateKeyExW for per-user links.
 windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"], optional = true }
+
+# The AppImage's update (src/update/appimage.rs, #9864): whether its folder can be written to
+# (access) and how much room it has (statvfs), before anything is downloaded; both safe calls.
+# The version winit and trash already bring, from the one without RUSTSEC-2026-0486 on.
+# Apache-2.0/MIT.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", optional = true }

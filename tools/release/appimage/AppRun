@@ -45,13 +45,15 @@ state_dir() {
 }
 
 # A line in the log (state_dir) and, when nobody sees stderr (a double-click, Steam), a
-# desktop notice: the loader's own errors never reach a player who started from a menu.
+# desktop notice: the loader's own errors never reach a player who started from a menu. No
+# notice with NVFOREVER_NO_NOTICE set: the launcher tries a downloaded AppImage out before it
+# replaces the old one, and shows what this says in its own window.
 say() {
     printf 'NVForever: %s\n' "$1" >&2
     if state=$(state_dir) && mkdir -p "$state/nvforever" 2>/dev/null; then
         printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"$state/nvforever/apprun.log" 2>/dev/null
     fi
-    if [ ! -t 2 ]; then
+    if [ ! -t 2 ] && [ -z "${NVFOREVER_NO_NOTICE:-}" ]; then
         # Notices may read markup; a link's name must not become some (no < > &).
         plain=$(printf '%s' "$1" | tr -d '<>&')
         if command -v notify-send >/dev/null 2>&1; then

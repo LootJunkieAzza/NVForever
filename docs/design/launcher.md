@@ -498,7 +498,9 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
 - **Which file.** The archive for this build's target, by the exact name the release workflow
   packs (`.github/workflows/release.yml`): `NVForever-<tag>-x86_64-pc-windows-msvc.zip` on
   Windows, `NVForever-<tag>-x86_64-unknown-linux-gnu.tar.gz` on Linux. Another system, or a
-  release without that file, gets the release page only.
+  release without that file, gets the release page only. A launcher that runs from the AppImage
+  takes `NVForever-x86_64.AppImage`, which is not unpacked: the file itself is replaced, by the
+  steps in linux-appimage.md, "Self-update", in place of the swap below.
 - **Integrity.** Every release carries `SHA256SUMS.txt` (the publish job's `sha256sum *`). The
   launcher reads it first, hashes the archive as it arrives and compares; no list, no line for
   the archive, or a different hash: nothing is installed (the partial file is deleted). This

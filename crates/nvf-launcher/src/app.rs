@@ -13,7 +13,7 @@ use crate::skin_paint::{self, card};
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
-use crate::update::{self, Msg, Phase};
+use crate::update::{self, Msg, Phase, Place};
 
 mod mods_warning;
 mod parts;
@@ -157,23 +157,36 @@ enum Upd {
     /// Downloaded and checked; installs as soon as the game is not running.
     Ready(update::Ready),
     Installing,
+    /// The new AppImage was started and is watched until it is up (`App::watch_start`).
+    Starting,
     /// The swap is done and the new launcher was started: this window is closing (#3117).
     Closing,
     Failed(String),
 }
 
 impl Upd {
-    /// Whether a close of the window is refused: only during the swap itself. The launcher's
+    /// Whether a close of the window is refused: only during the swap itself, and for the
+    /// moment in which a new AppImage that does not start is replaced by the old one. The launcher's
     /// own close after the swap arrives as a close request one frame later, so the state has
     /// to have left `Installing` by then or the launcher cancels its own close (#3117).
     fn refuses_close(&self) -> bool {
-        matches!(self, Upd::Installing)
+        matches!(self, Upd::Installing | Upd::Starting)
     }
 
     /// The state once the swap went in, by whether the new launcher could be started.
     fn installed(restarted: &Result<(), String>) -> Upd {
         if restarted.is_ok() { Upd::Closing } else { Upd::Idle }
     }
+}
+
+/// The AppImage started after its file was replaced, until it is known to run.
+struct Started {
+    child: std::process::Child,
+    at: std::time::Instant,
+    /// The version now in the file.
+    version: String,
+    /// What this window says when it has to ask before closing ([`App::close_self`]).
+    why: &'static str,
 }
 
 /// Where Remove mod puts a mod folder, as the player knows it.
@@ -605,8 +618,13 @@ pub struct App {
     exe_outside_appimage: bool,
     /// How this launcher runs from the AppImage, looked up once at the start (#6630).
     appimage: Option<update::AppImage>,
+    /// The AppImage file this launcher runs from, which an update replaces; `None` for a release
+    /// folder and an unpacked AppImage.
+    image: Option<update::ImageFile>,
     /// The AppImage's mounted tree this launcher runs from (the folder holding `AppRun`).
     appimage_mount: Option<PathBuf>,
+    /// The new AppImage's launcher, while [`Upd::Starting`].
+    started: Option<Started>,
     /// The game started with Play, watched off the window's thread (src/watch.rs, #6520).
     child: Option<crate::watch::Watch>,
     // The Benchmark page (#5085, src/bench.rs).
@@ -1240,6 +1258,8 @@ impl App {
             exe_in_game_folder: false,
             exe_outside_appimage: false,
             appimage: update::appimage(),
+            image: None,
+            started: None,
             appimage_mount: update::appimage_mount(),
             child: None,
             bench: None,
@@ -1344,6 +1364,11 @@ impl App {
                 None => {}
             }
         }
+        if let Some(update::AppImage::Mounted(f)) = &app.appimage {
+            let image = update::ImageFile::new(f);
+            image.tidy(version(), app.game().as_ref());
+            app.image = Some(image);
+        }
         // Started by the updater (update::restart): say what changed.
         for a in std::env::args_os().skip(1) {
             match a.to_str().unwrap_or_default() {
@@ -1408,6 +1433,55 @@ impl App {
             self.inbox = self.home.as_ref().and_then(crate::protocol::reacquire);
         }
         result
+    }
+
+    /// Start the replaced AppImage and watch it ([`App::watch_start`]): the file was tried out
+    /// before the swap, but only its launcher shows whether that one runs here.
+    fn start_image(&mut self, image: &update::ImageFile, version: &str, reason: &str, why: &'static str) {
+        self.inbox = None;
+        match image.restart(reason) {
+            Ok(child) => {
+                self.started = Some(Started { child, at: std::time::Instant::now(), version: version.to_string(), why });
+                self.upd = Upd::Starting;
+            }
+            Err(e) => self.start_failed(version, &e.to_string()),
+        }
+    }
+
+    /// Close this window once the AppImage just started is up, or put the version before back.
+    fn watch_start(&mut self, ctx: &egui::Context) {
+        let Some(s) = &mut self.started else { return };
+        match update::start_of(s.child.try_wait(), s.at.elapsed()) {
+            update::Start::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            update::Start::Up => {
+                let why = s.why;
+                self.started = None;
+                self.upd = Upd::Closing;
+                self.close_self(ctx, why, true);
+            }
+            update::Start::Failed(e) => {
+                let version = s.version.clone();
+                self.started = None;
+                self.start_failed(&version, &e);
+            }
+        }
+    }
+
+    /// The AppImage put in place (`new`) does not start: this launcher's own version gets its
+    /// place back, and this window goes on.
+    fn start_failed(&mut self, new: &str, e: &str) {
+        self.inbox = self.home.as_ref().and_then(crate::protocol::reacquire);
+        self.upd = Upd::Idle;
+        self.upd_open = false;
+        let (new, old) = (shown_version(new), shown_version(version()));
+        let back = self.image.as_ref().map_or(Ok(()), |i| i.put_back(version(), self.game().as_ref()));
+        self.message = Some((
+            match back {
+                Ok(()) => format!("{new} did not start ({e}), so {old} was put back."),
+                Err(b) => format!("{new} did not start ({e}), and {old} could not be put back ({b}): download the AppImage from the release page."),
+            },
+            true,
+        ));
     }
 
     pub fn with_inbox(mut self, inbox: Option<crate::protocol::Inbox>) -> Self {
@@ -1640,7 +1714,7 @@ impl App {
     /// edits saved (a "My settings" benchmark reads them), a game folder known (else its page
     /// asks), the program found. The program, when the start may go ahead.
     fn ready_to_start(&mut self, bench: bool) -> Option<PathBuf> {
-        if matches!(self.upd, Upd::Installing | Upd::Closing) {
+        if matches!(self.upd, Upd::Installing | Upd::Starting | Upd::Closing) {
             let then = if bench { "run the benchmark" } else { "play" };
             self.message = Some((format!("The update is being installed: {then} once it is done."), true));
             return None;
@@ -9949,14 +10023,14 @@ impl App {
                 }
             });
             self.channel_row(ui);
-            let install = install_dir(self.game().as_ref());
-            let kept = install.as_ref().ok().and_then(|d| update::previous_version(d));
+            let install = self.place();
+            let kept = install.as_ref().ok().and_then(|p| p.previous_version(version()));
             match (&install, kept) {
-                (Ok(dir), Some((v, _))) => {
+                (Ok(place), Some(v)) => {
                     let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
                     let b = ui.add_enabled(!busy, theme::button(theme::Kind::Regular, format!("Roll back to {}", shown_version(&v))));
                     if b.on_hover_text("Put the version the last update replaced back (this one is kept in its place). Saves, settings and mods are not touched.").clicked() {
-                        self.roll_back(dir.clone(), ui.ctx());
+                        self.roll_back(place.clone(), ui.ctx());
                     }
                 }
                 (Ok(_), None) => {
@@ -10305,7 +10379,7 @@ impl App {
                     Upd::Ready(_) => {
                         ui.label(RichText::new("Downloaded. It installs as soon as the game is closed.").color(theme::p().good));
                     }
-                    Upd::Installing | Upd::Closing => {
+                    Upd::Installing | Upd::Starting | Upd::Closing => {
                         ui.add(egui::ProgressBar::new(1.0).animate(true).text(Phase::Installing.words()));
                     }
                     Upd::Failed(e) => {
@@ -10393,8 +10467,8 @@ impl App {
             self.pick_rx = None;
             self.pick_list = Some(r);
         }
-        let install = install_dir(self.game().as_ref());
-        let kept = install.as_ref().ok().and_then(|d| update::previous_version(d)).map(|(v, _)| v);
+        let install = self.place();
+        let kept = install.as_ref().ok().and_then(|p| p.previous_version(version()));
         let mut open = true;
         let mut chosen: Option<news::Latest> = None;
         let mut back = false;
@@ -10445,8 +10519,8 @@ impl App {
         }
         if back {
             open = false;
-            if let Ok(dir) = install.clone() {
-                self.roll_back(dir, ctx);
+            if let Ok(place) = install.clone() {
+                self.roll_back(place, ctx);
             }
         }
         if let Some(l) = chosen {
@@ -10499,12 +10573,29 @@ impl App {
 // ---- The updater ----
 
 impl App {
-    /// Download, check and unpack the newest release in the background.
+    /// What an update of this launcher replaces, when it may: the AppImage it runs from, else
+    /// its folder.
+    fn place(&self) -> Result<Place, String> {
+        let game = self.game();
+        match &self.image {
+            Some(i) => i.check(game.as_ref()).map(|()| Place::Image(i.clone())),
+            None => install_dir(game.as_ref()).map(Place::Folder),
+        }
+    }
+
+    /// Download and check the newest release in the background.
     fn start_update(&mut self, ctx: &egui::Context) {
         // The first nightly downloads into the nightly's cache (§6), from the nightly repository.
         let latest = if self.upd_new_nightly { self.nightly_latest.clone() } else { self.upd_pick.clone().or_else(|| self.latest.clone()) };
         let home = self.home.as_ref().map(|h| if self.upd_new_nightly { h.for_channel(nvf_build::Channel::Nightly) } else { h.clone() });
         let (Some(latest), Some(home)) = (latest, home) else { return };
+        let place = match self.place() {
+            Ok(p) => p,
+            Err(e) => {
+                self.upd = Upd::Failed(e);
+                return;
+            }
+        };
         let game = self.game();
         let (tx, rx) = channel();
         self.upd_cancel = Arc::new(AtomicBool::new(false));
@@ -10514,7 +10605,7 @@ impl App {
                 let _ = tx.send(m);
                 c.request_repaint();
             };
-            let r = update::prepare(&latest, &home.cache(), game.as_ref(), &send, &cancel);
+            let r = update::prepare(&latest, &place, &home.cache(), game.as_ref(), &send, &cancel);
             send(Msg::Ready(r));
         });
         self.upd_rx = Some(rx);
@@ -10523,8 +10614,8 @@ impl App {
 
     fn start_install(&mut self, ctx: &egui::Context, ready: update::Ready) {
         let game = self.game();
-        let dir = match install_dir(game.as_ref()) {
-            Ok(d) => d,
+        let place = match self.place() {
+            Ok(p) => p,
             Err(e) => {
                 self.upd = Upd::Failed(e);
                 return;
@@ -10532,7 +10623,8 @@ impl App {
         };
         let (tx, rx) = channel();
         let c = ctx.clone();
-        if self.upd_new_nightly {
+        if let (true, Place::Folder(dir)) = (self.upd_new_nightly, &place) {
+            let dir = dir.clone();
             // The first nightly: into `<install>/nightly`, then the saves copied if asked (§5, §6).
             let copy = self.switch_copy_saves.then(|| self.home.as_ref().map(|h| (h.for_channel(nvf_build::Channel::Stable).saves(), h.for_channel(nvf_build::Channel::Nightly).saves()))).flatten();
             std::thread::spawn(move || {
@@ -10548,29 +10640,34 @@ impl App {
             return;
         }
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Installed(update::install(&dir, &ready, version(), game.as_ref())));
+            let _ = tx.send(Msg::Installed(place.install(&ready, version(), game.as_ref())));
             c.request_repaint();
         });
         self.upd_rx = Some(rx);
         self.upd = Upd::Installing;
     }
 
-    fn roll_back(&mut self, dir: PathBuf, ctx: &egui::Context) {
+    fn roll_back(&mut self, place: Place, ctx: &egui::Context) {
         if self.running() {
             let first = if self.bench.is_some() { "Wait for the benchmark to finish" } else { "Close the game first" };
             self.message = Some((format!("{first}, then roll back."), true));
             return;
         }
-        match update::roll_back(&dir, version(), self.game().as_ref()) {
-            Ok(v) => match self.restart_launcher(&dir, "--rolled-back") {
-                Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes.", true),
-                Err(e) => self.message = Some((format!("Rolled back to {}; start the launcher again ({e}).", shown_version(&v)), false)),
+        const WHY: &str = "The older version is back and its launcher is open, so this one closes.";
+        match place.roll_back(version(), self.game().as_ref()) {
+            Ok(v) => match &place {
+                Place::Folder(dir) => match self.restart_launcher(dir, "--rolled-back") {
+                    Ok(()) => self.close_self(ctx, WHY, true),
+                    Err(e) => self.message = Some((format!("Rolled back to {}; start the launcher again ({e}).", shown_version(&v)), false)),
+                },
+                Place::Image(image) => self.start_image(image, &v, "--rolled-back", WHY),
             },
             Err(e) => self.message = Some((format!("Roll back failed, nothing was changed: {e}"), true)),
         }
     }
 
     fn poll_update(&mut self, ctx: &egui::Context, running: bool) {
+        self.watch_start(ctx);
         while let Some(m) = self.upd_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match m {
                 Msg::Phase(p) => {
@@ -10595,10 +10692,16 @@ impl App {
                 }
                 Msg::Installed(Ok(v)) => {
                     self.upd_rx = None;
+                    const WHY: &str = "The update is in and the new launcher is open, so this one closes.";
+                    if let Some(image) = self.image.clone() {
+                        self.start_image(&image, &v, "--updated", WHY);
+                        self.watch_start(ctx);
+                        return;
+                    }
                     let restarted = install_dir(self.game().as_ref()).and_then(|d| self.restart_launcher(&d, "--updated").map_err(|e| e.to_string()));
                     self.upd = Upd::installed(&restarted);
                     match restarted {
-                        Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes.", true),
+                        Ok(()) => self.close_self(ctx, WHY, true),
                         Err(e) => {
                             self.latest = None;
                             self.message = Some((format!("Updated to {}; start the launcher again ({e}).", shown_version(&v)), false));
@@ -10624,11 +10727,7 @@ impl App {
         }
         let picked = self.upd_pick.is_some();
         let Some(l) = self.upd_pick.clone().or_else(|| self.latest.clone()) else { return };
-        // From the AppImage, the download is the new AppImage, by hand from the release page.
-        let size = match &self.appimage {
-            Some(_) => update::appimage_asset(&l.assets).map(|a| a.size),
-            None => update::target().and_then(|t| update::choose_asset(&l.assets, &l.tag, t)).map(|(a, _)| a.size),
-        };
+        let size = update::download_of(&l, self.appimage.is_some()).map(|a| a.size);
         let mut open = true;
         // A set width (most of the launcher's, at most 760): a window left to size itself
         // shrinks to its text and wraps the notes into a narrow column.
@@ -10674,12 +10773,15 @@ impl App {
                     });
                 }
                 ui.add_space(14.0);
-                let install = install_dir(self.game().as_ref());
+                let install = match (&self.image, update::no_appimage(&l.assets, &shown_version(&l.version))) {
+                    (Some(_), Some(none)) => Err(none),
+                    _ => self.place(),
+                };
                 match &self.upd {
                     Upd::Idle => {
                         let note = match &install {
                             Ok(_) => "Your saves, settings and mods are not touched. The version you have now is kept, to roll back to from the Game folder page.".to_string(),
-                            Err(e) => self.appimage.as_ref().map_or_else(|| e.clone(), |a| a.update_note(self.game().as_ref(), &l.assets, &shown_version(&l.version))),
+                            Err(e) => e.clone(),
                         };
                         ui.label(RichText::new(note).small().color(theme::p().weak));
                         ui.horizontal(|ui| {
@@ -10714,7 +10816,7 @@ impl App {
                             _ => "Downloaded.",
                         }).color(theme::p().good));
                     }
-                    Upd::Installing | Upd::Closing => {
+                    Upd::Installing | Upd::Starting | Upd::Closing => {
                         ui.add(egui::ProgressBar::new(1.0).animate(true).text(Phase::Installing.words()));
                     }
                     Upd::Failed(e) => {
@@ -11059,6 +11161,9 @@ mod tests {
         let after = Upd::installed(&Err("no such file".into()));
         assert!(matches!(after, Upd::Idle));
         assert!(!after.refuses_close());
+        // An AppImage just started is watched until it is up: this window can still put the
+        // version before back, so it stays.
+        assert!(Upd::Starting.refuses_close());
         for u in [Upd::Idle, Upd::Working { phase: Phase::Checking, done: 0, total: 0 }, Upd::Failed(String::new())] {
             assert!(!u.refuses_close());
         }

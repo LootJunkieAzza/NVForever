@@ -18,6 +18,9 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod appimage;
+pub use appimage::{start_of, ImageFile, Start};
+
 /// The checksum list every release carries (`.github/workflows/release.yml`, `sha256sum *`).
 pub const CHECKSUMS: &str = "SHA256SUMS.txt";
 /// The folder of the install the updater keeps its own files in: `installed.json` and
@@ -211,16 +214,14 @@ pub enum AppImage {
 }
 
 impl AppImage {
-    /// Why the updater leaves this install alone, in words for the player; the update window's
-    /// Release page button is the way to the new version.
+    /// Why the updater does not change the folder this launcher runs from, in words for the
+    /// player. The file of a mounted one is replaced instead ([`ImageFile`]).
     pub fn why_not(&self, game: Option<&GameInstall>) -> String {
         match self {
             AppImage::Mounted(f) if game.is_some_and(|g| g.contains(f)) => {
                 "The AppImage is inside the game folder, which NVForever never writes to: move it to a folder of its own.".into()
             }
-            AppImage::Mounted(_) => {
-                "This is the AppImage, which the launcher does not replace yet: download NVForever-x86_64.AppImage from the release page and put it in place of this one.".into()
-            }
+            AppImage::Mounted(_) => "These are the AppImage's own programs, which cannot be changed: an update replaces the whole file.".into(),
             AppImage::Extracted(root) if game.is_some_and(|g| g.contains(root)) => {
                 "This unpacked AppImage is inside the game folder, which NVForever never writes to: unpack the new AppImage, or the .tar.gz, into a folder of its own.".into()
             }
@@ -229,15 +230,12 @@ impl AppImage {
             }
         }
     }
+}
 
-    /// The update window's note for release `shown` (its version as shown) with `assets`:
-    /// [`AppImage::why_not`], or that this release has no AppImage to download.
-    pub fn update_note(&self, game: Option<&GameInstall>, assets: &[Asset], shown: &str) -> String {
-        if appimage_asset(assets).is_some() {
-            return self.why_not(game);
-        }
-        format!("{shown} has no AppImage. Its .tar.gz from the release page, unpacked into a folder of its own, uses the same settings, saves and mods.")
-    }
+/// The update window's note, in the AppImage, for a release (`shown`, its version as shown) that
+/// has no AppImage among its `assets`; `None` when it has one.
+pub fn no_appimage(assets: &[Asset], shown: &str) -> Option<String> {
+    appimage_asset(assets).is_none().then(|| format!("{shown} has no AppImage. Its .tar.gz from the release page, unpacked into a folder of its own, uses the same settings, saves and mods."))
 }
 
 /// Whether the launcher folder `dir` is the AppImage's `usr/lib/nvforever` (the tree's root
@@ -834,7 +832,53 @@ pub enum Msg {
     Installed(Result<String, String>),
 }
 
-/// A downloaded, checked and unpacked release, waiting to be swapped in.
+/// What an update replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The program files of a release folder.
+    Folder(PathBuf),
+    /// The AppImage file.
+    Image(ImageFile),
+}
+
+impl Place {
+    /// The version Roll back puts in place of `current`.
+    pub fn previous_version(&self, current: &str) -> Option<String> {
+        match self {
+            Place::Folder(dir) => previous_version(dir).map(|(v, _)| v),
+            Place::Image(file) => file.previous(current).map(|(v, _)| v),
+        }
+    }
+
+    /// [`install`], or [`ImageFile::install`].
+    pub fn install(&self, ready: &Ready, current: &str, game: Option<&GameInstall>) -> Result<String, String> {
+        match self {
+            Place::Folder(dir) => install(dir, ready, current, game),
+            Place::Image(file) => file.install(ready, current, game),
+        }
+    }
+
+    /// [`roll_back`], or [`ImageFile::roll_back`].
+    pub fn roll_back(&self, current: &str, game: Option<&GameInstall>) -> Result<String, String> {
+        match self {
+            Place::Folder(dir) => roll_back(dir, current, game),
+            Place::Image(file) => file.roll_back(current, game),
+        }
+    }
+}
+
+/// The release's file an update of this launcher downloads: the AppImage for one that runs
+/// from it (`appimage`), else this system's archive.
+pub fn download_of(latest: &Latest, appimage: bool) -> Option<&Asset> {
+    if appimage {
+        appimage_asset(&latest.assets)
+    } else {
+        choose_asset(&latest.assets, &latest.tag, target()?).map(|(a, _)| a)
+    }
+}
+
+/// A downloaded and checked release, waiting to be swapped in: an unpacked archive (`payload`,
+/// its folder, and the `files` in it), or an AppImage (`payload`, the file itself).
 #[derive(Clone, Debug)]
 pub struct Ready {
     pub version: String,
@@ -843,12 +887,19 @@ pub struct Ready {
     pub staging: PathBuf,
 }
 
-/// Download (unless a checked copy is already staged), check and unpack `latest` into the
-/// cache. Nothing in the install changes.
-pub fn prepare(latest: &Latest, cache: &Path, game: Option<&GameInstall>, send: &dyn Fn(Msg), cancel: &AtomicBool) -> Result<Ready, String> {
+/// Download (unless a checked copy is already staged) and check `latest` into the cache: its
+/// archive, which is unpacked there, or for an AppImage the file that takes its place. Nothing
+/// in `place` changes.
+pub fn prepare(latest: &Latest, place: &Place, cache: &Path, game: Option<&GameInstall>, send: &dyn Fn(Msg), cancel: &AtomicBool) -> Result<Ready, String> {
     send(Msg::Phase(Phase::Checking));
-    let target = target().ok_or("the releases have no archive for this system")?;
-    let (asset, kind) = choose_asset(&latest.assets, &latest.tag, target).ok_or_else(|| format!("v{} has no archive for {target}", latest.version))?;
+    let (asset, kind) = match place {
+        Place::Folder(_) => {
+            let target = target().ok_or("the releases have no archive for this system")?;
+            let (asset, kind) = choose_asset(&latest.assets, &latest.tag, target).ok_or_else(|| format!("v{} has no archive for {target}", latest.version))?;
+            (asset, Some(kind))
+        }
+        Place::Image(_) => (appimage_asset(&latest.assets).ok_or_else(|| format!("v{} has no AppImage", latest.version))?, None),
+    };
     let sums_asset = checksums_asset(&latest.assets).ok_or_else(|| format!("v{} publishes no {CHECKSUMS}, so its download cannot be checked", latest.version))?;
     for (url, name) in [(&asset.browser_download_url, &asset.name), (&sums_asset.browser_download_url, &sums_asset.name)] {
         if !fetchable(url, &latest.tag, name) {
@@ -863,6 +914,13 @@ pub fn prepare(latest: &Latest, cache: &Path, game: Option<&GameInstall>, send: 
     let archive = staging.archive(&asset.name);
     let have = archive.is_file().then(|| sha256_file(&archive).ok()).flatten();
     if have != Some(want) {
+        // The file is a few hundred megabytes: said before they are fetched. On one file system
+        // the download and the new file are the same bytes, on two each needs its own.
+        if let Place::Image(file) = place {
+            for dir in [&staging.dir, file.dir()] {
+                appimage::room(dir, asset.size, appimage::free_space(dir))?;
+            }
+        }
         send(Msg::Phase(Phase::Downloading));
         let part = staging.part(&asset.name);
         let total = asset.size;
@@ -881,6 +939,9 @@ pub fn prepare(latest: &Latest, cache: &Path, game: Option<&GameInstall>, send: 
         }
         fs::rename(&part, &archive).map_err(|e| format!("{}: {e}", archive.display()))?;
     }
+    let Some(kind) = kind else {
+        return Ok(Ready { version: latest.version.clone(), payload: archive, files: Vec::new(), staging: staging.dir });
+    };
     send(Msg::Phase(Phase::Unpacking));
     let payload = unpack(&archive, kind, &staging.unpacked())?;
     let files = list_files(&payload).map_err(|e| format!("{}: {e}", payload.display()))?;
@@ -997,10 +1058,8 @@ mod tests {
         assert_eq!(appimage_asset(&with).unwrap().name, APPIMAGE_FILE);
         // The updater of an unpacked release never takes the AppImage for its archive.
         assert_eq!(choose_asset(&with, "v0.8.0", "x86_64-unknown-linux-gnu").unwrap().1, ArchiveKind::TarGz);
-        let mounted = AppImage::Mounted("/apps/x.AppImage".into());
-        assert_eq!(mounted.update_note(None, &with, "v0.8.0"), mounted.why_not(None));
-        assert!(mounted.why_not(None).contains(APPIMAGE_FILE));
-        let without = mounted.update_note(None, &assets, "v0.8.0");
+        assert_eq!(no_appimage(&with, "v0.8.0"), None);
+        let without = no_appimage(&assets, "v0.8.0").unwrap();
         assert!(without.starts_with("v0.8.0 has no AppImage.") && !without.contains(APPIMAGE_FILE), "{without}");
         assert_eq!(checksums_asset(&assets).unwrap().name, CHECKSUMS);
         // Under the present owner and under the organisation it moves to (#9647).
@@ -1351,18 +1410,18 @@ mod tests {
             }
         };
 
-        let e = prepare(&release("bad"), &cache, None, &send, &AtomicBool::new(false)).unwrap_err();
+        let e = prepare(&release("bad"), &Place::Folder(install.clone()), &cache, None, &send, &AtomicBool::new(false)).unwrap_err();
         assert!(e.contains("does not match its checksum"), "{e}");
         assert!(!Staging::new(&cache, "v0.8.0").unwrap().part(&name).exists(), "the bad download is deleted");
         assert_eq!(read(&install.join(launcher_exe())), format!("{} 0.7.0", launcher_exe()));
 
         msgs.lock().unwrap().clear();
-        let ready = prepare(&release("good"), &cache, None, &send, &AtomicBool::new(false)).unwrap();
+        let ready = prepare(&release("good"), &Place::Folder(install.clone()), &cache, None, &send, &AtomicBool::new(false)).unwrap();
         assert_eq!(*msgs.lock().unwrap(), [Phase::Checking, Phase::Downloading, Phase::Verifying, Phase::Unpacking]);
         assert!(ready.payload.starts_with(updates_dir(&cache)));
         // A second run finds the checked archive staged and downloads nothing.
         msgs.lock().unwrap().clear();
-        let ready = prepare(&release("good"), &cache, None, &send, &AtomicBool::new(false)).unwrap();
+        let ready = prepare(&release("good"), &Place::Folder(install.clone()), &cache, None, &send, &AtomicBool::new(false)).unwrap();
         assert_eq!(*msgs.lock().unwrap(), [Phase::Checking, Phase::Unpacking]);
 
         assert_eq!(install_with_check(&install, &ready), Ok("0.8.0".to_string()));
@@ -1371,6 +1430,50 @@ mod tests {
         assert_eq!(read(&install.join("my notes.txt")), "the player's");
         assert!(!ready.staging.exists(), "the staged copy is removed after the swap");
         assert_eq!(previous_version(&install).unwrap().0, "0.7.0");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// The AppImage's update as the launcher runs it, from a release on a local server: the
+    /// file is replaced, not unpacked; a wrong checksum or a release without one changes nothing.
+    /// A shell script stands in for the AppImage.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_appimage_updates_from_a_local_release() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("served-appimage");
+        let file = d.join("apps").join("My NVForever.AppImage");
+        put(&file, "#!/bin/sh\necho 'nvforever 0.10.0'\n");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        let place = Place::Image(ImageFile::new(&file));
+        let new = b"#!/bin/sh\necho 'nvforever 0.11.0'\n".to_vec();
+        let release = |tag: &str, sum: [u8; 32], with: bool| {
+            let base = serve(vec![(format!("/{APPIMAGE_FILE}"), new.clone()), (format!("/{CHECKSUMS}"), format!("{}  {APPIMAGE_FILE}\n", hex(&sum)).into_bytes())]);
+            let asset = |name: &str, size: usize| Asset { name: name.into(), browser_download_url: format!("{base}/{name}"), size: size as u64 };
+            let mut assets = vec![asset(CHECKSUMS, 100)];
+            assets.extend(with.then(|| asset(APPIMAGE_FILE, new.len())));
+            Latest { version: "0.11.0".into(), tag: tag.into(), url: String::new(), notes: String::new(), assets }
+        };
+        let get = |l: &Latest| {
+            let phases = std::cell::RefCell::new(Vec::new());
+            let r = prepare(l, &place, &d.join("cache"), None, &|m| if let Msg::Phase(p) = m { phases.borrow_mut().push(p) }, &AtomicBool::new(false));
+            (r, phases.into_inner())
+        };
+        let good = <[u8; 32]>::from(Sha256::digest(&new));
+        assert!(get(&release("v0.11.0", good, false)).0.unwrap_err().contains("no AppImage"));
+        assert!(get(&release("v0.11.0", [7; 32], true)).0.unwrap_err().contains("does not match its checksum"));
+        let latest = release("v0.11.0", good, true);
+        let (ready, phases) = get(&latest);
+        assert_eq!(phases, [Phase::Checking, Phase::Downloading, Phase::Verifying]);
+        assert_eq!(read(&file), "#!/bin/sh\necho 'nvforever 0.10.0'\n", "nothing changes before the install");
+        // Asked for again (Try again): the checked file is there, nothing is downloaded.
+        assert_eq!(get(&latest).1, [Phase::Checking]);
+        assert_eq!(place.previous_version("0.10.0"), None);
+        assert_eq!(place.install(&ready.unwrap(), "0.10.0", None), Ok("0.11.0".to_string()));
+        assert_eq!(fs::read(&file).unwrap(), new);
+        let place = Place::Image(ImageFile::new(&file));
+        assert_eq!(place.previous_version("0.11.0").as_deref(), Some("0.10.0"));
+        assert_eq!(place.roll_back("0.11.0", None), Ok("0.10.0".to_string()));
+        assert_eq!(read(&file), "#!/bin/sh\necho 'nvforever 0.10.0'\n");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1397,7 +1500,7 @@ mod tests {
         assert_eq!(appimage_of(&lib, Some(&d.join("other")), Some(&file)), unpacked);
         assert_eq!(appimage_of(&lib, None, Some(&file)), unpacked);
         assert_eq!(appimage_of(&d, Some(&d), Some(&file)), None, "the tree's root is not the launcher's folder");
-        assert!(AppImage::Mounted(file.clone()).why_not(None).contains("download NVForever-x86_64.AppImage"));
+        assert!(AppImage::Mounted(file.clone()).why_not(None).contains("replaces the whole file"));
         assert!(AppImage::Extracted(d.clone()).why_not(None).contains("unpacked AppImage"));
         put(&d.join("Data").join("FalloutNV.esm"), "TES4");
         let game = GameInstall::open(&d).unwrap();
