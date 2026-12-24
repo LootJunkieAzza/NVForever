@@ -221,6 +221,27 @@ conditions are run on.
     alternates songs with whole segments (eight or more in 120 lines, each line once,
     each ending with its line back to RadioHello), RadioBMSegment12 among them.
 
+- **Elijah's station never gets to its ending lines** (#9766; NVDLC01RadioStationElijah,
+  quest NVDLC01RadioElijah 0x0100F2BB):
+  - Its RadioHello lines are the same signal sound with different links, stored in this
+    order [observed: `fnvtool esm decode`, DeadMoney.esm]: 0x01010934 to the first act
+    while NVDLC01MQ01d (0x01013C69, "Return to the Fountain") is not completed; two for the
+    later acts; 0x0101212C to the lines after his trapping (topic 0x01011B12) when
+    NVDLC01MQ03 is completed.
+  - No other script of DeadMoney.esm, line, stage or package script included, names
+    NVDLC01MQ01d [observed: `fnvtool script decompile` over FalloutNV.esm and
+    DeadMoney.esm: only its own stages 10 and 100]. So it is never completed in play, the
+    first line always passes, and the first in stored order wins.
+  - The original does so too [observed: capture `o50x_elijah_end_var_9766`, 2026-12-23, a
+    player's save with Dead Money finished: MQ02 and MQ03 completed, MQ01d not, Elijah not
+    dead]. `bEndBreathing`, which only the ending's last lines set to 1, stayed 0 through
+    six tunings of 40 samples each (30 frames apart). After `CompleteQuest` on MQ01d by
+    console it was 1 by the seventh sample of the first tuning; in `o50r` it read 1
+    from the first look after the same command. Which line sounds was not read: the
+    extender's track functions return nothing for voice lines.
+  - NVForever picks 0x01010934 as well, so it matches. Playing the ending would be a fix
+    of the original's data, not of the engine.
+
 ## 6. Playback (`nvforever --play`, `nvf-play` `radio.rs`)
 
 - A receiver plays while it is on (§4), enabled, not destroyed, its station has a
