@@ -65,12 +65,12 @@ pub const LEAVE_GRACE: f64 = 180.0;
 pub const TALK_REACH: f32 = 700.0;
 
 /// The most lines [`Game::coop_hire_way`] looks at for one hire line [design: a
-/// companion's talk up to its hire is a few dozen lines; Veronica's introduction has under
-/// 50].
+/// cap, so a talk with many ways through it cannot hold up a frame].
 pub const WAY_LINES_MAX: usize = 400;
 
-/// Of those, the most revisits with different learned topics. Prefer unseen lines
-/// because a talk can teach topics in many orders.
+/// Of those, the most revisits with different learned topics [design: a talk can teach its
+/// topics in many orders, so a quarter of [`WAY_LINES_MAX`] goes to lines seen before and
+/// the rest is left to unseen ones].
 pub const WAY_AGAIN_MAX: usize = 100;
 
 /// A line on a way [`Game::coop_hire_way`] looks at.
@@ -861,10 +861,10 @@ impl Game<'_> {
     /// first hire only through its talk: Veronica's hire line (INFO 0x00147789) is reached
     /// only through her introduction (GREETING 0x001467AC and the topics after it), whose
     /// greeting sets the reputation thresholds her quit check reads
-    /// (`VVeronicaBoSRepWarn1`, GLOB 0x00167161, to 6); Boone's (0x0015F30D) answers
+    /// (`VVeronicaBoSRepWarn1`, GLOB 0x00167161, above 0); Boone's (0x0015F30D) answers
     /// CraigBooneComeWithMe, a topic his quest's talk teaches (INFO 0x00096526's Add
-    /// Topics) [observed: FalloutNV.esm]. A line said before (a talk already walked there,
-    /// a Party-mode guest's) counts though Say Once holds it back now
+    /// Topics) [observed: FalloutNV.esm, `fnvtool esm decode` of those records].
+    /// A line said before (a talk already walked there, a Party-mode guest's) counts though Say Once holds it back now
     /// ([`Game::player_link_lines`]).
     pub fn coop_hire_way(&mut self, actor: FormId, info: FormId) -> Option<Vec<FormId>> {
         let greeting = self.data.greeting?;
@@ -892,7 +892,8 @@ impl Game<'_> {
             // first follow-up the speaker can say is said next, and the talk goes on from
             // there ([`Game::next_follow_up`]). Veronica's answer to one of her
             // introduction's choices (INFO 0x001467AD) goes on to INFO 0x001467AE, whose
-            // added topic leads on to her hire [observed: FalloutNV.esm, TCFU and NAME].
+            // added topic leads on to her hire [observed: FalloutNV.esm, TCFU and
+            // NAME, `fnvtool esm decode`].
             if let Some(next) = self.next_follow_up(actor, def) {
                 if next == info {
                     return Some(search.way(at));
