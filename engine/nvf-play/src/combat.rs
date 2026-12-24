@@ -1156,6 +1156,7 @@ pub(crate) fn dismember_check(target: FormId, part: Option<u8>, w: &WeaponStats,
         dir,
         scripted: None,
         roll: None,
+        dressing: false,
     })
 }
 
@@ -2950,6 +2951,7 @@ impl Plugin for CombatPlugin {
             .add_message::<WeaponBroken>()
             .add_message::<ActorFire>()
             .add_message::<ActorStrike>()
+            .init_resource::<crate::dismember::Dressing>()
             .init_resource::<crate::dismember::Dismemberment>()
             .add_message::<crate::dismember::Dismembered>()
             .add_systems(Startup, init_combat)
@@ -8433,9 +8435,9 @@ fn fly(
                     turret_death::blow_up(c, &parts, &mut sim, rt, actor);
                     continue;
                 }
-                CombatRequest::Dismember { actor, location, by, explode } => {
+                CombatRequest::Dismember { actor, location, by, explode, dressing } => {
                     match crate::dismember::scripted_check(c, &parts, &sim, actor, location, by, explode) {
-                        Some(check) => dm.checks.push(check),
+                        Some(check) => dm.checks.push(crate::dismember::Check { dressing, ..check }),
                         None => info!("dismember: KillActor on {actor}: no part at location {location} can go (or its body is not drawn)"),
                     }
                     continue;
