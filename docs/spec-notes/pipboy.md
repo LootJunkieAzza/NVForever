@@ -1750,6 +1750,33 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
     at each end, the file repeated along the line at its 64 × 16 shape at the line's
     height [hypothesis: the tiling; one line per target where there are several]; a
     target nearer than 4 has none (the capture's −2.1 wide line).
+  - **A target in another worldspace is on the map too, at its own coordinates** [observed:
+    capture `p50c_worldmap_other_world_9772`, save nvfgsout, 2026-12-24, #9772; places read
+    from the shots and compared with the records' positions]. The World Map takes every
+    point of the way as if it lay in the worldspace shown, and projects it with that
+    worldspace's numbers:
+    - In Zion (NVDLC02ZionCanyon) with VMQ01 active, the quest marker stands near the
+      picture's left edge, 0.92 to 0.94 of its height down. The door outdoors into the
+      target's interior (0x000E2888 in Primm, at −53872, −51284 in the Mojave) comes out at
+      height 0.937 by Zion's numbers. Across it comes out just off the picture, about 0.03
+      to 0.05 further left than the marker was drawn [not explained: the drawing's nudge
+      and the Pip-Boy's curved screen are not taken out]. No quest marker stands at the
+      door out of Zion (0x0100A66E), beside which the player stood; the compass does point
+      at that door.
+    - The dotted lines draw the whole way, a leg between each two doors. A walk is bright: in
+      Zion a line leaves the marker for where the Northern Passage's Mojave door
+      (0x00157AD4, at −21360, 133103) would be, far above the picture. The jump through the
+      doors is a faint line of smaller dots, from the door on one side to the door on the
+      other. In the Mojave with NVDLC02MQ01 active a bright line runs from the arrow
+      towards the Northern Passage, and the faint one from there to the coordinates of
+      Zion's door on the Mojave's picture. The slopes fit the doors' positions: 0.363
+      across for 1 down read against 0.356; the faint line, nearly upright and so read less
+      closely, 0.058 against 0.046.
+    - In the Divide the way back has several legs, with a round node at each door on the
+      picture; its quest marker was not in view.
+    - So the original's marker there shows no place the player can walk to; only the first
+      leg of the dotted line and the compass lead to the way out. NVForever draws neither the
+      marker nor a line for a target outside the map's family.
   - Not captured: whether the original keeps the marker in its saves (the capture's save
     was made before any marker existed) [hypothesis: it does]. NVForever saves it
     (`custom_map_marker` in the engine's part of a save, the worldspace or cell moved to
