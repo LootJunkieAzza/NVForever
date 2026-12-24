@@ -665,7 +665,7 @@ fn an_unsynced_guest_is_lent_the_bunker_stages_gear_until_it_leaves() {
     let mut save = g.snapshot();
     g.coop_story_to_undo().undo_on(&mut save);
     let save = game(&l).snapshot().with_character_of(&save);
-    let mut g = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &save.sim).unwrap(), g.cfg, &save).unwrap();
+    let mut g = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &save.sim).unwrap(), g.cfg, &save).unwrap();
     g.coop_guest = true;
     assert_eq!(g.world.equip_lock(FormId::PLAYER_REF, collar), Some(EquipLock::NoUnequip));
     for gift in gifts.iter().filter(|gift| kind(&host, gift.item) != Some(ItemKind::Note)) {
@@ -811,7 +811,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // nothing (no claim of NVDLC01MQ01) and its own world never reached the bunker, so the
     // engine gives everything back (`coop_check_out_all`, below); before that, nothing else
     // moved [design, owner 2026-12-09].
-    let mut solo = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut solo = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert!(!solo.coop_checked.is_empty(), "solo: the save holds the strip");
     assert!(solo.coop_weapon_holds().is_empty(), "solo: the strip is no weapon hold, nothing to give back");
     assert_eq!(held(&mut solo, pistol), 0, "solo: the pistol is still in the checkpoint");
@@ -829,7 +829,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // Kept, its own world plays the way out: NVDLC01MQ03 stage 100 takes the collar, and the
     // return trigger (SCPT 0x01013FB4) gives back what the guest handed over in the host's
     // game too (held by the game, not in its own world's container), so nothing is lost.
-    let mut kept = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut kept = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     kept.player.claims.done.entry(mq01).or_default().insert(5);
     kept.quest(mq01).stages_done.insert(5);
     assert!(kept.coop_strip_kept_on_solo_load(), "kept: shared and at that quest state");
@@ -845,7 +845,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
 
     // A guest that really leaves the host inside the Sierra Madre (no way out played): everything
     // every checkpoint holds, the strip's too, is given back (before its leaving save).
-    let mut leaver = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut leaver = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert_eq!(held(&mut leaver, pistol), 0, "left: the pistol is in the checkpoint");
     assert!(held(&mut leaver, collar) > 0, "left: the collar is still on before");
     assert!(leaver.coop_check_out_all() > 0, "left: the checkpoints give the guest's items back");
@@ -855,7 +855,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
 
     // The leave itself asks the same rule as the solo load. No claim of the bunker quest:
     // everything comes back, as above.
-    let mut plain = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut plain = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert!(!plain.coop_strip_kept_on_leave(), "leave, nothing shared: not kept");
     let (n, kept) = plain.coop_check_out_on_leave();
     assert!(n > 0 && !kept, "leave, nothing shared: everything back");
@@ -863,7 +863,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert_eq!(held(&mut plain, collar), 0, "leave, nothing shared: the collar stays in the add-on");
     // Shared progression that claimed the bunker stage (replayed in its own world after the
     // leave): the strip and the collar stay for its own way out [design, owner 2026-12-09].
-    let mut sharer = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut sharer = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     sharer.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
     assert!(sharer.coop_strip_kept_on_leave(), "leave, bunker stage claimed: kept");
     let (n, kept) = sharer.coop_check_out_on_leave();
@@ -878,7 +878,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // The leaving save of a sharer, loaded in its own world: the claimed bunker stage is
     // replayed with where the original has the player at that stage, the Villa's start
     // marker (REFR 0x0100527B, `player.MoveTo DLC01StartMarker` in SCPT 0x01010AF0), collared.
-    let mut arrives = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut arrives = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     arrives.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
     arrives.player.claims.order.push(mq01);
     let (_, kept) = arrives.coop_check_out_on_leave();
@@ -895,7 +895,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert!(held(&mut arrives, collar) > 0, "arrives: collared");
     assert_eq!(held(&mut arrives, pistol), 0, "arrives: its own pistol is still held for the way out");
     // Nothing shared: the replay moves nobody.
-    let mut stays = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let mut stays = fnv_extender::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     let before = stays.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok();
     stays.replay_claims();
     assert_eq!(stays.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok(), before, "nothing shared: the player stays where its own game was");

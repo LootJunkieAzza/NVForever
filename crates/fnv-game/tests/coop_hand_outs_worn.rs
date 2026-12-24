@@ -86,7 +86,7 @@ fn build(plugins: &[Plugin]) -> Fixture {
 }
 
 fn game(f: &Fixture) -> Game<'_> {
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g
 }
@@ -297,7 +297,7 @@ fn reloaded<'a>(f: &'a Fixture, g: &Game) -> Game<'a> {
     let save = game(f).snapshot().with_character_of(&saved(g));
     let save: GameSnapshot = serde_json::from_str(&serde_json::to_string(&save).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &save.sim).unwrap();
-    let mut back = Game::restore(&f.data, world, g.cfg, &save).unwrap();
+    let mut back = fnv_extender::restore(&f.data, world, g.cfg, &save).unwrap();
     back.coop_guest = true;
     back.strip_containers = Some([STRIP].into());
     back
