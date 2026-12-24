@@ -296,7 +296,7 @@ pub(super) struct Repl {
     stages_was: Option<BTreeMap<u32, i16>>,
     /// A guest's: stages the host sent, with whether each is fresh, until their references
     /// are here ([`follow_stages`]).
-    stages_in: BTreeMap<u32, (i16, bool)>,
+    destruction_in: BTreeMap<u32, (i16, bool)>,
     /// A guest's: its own stages are forgotten and the host's hold.
     stages_held: bool,
     /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
@@ -670,12 +670,12 @@ fn follow_stages(r: &mut Repl, sim: &mut nvf_play::sim::SimState, script: Option
             info!("replication: {} destructible(s) this game had damaged are whole until the host says otherwise", own.len());
         }
     }
-    for (reference, (stage, fresh)) in std::mem::take(&mut r.stages_in) {
+    for (reference, (stage, fresh)) in std::mem::take(&mut r.destruction_in) {
         if reference >= GUEST_CREATED {
             warn!("replication: the host's destruction stage for {reference:#010X} is in this game's own numbers: dropped");
         } else if sim.base_of(reference).is_none() {
             // Late by the time it is here: its debris has flown.
-            r.stages_in.insert(reference, (stage, false));
+            r.destruction_in.insert(reference, (stage, false));
         } else if nvf_play::script::with_world(rt, sim, |rt| rt.game.follow_destruction_stage(FormId(reference), i32::from(stage), fresh)) {
             info!("replication: {reference:#010X} is at destruction stage {stage} as in the host's world{}", if fresh { "" } else { " (reached before)" });
         }
@@ -1599,7 +1599,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                 r.hit_companions_in = None;
                 r.early_acts.clear();
                 // Its destruction stages are told again; one it no longer has is not.
-                r.stages_in.clear();
+                r.destruction_in.clear();
                 r.stages_held = false;
                 // Its NPCs' attack counts may start again with it.
                 for t in coop.npcs.values_mut() {
@@ -1643,7 +1643,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             r.poses_in.push((c.reference, bones.clone()));
                         }
                         if let Value::Destruction { stage, fresh } = c.value {
-                            r.stages_in.insert(c.reference, (stage, fresh));
+                            r.destruction_in.insert(c.reference, (stage, fresh));
                         }
                         // The host's destroyed door or activator stays unusable here too.
                         if let (Value::Destroyed(on), Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
