@@ -325,6 +325,53 @@ fn the_co_op_perks_are_offered_only_in_a_co_op_game() {
     assert!(coop.iter().all(|p| sheet.perks.contains(p)), "both in a session");
 }
 
+/// A perk a code mod registers (`GameData::upsert_runtime_perk`, the content registry's
+/// `define-perk`, #6540) is a PERK as a plugin's is: found by FormID and Editor ID,
+/// offered at a level-up from its least level, taken with ranks, read by the perk
+/// functions. When its mod takes it away it is no perk any more, and registering it
+/// again with the same values keeps no second copy.
+#[test]
+fn a_registered_perk_is_a_perk_until_its_mod_takes_it_away() {
+    use fnv_game::levelup::PerkSheet;
+    let f = fixture();
+    let mut g = game(&f);
+    let id = FormId(0xFE7F_8000);
+    let def = fnv_game::data::PerkDef { name: "Night Shift".into(), description: "Ours.".into(), min_level: 4, ranks: 2, playable: true, conditions: Some(Vec::new()), ..Default::default() };
+    let register = || {
+        f.data.upsert_runtime_form_meta(id, *b"PERK", Some("ModNightShift".into()), Some("Night Shift".into()), None);
+        f.data.upsert_runtime_perk(id, def.clone());
+    };
+    assert!(!f.data.is_perk(id) && !f.data.perk_ids().contains(&id));
+    register();
+    assert_eq!(f.data.perk(id), Some(&def));
+    assert_eq!(f.data.by_edid("ModNightShift"), Some(id));
+    let ids = f.data.perk_ids();
+    assert_eq!(ids.iter().filter(|p| **p == id).count(), 1);
+    assert!(ids.contains(&FormId(PERK)), "the plugins' perks are still listed");
+    // The level-up list: there from the start, to take from level 4.
+    assert!(PerkSheet::of_player(&mut g, 3).perks.contains(&id));
+    assert!(!PerkSheet::of_player(&mut g, 3).can_take(id));
+    assert!(PerkSheet::of_player(&mut g, 4).can_take(id));
+    // The perk functions.
+    assert_eq!(n(&mut g, "GetPerkLevel ModNightShift"), 4.0);
+    assert_eq!(n(&mut g, "PlayerREF.HasPerk ModNightShift"), 0.0);
+    q(&mut g, "PlayerREF.AddPerk ModNightShift");
+    assert_eq!(n(&mut g, "PlayerREF.HasPerk ModNightShift"), 1.0);
+    assert_eq!(g.player.perks.get(&id), Some(&1));
+    q(&mut g, "PlayerREF.AddPerk ModNightShift");
+    assert!(!PerkSheet::of_player(&mut g, 10).perks.contains(&id), "every rank taken");
+    // The mod unloads.
+    let kept = f.data.perk(id).map(|p| p as *const _);
+    f.data.remove_runtime_form_meta(id);
+    assert!(!f.data.is_perk(id) && !f.data.perk_ids().contains(&id));
+    g.player.perks.remove(&id);
+    assert!(!PerkSheet::of_player(&mut g, 10).perks.contains(&id));
+    // The next session registers it again: the same definition, not a new one.
+    register();
+    assert_eq!(f.data.perk(id).map(|p| p as *const _), kept);
+    f.data.remove_runtime_form_meta(id);
+}
+
 /// Session `SetPerkLevel`, `SetPerkFlag` (0 trait, 1 playable, 2 hidden), and
 /// `LNSetIsPlayable` on PERK forms must reach `PerkSheet::of_player`, `TraitSheet::of_player`,
 /// `chargen::requirement_line`, ITR `GetPerkEligibility`, `GetAllPerks`, and

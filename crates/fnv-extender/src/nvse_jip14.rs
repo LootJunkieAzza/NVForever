@@ -471,7 +471,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "fireweaponex" => {
             let (Some(r), Some(w)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             let muzzle = text(args, 1).filter(|n| !n.is_empty()).and_then(|n| node_place(g, r, &n, true)).map(|(p, _)| p);
-            g.combat_requests.push(fnv_game::combat::CombatRequest::Fire { from: r, weapon: w, muzzle });
+            g.combat_requests.push(fnv_game::combat::CombatRequest::Fire { from: r, weapon: w, muzzle, aim: None });
             zero
         }
         // A parent idle: the first child whose conditions pass; a child: played whatever

@@ -5,6 +5,9 @@
 
 use crate::common;
 
+#[path = "combat_transitions/under_fire.rs"]
+mod under_fire;
+
 #[path = "combat_transitions/start_combat.rs"]
 mod start_combat;
 

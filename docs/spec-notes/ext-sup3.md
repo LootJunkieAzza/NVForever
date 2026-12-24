@@ -63,7 +63,8 @@ All of them: the section and key in any case [observed: ini.float.case, "Main" f
 supNVSE.ini], a space before a section's bracket [observed: ini.float.space,
 jip_nvse.ini], `\` or `/` in the path [observed: ini.float.backslash], and a `;` comment
 after a value. The file is read through `ModFiles::read_root`: NVForever's own copy
-first, then the game folder's.
+first, then for a `Data\...` path the Data the game sees, then the game folder's
+(file-enumeration-data-roots.md, "Reads of `Data\...` paths").
 
 **Decision**: a path that leaves the game folder (`..`, a drive, a root) is not read and
 gives the missing value, by `mod_files::on_disk` (the charter; PR #1291's review). The

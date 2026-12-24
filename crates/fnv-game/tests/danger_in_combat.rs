@@ -214,3 +214,23 @@ fn get_pc_detection_state_reads_the_sneak_words_state() {
     fights(&mut g, OTHER, FormId::PLAYER_REF);
     both(&mut g, SneakState::Danger, Some(OTHER), 3.0);
 }
+
+/// A fighter that has turned its back still knows of the player (#9215), but the sneak word
+/// goes by detection: no danger until it detects the player again.
+#[test]
+fn a_foe_that_only_still_knows_of_the_player_is_no_danger() {
+    let f = fixture();
+    let mut g = game(&f);
+    fights(&mut g, OTHER, FormId::PLAYER_REF);
+    detects_player(&mut g, OTHER);
+    assert_eq!(g.player_sneak_state(), (SneakState::Danger, Some(OTHER)));
+    let turned = Detection { value: -7.7, band: Band::Noticed, ..Detection::default() };
+    let t = g.time;
+    g.detection.record(OTHER, FormId::PLAYER_REF, turned, t);
+    let a = g.awareness.actors.get_mut(&OTHER).unwrap();
+    a.held.insert(FormId::PLAYER_REF);
+    a.targets.get_mut(&FormId::PLAYER_REF).unwrap().band = Band::Noticed;
+    assert_eq!(a.combat_target().map(|(id, _)| id), Some(FormId::PLAYER_REF), "it still knows of the player");
+    assert_eq!(g.fighting_target_of(OTHER), None);
+    assert_eq!(g.player_sneak_state(), (SneakState::Hidden, None));
+}

@@ -402,6 +402,29 @@ fn an_npcs_held_greet_is_shown_only_at_first() {
     assert!(shown(&g));
 }
 
+/// What the story guard logs of an actor that has not greeted (#9673) names the wait for
+/// a far player, and reading it neither starts nor ends a wait.
+#[test]
+fn the_greeting_state_names_the_wait_for_a_far_player() {
+    let f = fixture_of(plugin_bytes_starting(false, "QCashier", Some("NVDLC02MQ01")));
+    let mut g = game(&f, false);
+    let cashier = FormId(CASHIER_REF);
+    let cell = Some(FormId(CELL));
+    g.world.get(cashier).unwrap().cell = cell;
+    let other = g.world.place(FormId::PLAYER_BASE, cell, [3000.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    g.coop_actors.insert(other, "P2".into());
+    let said = g.greeting_state(cashier);
+    assert!(said.contains("1 of 1 other players not near it") && !said.contains("its greeting waits"), "{said}");
+    assert!(g.coop_story_wait.is_none(), "reading it asks no gate");
+    assert!(g.story_gate_npc(cashier));
+    let said = g.greeting_state(cashier);
+    assert!(said.contains("its greeting waits for 1 of the other players"), "{said}");
+    g.world.get(other).unwrap().pos = [100.0, 0.0, 0.0];
+    assert!(!g.story_gate_npc(cashier));
+    let said = g.greeting_state(cashier);
+    assert!(said.contains("0 of 1 other players not near it") && !said.contains("its greeting waits"), "{said}");
+}
+
 /// Party mode: an ordinary NPC's own greet of the host (a Dialogue package's force greet
 /// or Say To line) waits for every player too, as a story NPC's does; the host's own try
 /// to talk to it does not [design, 2026-12-11: with Party mode on, guests must be

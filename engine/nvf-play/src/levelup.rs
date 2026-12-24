@@ -475,7 +475,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
                 let ok = p.toggle(perk);
                 event = Some(if ok { UiEvent::Picked } else { UiEvent::Refused });
                 let taken = p.chosen.contains(&perk);
-                let name = with_game(script, sim, |g| g.data.perks.get(&perk).map(|p| p.name.clone())).flatten().unwrap_or_default();
+                let name = with_game(script, sim, |g| g.data.perk(perk).map(|p| p.name.clone())).flatten().unwrap_or_default();
                 info!("levelup: {name} {}", if !ok { "refused" } else if taken { "chosen" } else { "given back" });
             }
         }
@@ -545,7 +545,7 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
         return UiEvent::Switch;
     }
     let (page, skills, perks, level) = (m.page, m.skills.clone(), m.perks.clone(), m.level);
-    let perk_names = with_game(script, sim, |g| perks.iter().flat_map(|p| &p.chosen).filter_map(|p| g.data.perks.get(p)).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let perk_names = with_game(script, sim, |g| perks.iter().flat_map(|p| &p.chosen).filter_map(|p| g.data.perk(*p)).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     let done = chargen::finish(script, sim, menus::LEVEL_UP, how, |g| {
         // The skills were written on the way to the perks page.
         if page == Page::Skills {

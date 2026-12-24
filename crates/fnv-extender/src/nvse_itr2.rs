@@ -555,7 +555,7 @@ impl NvseItr2Own for Game<'_> {
     }
 
     fn eligibility_map(&mut self, p: FormId, e: &Eligibility) -> XVal {
-        let name = self.data.perks.get(&p).map(|d| d.name.clone()).unwrap_or_default();
+        let name = self.data.perk(p).map(|d| d.name.clone()).unwrap_or_default();
         let (blockers, indeterminate) = (self.reqs(&e.blockers), self.reqs(&e.indeterminate));
         smap(
             self,
@@ -618,7 +618,7 @@ impl NvseItr2Own for Game<'_> {
     /// Every perk, by least level then name (the level-up menu's order).
     fn perks_in_order(&self) -> Vec<FormId> {
         let mut ps: Vec<(u8, String, FormId)> =
-            self.data.perks.keys().filter_map(|&id| self.perk_def(id).map(|d| (d.min_level, d.name.to_lowercase(), id))).collect();
+            self.data.perk_ids().into_iter().filter_map(|id| self.perk_def(id).map(|d| (d.min_level, d.name.to_lowercase(), id))).collect();
         ps.sort();
         ps.into_iter().map(|(_, _, id)| id).collect()
     }
@@ -1303,7 +1303,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // ---- perks ----
         // `perk [delta] [flags]` [documented: GetPerkEligibility]; 0 for no perk.
         "getperkeligibility" | "getperkblockers" => {
-            let Some(p) = form(args, 0).filter(|p| g.data.perks.contains_key(p)) else { return Some(Ok(zero)) };
+            let Some(p) = form(args, 0).filter(|p| g.data.is_perk(*p)) else { return Some(Ok(zero)) };
             let d = g.delta_of(args.get(1));
             let Some(e) = g.eligibility(p, &d, num(args, 2, 0.0) as i64) else { return Some(Ok(zero)) };
             if name == "getperkblockers" {
@@ -1335,7 +1335,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // `perk [flags]`: the perk data gates, the top-level requirements and the entry
         // points' filters [documented: GetPerkConditions; flags change nothing].
         "getperkconditions" => {
-            let Some(p) = form(args, 0).filter(|p| g.data.perks.contains_key(p)) else { return Some(Ok(zero)) };
+            let Some(p) = form(args, 0).filter(|p| g.data.is_perk(*p)) else { return Some(Ok(zero)) };
             let items = g.perk_conditions(p);
             list(g, items)
         }
@@ -1347,7 +1347,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let flags = num(args, 2, 0.0) as i64;
             let mut items = Vec::new();
             // In FormID order [observed: itr probes, the pistol's six perks].
-            let mut perks: Vec<FormId> = g.data.perks.keys().copied().collect();
+            let mut perks: Vec<FormId> = g.data.perk_ids().into_iter().collect();
             perks.sort();
             for p in perks {
                 let Some(def) = g.perk_def(p) else { continue };
@@ -1429,7 +1429,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                     ));
                 }
                 let matched = list(g, ms);
-                let pname = g.data.perks.get(&p).map(|d| d.name.clone()).unwrap_or_default();
+                let pname = g.data.perk(p).map(|d| d.name.clone()).unwrap_or_default();
                 let (blockers, indeterminate) = (g.reqs(&el.blockers), g.reqs(&el.indeterminate));
                 items.push(smap(
                     g,
