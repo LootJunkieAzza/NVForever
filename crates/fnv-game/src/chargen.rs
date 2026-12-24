@@ -434,7 +434,7 @@ impl TraitSheet {
                 if held == 0 {
                     let after = crate::perks::gain_rank(g, t);
                     tracing::info!("chargen: takes the trait {}", g.data.name(t));
-                    g.perk_event(t, true, 0, after);
+                    (crate::ext_calls::EXTENDER.perk_event)(g, t, true, 0, after);
                     changed = true;
                 } else if held > 1 {
                     g.player.perks.insert(t, 1);
@@ -446,7 +446,7 @@ impl TraitSheet {
                 g.player.perk_order.retain(|&p| p != t);
                 if held > 0 {
                     tracing::info!("chargen: gives back the trait {}", g.data.name(t));
-                    g.perk_event(t, false, 0, 0);
+                    (crate::ext_calls::EXTENDER.perk_event)(g, t, false, 0, 0);
                 }
                 changed = true;
             }
@@ -462,7 +462,7 @@ impl TraitSheet {
 pub fn requirements_met(g: &mut Game, perk: FormId) -> bool {
     let Some(conds) = g.perk_def(perk).and_then(|p| p.conditions.clone()) else { return true };
     // A list a script changed (One111's SetConditionFormThree… with −1, `crate::nvse_one111`).
-    let conds = g.condition_list(crate::nvse_one111::ListKey::Three(perk, -1, 0), &conds).into_owned();
+    let conds = g.condition_list(crate::ext_state::nvse_one111::ListKey::Three(perk, -1, 0), &conds).into_owned();
     g.conditions_pass(&conds, Some(FormId::PLAYER_REF), None, "trait requirement")
 }
 
@@ -522,7 +522,7 @@ pub fn requirement_line(g: &Game, perk: FormId) -> String {
         _ => String::new(),
     };
     let record: &[Condition] = p.and_then(|p| p.conditions.as_deref()).unwrap_or_default();
-    let conds = g.condition_list(crate::nvse_one111::ListKey::Three(perk, -1, 0), record);
+    let conds = g.condition_list(crate::ext_state::nvse_one111::ListKey::Three(perk, -1, 0), record);
     if conds.is_empty() {
         line.push_str("--");
         return line;
