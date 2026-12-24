@@ -340,12 +340,16 @@ thread_local! {
     /// The see-through panels' alpha this frame: 255 (opaque) unless a background picture is
     /// drawn under them.
     static PANEL_ALPHA: Cell<u8> = const { Cell::new(255) };
+    /// Whether each of them is one even ground, not a backing behind each thing on it.
+    static PANELS_EVEN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Sets the see-through panels' alpha for this frame ([`see_through`]).
+/// Sets the see-through panels' alpha for this frame ([`see_through`]), and whether they are `even`
+/// ([`clear`]).
 #[cfg(feature = "desktop")]
-pub fn set_panel_alpha(alpha: u8) {
+pub fn set_panels(alpha: u8, even: bool) {
     PANEL_ALPHA.set(alpha);
+    PANELS_EVEN.set(even);
 }
 
 /// A backing's fill over this frame's background picture: `fill` at the frame's alpha, blended
@@ -360,11 +364,13 @@ pub fn see_through(fill: Color32) -> Color32 {
 
 /// A see-through panel's own fill (the window's background, the top, side and bottom bars):
 /// `fill`, or clear while a background picture is drawn, so the picture shows at full strength
-/// wherever the panel draws nothing; what it draws gets a backing ([`backed`]).
+/// wherever the panel draws nothing; what it draws gets a backing ([`backed`]). With even panels it is
+/// `fill` at the frame's alpha, all over, and nothing on it needs a backing.
 #[cfg(feature = "desktop")]
 pub fn clear(fill: Color32) -> Color32 {
     match PANEL_ALPHA.get() {
         255 => fill,
+        _ if PANELS_EVEN.get() => see_through(fill),
         _ => Color32::TRANSPARENT,
     }
 }
@@ -375,7 +381,7 @@ pub fn clear(fill: Color32) -> Color32 {
 /// the picture shows untouched between them.
 #[cfg(feature = "desktop")]
 pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    if PANEL_ALPHA.get() == 255 {
+    if PANEL_ALPHA.get() == 255 || PANELS_EVEN.get() {
         return add(ui);
     }
     behind(ui, see_through(fill), add)
@@ -605,19 +611,27 @@ impl Scanlines {
     }
 }
 
-/// Scanlines over the whole window: a dark line every 3 points, painted on top and never
-/// taking input.
+/// Scanlines over the whole window, painted on top and never taking input.
 #[cfg(feature = "desktop")]
 pub fn scanlines(ctx: &egui::Context, level: Scanlines) {
     if level == Scanlines::Off {
         return;
     }
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("scanlines")));
-    let r = ctx.content_rect();
+    scanlines_in(&painter, ctx.content_rect(), 0.0, level);
+}
+
+/// Scanlines over `screen`, whose corners are `corner` round: a dark line every 3 points of the window.
+#[cfg(feature = "desktop")]
+pub fn scanlines_in(painter: &egui::Painter, screen: egui::Rect, corner: f32, level: Scanlines) {
     let line = Stroke::new(1.0, Color32::from_black_alpha(level.alpha()));
-    let mut y = r.top() + 1.5;
-    while y < r.bottom() {
-        painter.hline(r.x_range(), y, line);
+    let first = painter.ctx().content_rect().top() + 1.5;
+    let mut y = first + ((screen.top() - first) / 3.0).ceil().max(0.0) * 3.0;
+    while level != Scanlines::Off && y < screen.bottom() {
+        // How far the line is into a corner, and how much of it the corner cuts off there.
+        let into = (corner - (y - screen.top()).min(screen.bottom() - y)).max(0.0);
+        let cut = corner - (corner * corner - into * into).max(0.0).sqrt();
+        painter.hline(screen.x_range().shrink(cut), y, line);
         y += 3.0;
     }
 }
@@ -1059,9 +1073,9 @@ mod tests {
     /// One headless frame of a panel drawing a label, at panel alpha `alpha`: the panel's own
     /// fill, every filled rectangle drawn and where the label's words were drawn.
     #[cfg(feature = "desktop")]
-    fn panel_frame(alpha: u8) -> (Color32, Vec<(egui::Rect, Color32)>, egui::Rect) {
+    fn panel_frame(alpha: u8, even: bool) -> (Color32, Vec<(egui::Rect, Color32)>, egui::Rect) {
         let ctx = egui::Context::default();
-        set_panel_alpha(alpha);
+        set_panels(alpha, even);
         let fill = clear(CLASSIC.bg);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
@@ -1071,7 +1085,7 @@ mod tests {
                 });
             });
         });
-        set_panel_alpha(255);
+        set_panels(255, false);
         fn rects(s: &egui::Shape, out: &mut Vec<(egui::Rect, Color32)>, text: &mut egui::Rect) {
             match s {
                 egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
@@ -1092,16 +1106,45 @@ mod tests {
     #[test]
     fn a_panel_backs_what_it_draws_only_over_a_picture() {
         // No picture: the panel is opaque and nothing is added.
-        let (fill, rects, _) = panel_frame(255);
+        let (fill, rects, _) = panel_frame(255, false);
         assert_eq!(fill, CLASSIC.bg);
         assert!(rects.iter().all(|(_, c)| *c == CLASSIC.bg), "{rects:?}");
         // A picture: the panel is clear and its label sits on a backing at the frame's alpha.
-        let (fill, rects, label) = panel_frame(200);
+        let (fill, rects, label) = panel_frame(200, false);
         assert_eq!(fill, Color32::TRANSPARENT);
         let backing = crate::readable::panel_fill(CLASSIC.bg, 200);
         assert!(rects.iter().any(|(r, c)| *c == backing && r.contains_rect(label.expand(BACKING_PAD - 0.5))), "{rects:?} {label:?}");
         // Only behind what is drawn: the panel's empty lower half stays clear.
         assert!(rects.iter().filter(|(_, c)| *c == backing).all(|(r, _)| r.bottom() < 150.0), "{rects:?}");
+        // Even panels: one ground over all of it at the same alpha, and nothing twice as solid.
+        let (fill, rects, _) = panel_frame(200, true);
+        assert_eq!(fill, backing);
+        let grounds: Vec<_> = rects.iter().filter(|(_, c)| *c != Color32::TRANSPARENT).collect();
+        assert!(matches!(grounds[..], [(r, c)] if *c == backing && r.height() == 300.0), "{rects:?}");
+        assert_eq!(panel_frame(255, true).0, CLASSIC.bg, "no picture, no difference");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn scanlines_stay_in_a_screen_with_round_corners() {
+        let ctx = egui::Context::default();
+        let (window, screen) = (egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)), egui::Rect::from_min_max(egui::pos2(50.0, 40.0), egui::pos2(350.0, 260.0)));
+        let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let lines = |level| {
+            let mut out = ctx.run_ui(input.clone(), |ui| scanlines_in(ui.painter(), screen, 20.0, level));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|c| if let egui::Shape::LineSegment { points: [a, b], .. } = c.shape { Some((a, b)) } else { None }).collect::<Vec<_>>()
+        };
+        assert!(lines(Scanlines::Off).is_empty());
+        let all = lines(Scanlines::Strong);
+        assert!(all.len() > 70 && all.windows(2).all(|w| w[1].0.y - w[0].0.y == 3.0), "{all:?}");
+        for (a, b) in &all {
+            assert!(screen.contains(*a) && screen.contains(*b) && (a.x - screen.left() - (screen.right() - b.x)).abs() < 0.01, "{a} {b}");
+            // On the round of the corner, and as wide as the screen between the corners.
+            let into = (20.0 - (a.y - screen.top()).min(screen.bottom() - a.y)).max(0.0);
+            let x = 20.0 - (a.x - screen.left());
+            assert!((x.hypot(into) - 20.0).abs() < 0.01, "{a}");
+        }
     }
 
     /// The merge's cost at the cap, both apart and in one chain. Measured well under 1 ms on a

@@ -76,6 +76,11 @@ pub struct Slice {
     pub insets: Insets,
     /// How far in from each side what is on it stands, in the same pixels.
     pub text: Insets,
+    /// How wide its rim is at each side, in the same pixels: inside it is a button's face, or the
+    /// screen a page shows on. Where the picture does not say, `text`.
+    pub face: Insets,
+    /// How round the corners of that are, in the same pixels.
+    pub corner: u32,
     /// The picture's pixels per point: 1 or 2.
     pub density: u8,
     pub edge: EdgeMode,
@@ -94,7 +99,16 @@ impl Slice {
 
     /// How far in from each side what is on it stands, in points.
     pub fn margin(&self) -> MarginF32 {
-        let [left, top, right, bottom] = [self.text.left, self.text.top, self.text.right, self.text.bottom].map(|v| self.points(v));
+        self.sides(self.text)
+    }
+
+    /// How wide its rim is at each side, in points.
+    pub fn rim(&self) -> MarginF32 {
+        self.sides(self.face)
+    }
+
+    fn sides(&self, of: Insets) -> MarginF32 {
+        let [left, top, right, bottom] = [of.left, of.top, of.right, of.bottom].map(|v| self.points(v));
         MarginF32 { left, right, top, bottom }
     }
 }
@@ -110,11 +124,14 @@ pub struct Metrics {
     pub bottom_bar_height: f32,
     pub bottom_bar_padding: f32,
     pub warning_padding: f32,
+    /// Where the place for the theme's dropdown ends in the top bar's picture, from the bar's left
+    /// end. 0: the picture has none.
+    pub theme_box_end: f32,
 }
 
 impl Default for Metrics {
     fn default() -> Metrics {
-        Metrics { top_bar_height: 60.0, content_margin: 16.0, card_margin: 16.0, side_bar_margin: 12.0, bottom_bar_height: 56.0, bottom_bar_padding: 4.0, warning_padding: 0.0 }
+        Metrics { top_bar_height: 60.0, content_margin: 16.0, card_margin: 16.0, side_bar_margin: 12.0, bottom_bar_height: 56.0, bottom_bar_padding: 4.0, warning_padding: 0.0, theme_box_end: 0.0 }
     }
 }
 
@@ -380,11 +397,11 @@ mod tests {
 
     /// [`nine_slice`] with what makes up its cut one by one.
     fn sliced(dest: Rect, size: [u32; 2], insets: Insets, density: u8, ppp: f32, edge: EdgeMode) -> Vec<SliceQuad> {
-        nine_slice(dest, &Slice { size, insets, text: Insets::ZERO, density, edge }, ppp)
+        nine_slice(dest, &Slice { size, insets, text: Insets::ZERO, face: Insets::ZERO, corner: 0, density, edge }, ppp)
     }
 
     fn joined(dest: Rect, size: [u32; 2], insets: Insets, density: u8, ppp: f32, edge: EdgeMode) -> Vec<Joint> {
-        joints(dest, &Slice { size, insets, text: Insets::ZERO, density, edge }, ppp)
+        joints(dest, &Slice { size, insets, text: Insets::ZERO, face: Insets::ZERO, corner: 0, density, edge }, ppp)
     }
 
     fn assert_quads_valid(quads: &[SliceQuad], dest: Rect, ppp: f32) {

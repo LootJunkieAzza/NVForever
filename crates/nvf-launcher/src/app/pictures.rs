@@ -4,7 +4,7 @@
 
 use super::themes::Editor;
 use super::*;
-use crate::custom_theme::{self as custom, Custom, Fit, Picture, PARTS};
+use crate::custom_theme::{self as custom, Custom, Fit, Panels, Picture, PARTS};
 use crate::picture_loader::{self as loader, Event, Loader, Request, Slot, Source};
 use crate::readable::{self, Floor};
 use crate::theme::Palette;
@@ -417,7 +417,7 @@ impl App {
         // A style has bars and frames of its own, so the theme's picture rests under it.
         if self.styled() {
             self.pictures.hidden = None;
-            theme::set_panel_alpha(255);
+            theme::set_panels(255, false);
             return;
         }
         let palette = theme::shown();
@@ -426,6 +426,7 @@ impl App {
         let in_use = self.custom_in_use().and_then(|c| c.picture.as_ref());
         let (settings, slot) = frame_source(showing_draft, draft, in_use);
         let drawn = self.pictures.at(slot).drawn().map(|(t, size, range)| (t.clone(), size, range));
+        let even = settings.as_ref().is_some_and(|s| s.panels().0 == Panels::Even);
         let mut alpha = 255;
         let mut hidden = None;
         if let (Some(settings), Some((texture, size, range))) = (settings, drawn) {
@@ -447,7 +448,7 @@ impl App {
             }
         }
         self.pictures.hidden = hidden;
-        theme::set_panel_alpha(alpha);
+        theme::set_panels(alpha, even);
     }
 
     /// The dropdown's note on the theme in use's picture: why it is not shown, or hidden.
@@ -642,11 +643,7 @@ impl App {
             return;
         }
         let Some(ed) = self.themes.editor.as_mut() else { return };
-        let settings = ed.draft.picture.get_or_insert_default();
-        settings.set_file("", false);
-        for (k, v) in Picture::new("", false).0 {
-            settings.0.entry(k).or_insert(v);
-        }
+        ed.draft.picture.get_or_insert_with(|| Picture::new("", false)).set_file("", false);
         ed.draft.extra.remove("picture");
         ed.pick = Some(Want::Picked(path));
         self.pictures.draft.retry = true;

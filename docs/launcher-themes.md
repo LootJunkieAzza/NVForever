@@ -13,7 +13,7 @@ title at the top left of the launcher, beside **Launcher**. It offers:
   optional scanlines.
 
 **Scanlines** in the same dropdown (**Off**, **Subtle**, **Strong**) draws lines across the window
-like an old monitor. It works in themes that offer scanlines and is greyed in the others.
+like an old monitor, or only across the page's screen while a style is on. It works in themes that offer scanlines and is greyed in the others.
 
 The built-in themes never change: your own themes are copies.
 
@@ -85,13 +85,15 @@ the name of a built-in theme.
      theme's folder**; **Refresh** reads the folder again.
 3. **Fit**: **Cover** fills the window and cuts what sticks out, **Contain** shows the whole picture
    with bars in the background colour, **Stretch** fills the window and changes the picture's shape.
-4. **Panel opacity** sets how solid the backing behind the launcher's text is. The picture shows at
-   full strength wherever the launcher draws nothing: the gaps between cards, the sidebar's empty
-   space, round the text of the top and bottom bars. The line under the slider says how low it can
+4. **Panels**: **Even** lets the picture show evenly through the page and the bars. **Behind items** puts
+   a backing only behind what the launcher draws, and the picture shows at full strength everywhere
+   else: the gaps between cards, the sidebar's empty space, round the text of the top and bottom bars.
+   A theme made before there was this choice keeps **Behind items** until you change it.
+5. **Panel opacity** sets how solid the panels are, in both. The line under the slider says how low it can
    go ("Lower than 80 % makes text hard to read."): the launcher works that out from your colours and
    from the picture's own darkest and brightest colours, so a dark or plain picture allows a lower
    opacity than a busy one.
-5. **Save & Apply** copies the picture into the theme's folder (as `background.png`, `.jpg` or
+6. **Save & Apply** copies the picture into the theme's folder (as `background.png`, `.jpg` or
    `.webp`) and keeps it with the theme. **Remove** takes it off; the launcher's own copy goes to the
    bin when you save.
 
@@ -119,7 +121,7 @@ on Windows, a path and **Use** elsewhere).
   sidebar and the Settings tabs) each take a picture. Each can also have a **hover** and a
   **pressed** picture; without them the picture gets a light tint on hover and a dark one when
   pressed. The picture is stretched to the button.
-- The red and gold buttons, the theme's **Reset**, dropdowns, menus and dialogs keep their own look.
+- The red and gold buttons, dropdowns, menus and dialogs keep their own look.
 - The label sits on a plate in the button's colour, only as solid as it needs to be to stay
   readable (4.5:1). On a picture that is easy to read on, there is no plate.
 - **Window icon** replaces the launcher's icon, in the title bar and the taskbar, while the theme
@@ -149,9 +151,9 @@ themes: the dropdown's themes are greyed while it is open.
 
 ## Get back to a built-in theme
 
-- Press **Reset** beside the theme dropdown (shown while your own theme is in use): it switches
+- Pick **Back to …** at the end of the theme dropdown (shown while your own theme is in use): it switches
   to the built-in theme yours was made from. Your theme is kept.
-- Or pick any theme in the dropdown.
+- Or pick any theme in the list above it.
 - By hand: with the launcher closed, set `Theme=classic` under `[Launcher]` in `NVForever.ini`
   (in `Documents\My Games\NVForever` on Windows, `~/.local/share/nvforever` on Linux, or
   under `NVFOREVER_HOME` when it is set). An empty `Style=` there turns the style off.
@@ -186,12 +188,12 @@ says so when it starts). Abbreviated, not a complete file:
   "simple": { "background": "#FF69B4", "accent": "#7A1FA2" },
   "palette": { "bg": "#FF69B4", "text": "#010102", "gold": "#7A1FA2" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "panel_opacity": 85, "copied": true }
+  "picture": { "file": "background.png", "fit": "cover", "panels": "even", "panel_opacity": 85, "copied": true }
 }
 ```
 
 Colours missing from the file come from the built-in theme in `based_on`. In `picture`, `file` is a
-file in the theme's own folder, `fit` is `cover`, `contain` or `stretch`, and `panel_opacity` is the
+file in the theme's own folder, `fit` is `cover`, `contain` or `stretch`, `panels` is `even` or `items`, and `panel_opacity` is the
 opacity asked for in percent (the launcher never draws below the readable one). `copied` marks a file
 the launcher copied there, the only kind it ever replaces or deletes.
 

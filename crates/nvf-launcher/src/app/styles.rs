@@ -239,7 +239,7 @@ mod tests {
             let height = theme::scoped(&egui::Context::default(), t.palette, || {
                 let ctx = egui::Context::default();
                 theme::apply(&ctx);
-                let view = Dropdown { styles: &THREE, style: Some("a"), trouble: None, editing: false, in_use: "custom:1", customs: &customs, editable: Some("Theme 1") };
+                let view = Dropdown { styles: &THREE, style: Some("a"), trouble: None, editing: false, in_use: "custom:1", customs: &customs, editable: Some(("Theme 1", t)) };
                 let draw = |ui: &mut egui::Ui| {
                     ui.scope(|ui| {
                         ui.set_max_width(160.0);

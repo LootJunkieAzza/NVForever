@@ -7,13 +7,13 @@
   "side_bar": {"file": "side_bar.webp", "insets": [16, 63, 16, 64], "edge": "repeat"},
   "bottom_bar": {"file": "bottom_bar.webp", "insets": [57, 20, 58, 20], "edge": "repeat", "text": [16, 12, 16, 8]},
   "message_frame": {"file": "message_frame.webp", "insets": [24, 20, 40, 20], "text": [16, 12, 34, 12]},
-  "content_frame": {"file": "content_frame.webp", "insets": [66, 70, 78, 72], "edge": "tile", "text": [20, 26, 34, 28]},
+  "content_frame": {"file": "content_frame.webp", "insets": [66, 70, 78, 72], "face": [10, 13, 22, 15], "corner": 12, "edge": "tile", "text": [20, 26, 34, 28]},
   "card_frame": {"file": "card_frame.webp", "insets": [15, 15, 15, 15]},
   "text_box_frame": {"file": "text_box_frame.webp", "insets": [10, 10, 10, 10]},
   "heading_ornament": {"file": "heading_ornament.webp", "insets": [100, 0, 48, 0]},
   "warning_plate": {"file": "warning_plate.webp", "insets": [22, 20, 22, 20], "text": [28, 17, 28, 17]},
-  "button": {"normal": {"file": "button.webp", "insets": [12, 12, 12, 12]}},
-  "page_button": {"normal": {"file": "page_button.webp", "insets": [14, 14, 14, 14]}, "selected": {"file": "page_button_open.webp", "insets": [24, 20, 24, 20], "text": [12, 8, 14, 8]}},
-  "main_button": {"normal": {"file": "main_button.webp", "insets": [16, 10, 16, 10], "text": [12, 8, 12, 8]}},
+  "button": {"normal": {"file": "button.webp", "insets": [12, 12, 12, 12], "face": [4, 4, 4, 4]}},
+  "page_button": {"normal": {"file": "page_button.webp", "insets": [14, 14, 14, 14], "face": [3, 3, 3, 3]}, "selected": {"file": "page_button_open.webp", "insets": [24, 20, 24, 20], "face": [5, 5, 5, 5], "text": [12, 8, 14, 8]}},
+  "main_button": {"normal": {"file": "main_button.webp", "insets": [16, 10, 16, 10], "face": [8, 5, 8, 7], "text": [12, 8, 12, 8]}},
   "icons": {"home": {"file": "icon_home.webp"}, "settings": {"file": "icon_settings.webp"}, "mods": {"file": "icon_mods.webp"}, "coop": {"file": "icon_coop.webp"}, "benchmark": {"file": "icon_benchmark.webp"}, "website": {"file": "icon_website.webp"}, "github": {"file": "icon_github.webp"}, "game": {"file": "icon_game.webp"}, "code_mods": {"file": "icon_code_mods.webp"}, "introduction": {"file": "icon_introduction.webp"}}
 }

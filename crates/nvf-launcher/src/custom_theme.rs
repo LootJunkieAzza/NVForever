@@ -125,6 +125,40 @@ pub fn part_side(part: usize) -> u32 {
 /// The panels' opacity over a new picture, in whole percent, before the readability floor.
 pub const DEFAULT_OPACITY: i64 = 85;
 
+/// How the launcher's panels lie over a background picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panels {
+    /// The page and each bar are one see-through panel.
+    Even,
+    /// A backing behind each thing they draw, and the picture untouched between.
+    Items,
+}
+
+impl Panels {
+    pub const ALL: [Panels; 2] = [Panels::Even, Panels::Items];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Panels::Even => "even",
+            Panels::Items => "items",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Panels::Even => "Even",
+            Panels::Items => "Behind items",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Panels::Even => "The picture shows evenly through the page and the bars.",
+            Panels::Items => "Only what the launcher draws has a backing. The picture shows at full strength between.",
+        }
+    }
+}
+
 /// Sets `items` in `m`; a key it has keeps its place in the file.
 fn put(m: &mut Map<String, Value>, items: impl IntoIterator<Item = (&'static str, Value)>) {
     m.extend(items.into_iter().map(|(k, v)| (k.to_string(), v)));
@@ -135,7 +169,7 @@ fn object(m: &Map<String, Value>, key: &str) -> Option<Map<String, Value>> {
     m.get(key)?.as_object().cloned()
 }
 
-/// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`,
+/// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`, `panels`,
 /// `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
 /// replace or remove it). Kept as the file holds it; unknown keys and values stay.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -145,7 +179,7 @@ impl Picture {
     /// A picture `file` in the theme's folder, with the default fit and opacity.
     pub fn new(file: &str, copied: bool) -> Picture {
         let mut m = Map::new();
-        put(&mut m, [("file", file.into()), ("fit", Fit::Cover.key().into()), ("panel_opacity", DEFAULT_OPACITY.into()), ("copied", copied.into())]);
+        put(&mut m, [("file", file.into()), ("fit", Fit::Cover.key().into()), ("panels", Panels::Even.key().into()), ("panel_opacity", DEFAULT_OPACITY.into()), ("copied", copied.into())]);
         Picture(m)
     }
 
@@ -170,6 +204,19 @@ impl Picture {
 
     pub fn set_fit(&mut self, fit: Fit) {
         self.0.insert("fit".into(), fit.key().into());
+    }
+
+    /// How the panels lie over it: behind the items for a missing value (a theme from before there was
+    /// a choice) or an unknown one; `false` beside it when the value is not one this launcher knows.
+    pub fn panels(&self) -> (Panels, bool) {
+        match self.0.get("panels").and_then(Value::as_str).and_then(|k| Panels::ALL.into_iter().find(|p| p.key() == k)) {
+            Some(p) => (p, true),
+            None => (Panels::Items, !self.0.contains_key("panels")),
+        }
+    }
+
+    pub fn set_panels(&mut self, panels: Panels) {
+        self.0.insert("panels".into(), panels.key().into());
     }
 
     /// The opacity the player asked for, in percent: an integer as written (drawing clamps
@@ -966,6 +1013,14 @@ mod tests {
         q.set_fit(Fit::Contain);
         q.set_request(40);
         assert_eq!((q.fit(), q.request()), ((Fit::Contain, true), 40));
+        // Even for a new picture; a theme saved before there was a choice stays as it was.
+        assert_eq!(p.panels(), (Panels::Even, true));
+        q.set_panels(Panels::Items);
+        assert_eq!(q.panels(), (Panels::Items, true));
+        q.0.remove("panels");
+        assert_eq!(q.panels(), (Panels::Items, true));
+        q.0.insert("panels".into(), "glass".into());
+        assert_eq!(q.panels(), (Panels::Items, false));
         assert!(Fit::ALL.iter().all(|f| !f.label().is_empty() && f.label().to_lowercase() == f.key()));
         back.remove_picture();
         let gone = Custom::from_json("Pic", &back.to_json()).unwrap();

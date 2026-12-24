@@ -365,8 +365,8 @@ passes the same contrast tests (`src/theme.rs`); the Android launcher stays Clas
 theme editor: **Simple** (a Background and an Accent; the rest is worked out to stay readable) or
 **Advanced** (every colour and the look switches), **Show** to see the edits across the launcher,
 **Save & Apply** to keep them. Player themes live in `<home>\themes\<name>\theme.json`, are listed
-in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use a
-**Reset** button beside the dropdown goes back to the built-in it was made from
+in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use
+**Back to …** in the dropdown goes back to the built-in it was made from
 [design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
 
 **Styles** in the same dropdown are looks: frames, bars, buttons and icons, drawn in the colours of

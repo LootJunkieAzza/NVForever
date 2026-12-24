@@ -5,12 +5,12 @@ use super::*;
 use super::parts::PartAct;
 use super::pictures::{in_folder, part, part_in_folder, Load, PicAct, PicView, Want, LOADING};
 use super::styles::style_rows;
-use crate::custom_theme::{self as custom, Custom, Fit, ICON_PART, PARTS};
+use crate::custom_theme::{self as custom, Custom, Fit, Panels, ICON_PART, PARTS};
 use crate::readable::{self, Floor};
 use crate::skin::{BuiltIn, Trouble, STYLES};
 use crate::picture_loader::Slot;
 use crate::skin_paint;
-use crate::theme::{builtin, Field, Palette, THEMES};
+use crate::theme::{builtin, Field, Palette, Theme, THEMES};
 use crate::theme_picture::Reason;
 
 /// `[Launcher] ThemeUpdateSeen`: the update popups already shown ([`custom::seen_with`]).
@@ -18,7 +18,7 @@ const SEEN_KEY: &str = "ThemeUpdateSeen";
 /// The most the dropdown's list of themes takes before it scrolls (points).
 const THEME_LIST_HEIGHT: f32 = 200.0;
 /// The same with the styles under it, so that all of the dropdown fits the smallest window.
-const THEME_LIST_HEIGHT_STYLES: f32 = 160.0;
+const THEME_LIST_HEIGHT_STYLES: f32 = 130.0;
 /// Why nothing can be switched while the editor is open.
 pub(super) const CLOSE_EDITOR: &str = "Close the theme editor first.";
 /// The editor's standing line.
@@ -182,8 +182,7 @@ impl App {
     }
 
     /// The theme dropdown under the title: the built-ins, the player's themes, the styles,
-    /// the scanlines switch, then Customise… and Edit…; beside it the way back while a custom theme is in
-    /// use. Drawn in the built-in's colours whenever the colours on screen fail the table: a
+    /// the scanlines switch, then Customise…, Edit… and the way back while a custom theme is in use. Drawn in the built-in's colours whenever the colours on screen fail the table: a
     /// saved theme or the editor's Show preview.
     pub(super) fn theme_picker(&mut self, ui: &mut egui::Ui) {
         let fallback = readable::fails(&theme::shown()).then(|| match &self.themes.editor {
@@ -229,29 +228,21 @@ impl App {
         for n in [self.themes.note.clone(), self.style_note(), self.picture_note()].into_iter().flatten() {
             hover = format!("{hover}\n{n}");
         }
-        let view = Dropdown { styles: STYLES, style: self.style_named(), trouble: self.skins.trouble(), editing, in_use: &in_use, customs: &customs, editable: current.as_ref().map(|(name, _)| name.as_str()) };
+        let view = Dropdown { styles: STYLES, style: self.style_named(), trouble: self.skins.trouble(), editing, in_use: &in_use, customs: &customs, editable: current.as_ref().map(|(name, based_on)| (name.as_str(), builtin(based_on))) };
+        // As wide as the place a style's bar has for it.
+        let end = skin_paint::metrics(ui).map_or(0.0, |m| ui.clip_rect().left() + m.theme_box_end);
+        let width = (end - ui.cursor().left()).max(130.0);
         let combo = egui::ComboBox::from_id_salt("theme")
             .selected_text(RichText::new(shown).small())
-            .width(130.0)
+            .width(width)
             // Tall enough for the fixed parts: the theme list scrolls on its own, so Scanlines
             // and Customise… always show however many themes there are.
             .height(600.0)
             .show_ui(ui, |ui| dropdown(ui, &view, &mut lines));
         let open = combo.inner.is_some();
         let picked = combo.inner.unwrap_or_default();
-        let mut pick = picked.theme;
+        let pick = picked.theme;
         combo.response.on_hover_text(hover);
-        if let Some((_, based_on)) = &current {
-            let back = builtin(based_on);
-            if ui
-                .add_enabled(!editing, theme::button(theme::Kind::Own, RichText::new("Reset").small()).small())
-                .on_hover_text(format!("Back to {}", back.name))
-                .on_disabled_hover_text(CLOSE_EDITOR)
-                .clicked()
-            {
-                pick = Some(back.id.to_string());
-            }
-        }
         // Opening the dropdown reads the themes folder again, and the theme in use from it, so a
         // theme.json edited by hand shows without a restart.
         if open && !self.themes.was_open {
@@ -648,8 +639,8 @@ pub(super) struct Dropdown<'a> {
     pub(super) in_use: &'a str,
     /// The player's themes: id, name and tooltip.
     pub(super) customs: &'a [(String, String, String)],
-    /// The name of the player's theme in use, which Edit… opens.
-    pub(super) editable: Option<&'a str>,
+    /// The name of the player's theme in use, which Edit… opens, and the built-in it was made from.
+    pub(super) editable: Option<(&'a str, &'static Theme)>,
 }
 
 /// What was clicked in it.
@@ -662,7 +653,8 @@ pub(super) struct Picked {
     edit: bool,
 }
 
-/// The dropdown's contents: the themes, the styles, the scanlines switch, Customise… and Edit….
+/// The dropdown's contents: the themes, the styles, the scanlines switch, Customise…, Edit… and the way back to
+/// the built-in a player's theme was made from.
 pub(super) fn dropdown(ui: &mut egui::Ui, v: &Dropdown, lines: &mut theme::Scanlines) -> Picked {
     let mut picked = Picked::default();
     let list_height = if v.styles.is_empty() { THEME_LIST_HEIGHT } else { THEME_LIST_HEIGHT_STYLES };
@@ -691,7 +683,7 @@ pub(super) fn dropdown(ui: &mut egui::Ui, v: &Dropdown, lines: &mut theme::Scanl
         ui.label(RichText::new("Scanlines").small().color(theme::p().weak)).on_disabled_hover_text("This theme has no scanlines.");
         ui.horizontal(|ui| {
             for l in theme::Scanlines::ALL {
-                ui.radio_value(lines, l, l.label()).on_hover_text("Lines across the window, like an old monitor. Text stays as readable.");
+                ui.radio_value(lines, l, l.label()).on_hover_text("Lines like an old monitor's, across the window, or across the page while a style is on. Text stays as readable.");
             }
         });
     });
@@ -700,9 +692,12 @@ pub(super) fn dropdown(ui: &mut egui::Ui, v: &Dropdown, lines: &mut theme::Scanl
         if ui.add(theme::selectable(theme::Kind::Regular, false, "Customise…")).on_hover_text("Make your own theme from this one: your colours, kept across updates.").on_disabled_hover_text("The theme editor is open.").clicked() {
             picked.customise = true;
         }
-        if let Some(name) = v.editable {
+        if let Some((name, back)) = v.editable {
             if ui.add(theme::selectable(theme::Kind::Regular, false, format!("Edit {name}…"))).on_disabled_hover_text("The theme editor is open.").clicked() {
                 picked.edit = true;
+            }
+            if ui.add(theme::selectable(theme::Kind::Regular, false, format!("Back to {}", back.name))).on_hover_text("The theme yours was made from. Yours is kept.").on_disabled_hover_text(CLOSE_EDITOR).clicked() {
+                picked.theme = Some(back.id.to_string());
             }
         }
     });
@@ -955,6 +950,18 @@ fn picture_section(ui: &mut egui::Ui, ed: &mut Editor, view: &PicView, floor: &F
             }
             if !known {
                 ui.label(RichText::new("Drawn as Cover.").small().color(weak));
+            }
+        });
+        let (panels, known) = p.panels();
+        ui.horizontal(|ui| {
+            ui.label("Panels");
+            for k in Panels::ALL {
+                if ui.radio(known && panels == k, k.label()).on_hover_text(k.tip()).clicked() {
+                    p.set_panels(k);
+                }
+            }
+            if !known {
+                ui.label(RichText::new(format!("Drawn as {}.", panels.label())).small().color(weak));
             }
         });
         let least = readable::least_percent(floor.alpha);

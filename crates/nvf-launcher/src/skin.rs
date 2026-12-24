@@ -206,6 +206,9 @@ struct Part {
     #[serde(default)]
     insets: Insets,
     text: Option<Insets>,
+    face: Option<Insets>,
+    #[serde(default)]
+    corner: u32,
     #[serde(default)]
     edge: EdgeMode,
     #[serde(default = "one")]
@@ -489,7 +492,7 @@ fn read(style: &BuiltIn, max_side: u32, p: &Palette) -> Option<Files> {
         let edge = 3 * u32::from(part.density);
         let usual = if name.contains("button.") { Insets { top: edge, bottom: edge, ..part.insets } } else { part.insets };
         let text = part.text.unwrap_or(usual);
-        let cut = Slice { size: [d.width, d.height], insets: part.insets, text, density: part.density, edge: part.edge };
+        let cut = Slice { size: [d.width, d.height], insets: part.insets, text, face: part.face.unwrap_or(text), corner: part.corner, density: part.density, edge: part.edge };
         parts.push((name, Read { file, cut, range: range_inside(d, text), part }));
     }
     Some(Files { metrics, colours: blend.map(|b| b.colours(p)), shade: blend.and_then(|b| b.page_shade(p)), play_mark, ink, pictures, parts })

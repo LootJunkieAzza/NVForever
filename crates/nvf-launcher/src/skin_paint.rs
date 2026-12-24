@@ -70,6 +70,19 @@ pub fn page(ui: &mut Ui) {
     above_frame(ui);
 }
 
+/// Whether the style in use has a frame round the page, whose inside is the launcher's screen.
+pub fn has_screen(ui: &Ui) -> bool {
+    art(ui, "content_frame").is_some()
+}
+
+/// Draws the scanlines over the screen of the page shown in `page`, on top of what `ui` drew there:
+/// none on the frame round it, nor on the bars.
+pub fn scanlines(ui: &Ui, page: Rect, level: theme::Scanlines) {
+    let Some(art) = art(ui, "content_frame") else { return };
+    let painter = ui.painter().with_clip_rect(page);
+    theme::scanlines_in(&painter, page - art.cut.rim(), art.cut.points(art.cut.corner), level);
+}
+
 /// Keeps a page that is longer than the window off the lower edge of the style's frame.
 fn above_frame(ui: &mut Ui) {
     if metrics(ui).is_none() {
@@ -721,7 +734,7 @@ pub(crate) mod tests {
 
     fn art(range: Range) -> Art {
         let texture = egui::Context::default().load_texture("a", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
-        Art { texture, cut: Slice { size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, density: 1, edge: EdgeMode::Stretch }, anchor: Default::default(), around: false, clear: false, range, ink: None }
+        Art { texture, cut: Slice { size: [4, 4], insets: Insets::ZERO, text: Insets::ZERO, face: Insets::ZERO, corner: 0, density: 1, edge: EdgeMode::Stretch }, anchor: Default::default(), around: false, clear: false, range, ink: None }
     }
 
     /// A style with one bar whose middle is `v`.

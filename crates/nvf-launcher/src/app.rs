@@ -2071,7 +2071,8 @@ impl eframe::App for App {
             theme::apply(ctx);
             self.theme_applied = theme::revision();
         }
-        if theme::p().scanlines {
+        // With a style they are on its screen only, drawn with the page.
+        if theme::p().scanlines && !skin_paint::has_screen(ui) {
             theme::scanlines(ctx, self.scanlines);
         }
         self.window_icon(ctx, frame);
@@ -2161,7 +2162,7 @@ impl eframe::App for App {
             self.theme_popup_window(ctx);
         }
         let margin = skin_paint::content_margin(ui);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::page(ui); match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { let page = ui.clip_rect(); skin_paint::page(ui); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods if self.warning.pending() => {
@@ -2199,6 +2200,9 @@ impl eframe::App for App {
                     self.benchmark_page(ui);
                 });
             }
+        }
+        if theme::p().scanlines {
+            skin_paint::scanlines(ui, page, self.scanlines);
         } }));
         if !pending || self.warning.waiting_for(mods_warning::Dialog::Separator) {
             self.separator_window(ctx);
@@ -11429,7 +11433,7 @@ mod tests {
     fn dressed(range: crate::theme_picture::Range, add: impl Fn(&mut egui::Ui) -> egui::Response) -> (egui::Rect, Vec<egui::Shape>) {
         use crate::button_look::{self as look, Look, Pic};
         use crate::skin_geometry::{EdgeMode, Insets, Slice};
-        let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), density: 1, edge: EdgeMode::Stretch };
+        let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), face: Insets::new(12, 8, 12, 8), corner: 0, density: 1, edge: EdgeMode::Stretch };
         let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice), ink: None };
         look::set([Some(Look { normal: pic(7), hover: None, pressed: None, selected: Some(pic(8)), disabled: None, on_page: true }); 3]);
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))), ..Default::default() };
@@ -12178,7 +12182,7 @@ mod nav_tests {
 
     #[test]
     fn an_open_tab_with_its_own_picture_has_no_bar_or_glow() {
-        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), edge: EdgeMode::Stretch, density: 1 });
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), face: Insets::new(4, 3, 4, 3), corner: 0, edge: EdgeMode::Stretch, density: 1 });
         let dark = Range { lo: [20; 3], hi: [20; 3], alpha_lo: 255, alpha_hi: 255 };
         let pic = |id| Pic { id: egui::TextureId::Managed(id), range: dark, slice, ink: None };
         let plain = Look { normal: pic(7), hover: None, pressed: None, selected: None, disabled: None, on_page: true };
@@ -12190,7 +12194,7 @@ mod nav_tests {
     #[test]
     fn a_dark_tab_under_the_mouse_in_a_light_theme_has_no_pale_box() {
         let own = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
-        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), edge: EdgeMode::Stretch, density: 1 });
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), face: Insets::new(4, 3, 4, 3), corner: 0, edge: EdgeMode::Stretch, density: 1 });
         // The pale words read on it at rest, and no more when the mouse lights it.
         let art = Range { lo: [40; 3], hi: [95; 3], alpha_lo: 255, alpha_hi: 255 };
         let look = Look { normal: Pic { id: egui::TextureId::Managed(7), range: art, slice, ink: Some(own) }, hover: None, pressed: None, selected: None, disabled: None, on_page: true };

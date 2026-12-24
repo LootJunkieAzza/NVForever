@@ -90,7 +90,7 @@ Each phase is its own issue and pull request.
   "hand_picked": ["text"],
   "palette": { "gold": "#7A1FA2", "bg": "#FF69B4", "...": "every Palette field, #RRGGBB" },
   "look": { "corner": 4, "upper_headings": false, "glow": false, "scanlines": false },
-  "picture": { "file": "background.png", "fit": "cover", "panel_opacity": 85, "copied": true },
+  "picture": { "file": "background.png", "fit": "cover", "panels": "even", "panel_opacity": 85, "copied": true },
   "passed": true
 }
 ```
@@ -102,7 +102,8 @@ Each phase is its own issue and pull request.
   compares against it).
 - `picture` (phase 2): `file` is a bare name in the theme's folder (no separators, `..`, `:`, device
   names, trailing dot or space; extension png, jpg, jpeg or webp); `fit` is `cover`, `contain` or
-  `stretch` (an unknown value is drawn as Cover and kept until the player picks one); `panel_opacity` is
+  `stretch` (an unknown value is drawn as Cover and kept until the player picks one); `panels` is `even` or
+  `items` (missing in a theme from before the choice, or unknown: `items`); `panel_opacity` is
   the requested percent, kept as asked while the floor is higher; `copied` marks a file the launcher
   copied in under its own name (`background.<ext>`, `background-<n>.<ext>`), the only kind it ever
   replaces or deletes. Unknown keys are kept.
@@ -205,7 +206,7 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 - An egui window inside the launcher, opened by **Customise…** (a new theme, made from the theme in use;
   from a custom theme it keeps the same built-in as base) or **Edit <name>…** (shown while a custom theme is
   in use). The suggested name is "<Built-in> custom", then "… 2".
-- While it is open, the dropdown's theme entries, Customise…, Edit… and Reset are greyed (Scanlines stays
+- While it is open, the dropdown's theme entries, Customise…, Edit… and Back to <built-in> are greyed (Scanlines stays
   live), and every file dropped on the launcher goes to the editor, never to the mod installer. In phase 1
   a dropped picture gets "Pictures come in a later version", anything else "Close the theme editor to
   install mods."
@@ -221,7 +222,7 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 - A standing line: "Launcher updates can change how custom themes look."
 - The editor draws in the base built-in's colours: a guard (`theme::scoped`) puts that palette in a layer
   of its own above the others and swaps egui's global style around its `show` call, and restores them,
-  also on a panic; a theme switched inside it stays switched. The dropdown and its Reset use the colours
+  also on a panic; a theme switched inside it stays switched. The dropdown uses the colours
   on screen, and the base's whenever those fail the table (a saved theme or the Show preview).
 - Opening the dropdown reads the themes folder again and applies the theme in use from it, so a
   theme.json edited by hand shows without a restart. Test: a theme with 1:1 text still
@@ -229,9 +230,8 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 
 ### Revert
 
-- A small **Reset** button beside the theme dropdown while a custom theme is in use: "Back to <built-in>".
-  (A word, not an arrow: the launcher's fonts have no arrow glyph on every system.) It switches the
-  launcher and writes the INI, like picking the built-in in the dropdown.
+- **Back to <built-in>** at the end of the theme dropdown, after Edit…, while a custom theme is in use. It
+  switches the launcher and writes the INI, like picking the built-in in the list above.
 - In the editor: Revert to <built-in>, and a Reset per colour.
 - Deleting the theme in use switches to its built-in and writes the INI first, then frees its pictures
   and closes the editor.
@@ -257,6 +257,9 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
 - Adding a picture: the Windows file picker on its slot, a typed path elsewhere, drag-and-drop where it
   works, or Open this theme's folder and pick from the pictures found there.
 - **Background** (built, #7078): the whole window behind every panel; Cover, Contain or Stretch.
+  - **Panels** in the editor says how they lie over the picture. **Even** (the default for a new picture): the
+    page and each bar are one panel of their own colour at the backings' alpha, so the picture shows evenly.
+    **Behind items** is what follows; themes saved before there was a choice keep it.
   - While a picture is drawn, the window's background and the top, side and bottom bars have clear
     fills, and each puts a backing of its own colour behind every shape it draws (`theme::backed`):
     shapes grown by 4 px that then touch share one backing. The picture shows untouched elsewhere: the
@@ -291,7 +294,7 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   `Regular` (Open folder, Cancel, Apply, the smaller big buttons) and `Tab` (the sidebar and the
   Settings tabs) can wear a picture; `Own` (the red danger buttons, the gold Save-style buttons) keeps
   its colours. `big_button`, which paints itself, goes through `theme::paint_look` with `Play` (primary)
-  or `Regular`. The theme's Reset, dropdowns, menus and dialogs are never dressed: a picture is drawn only
+  or `Regular`. Dropdowns, menus and dialogs are never dressed: a picture is drawn only
   for a button on the launcher's own pages (not in a window, a dialog or a menu) and never in the theme
   editor, which draws in its base theme's palette.
   - theme.json: `buttons` holds `play`, `regular` and `tab`, each `{ "file", "hover_file", "pressed_file",
@@ -361,7 +364,9 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   - `icons.<key>`: `home`, `settings`, `mods`, `code_mods`, `game`, `coop`, `benchmark`, `website`, `github`,
     `introduction`; `selected` inside one is the icon of the open page.
   - A picture is `{ file, insets, text, edge, density, … }`; only `file` is needed. `insets` (`[left, top, right, bottom]`, pixels) say
-    where it is cut in nine, `text` how far in the words stand on it, `edge` whether the pieces between the
+    where it is cut in nine, `text` how far in the words stand on it, `face` how wide its rim is
+    (on a button what a backing covers, on `content_frame` where the page's screen begins; without it `text`),
+    `corner` how round the screen's corners are, `edge` whether the pieces between the
     corners are stretched (`"stretch"`, the default) or repeated (`"tile"`: the edges, `"repeat"`: the middle too).
     `density` is how many pixels make a point (`1`, the default, or `2`). `anchor` is the corner of
     `content_decoration`; `"around": true` lays an ornament round its words; `"clear": true` leaves the top bar's
@@ -384,20 +389,23 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   and all. Lamps and neon shine in their own colours in every theme: Atomic Radio's tubes (`top_bar_centre`) and
   Desert Dusk's bulbs and neon (`top_bar`, `top_bar_centre`, `bottom_bar_strip`) say `keep`.
 - **Sizes (`metrics`, in points):** `top_bar_height`, `content_margin`, `card_margin`, `side_bar_margin`,
-  `bottom_bar_height` (the default height: the player's own wins), `bottom_bar_padding` and `warning_padding`. In a
+  `bottom_bar_height` (the default height: the player's own wins), `bottom_bar_padding`, `warning_padding` and
+  `theme_box_end` (where the place for the theme dropdown ends in the top bar's picture, if it has one). In a
   small window the top bar shrinks down to 60, the page's margin to 8 and the bottom bar to 48, until the page
   keeps 500 x 300.
 - **Drawing (`src/skin_geometry.rs`, `src/skin_paint.rs`, `src/button_look.rs`):** pieces meet on whole screen
   pixels. A bar of any width repeats its texture; scenery keeps its size at the sides and plain sky fills the
   middle. A test keeps the built-in pictures small: at most 3840 pixels a side for what belongs to a bar and for
   the scene, 1024 for frames and buttons, 256 for icons and ornaments, and 64 MiB of textures for a style in all.
+- **Scanlines** are on the page's screen only, inside the style's `content_frame`, and follow its round corners:
+  the bars and dialogs have none. Without a style they cross the whole window, as before.
 - **Readable:** every word keeps 4.5:1 on the art, in a theme with scanlines also under strong ones. The launcher
   measures the darkest and brightest colours of a picture where its words stand and puts a backing behind them,
   only as solid as they need. Where the theme's words would need so much of it that the picture is hidden, the
   style's `ink` is used, if that needs less. The scene behind the page is only as strong as the page's words
   allow, and cards over it only as see-through. A theme whose own colours are unreadable is not rescued.
-- **Not dressed:** dialogs, menus, tooltips, scroll bars, the red and gold buttons, the rows of the Mods page, the
-  theme editor. The launcher's logo stays its own.
+- **Not dressed:** dialogs, menus, tooltips, scroll bars, the red and gold buttons, the rows of the mod
+  list and the load order, the theme editor. The launcher's logo stays its own.
 - **The art is not under the GPL.** `CREDITS` in each folder names the artist, how the pictures were made and
   their licence. The pictures are named one by one in `.github/workflows/game-data-guard.yml` (LEGAL.md,
   "Licence").

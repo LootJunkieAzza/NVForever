@@ -245,7 +245,8 @@ fn strength_of(show: State) -> u32 {
 /// picture for that, then the label plate.
 pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color32, pixels_per_point: f32) -> Vec<Shape> {
     let (pic, show) = choose(look, state);
-    let white = if show == State::Disabled { Color32::WHITE.gamma_multiply(0.5) } else { Color32::WHITE };
+    // Not faded for `Disabled`: egui's painter of a greyed-out button does that to all of it.
+    let white = Color32::WHITE;
     let mut out = Vec::with_capacity(3);
     let label = match pic.slice {
         None => {
@@ -273,7 +274,8 @@ pub fn shapes(look: &Look, state: State, rect: Rect, plate: Color32, ink: Color3
                 State::Pressed => draw(Color32::from_gray(PRESSED_GREY)),
                 _ => draw(white),
             }
-            label_in(&slice, rect)
+            // All of the face, so that it has one tone; a rim wider than the label's place gives way.
+            label_in(&slice, rect).union((rect - slice.rim()).intersect(rect))
         }
     };
     let alpha = backing(look, state, plate, ink);
@@ -385,7 +387,7 @@ mod tests {
 
     /// A picture of 32 x 24 pixels, cut 8 from the left and right and 6 from the top and bottom.
     fn cut(id: u64, range: Range) -> Pic {
-        let slice = Slice { size: [32, 24], insets: Insets::new(8, 6, 8, 6), text: Insets::new(8, 3, 8, 3), density: 1, edge: EdgeMode::Stretch };
+        let slice = Slice { size: [32, 24], insets: Insets::new(8, 6, 8, 6), text: Insets::new(8, 3, 8, 3), face: Insets::new(8, 3, 8, 3), corner: 0, density: 1, edge: EdgeMode::Stretch };
         Pic { slice: Some(slice), ..whole(id, range) }
     }
 
@@ -475,13 +477,13 @@ mod tests {
             let look = Look { selected: Some(pic(8)), disabled: Some(pic(9)), ..only(pic(7)) };
             assert_eq!(drawn(&look, State::Selected), drawn(&only(pic(8)), State::Normal));
             assert_eq!(drawn(&look, State::Disabled), drawn(&only(pic(9)), State::Normal));
-            // Without one: on looks pressed, and disabled is the picture at half strength.
+            // Without one: on looks pressed, and disabled is the picture as it is: the painter of a
+            // greyed-out button fades all it draws by half, the label too.
             let plain = only(pic(7));
             assert_eq!(drawn(&plain, State::Selected), drawn(&plain, State::Pressed));
             let faded = drawn(&plain, State::Disabled);
-            let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
             assert_eq!(faded.len(), 1);
-            assert!(meshes(&faded)[0].vertices.iter().all(|v| v.color == half), "{faded:?}");
+            assert!(meshes(&faded)[0].vertices.iter().all(|v| v.color == Color32::WHITE), "{faded:?}");
         }
     }
 
@@ -492,10 +494,14 @@ mod tests {
         // Between the left and right frame, and 3 points from the top and the bottom.
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(18.0, 23.0), egui::pos2(122.0, 57.0)));
         let slice = pic.slice.as_mut().unwrap();
-        (slice.density, slice.text) = (2, Insets::new(8, 6, 8, 6));
+        (slice.density, slice.text, slice.face) = (2, Insets::new(8, 6, 8, 6), Insets::new(8, 6, 8, 6));
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(14.0, 23.0), egui::pos2(126.0, 57.0)));
+        // It covers all of the face, where the rim is narrower than what the label keeps clear of.
+        pic.slice.as_mut().unwrap().face = Insets::new(4, 8, 6, 8);
+        assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(12.0, 23.0), egui::pos2(127.0, 57.0)));
         // A frame wider than the button leaves no room between: the plate a whole picture gets.
-        pic.slice.as_mut().unwrap().text = Insets::new(200, 6, 200, 6);
+        let slice = pic.slice.as_mut().unwrap();
+        (slice.text, slice.face) = (Insets::new(200, 6, 200, 6), Insets::new(200, 6, 200, 6));
         assert_eq!(plate(pic), Rect::from_min_max(egui::pos2(13.0, 23.0), egui::pos2(127.0, 57.0)));
     }
 
