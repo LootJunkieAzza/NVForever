@@ -10791,11 +10791,9 @@ impl<'a> Game<'a> {
     // ---- magic effects (docs/spec-notes/scripts.md §7.6) --------------------------
 
     /// A script's `CastImmediateOnSelf`. An ingestible gets the potency and perk factors
-    /// that using it would (`crate::aid`), a spell none; nothing else of a use happens (no
-    /// addiction roll, no count of items used) [hypothesis: Lonesome Road's auto-inject
-    /// script says it casts the consumable rather than its effect so that the player's
-    /// stats count (#9784); observer check 9784-scripted-stimpak-medicine;
-    /// docs/spec-notes/aid-items.md §4].
+    /// that using it would (`crate::aid`) [observed: capture p50b_script_stimpak_9784, #9784;
+    /// docs/spec-notes/aid-items.md §4], a spell none; nothing else of a use happens (no
+    /// addiction roll, no count of items used) [hypothesis].
     pub(crate) fn cast_on_self(&mut self, actor: FormId, spell: FormId) {
         let base = self.unclone(spell);
         if self.data.sig(base) == Some(*b"ALCH") {

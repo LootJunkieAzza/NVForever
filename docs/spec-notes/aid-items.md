@@ -374,14 +374,10 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   #1167); the normal Stimpak, 30 at Medicine 17's potency 1.34, restored 40 and with
   Better Healing 48, not 40.2 and 48.24 (captures pk_better_healing*)]. Before
   2026-11-01 the product was kept whole.
-- An ingestible cast by a script (`CastImmediateOnSelf`) gets the potency and the perk
-  factors (§10) of a use, and no addiction roll [hypothesis: a comment in Lonesome Road's
-  `NVDLC04AutoInjectQuestSCRIPT` says it casts the consumable, not its effect, so that the
-  player's stats count, #9784; observer check 9784-scripted-stimpak-medicine]. A spell
-  cast that way keeps its magnitudes.
 - A new character (Medicine 15) heals 30 × 1.3 = 39 with a Stimpak, and 6 × 6 = 36 with
   the Hardcore one.
-- **An ingestible cast by a script scales as a normal use does** [observed: capture
+- **An ingestible cast by a script (`CastImmediateOnSelf`) gets the potency and the perk
+  factors (§10) of a use** [observed: capture
   `p50b_script_stimpak_9784`, save nvfgsout, Lonesome Road loaded, health 100 of 1000,
   2026-12-24, #9784]. The health gained, the same in both of two rounds and there in full at
   the first sample after:
@@ -393,8 +389,9 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   | `CastImmediateOnSelf` of `NVDLC04AutoInjectStimpak` | 90 | 40 | 108 |
 
   (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 is 30 × 3, so
-  the skill counts no further than 100; 40 is 30 × 1.34 rounded down. Whether a cast rolls
-  for addiction was not tried.
+  the skill counts no further than 100; 40 is 30 × 1.34 rounded down. The cast makes
+  no addiction roll [hypothesis: not tried in the original]. A spell cast that way keeps its
+  magnitudes [hypothesis].
 
 ## 5. Usage, addiction and withdrawal
 
