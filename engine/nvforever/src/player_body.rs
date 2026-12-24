@@ -115,6 +115,7 @@ use nvf_assets::nif_material::NifMaterial;
 use nvf_play::combat::WeaponAnim;
 use nvf_play::control::{BodyView, PlayerControl};
 use nvf_play::phys::PhysState;
+use nvf_play::pipboy::cosmetic::Cosmetics;
 use nvf_play::player::{MoveIntent, Player, MAX_PITCH};
 use nvf_play::script::ScriptState;
 use nvf_play::sim::SimState;
@@ -3045,7 +3046,8 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
 /// Power Armor Pip-Boy hiding/holo-panel mods) is omitted from the rendered body while closed,
 /// except pieces already drawn on the current body during `Phase::Lowering` so the dismissal
 /// clip stays visible until it finishes [hypothesis].
-fn equipped(sim: &SimState, world: &ActorWorld, keep_zero_slot: Option<&[FormId]>) -> (Vec<FormId>, Option<FormId>, u8) {
+/// With a cosmetic outfit shown, the armour is that outfit's (`nvf_play::pipboy::cosmetic`).
+fn equipped(sim: &SimState, world: &ActorWorld, keep_zero_slot: Option<&[FormId]>, cosmetics: Option<&Cosmetics>) -> (Vec<FormId>, Option<FormId>, u8) {
     let Some(inv) = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()) else { return (Vec::new(), None, 0) };
     let eq = inv.equipped();
     let mut worn: Vec<FormId> = eq
@@ -3056,6 +3058,10 @@ fn equipped(sim: &SimState, world: &ActorWorld, keep_zero_slot: Option<&[FormId]
                 && (sim.world.effective_slots(*id) != Some(0) || keep_zero_slot.is_some_and(|kept| kept.contains(id)))
         })
         .collect();
+    if let Some(outfit) = cosmetics.and_then(|c| c.outfit(&sim.world, &worn)) {
+        worn = outfit;
+        worn.retain(|id| world.actors.armors.contains_key(id));
+    }
     let weapon = eq.iter().copied().find(|id| world.actors.weapons.contains_key(id));
     // A weapon with "Hide Backpack" goes with the armour: while it is equipped the body is
     // dressed without the pieces in the Backpack slot (`Resolver::resolve_wearing`).
@@ -3148,7 +3154,7 @@ fn ensure_body(
     (parents, children): (Query<&ChildOf>, Query<&Children>),
     layered: Query<(), crate::place_layers::Layered>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-    pip: Option<Res<nvf_play::pipboy::PipBoy>>,
+    (pip, cosmetics): (Option<Res<nvf_play::pipboy::PipBoy>>, Option<Res<Cosmetics>>),
     (mut script, real, mut rebuild): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<BodyRebuildState>),
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
@@ -3176,7 +3182,7 @@ fn ensure_body(
     }
     let lowering = pip.as_deref().is_some_and(|p| p.phase == nvf_play::pipboy::Phase::Lowering);
     let keep_zero_slot = lowering.then(|| state.body.as_ref().map(|b| b.worn.as_slice())).flatten();
-    let (worn, weapon, weapon_mods) = equipped(&sim, &world, keep_zero_slot);
+    let (worn, weapon, weapon_mods) = equipped(&sim, &world, keep_zero_slot, cosmetics.as_deref());
     let biped_models = script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Default::default, |rt| {
         equipped_biped_models(&world.actors, &worn, |id| rt.game.biped_model_path_overrides(id))
     });

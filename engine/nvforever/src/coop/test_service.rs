@@ -33,13 +33,16 @@
 //! - `NVF_COOP_TEST_GUEST_DOWN=<from>:<to>`: from `from` to `to` seconds after it is let in,
 //!   the guest says it is down (`flag::DOWN`); after, up again as a revived player is, so the
 //!   host's run can check the downed stand-in stays in its world and is drawn (#6095).
+//! - `NVF_COOP_TEST_GUEST_OUTFIT=<ARMO hex>[,<hex>...]`: the test guest is drawn wearing
+//!   those (`nvf_coop::outfit`), while its state says it wears nothing.
 //! - `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: that long after it was let in, the test guest
 //!   restarts with the same key (a guest's load restarts its game) and goes straight back
 //!   to the host's address, as the game does: it is in again with no second ask.
 //!
 //! Log: `co-op test pickup: ...`, `co-op: test aid NVF_COOP_SIGNAL=local: the matchmaking service runs in this game at
 //! <url>`, `co-op test guest: <name> welcomed as player <n>[ again]`, `co-op test guest: <name> restarts, as a guest's load does`, `co-op test guest: <name>
-//! failed to join: <why>`, `co-op test guest: <name> was told its place: <what>`.
+//! failed to join: <why>`, `co-op test guest: <name> was told its place: <what>`,
+//! `co-op test guest: <name> hears the host's outfit: [<ARMO hex>, ...]`.
 
 use std::sync::OnceLock;
 #[cfg(test)]
@@ -255,6 +258,9 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
             let mut last_walk = Instant::now();
             let mut sent: Option<(bool, bool)> = None;
             let mut host_at: Option<nvf_coop::net::PlayerState> = None;
+            let outfit: Vec<u32> = std::env::var("NVF_COOP_TEST_GUEST_OUTFIT").map_or_else(|_| Vec::new(), |v| v.split(',').filter_map(|i| u32::from_str_radix(i.trim(), 16).ok()).collect());
+            let mut outfit_sent: Option<Instant> = None;
+            let mut host_outfit: Vec<u32> = Vec::new();
             let mut chosen = false;
             let initial_state = std::env::var(AT_ENV).ok().and_then(|v| guest_state(&v));
             // Seed the position once. Reapplying it every tick would clear the menu
@@ -268,6 +274,10 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                 for e in guest.take_events() {
                     match e {
                         nvf_coop::net::Event::State { id: 0, state } => host_at = Some(state),
+                        nvf_coop::net::Event::Outfit(o) if o.player == 0 && o.items != host_outfit => {
+                            info!("co-op test guest: {name} hears the host's outfit: {:08X?}", o.items);
+                            host_outfit = o.items;
+                        }
                         nvf_coop::net::Event::Reliable { id: 0, item } => {
                             if let Some(nvf_coop::progress::Item::Progress(nvf_coop::progress::Progress::For { what, .. })) =
                                 nvf_coop::progress::from_host(0, &item)
@@ -277,6 +287,9 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                         }
                         _ => {}
                     }
+                }
+                if !outfit.is_empty() && outfit_sent.is_none_or(|at| now - at >= nvf_coop::outfit::RESEND) && guest.send_outfit(outfit.clone()) {
+                    outfit_sent = Some(now);
                 }
                 // Stands near the host's place, as a guest that was there would be seen.
                 if let (Some(h), Some(_)) = (host_at, character) {

@@ -76,7 +76,7 @@ pub fn row_of(world: &World<'_>, item: u32, units: Units, count: u16) -> Row {
         mods_value: forms.mods_value(id, units.mods),
         folder: None,
         reference: None,
-        live: false,
+        live: false, look: false,
         source: None,
         ysi: None,
     }

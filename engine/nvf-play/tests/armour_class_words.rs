@@ -53,7 +53,7 @@ fn armour(id: u32, armor_class: ArmorClass) -> BaseForm {
 }
 
 fn row(id: u32) -> Row {
-    Row { item: FormId(id), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind: Some(ItemKind::Armor), equipped: false, quest: false, condition: Some(1.0), icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }
+    Row { item: FormId(id), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind: Some(ItemKind::Armor), equipped: false, quest: false, condition: Some(1.0), icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, look: false, source: None, ysi: None }
 }
 
 /// The word of each class on the hand-built card and on the menu file's, checked to agree.

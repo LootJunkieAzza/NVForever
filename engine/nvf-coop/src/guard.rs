@@ -101,6 +101,8 @@ pub enum Kind {
     CodemodUnreliable,
     /// Optional item-use animations (`crate::item_use`): unreliable kind-32 lane in both directions.
     ItemUse,
+    /// A cosmetic outfit (`crate::outfit`): unreliable kind-32 lane in both directions.
+    Outfit,
     /// What an actor did (`crate::acts`): unreliable kind-32 lane in both directions.
     Acts,
     /// An item of the reliable stream, by its first byte (its `crate::repl` kind).
@@ -146,6 +148,7 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::JoinDiag => r(64.0, 32.0),
         Kind::ItemUse => Some(crate::item_use::RATE),
         Kind::Acts => Some(crate::acts::RATE),
+        Kind::Outfit => Some(crate::outfit::RATE),
         Kind::Npcs | Kind::Lines | Kind::Presence | Kind::Wear | Kind::Clock | Kind::Scene | Kind::Actors => r(10.0, 10.0),
         Kind::State | Kind::Ping => r(2.0 * SEND_HZ as f32, 3.0 * SEND_HZ as f32),
         Kind::Rel => r(300.0, 1.5 * REL_PACKETS as f32 * TICKS),
@@ -531,6 +534,18 @@ impl Guard {
                 Some(Ok(())) | None => Ok(None),
                 Some(Err(_)) => Err(Reason::Bounds),
             },
+            // Its own player's outfit only, of what the host's game says can be worn.
+            Msg::Outfit(o) => {
+                if o.items.len() > MAX_WORN || peer.is_some_and(|id| id != o.player) {
+                    return Err(Reason::Bounds);
+                }
+                if let Some(forms) = &self.forms {
+                    let before = o.items.len();
+                    o.items.retain(|&i| i != 0 && forms.wearable(i));
+                    self.forms_cleared += (before - o.items.len()) as u64;
+                }
+                Ok(None)
+            }
             // Its own player's attacks only: the NPCs are the host's (`crate::acts::check`).
             Msg::Acts(acts) => bounded(peer.is_none_or(|id| crate::acts::check(id, acts))),
             Msg::Look { look, .. } => bounded(look.len() <= LOOK_MAX),

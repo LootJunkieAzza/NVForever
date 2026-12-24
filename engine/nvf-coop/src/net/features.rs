@@ -13,6 +13,8 @@ pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const CHAT: u32 = 8124;
 /// What an attack or a reload was (#6398, [`crate::acts`]). A peer without it plays plain ones.
 pub(super) const ACTS: u32 = 6398;
+/// Cosmetic outfits (#9876, [`crate::outfit`]). A peer without it draws the worn armour.
+pub(super) const OUTFIT: u32 = 9876;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);
@@ -47,6 +49,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         PARTY_GUEST_MENU => Some("Party Guest Menu"),
         CHAT => Some("Co-op Chat"),
         8167 => Some("Party Host Busy"),
+        OUTFIT => Some("Cosmetic Outfits"),
         _ => None,
     }
 }

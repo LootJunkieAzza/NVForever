@@ -8,7 +8,7 @@ use fnv_extender::nvse_one111::vector;
 const GUN: FormId = FormId(0x0000_7001);
 
 fn row(kind: ItemKind, condition: Option<f32>) -> Row {
-    Row { item: GUN, at: condition, name: "Gun".into(), count: 1, weight: None, value: Some(200), kind: Some(kind), equipped: false, quest: false, condition, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }
+    Row { item: GUN, at: condition, name: "Gun".into(), count: 1, weight: None, value: Some(200), kind: Some(kind), equipped: false, quest: false, condition, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, look: false, source: None, ysi: None }
 }
 
 #[test]

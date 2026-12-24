@@ -1085,7 +1085,7 @@ mod tests {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source,
             ysi: None,
         };
@@ -1199,7 +1199,7 @@ mod tests {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source: Some(FormId::PLAYER_REF),
             ysi: None,
         };

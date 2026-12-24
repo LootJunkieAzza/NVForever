@@ -1,0 +1,19 @@
+[[scenario]]
+name = "cosmetic-outfit"
+source = "[design, #9876] docs/design/cosmetic-outfits.md: a carried outfit shown in place of the worn armour, which stays worn; the worn helmet, which shares no slot with it, goes on being drawn; C again draws the armour"
+areas = ["pipboy", "player-body"]
+paths = ["engine/nvf-play/src/pipboy/cosmetic.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVFOREVER_HOME = "cosmetic-outfit-home", NVF_PLAY_TEST_CONTROL = "7.5:view", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:cosmetic-outfits", NVF_PLAY_TEST_SCRIPT = "5:call:player:AddItem:ArmorCombat:1,5:call:player:AddItem:ArmorCombatHelmet:1,5:call:player:AddItem:OutfitLucasSimms:1,6:call:player:EquipItem:ArmorCombat,6:call:player:EquipItem:ArmorCombatHelmet", NVF_PLAY_TEST_PIPBOY = "10:open,11:page=items,11.5:tab=1,12.5:key=down,12.7:key=down,12.9:key=down,13.1:key=down,13.3:key=down,14:look,16:close,20:open,21:page=items,21.5:tab=1,22.5:key=down,22.7:key=down,22.9:key=down,23.1:key=down,23.3:key=down,24:look,26:close", NVF_PLAY_TEST_SHOTS = "9:cosmetic_worn.png,15:cosmetic_list.png,19:cosmetic_shown.png,29:cosmetic_off.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-67758,2867,8900", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 31
+order = [[
+  { re = 'player body: .* wearing \["0x00015038", "0x00020420", "0x00020426", "0x00025B83"\]', label = "the armour and its helmet drawn" },
+  { re = "cosmetic outfit: Sheriff's Duster \\(0x00020429\\) shown", label = "C shows the outfit" },
+  { re = 'player body: .* wearing \["0x00015038", "0x00020426", "0x00025B83", "0x00020429"\]', label = "the outfit drawn for the armour, the helmet and the Pip-Boy still drawn" },
+  { re = "cosmetic outfit: Sheriff's Duster \\(0x00020429\\) not shown", label = "C again stops it" },
+  { re = 'player body: .* wearing \["0x00015038", "0x00020420", "0x00020426", "0x00025B83"\]', label = "the armour, worn all along, drawn again" },
+]]
+forbid = [
+  { re = 'panicked at', label = "nothing panics" },
+  { re = 'NVF_PLAY_TEST_(SETTINGS|PIPBOY): ("|no switch)', label = "every aid step is understood" },
+]

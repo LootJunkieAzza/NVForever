@@ -749,7 +749,7 @@ pub fn draw(
     play: Option<Res<crate::PlayWorld>>,
     mut forms: Local<Option<super::stats::read::Forms>>,
     (repair, modding, mut script): (Res<super::repair::PipRepair>, Res<super::item_mod::PipItemMod>, Option<ResMut<crate::script::ScriptState>>),
-    (hold, hotkeys, mut drawn): (Res<HotkeyHold>, Res<Hotkeys>, Local<DrawnState>),
+    (hold, hotkeys, mut drawn, cosmetics): (Res<HotkeyHold>, Res<Hotkeys>, Local<DrawnState>, Option<Res<super::cosmetic::Cosmetics>>),
     (pip, mut logged, mut drawn_with, mut scroll): ItemsDrawState<'_, '_>,
 ) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
@@ -817,7 +817,8 @@ pub fn draw(
     let tab = TABS[pip.tab().min(TABS.len() - 1)];
     // Whether Enter does anything to the selected row: the game's own checks for it.
     let enter = selected.is_some_and(|r| model::enter_acts(&sim.world, r));
-    let hints = page_hints(tab, selected, super::repair::hint_word(offer.as_ref()), info.as_ref().is_some_and(|(_, i)| i.mod_hint), enter);
+    let mut hints = page_hints(tab, selected, super::repair::hint_word(offer.as_ref()), info.as_ref().is_some_and(|(_, i)| i.mod_hint), enter);
+    hints.extend(super::cosmetic::hint(cosmetics.as_deref(), selected));
     let panel = hold.slot.is_some();
     if !panel {
         let line = format!("items {tab:?}: {}", frame::hints_line(&hints));
@@ -1189,7 +1190,7 @@ mod tests {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source: None,
             ysi: None,
         };
@@ -1204,7 +1205,7 @@ mod tests {
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {
-        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }
+        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, look: false, source: None, ysi: None }
     }
 
     #[test]

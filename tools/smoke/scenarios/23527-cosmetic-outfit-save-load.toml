@@ -1,0 +1,17 @@
+[[scenario]]
+name = "cosmetic-outfit-save-load"
+source = "[design, #9876] docs/design/cosmetic-outfits.md: the second half: --load the save cosmetic-outfit-save-write made; the outfit is drawn over the armour that is still worn, with the switch and the key as they were set"
+areas = ["pipboy", "save"]
+paths = ["engine/nvf-play/src/pipboy/cosmetic.rs", "engine/nvf-play/src/save.rs"]
+env = { NVFOREVER_HOME = "cosmetic-outfit-save-home", NVF_PLAY_TEST_PIPBOY = "8:open,9:page=items,9.5:tab=1,10.5:key=down,10.7:key=down,10.9:key=down,11.1:key=down,11.3:key=down,14:close", NVF_PLAY_TEST_KEYS = "12:g" }
+args = ["--play", "--load", "smoke-cosmetic", "--no-voice", "--no-messages"]
+run_seconds = 18
+order = [[
+  { re = 'load: restored .*smoke-cosmetic\.nvfsave', label = "the game state is restored" },
+  { re = 'player body: .* wearing \["0x00015038", "0x00020426", "0x00025B83", "0x00020429"\]', label = "the outfit drawn for the armour" },
+  { re = "cosmetic outfit: Sheriff's Duster \\(0x00020429\\) not shown", label = "the kept key stops it" },
+  { re = 'player body: .* wearing \["0x00015038", "0x00020420", "0x00020426", "0x00025B83"\]', label = "the armour, worn all along, drawn" },
+]]
+forbid = [
+  { re = 'panicked at', label = "nothing panics" },
+]

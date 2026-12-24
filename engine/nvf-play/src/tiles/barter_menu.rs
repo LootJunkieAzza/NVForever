@@ -925,7 +925,7 @@ pub(crate) mod tests {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source,
             ysi: None,
         };
@@ -1057,7 +1057,7 @@ pub(crate) mod tests {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source,
             ysi: None,
         };

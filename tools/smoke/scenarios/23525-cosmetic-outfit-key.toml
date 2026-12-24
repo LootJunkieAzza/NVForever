@@ -1,0 +1,20 @@
+[[scenario]]
+name = "cosmetic-outfit-key"
+source = "[design, #9876] docs/design/cosmetic-outfits.md, The switch: the outfit key changed to G in the settings; C then does nothing, G shows the outfit and G again stops it"
+note = "B is asked for first: Voice: Push to Talk has it, so it is not taken. The keys are real presses (NVF_PLAY_TEST_KEYS), not the `look` aid; whichever apparel is selected will do"
+areas = ["pipboy", "settings"]
+paths = ["engine/nvf-play/src/pipboy/cosmetic.rs"]
+env = { NVFOREVER_HOME = "cosmetic-outfit-key-home", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.3:cosmetic-outfits,2.7:cosmetic-outfit-key=B,3.1:cosmetic-outfit-key=G", NVF_PLAY_TEST_SCRIPT = "5:call:player:AddItem:ArmorCombat:1,5:call:player:AddItem:ArmorCombatHelmet:1,5:call:player:AddItem:OutfitLucasSimms:1", NVF_PLAY_TEST_PIPBOY = "8:open,9:page=items,9.5:tab=1,10.5:key=down,10.7:key=down,10.9:key=down,11.1:key=down,11.3:key=down,17:close", NVF_PLAY_TEST_KEYS = "12:c,13:g,15:g", NVF_PLAY_TEST_SHOTS = "3.6:cosmetic_key_setting.png,14:cosmetic_key_list.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-67758,2867,8900", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 19
+order = [[
+  { re = "settings: cosmetic-outfit-key B not taken: Used by Voice: Push to Talk", label = "a key a control has is refused" },
+  { re = "settings: cosmetic-outfit-key G", label = "a free key is taken" },
+  { re = 'test aid: real input Key\(KeyC\) pressed' },
+  { re = 'test aid: real input Key\(KeyG\) pressed' },
+  { re = "cosmetic outfit: .+ \\(0x[0-9A-F]{8}\\) shown", label = "G shows the outfit" },
+  { re = "cosmetic outfit: .+ \\(0x[0-9A-F]{8}\\) not shown", label = "G again stops it" },
+]]
+forbid = [
+  { re = 'panicked at', label = "nothing panics" },
+]

@@ -1,0 +1,19 @@
+[[scenario]]
+name = "cosmetic-outfit-coop"
+source = "[design, #9876] docs/design/cosmetic-outfits.md, Co-op: a shown outfit reaches the other players on its own optional lane, and theirs is drawn on their puppet here in place of what their state wears"
+note = "The windowless test guest (NVF_COOP_TEST_GUEST) stands before the player and says it is drawn in a duster and a hat (NVF_COOP_TEST_GUEST_OUTFIT) while its state wears nothing; the host shows an outfit from the Pip-Boy, then stops, and the guest logs what it hears"
+areas = ["coop", "pipboy"]
+paths = ["engine/nvf-play/src/pipboy/cosmetic.rs", "engine/nvf-coop/src/outfit.rs", "engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/test_service.rs"]
+env = { NVFOREVER_HOME = "cosmetic-outfit-coop-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27986", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_COOP_TEST_GUEST_AT = "000DA726:-67758:3027:8356:180", NVF_COOP_TEST_GUEST_OUTFIT = "00020429,000E2DD0", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Smoke lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:cosmetic-outfits", NVF_PLAY_TEST_SCRIPT = "5:call:player:AddItem:OutfitLucasSimms:1", NVF_PLAY_TEST_PIPBOY = "24:open,25:page=items,25.5:tab=1,26.5:key=down,26.7:key=down,26.9:key=down,28:look,34:look,36:close", NVF_PLAY_TEST_SHOTS = "22:cosmetic_guest.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-67758,2867,8900", "--heading", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 44
+order = [[
+  { re = 'co-op test guest: SmokeGuest welcomed as player 2', label = "the guest joins" },
+  { re = "co-op: SmokeGuest's cosmetic outfit: \\[20429, E2DD0\\]", label = "the host hears the guest's outfit" },
+  { re = "co-op test guest: SmokeGuest hears the host's outfit: \\[00015038, 00025B83, 00020429\\]", label = "the guest hears the outfit the host shows" },
+  { re = "co-op test guest: SmokeGuest hears the host's outfit: \\[\\]", label = "and that the host shows none again" },
+]]
+forbid = [
+  { re = 'panicked at', label = "nothing panics" },
+  { re = 'NVF_PLAY_TEST_(SETTINGS|PIPBOY): ("|no switch)', label = "every aid step is understood" },
+]
