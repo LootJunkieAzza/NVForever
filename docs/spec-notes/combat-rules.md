@@ -662,6 +662,30 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     and so does sight (`detection.rs` `see_through`; the same wiki line: actors see
     through it). Whether the original lets a 9mm through a layer-3 chain link is observer
     check 130 [hypothesis until then: the wiki holds for mesh bodies].
+  - **The original lets shots without the flag through a Transparent Small (26) body**
+    [observed: capture `p50g_ncrcf_shots_9781`, save nvfgsout, 2026-12-24, #9781]. The barbed
+    wire wall at NCRCF (`DLCPittSlaveWall01`, ref 0x000B9A2B) has its frame on layer 1 and
+    its wire on layer 26: five flat sheets, no gaps [documented: `fnvtool nif decode`]. A
+    brahmin with its AI off stood 145 units behind the wall, the player 170 in front, six
+    aimed shots a case (once or twice five were fired); damage, a shot being 16, 22 and 12:
+
+    | Weapon (projectile, none with the flag) | Between posts, two places | At a post | The same three with the wall disabled |
+    |---|---|---|---|
+    | 9mm Pistol (`9mmBulletProjectile`, hitscan) | 112, 112 | 16 | 96, 96, 96 |
+    | 10mm Pistol (`10mmBulletProjectile`, hitscan) | 132, 132 | 22 | 154, 132, 154 |
+    | Laser Pistol (`BeamLaserProjectile`, beam) | 120, 72 | 24 | 84, 84, 84 |
+
+    So the wire took no shot and the post nearly all (the rest is the spread). A ray cast by
+    script stops on the wire, so it does not tell where a shot goes. This goes against the
+    wiki's line on Transparent Small, and against NVForever, which stops all three at the
+    wire. Not tried: Transparent Small Anim (28), another mesh's layer 26 body, thrown and
+    slow projectiles, and what the flag does then.
+  - **The guard tower's rail stops shots in the original too** [observed: the same capture]:
+    from the top of `NVGuardTower01` (ref 0x000B995D) down between the rail's bars at a
+    brahmin in plain sight, at 37 and 48 degrees, 24 shots of the 9mm and the laser did no
+    damage; with the tower disabled and the player held in place, 23 did 72 to 112 a case.
+    Its one layer 1 body is a closed panel from the floor to the rail's top. NVForever has
+    the same body, so it matches.
   - **Reach of the change** [documented: `fnvtool collide objects` over the eleven mesh
     archives of the base game and its add-ons, `fnvtool world refs` over every worldspace
     and the interior cells of FalloutNV.esm with its nine add-on masters, 2026-11-14]:

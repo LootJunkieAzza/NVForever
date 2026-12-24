@@ -2094,6 +2094,10 @@ heading 75) with NVFExtProbe.esp loaded, as the jip-probes sets run.
      leave a metal impact on the link? Then the same at the gate leaves (28, where a 9mm
      should stop) as a control. The same question for a utility room's ceiling grate
      (layer 3 at 183 units, e.g. utlrmwall01.nif), shot from below.
+     **For layer 26, answered 2026-12-24** (#9781, combat-rules.md "The world"): 9mm, 10mm and
+     laser shots pass a barbed wire body on Transparent Small, without the projectile flag.
+     So the gate leaves (28) may let a 9mm through too and are no control: shoot at a wall
+     or post on layer 1 for that.
 
 ## Added 2026-11-14 (the drinking idle, #2349)
 
