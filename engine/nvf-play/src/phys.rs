@@ -3366,6 +3366,13 @@ impl PhysState {
         // (`crate::mines`, nvforever's `wrecks.rs`, the local map) must see a change.
         self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.max(staged.ref_cell_or_created_rev).wrapping_add(1);
         self.refs_built = self.refs_built.max(staged.refs_built) + 1;
+        // A travel too for what is put back after one (`crate::codemod_p4a`'s greybox
+        // solids): a number neither place has had. The solids are not the place's, so the
+        // one left keeps none, unseen, for when it is come back to.
+        self.travel_serial = self.travel_serial.max(staged.travel_serial).wrapping_add(1);
+        for id in staged.world.ref_ids().filter(|id| crate::codemod_p4a::is_greybox_solid(*id)).collect::<Vec<_>>() {
+            staged.world.remove_ref(id);
+        }
         if let Some(c) = staged.player.take() {
             self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, [0.0; 3]));
         }

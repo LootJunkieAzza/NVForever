@@ -326,6 +326,11 @@ impl Phase4aBridge {
         inner.first_body.iter().any(|k| inner.pose.get(k).is_some_and(|(a, _)| *a == actor))
     }
 
+    /// Whether the pose claim `token` of `owner` has its first-person body on (§35).
+    fn first_body_on(&self, owner: &OwnerScope, token: HandleToken) -> bool {
+        self.lock().first_body.contains(&(owner.clone(), token))
+    }
+
     /// The mods' `greybox` solids by (owner, token), with a count that changes whenever
     /// they do (§34); nothing, and nothing copied, while the count is still `seen`.
     pub fn solids_since(&self, seen: Option<u64>) -> Option<(u64, Vec<OwnedSolid>)> {
@@ -532,6 +537,9 @@ pub struct RootMotionOverride {
     /// rules (`fnv_phys::PhysWorld::slide_character`). The mod jumps, falls
     /// and lands by itself.
     pub player_full: Option<[f32; 3]>,
+    /// The player's mover holds the claim in `mod-velocity` mode, whether this frame's
+    /// displacement passes through or not: the step draws the player where they are.
+    pub player_whole: bool,
     /// The first-person view's drop (game units) and roll (radians) this
     /// frame, from the mod moving the player (`motion-out.view`); read by
     /// `control::place_camera`.
@@ -540,8 +548,8 @@ pub struct RootMotionOverride {
     /// mod moving them whole (`motion-out.facing` under a `mod-velocity` claim): the
     /// view turns with it, as the player's body yaw is the view's.
     pub player_facing: Option<f32>,
-    /// The player's first-person eye this frame from the mod posing them
-    /// (`first-person.place-eye`, §35), used while that mod's first-person body is on.
+    /// The player's first-person eye this frame (`first-person.place-eye`, §35), from the
+    /// best pose claim whose first-person body is on: the view is that mod's.
     pub player_eye: Option<fnv_codemod::phase4a::ModEye>,
     /// Walked actors' horizontal velocity by reference, replacing the one
     /// their walking system asked for (`NpcBody::velocity`).
@@ -897,6 +905,12 @@ pub fn pose_owners(claims: &[PoseClaimInfo], actor: u32) -> Vec<PoseClaimInfo> {
         .collect();
     owners.sort_by_key(|c| std::cmp::Reverse(c.spec.priority));
     owners
+}
+
+/// The best pose claim on the player whose first-person body is on: the mod whose eye the
+/// first-person view takes.
+fn first_body_owner(bridge: &Phase4aBridge, claims: &[PoseClaimInfo]) -> Option<PoseClaimInfo> {
+    pose_owners(claims, PLAYER).into_iter().find(|c| bridge.first_body_on(&c.owner, c.token))
 }
 
 fn player_frame(
@@ -1498,6 +1512,7 @@ pub fn motion_prepare(
     root.player = None;
     root.player_pass = None;
     root.player_full = None;
+    root.player_whole = false;
     root.player_facing = None;
     root.player_eye = None;
     root.player_view = None;
@@ -1740,11 +1755,10 @@ pub fn motion_prepare(
             }
         }
     }
-    // The player's eye from the mod that poses them first (§35).
+    // The player's eye from the mod whose first-person body is on, the best claim first
+    // (§35): the body and the eye come from one mod.
     if !frame.suspended.contains(&PLAYER) {
-        root.player_eye = pose_owners(&claims, PLAYER)
-            .into_iter()
-            .next()
+        root.player_eye = first_body_owner(&bridge, &claims)
             .and_then(|o| eyes.get(&(o.owner.mod_id.to_string(), PLAYER)).copied());
     }
     let mut carried: HashMap<u32, f32> = HashMap::new();
@@ -1762,6 +1776,7 @@ pub fn motion_prepare(
             root.player = Some(v);
             root.player_pass = pass.then_some(d);
             root.player_full = (!pass && mode == RootMotionMode::ModVelocity).then_some(d);
+            root.player_whole = mode == RootMotionMode::ModVelocity;
             root.player_facing = facing.filter(|_| mode == RootMotionMode::ModVelocity);
             root.player_view = view;
         } else {
@@ -1834,6 +1849,7 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
             root.player = Some([0.0, 0.0]);
             root.player_pass = None;
             root.player_full = None;
+            root.player_whole = false;
             root.player_facing = None;
             root.player_eye = None;
             root.player_view = None;
@@ -1896,6 +1912,11 @@ fn publish_posed(bridge: Option<Res<Phase4aBridge>>, mut posed: ResMut<PlayerPos
 pub const GREYBOX_SOLID_FORM_BASE: u32 = 0xFE7E_F000;
 /// One past the last of them.
 pub const GREYBOX_SOLID_FORM_END: u32 = fnv_game::game::CAMERA_OVERLAY_BASE;
+
+/// Whether `form` is a `greybox` solid's collider.
+pub fn is_greybox_solid(form: u32) -> bool {
+    (GREYBOX_SOLID_FORM_BASE..GREYBOX_SOLID_FORM_END).contains(&form)
+}
 
 /// The `greybox` solids' colliders in the physics world (§34).
 #[derive(Resource, Default)]
@@ -2033,6 +2054,24 @@ mod tests {
             released: Vec::new(),
         })]);
         assert!(!bridge.first_person_body(PLAYER), "gone with the mod");
+    }
+
+    /// Two mods: the eye is the one's whose first-person body is on, though another poses
+    /// the player over it; with both on, the best claim's.
+    #[test]
+    fn the_first_person_eye_is_the_mods_whose_body_is_on() {
+        let bridge = Phase4aBridge::default();
+        let (low, high) = (owner("low"), owner("high"));
+        let t = HandleToken::new(1).unwrap();
+        let send = |o: &OwnerScope, command| bridge.apply_actions(&[Phase4aAction::Command { owner: o.clone(), command }]);
+        send(&low, claim(1, PLAYER, 10));
+        send(&high, claim(1, PLAYER, 90));
+        let whose = || first_body_owner(&bridge, &bridge.pose_claims()).map(|c| c.owner.mod_id.to_string());
+        assert_eq!(whose(), None, "no first-person body, no eye");
+        send(&low, Phase4aCommand::SetFirstPersonBody { token: t, on: true });
+        assert_eq!(whose().as_deref(), Some("low"));
+        send(&high, Phase4aCommand::SetFirstPersonBody { token: t, on: true });
+        assert_eq!(whose().as_deref(), Some("high"));
     }
 
     /// A static box first takes out any body with its id, so no other window may hold one

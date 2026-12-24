@@ -1989,6 +1989,24 @@ fn script_move_text(last: Option<&(String, [f32; 3])>) -> String {
     last.map_or_else(String::new, |(by, to)| format!("; the last scripted move put the player at ({:.0}, {:.0}, {:.0}): {by}", to[0], to[1], to[2]))
 }
 
+/// Put a player who fell through the world back ([`fall_rule`]), `feet` being where they are.
+fn catch_fallen(phys: &mut PhysState, feet: [f32; 3]) {
+    match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
+        FallRule::Stay => {}
+        FallRule::Ground(t) => {
+            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground{}", feet[0], feet[1], feet[2], script_move_text(phys.script_move.as_ref()));
+            phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
+        }
+        FallRule::BackToPlaced(at, t) => {
+            warn!(
+                "player stood at the world origin ({:.0}, {:.0}, {:.0}), terrain z {t:.0}, not where the game put them: back to ({:.0}, {:.0}, {:.1})",
+                feet[0], feet[1], feet[2], at[0], at[1], at[2]
+            );
+            phys.place_player(at, 60.0, 1000.0);
+        }
+    }
+}
+
 /// Optional `sneak-bounding-box` setting (#3845): shrink crouch collider height for the
 /// player and crouching human companions once per frame before movement substeps. If
 /// standing up is refused because headroom is blocked, keep `intent.sneak` and
@@ -2124,7 +2142,7 @@ fn step(
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, root_motion.as_deref(), blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, None, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -2173,7 +2191,7 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, root_motion.as_deref(), blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, None, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -2223,7 +2241,7 @@ fn step(
             c.grounded = true;
             c.ground_gap = Some(0.0);
             if n > 0 {
-                let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+                let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, root_motion.as_deref(), blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, None, &mut jump_events);
                 p.world.step();
                 meter.tick(began, p.npcs.len(), listed);
             }
@@ -2234,6 +2252,10 @@ fn step(
         p.player_lift.reset();
         inertia.reset();
         let feet = c.feet;
+        if root_motion.as_deref().is_some_and(|r| r.player_whole) {
+            // Within a whole movement: drawn where they are, as the frames around it are.
+            p.prev_feet = feet;
+        }
         player.feet = if n > 0 { lerp3(p.prev_feet, feet, p.draw_alpha()) } else { feet };
         return;
     }
@@ -2241,7 +2263,9 @@ fn step(
     // the mod's displacement, height too, sliding along what it meets, with none of the
     // game's movement rules (gravity, the jump, step-ups, the slope limit, fall damage):
     // the mod climbs, falls and lands by itself (`fnv_phys::PhysWorld::slide_character`).
-    // A cell not loaded yet holds the player where it is, as the game's own step does.
+    // Actors stand in its way and it in theirs (`crate::blocking`), VATS holds it, and a
+    // player under the world is put back, as in the game's own step; a cell not loaded yet
+    // holds the player where it is.
     if let (Some(d), Some(feet)) = (root_motion.as_deref().and_then(|r| r.player_full), phys.player.as_ref().map(|c| c.feet)) {
         if !phys.ready_at(feet) {
             meter.skip();
@@ -2252,7 +2276,9 @@ fn step(
             clear_npc_script_vel(&mut phys.npcs);
             return;
         }
+        catch_fallen(&mut phys, feet);
         lunge.knock = None;
+        lunge.owed = [0.0; 2];
         // The mod owns the whole movement: a script's velocity on the player is dropped,
         // as under the pass-through; the others' acts for this frame's steps (#8370).
         phys.player_script_vel.clear();
@@ -2264,24 +2290,35 @@ fn step(
         }
         let p = &mut *phys;
         let n = p.stepper.advance(&p.world.params, time.delta_secs());
+        sync_sneak_heights(p, &mut intent, control.as_deref_mut(), *state.get() == PlayState::Playing);
         let c = p.player.as_mut().expect("placed");
+        // The hold is along the ground only, as for a script's velocity: a player in the
+        // air when VATS opens comes down as the mod has it (#8919).
+        let held = vats_hold(vats.as_deref(), &intent);
+        watch.see(vats.as_deref(), c.feet, c.velocity, held.on);
+        let d = if held.on { [0.0, 0.0, d[2]] } else { d };
         if let Some(f) = falls.as_deref_mut() {
             f.forget(c.id);
         }
         let steps = n.max(1);
         let part = [d[0] / steps as f32, d[1] / steps as f32, d[2] / steps as f32];
-        let step_dt = if n > 0 { p.world.params.dt } else { time.delta_secs() };
+        // The displacement is the frame's, so its speed is over the frame's time.
+        let part_dt = (time.delta_secs() / steps as f32).max(1e-6);
         if n > 0 {
             apply_npc_script_z(&mut p.npcs);
         }
         for _ in 0..steps {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            p.prev_feet = c.feet;
-            p.world.slide_character(c, part, step_dt);
+            c.passes_characters = blocks.is_some();
+            let [x, y] = match blocks.as_deref_mut() {
+                Some(b) => clip_whole_move(b, &p.npcs, &p.actor_block_radii, c, [part[0], part[1]], part_dt),
+                None => [part[0], part[1]],
+            };
+            p.world.slide_character(c, [x, y, part[2]], part_dt);
             c.ground_gap = c.grounded.then_some(0.0);
             if n > 0 {
-                let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+                let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, Some((c.feet, c.params.radius, c.params.height)), root_motion.as_deref(), blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, p2b_hooks.as_deref_mut(), &mut jump_events);
                 p.world.step();
                 meter.tick(began, p.npcs.len(), listed);
             }
@@ -2291,8 +2328,11 @@ fn step(
         }
         p.player_lift.reset();
         inertia.reset();
-        let feet = c.feet;
-        player.feet = if n > 0 { lerp3(p.prev_feet, feet, p.draw_alpha()) } else { feet };
+        // The mod moves the player by the frame, not by the step, so they are drawn where
+        // they are: drawn between steps, a frame with a step and one without went by
+        // different ways and the view juddered above the physics rate.
+        p.prev_feet = c.feet;
+        player.feet = c.feet;
         return;
     }
     // A frame with no player character or waiting for a cell is not a played frame for
@@ -2314,20 +2354,7 @@ fn step(
         clear_npc_script_vel(&mut phys.npcs);
         return;
     }
-    match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
-        FallRule::Stay => {}
-        FallRule::Ground(t) => {
-            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground{}", feet[0], feet[1], feet[2], script_move_text(phys.script_move.as_ref()));
-            phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
-        }
-        FallRule::BackToPlaced(at, t) => {
-            warn!(
-                "player stood at the world origin ({:.0}, {:.0}, {:.0}), terrain z {t:.0}, not where the game put them: back to ({:.0}, {:.0}, {:.1})",
-                feet[0], feet[1], feet[2], at[0], at[1], at[2]
-            );
-            phys.place_player(at, 60.0, 1000.0);
-        }
-    }
+    catch_fallen(&mut phys, feet);
     if intent.forward != 0.0 || intent.right != 0.0 || intent.jump || !phys.player_script_vel.is_empty() {
         // Moving by themselves: the player is no longer where the game put them.
         player.placed = None;
@@ -2769,12 +2796,38 @@ fn move_npcs(
     }
 }
 
+/// The player's part of a step under a code mod's whole movement, `along` the ground (game
+/// units in `dt` seconds), kept off the actors as [`step`]'s own rule keeps it: towards one
+/// no closer than touching, and one that stands still gives way (`crate::blocking::clip`).
+/// Nothing pushes the player: the movement is the mod's.
+fn clip_whole_move(
+    b: &mut crate::blocking::ActorBlocks,
+    npcs: &std::collections::BTreeMap<u32, crate::phys::NpcBody>,
+    actor_block_radii: &std::collections::HashMap<u32, f32>,
+    c: &fnv_phys::Character,
+    along: [f32; 2],
+    dt: f32,
+) -> [f32; 2] {
+    use crate::blocking::{clip, walking_radius, Block, PLAYER};
+    let placed = b.list.len();
+    let mut all = std::mem::take(&mut b.list);
+    all.extend(npcs.values().map(|n| Block::character(n.ch.id, n.ch.feet, walking_radius(n.ch.params.radius, actor_block_radii.get(&n.ch.id).copied()), n.ch.params.height, false)));
+    let (asked, before) = (along.map(|d| d / dt), b.pushes.len());
+    let got = clip(PLAYER, asked, c.feet, c.params.radius, c.params.height, dt, &mut all, &mut b.pushes);
+    b.steps_blocked += u64::from(got != asked);
+    b.steps_pushing[0] += u64::from(b.pushes.len() > before);
+    all.truncate(placed);
+    b.list = all;
+    if got == asked { along } else { got.map(|v| v * dt) }
+}
+
 /// One step of the actors another system walks while the player's character is not
-/// moved by [`step`]'s own rule: held by furniture, or flying with ToggleCollision. Without
+/// moved by [`step`]'s own rule: held by furniture, flying with ToggleCollision, or moved by a
+/// code mod. Without
 /// it they stood still the whole time, and the residents' stuck rule moved them on along
 /// their paths every second (owner report 2026-10-27: Doc Mitchell "teleporting" to his
 /// chair with the player already on the couch). They keep apart by `crate::blocking` as in
-/// a step of the player's; the player's block is where the furniture holds it, not pushed,
+/// a step of the player's; the player's block is where the furniture or the mod has it, not pushed,
 /// or none when the player passes through everything. Returns the length of the step's
 /// block list (none without `ActorBlocks`), for `crate::phys_load`.
 #[allow(clippy::too_many_arguments)]
@@ -2783,15 +2836,24 @@ fn step_npcs_alone(
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
     actor_block_radii: &std::collections::HashMap<u32, f32>,
     player: Option<([f32; 3], f32, f32)>,
+    root_motion: Option<&crate::codemod_p4a::RootMotionOverride>,
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
+    p2b: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
     jump_events: &mut jump_event::JumpEvents,
 ) -> Option<usize> {
     use crate::blocking::{clip, Block, Push, PLAYER};
     let dt = world.params.dt;
     let mut listed = None;
-    let mut walking: Vec<([f32; 2], [Option<f32>; 2])> = npcs.values().map(|b| (b.velocity, b.script_vel.horizontal())).collect();
+    // A code mod's root motion on an actor, as in the player's own step.
+    let mut walking: Vec<([f32; 2], [Option<f32>; 2])> = npcs
+        .iter()
+        .map(|(id, b)| {
+            let base = root_motion.and_then(|r| r.npcs.get(id).copied()).filter(|_| b.ch.grounded).unwrap_or(b.velocity);
+            (base, b.script_vel.horizontal())
+        })
+        .collect();
     for n in npcs.values_mut() {
         n.ch.passes_characters = blocks.is_some();
     }
@@ -2832,7 +2894,7 @@ fn step_npcs_alone(
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, None, dt, jump_events);
+    move_npcs(world, npcs, walking, falls, fell, p2b, dt, jump_events);
     listed
 }
 

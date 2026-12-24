@@ -1273,12 +1273,29 @@ landings (a parkour controller ported to a mod) needs all of the motion. [design
   above the surface end it. [design]
 - **A script's velocity** (`SetActorVelocity`, #8370) on the player is dropped under the
   claim, as under a pass-through; an actor's acts for the frame's steps as always. [design]
+- **Actors** stand in the player's way and the player in theirs, by the same rule as the
+  engine's own step (`crate::blocking`): the move along the ground stops at an actor or
+  slides past it, and one that stands still gives way. An actor does not push the player:
+  the movement is the mod's. A mod that means to go through somebody asks for the
+  `pass-through`. [design]
+- **VATS** holds the player along the ground (#8919): the mod's displacement keeps its
+  height only, so a player in the air comes down, and a mod that keeps its own speed
+  reads from `root.pos` that it went nowhere. [design]
+- **Also the engine's still:** the rescue of a player who fell under the terrain
+  (`fall_rule`), and the lower collider while sneaking where that setting is on. The other
+  actors' movement events are sent as always; the player's movement-tick and jump events
+  are not, as the engine's controller, which reports them, does not run. [design]
 - **Where it acts.** `codemod_p4a::pick_root_motion_mode` gives the mode with the mover's
   output; `RootMotionOverride::player_full` carries the frame's displacement to
   `player::step`, which moves the capsule by it spread over the frame's physics steps,
   as the pass-through does. [design]
-- **The mod's queries.** The frame's `root.pos` is the drawn position (up to one physics
-  step behind the capsule): a mod that keeps its own position resyncs only past a
+- **Drawing.** The player is drawn where the capsule is, not between its last two physics
+  steps: the displacement is the frame's, and above the physics rate a frame with a step
+  and one without were drawn by different rules, which juddered: at 120 fps every other
+  frame drew no move at all. So the frame's `root.pos` under the claim is the capsule's place; under
+  `mod-displacement` it stays the drawn one, up to a physics step behind. The carried speed
+  is over the frame's time for the same reason. [design]
+- **The mod's queries.** A mod that keeps its own position resyncs only past a
   tolerance [observed: nv-faith-runner, 2026-12-16]. A controller that moves a box finds
   the world through `box-queries` (§33): `sweep-capsule` starts touching the floor it
   stands on and the round bottom sits into a slope, which stopped such a controller dead
@@ -1330,7 +1347,12 @@ each side above 0 and at most 20000 units, colour channels 0 to 1, 1024 solids p
 (`greybox-solid`, cleanup domain WorldBuilder): a mod that stops or reloads loses them
 (`ScopeEvent::OwnerRetired`). They are not saved; a mod builds them again when it
 starts. After a travel the engine puts every collider back (`PhysState::travel_serial`),
-as a travel may rebuild the physics world.
+as a travel may rebuild the physics world; a seamless door counts as one, and the place
+left keeps none (`PhysState::swap_place`). A change draws and builds only the solids it
+adds or takes out, so a mod may move a platform every tick by removing and adding it.
+
+**This game's only.** Co-op does not send them: another player's game has neither the box
+nor its collision, and shows this player standing on nothing. [design]
 
 **A solid belongs to no place.** It has coordinates and no cell or worldspace, so it stands
 there, drawn and solid, in every worldspace and interior the player goes to until the mod
@@ -1358,7 +1380,8 @@ gated by `anim.pose` (#8445):
   yaw, pitch and roll on top of the player's look, each clamped to pi
   (`phase4a::validate_eye`). The engine places the first-person camera there
   (`Player::body_eye`, `body_view`) while the first-person body is on, and takes the
-  eye of the mod posing the player first (`RootMotionOverride::player_eye`). With no
+  eye of the mod whose first-person body is on, the best pose claim first when several
+  are (`RootMotionOverride::player_eye`), so body and eye are one mod's. With no
   eye, the camera is at the head's eye.
 - The engine does not move the body away from the eye (as the "body in first person"
   setting does, `own_body_back`): the eye is the mod's, and it keeps the eye where its
