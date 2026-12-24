@@ -313,6 +313,9 @@ pub(super) struct Repl {
     /// ([`corpses_out`]); a guest's: those the host sent, to lay down here ([`corpses_in`]).
     host_rest: HashMap<u32, Value>,
     poses_in: Vec<(u32, Vec<Option<PoseBone>>)>,
+    /// The host's: per guest, the actors it was sent a critical stage of and not yet that
+    /// the stage is over (kept through a wiped shadow, which no longer says so).
+    stages_held: HashMap<u8, BTreeSet<u32>>,
     /// Guest changes waiting for the host's created references to arrive.
     stages_in: std::collections::BTreeMap<u32, u16>,
     piles_in: std::collections::BTreeMap<u32, u32>,
@@ -1069,16 +1072,24 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         }
         // The body parts gone on the host.
         effects.append(&mut r.dismembered);
-        // The shaders of a critical stage, to the guests that know them alone: another would
-        // drop the whole item, and the effects beside it.
+        // The shaders of a critical stage, behind the stage itself, to the guests that hold
+        // it: one far from the body is told neither, and the stage's end, which stops the
+        // shaders there, goes to every guest that holds it wherever it is by then.
         let (shaders, effects) = pile_effects(effects);
         if !shaders.is_empty() {
-            for &id in coop.peers.keys().filter(|&&id| link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE)) {
-                r.effects_sent += shaders.len() as u64;
-                for item in repl::pack_effects(&shaders, ITEM) {
-                    // A full stream refuses it; the guest misses the glow, and the stage culls the body.
-                    let _ = link.send_reliable(Some(id), item);
+            let marks = g.critical_marks();
+            for &(id, place, feet, _) in &guests {
+                if !link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE) {
+                    continue;
                 }
+                let held = r.stages_held.entry(id).or_default();
+                let changes = critical_changes(&sim.world, r.shadows.entry(id).or_default(), held, &marks, |rf| in_area(&sim.world, rf, place, feet));
+                let shown = shaders_for(held, &shaders);
+                r.effects_sent += shown.len() as u64;
+                *r.changes_sent.entry(id).or_default() += changes.len() as u64;
+                r.sent_at.entry(id).or_default().extend(changes.iter().map(|c| (c.reference, now)));
+                // A full stream refuses it; the stream starts again and resends the whole state.
+                let _ = link.send_ash_piles(id, &changes, &shown);
             }
         }
         if !effects.is_empty() {
@@ -1166,6 +1177,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     r.anims_for.push(id);
                 }
                 r.shadows.remove(&id);
+                // It puts every stage back itself on its own reset.
+                r.stages_held.remove(&id);
                 r.sent_at.remove(&id);
                 r.poses.remove(&id);
                 r.starting.insert(id);
@@ -1361,9 +1374,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         };
         let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf, shared_items), |rf, v| is_authored(&sim.world, rf, v));
         changes.extend(destroyed_changes(shadow, &destroyed));
-        if let Some(marks) = marks.as_ref().filter(|_| link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE)) {
-            changes.extend(critical_changes(&sim.world, shadow, marks, |rf| in_area(&sim.world, rf, place, feet)));
-        }
         // Life and Anim each tick, Look on a sweep or on entry.
         for &(n, _) in &scoped {
             let rf = FormId(n.reference);
@@ -1410,6 +1420,18 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for item in repl::pack_changes(&changes, ITEM) {
                 // A full stream refuses it; the stream starts again and resends the whole state.
                 let _ = link.send_reliable(Some(id), item);
+            }
+        }
+        // Behind the changes that make the bodies and piles they are about.
+        if let Some(marks) = marks.as_ref().filter(|_| link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE)) {
+            let held = r.stages_held.entry(id).or_default();
+            let marked = critical_changes(&sim.world, shadow, held, marks, |rf| in_area(&sim.world, rf, place, feet));
+            if !marked.is_empty() {
+                *r.changes_sent.entry(id).or_default() += marked.len() as u64;
+                let sent_at = r.sent_at.entry(id).or_default();
+                sent_at.extend(marked.iter().map(|c| (c.reference, now)));
+                // A full stream refuses it; the stream starts again and resends the whole state.
+                let _ = link.send_ash_piles(id, &marked, &[]);
             }
         }
         // The syncing screen's answer, after the sweep's changes on the same stream.
@@ -1492,16 +1514,19 @@ fn pile_effects(effects: Vec<Effect>) -> (Vec<Effect>, Vec<Effect>) {
     effects.into_iter().partition(|e| matches!(e, Effect::Shader { .. } | Effect::ShaderStop { .. }))
 }
 
+/// Those of `shaders` for a guest that holds the stages of `held`.
+fn shaders_for(held: &BTreeSet<u32>, shaders: &[Effect]) -> Vec<Effect> {
+    shaders.iter().filter(|e| matches!(e, Effect::Shader { on, .. } | Effect::ShaderStop { on, .. } if held.contains(on))).cloned().collect()
+}
+
 /// The critical stages and pile links (`marks`) one guest was not sent yet, of those `near`
 /// it. The actor can have left the host's draw list before a guest arrives. Make its
 /// dynamic reference under the host's number so a pile can still open its inventory.
-fn critical_changes(world: &fnv_sim::World, shadow: &mut Shadow, marks: &[fnv_game::ash_piles::CriticalMark], near: impl Fn(FormId) -> bool) -> Vec<Change> {
+fn critical_changes(world: &fnv_sim::World, shadow: &mut Shadow, held: &mut BTreeSet<u32>, marks: &[fnv_game::ash_piles::CriticalMark], near: impl Fn(FormId) -> bool) -> Vec<Change> {
     // The index lists active marks in FormId order. Send a reset only to a guest
-    // that saw a nonzero stage, even if it has since left the area.
-    let restored: Vec<u32> = shadow.holding(comp::CRITICAL).filter_map(|(id, v)| {
-        let active = marks.binary_search_by_key(&FormId(id), |m| m.reference).is_ok_and(|i| (1..=repl::MAX_CRITICAL_STAGE).contains(&marks[i].stage));
-        (!active && !matches!(v, Value::Critical { stage: 0 })).then_some(id)
-    }).collect();
+    // that saw a nonzero stage (`held`), even if it has since left the area.
+    let over = |id: &u32| !marks.binary_search_by_key(&FormId(*id), |m| m.reference).is_ok_and(|i| (1..=repl::MAX_CRITICAL_STAGE).contains(&marks[i].stage));
+    let restored: Vec<u32> = held.iter().copied().filter(over).collect();
     let made: HashSet<u32> = shadow.holding(comp::EXISTS).map(|(id, _)| id).collect();
     let mut changes = Vec::new();
     let mut send = |reference, value| {
@@ -1510,6 +1535,7 @@ fn critical_changes(world: &fnv_sim::World, shadow: &mut Shadow, marks: &[fnv_ga
         }
     };
     for id in restored {
+        held.remove(&id);
         send(id, Value::Critical { stage: 0 });
     }
     for m in marks.iter().filter(|m| near(m.reference)) {
@@ -1524,6 +1550,7 @@ fn critical_changes(world: &fnv_sim::World, shadow: &mut Shadow, marks: &[fnv_ga
             }
         }
         if (1..=repl::MAX_CRITICAL_STAGE).contains(&m.stage) {
+            held.insert(rf.0);
             send(rf.0, Value::Critical { stage: m.stage });
         }
         if let Some(source) = m.source {
@@ -1546,7 +1573,7 @@ fn follow_marks(r: &mut Repl, sim: &mut nvf_play::sim::SimState, script: Option<
     for (rf, stage) in std::mem::take(&mut r.stages_in) {
         if rf >= GUEST_CREATED {
             warn!("replication: the host's critical stage for {rf:#010X} is in this game's own numbers: dropped");
-        } else if !known(sim, rf) {
+        } else if stage != 0 && !known(sim, rf) {
             r.stages_in.insert(rf, stage);
         } else if nvf_play::script::with_world(rt, sim, |rt| rt.game.follow_critical_stage(FormId(rf), stage)) {
             info!("replication: {} {rf:#010X} is in critical stage {stage} as in the host's game{}", rt.game.data.name(FormId(rf)), if rt.game.culled(FormId(rf)) { ": culled" } else { "" });
@@ -1619,8 +1646,21 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                 for t in coop.npcs.values_mut() {
                     t.acts = acts::CopyActs::default();
                 }
-                r.stages_in.clear();
+                // Its new run says which bodies are ash or goo now, not which no longer are.
+                let waiting = std::mem::take(&mut r.stages_in);
                 r.piles_in.clear();
+                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    let back = nvf_play::script::with_world(rt, sim, |rt| {
+                        for &id in waiting.keys() {
+                            rt.game.follow_critical_stage(FormId(id), 0);
+                        }
+                        rt.game.put_back_critical_marks(FormId(GUEST_CREATED))
+                    });
+                    if !back.is_empty() {
+                        info!("replication: {} bodies and piles are as if never burnt until the host tells of them again", back.len());
+                    }
+                    r.refreshed.extend(back.into_iter().map(|id| id.0));
+                }
                 // What it said of its hurt actors is said again.
                 if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
                     g.coop_vitals.clear();
@@ -3172,10 +3212,62 @@ mod tests {
         let mut world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
         world.place_as(body, base, None, [0.0; 3], [0.0; 3]).unwrap();
         let marks = [CriticalMark { reference: body, stage: 3, source: None }, CriticalMark { reference: pile, stage: 0, source: Some(body) }];
-        let mut shadow = Shadow::default();
-        assert_eq!(critical_changes(&world, &mut shadow, &marks, |_| true).len(), 3);
+        let (mut shadow, mut held) = (Shadow::default(), BTreeSet::new());
+        assert_eq!(critical_changes(&world, &mut shadow, &mut held, &marks, |_| true).len(), 3);
         world.get(body).unwrap().pos = [0.0, 0.0, -40.0];
-        assert!(critical_changes(&world, &mut shadow, &marks, |_| true).is_empty());
+        assert!(critical_changes(&world, &mut shadow, &mut held, &marks, |_| true).is_empty());
+    }
+
+    /// A guest far from the body is told neither its stage nor its shaders; one that heard
+    /// the stage and walked away, or asked to be synced since, still hears the shaders' stop
+    /// and that the stage is over.
+    #[test]
+    fn a_stages_shaders_go_only_to_a_guest_that_holds_the_stage() {
+        use fnv_game::ash_piles::CriticalMark;
+        let (forms, refs) = (fnv_sim::FormStore::default(), fnv_sim::RefTable::default());
+        let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        let marks = [CriticalMark { reference: FormId(5), stage: 3, source: None }];
+        let shaders = [Effect::Shader { on: 5, shader: 2, millis: 0 }, Effect::Shader { on: 6, shader: 2, millis: 0 }];
+        let (mut shadow, mut held) = (Shadow::default(), BTreeSet::new());
+        assert!(critical_changes(&world, &mut shadow, &mut held, &marks, |_| false).is_empty());
+        assert!(shaders_for(&held, &shaders).is_empty(), "far away");
+        assert_eq!(critical_changes(&world, &mut shadow, &mut held, &marks, |_| true).len(), 1);
+        assert_eq!(shaders_for(&held, &shaders), shaders[..1]);
+        shadow.clear();
+        assert!(critical_changes(&world, &mut shadow, &mut held, &marks, |_| false).is_empty());
+        let stop = [Effect::ShaderStop { on: 5, shader: 2 }];
+        assert_eq!(shaders_for(&held, &stop), stop);
+        assert_eq!(critical_changes(&world, &mut shadow, &mut held, &[], |_| false), [Change { reference: 5, value: Value::Critical { stage: 0 } }]);
+        assert!(held.is_empty());
+    }
+
+    /// The host loaded a save from before a kill, so its new stream says nothing of the
+    /// body: the guest's game draws it again at once, whatever the stream says next.
+    #[test]
+    fn a_stream_started_again_shows_the_bodies_the_host_has_not_told_of_yet() {
+        use bevy::ecs::system::RunSystemOnce;
+        let session = net::Session::join_on(Box::new(super::super::tests::NoTransport), Box::new(nvf_coop::seam::SharedSecret::new(7).unwrap()), &["127.0.0.1:7777".parse().unwrap()], 0, "Guest", 9);
+        let mut coop = Coop::new("Guest".into());
+        coop.link = Some(Link::new(session).unwrap());
+        coop.repl.stages_in.insert(0xFF00_0009, 4);
+        coop.repl.piles_in.insert(0xFF00_0040, 0x401);
+        coop.repl.inbox.push(Event::RelReset { id: 0 });
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert!(game.follow_critical_stage(FormId(0x401), 4) && game.culled(FormId(0x401)));
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(coop);
+        world.insert_resource(shared_world());
+        world.insert_resource(script);
+        let refreshed = world
+            .run_system_once(|mut commands: Commands, mut coop: ResMut<Coop>, mut sim: ResMut<nvf_play::sim::SimState>, mut script: ResMut<nvf_play::script::ScriptState>| {
+                guest_side(&mut commands, &mut coop, &mut sim, Some(&mut script), None, (None, None, None), 1.0);
+                assert!(coop.repl.stages_in.is_empty() && coop.repl.piles_in.is_empty());
+                std::mem::take(&mut coop.repl.refreshed)
+            })
+            .unwrap();
+        assert_eq!(refreshed, [0x401]);
+        assert!(!world.resource::<nvf_play::script::ScriptState>().rt.as_ref().unwrap().game.culled(FormId(0x401)));
     }
 
     #[test]
@@ -3194,21 +3286,22 @@ mod tests {
             let marks = [CriticalMark { reference: body, stage, source: None }, CriticalMark { reference: pile, stage: 0, source: Some(body) }];
             let mut early = Shadow::default();
             let mut late = Shadow::default();
+            let mut held = [BTreeSet::new(), BTreeSet::new()];
             let start = [CriticalMark { reference: body, stage: stage - 1, source: None }];
-            assert_eq!(critical_changes(&world, &mut early, &start, |_| true), [Change { reference: body.0, value: Value::Critical { stage: stage - 1 } }]);
-            assert!(critical_changes(&world, &mut late, &marks, |_| false).is_empty());
-            for shadow in [&mut early, &mut late] {
-                let sent = critical_changes(&world, shadow, &marks, |_| true);
+            assert_eq!(critical_changes(&world, &mut early, &mut held[0], &start, |_| true), [Change { reference: body.0, value: Value::Critical { stage: stage - 1 } }]);
+            assert!(critical_changes(&world, &mut late, &mut held[1], &marks, |_| false).is_empty());
+            for (shadow, held) in [&mut early, &mut late].into_iter().zip(&mut held) {
+                let sent = critical_changes(&world, shadow, held, &marks, |_| true);
                 assert_eq!(sent, [
                     Change { reference: body.0, value: Value::Exists { base: base.0, cell: 0, pos: [0.0; 3], rot: [0.0; 3] } },
                     Change { reference: body.0, value: Value::Critical { stage } },
                     Change { reference: pile.0, value: Value::Pile { source: body.0 } },
                 ]);
-                assert!(critical_changes(&world, shadow, &marks, |_| true).is_empty());
+                assert!(critical_changes(&world, shadow, held, &marks, |_| true).is_empty());
                 shadow.clear();
-                assert_eq!(critical_changes(&world, shadow, &marks, |_| true), sent);
-                assert_eq!(critical_changes(&world, shadow, &[], |_| false), [Change { reference: body.0, value: Value::Critical { stage: 0 } }]);
-                assert!(critical_changes(&world, shadow, &[], |_| true).is_empty());
+                assert_eq!(critical_changes(&world, shadow, held, &marks, |_| true), sent);
+                assert_eq!(critical_changes(&world, shadow, held, &[], |_| false), [Change { reference: body.0, value: Value::Critical { stage: 0 } }]);
+                assert!(critical_changes(&world, shadow, held, &[], |_| true).is_empty());
             }
         }
     }

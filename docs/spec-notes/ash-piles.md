@@ -135,3 +135,17 @@ kill result (§1; `engine/nvf-play/src/combat.rs`, `remote_hits` and `apply_hit`
 - Relay shader play and stop on actors in a critical stage as effects 19 and 20.
   Play carries milliseconds (zero means until stopped). These are live events.
   Joining after the dissolve restores the final state without replaying it.
+  They go behind the stage, to the guests that were sent it: a guest far from the body
+  is told neither, and one that walked away still hears the stop. A guest that walks up
+  during a dissolve gets the stage without the shader already playing.
+- When the host's stream starts again (the host loaded a save, or a lost link came
+  back), it tells only what holds in the host's world now. A guest therefore first
+  clears every stage and pile numbered as the host's: bodies are drawn, shaders stop,
+  piles are deleted. What still holds comes again. That covers what the guest's own
+  save brought too. A link to a pile still deleted here waits until the host's sweep
+  brings the pile back (at most about a second).
+- These records are not in a lane of their own (kind 32, `docs/design/coop-net-core.md`).
+  They travel in the core's change and effect items, in items that hold nothing else,
+  through one send function that checks the agreement (`Session::send_ash_piles`). They
+  need the order of the reliable stream (a body and pile are made before the link, a
+  stage comes before its shader) and its per-guest record of what was sent.

@@ -176,6 +176,34 @@ fn ash_piles_are_agreed_on_with_each_guest_alone() {
     assert!(!host.supports_peer(old_id, ASH_PILES_FEATURE) && !old.supports_peer(0, ASH_PILES_FEATURE));
 }
 
+/// The host tells two guests of a body turned to ash. The older one is sent none of the
+/// records it would drop a whole item for, and still gets the door that opens after them.
+#[test]
+fn an_older_guest_is_sent_no_ash_pile_records() {
+    use crate::repl::{kind, pack_changes, unpack_changes, unpack_effects, Change, Effect, Value};
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let (mut new, mut old) = (guest(&hub, 2), guest(&hub, 3));
+    old.offer.without_feature(ASH_PILES_FEATURE);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut new, &mut old], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]) && welcomed(&seen[2]));
+    let changes = [Change { reference: 1, value: Value::Critical { stage: 4 } }, Change { reference: 0xFF00_0002, value: Value::Pile { source: 1 } }];
+    let effects = [Effect::Shader { on: 1, shader: 2, millis: 0 }, Effect::ShaderStop { on: 1, shader: 2 }];
+    let door = pack_changes(&[Change { reference: 3, value: Value::Open(true) }], 1000).remove(0);
+    assert!(host.send_ash_piles(new.id().unwrap(), &changes, &effects));
+    assert!(!host.send_ash_piles(old.id().unwrap(), &changes, &effects));
+    assert!(host.send_reliable(None, door.clone()));
+    assert!(!new.send_ash_piles(0, &changes, &effects), "the host's to send");
+    let seen = settle(&mut [&mut host, &mut new, &mut old], &mut clock, Duration::from_millis(10));
+    let items = |seen: &[Event]| seen.iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect::<Vec<_>>();
+    assert_eq!(items(&seen[2]), std::slice::from_ref(&door), "the older guest hears the door alone");
+    let got = items(&seen[1]);
+    assert_eq!(got.len(), 3);
+    assert_eq!(unpack_changes(&got[0]).unwrap(), changes);
+    assert_eq!(unpack_effects(&got[1]).unwrap(), effects);
+    assert_eq!((got[1][0], &got[2]), (kind::EFFECTS, &door));
+}
+
 #[test]
 fn guest_place_requires_matching_builds() {
     for missing_on_host in [false, true] {
