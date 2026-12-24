@@ -129,6 +129,14 @@ const PERF_EVERY: f32 = 5.0;
 pub(super) const REACH: f32 = 9000.0;
 /// A standing actor's pose goes again this often, so the guest keeps it.
 const KEEP_ALIVE: f32 = 1.0;
+
+/// How often (seconds) a pose goes again unchanged, for an actor `distance` from the guest.
+/// One in a fight goes at its full rate: a guest draws an actor as far behind as its poses
+/// come apart, so one that stood still to swing was drawn 0.6 s behind when it next charged
+/// (#6393) [observed: Chet in his store, 2026-12-22].
+fn sent_again(fights: bool, distance: f32) -> f32 {
+    if fights && distance <= repl::FIGHT_REACH { 1.0 / repl::FIGHT_HZ } else { KEEP_ALIVE }
+}
 /// How often a guest sends the pose of what it carries (seconds).
 const CARRY_EVERY: f32 = 0.05;
 /// A dropped or thrown object is followed at most this long before its last pose goes.
@@ -338,6 +346,10 @@ pub(super) struct Repl {
     pub npc_acts: Vec<nvf_coop::acts::Act>,
     /// A guest's: acts of NPCs no pose came of yet, and when they were heard.
     early_acts: Vec<(nvf_coop::acts::Act, f32)>,
+    /// The host's: how its NPCs that swam, were in the air or limped move now, and what each
+    /// guest was told of it, by reference and tag.
+    pub npc_states: Vec<nvf_coop::acts::Act>,
+    states_sent: HashMap<u8, HashMap<(nvf_coop::acts::Who, u8), acts::StateSent>>,
     /// The host's: its hurt NPCs' Health as `share_npcs` last read it ([`Vitals`]), by
     /// reference, and when (seconds of `Time`).
     pub host_vitals: HashMap<u32, Vitals>,
@@ -345,6 +357,9 @@ pub(super) struct Repl {
     /// (kept through a wiped shadow, which no longer says so).
     health_held: HashMap<u8, HashSet<u32>>,
     pub vitals_at: f32,
+    /// Each NPC's attack counter as last seen and when it last changed (seconds of
+    /// `Time`): an NPC that just attacked is in a fight for its pose rate ([`fighting`]).
+    attack_seen: HashMap<u32, (u8, f32)>,
     /// Each guest's poses as last sent: when, and the pose.
     poses: HashMap<u8, HashMap<u32, SentActor>>,
     /// When the host last traced a sent pose for each reference.
@@ -1149,6 +1164,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.traps_in.clear();
         r.shots.clear();
         r.npc_acts.clear();
+        r.npc_states.clear();
+        r.states_sent.clear();
         if let Some(g) = game {
             g.coop_effects = None;
             g.coop_notices.clear();
@@ -1358,6 +1375,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 r.last_sweep = f32::MIN;
                 r.sent_at.remove(&id);
                 r.poses.remove(&id);
+                r.states_sent.remove(&id);
                 r.starting.insert(id);
                 r.start_round.remove(&id);
                 r.start_backlog.remove(&id);
@@ -1519,6 +1537,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     if sweep {
         r.last_sweep = now;
     }
+    note_attacks(&mut r.attack_seen, &r.host_npcs, now);
     let dead = |x: FormId| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(x));
     // What the host's game has destroyed (`SetDestroyed`, a destruction stage): the guests
     // must refuse it too (module notes).
@@ -1622,7 +1641,25 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             }
         }
         // What they did goes before the poses that count it.
-        let done: Vec<_> = npc_acts.iter().copied().filter(|a| scoped.iter().any(|(n, left)| left.is_none() && a.who == nvf_coop::acts::Who::Npc(n.reference))).collect();
+        let near: HashSet<u32> = scoped.iter().filter(|(_, left)| left.is_none()).map(|(n, _)| n.reference).collect();
+        // The players' stand-ins' (their hit reactions) go to every guest but its own.
+        let for_it = |a: &nvf_coop::acts::Act| match a.who {
+            nvf_coop::acts::Who::Npc(n) => near.contains(&n),
+            nvf_coop::acts::Who::Player(p) => p != id,
+        };
+        let mut done: Vec<_> = npc_acts.iter().copied().filter(for_it).collect();
+        // How they move, when that changed and while it lasts.
+        let states_sent = r.states_sent.entry(id).or_default();
+        for act in r.npc_states.iter().filter(|a| for_it(a)) {
+            let key = (act.who, act.what.tag());
+            let mut was = states_sent.get(&key).copied();
+            if acts::StateSent::due(&mut was, act, now) {
+                done.push(*act);
+            }
+            if let Some(was) = was {
+                states_sent.insert(key, was);
+            }
+        }
         if !done.is_empty() {
             link.send_npc_acts(id, &done);
         }
@@ -1630,14 +1667,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let mut poses = Vec::new();
         let eye = [feet[0], feet[1], feet[2] + 120.0];
         for (n, left) in scoped {
+            let fights = fighting(&r.attack_seen, n, now);
             let pose = ActorPose { reference: n.reference, feet: n.feet, heading: n.heading, pitch: n.pitch, flags: n.flags, attacks: n.attacks, blocks: n.blocks }.quantised();
             let d = (n.feet[0] - feet[0]).hypot(n.feet[1] - feet[1]);
-            let hz = repl::pose_hz(d, repl::in_view(eye, yaw, n.feet));
+            let hz = repl::pose_hz_for(d, repl::in_view(eye, yaw, n.feet), fights);
             let go = match sent.get(&n.reference) {
                 None => true,
                 Some(s) => {
                     let age = now - s.at;
-                    (left.is_some() && s.left.is_none()) || (age + 1e-3 >= 1.0 / hz && s.pose != pose) || age >= KEEP_ALIVE
+                    (left.is_some() && s.left.is_none()) || (age + 1e-3 >= 1.0 / hz && s.pose != pose) || age + 1e-3 >= sent_again(fights && left.is_none(), d)
                 }
             };
             if go {
@@ -1682,6 +1720,32 @@ where
     let item = repl::pack_perks(&list);
     *sent = Some((now, list));
     Some(item)
+}
+
+/// How long an NPC counts as in a fight after its attack counter moves (seconds, as a
+/// guest holds its aim after an attack: `coop::AIM_AFTER_ATTACK`) [design].
+const FIGHT_HOLD: f32 = 1.5;
+
+/// Whether the host's NPC `n` is in a fight at `now`: it aims, or its attack counter moved
+/// within [`FIGHT_HOLD`] (noted in `seen`). A dead one is not.
+fn fighting(seen: &HashMap<u32, (u8, f32)>, n: &NpcState, now: f32) -> bool {
+    !n.has(npc_flag::DEAD) && (n.has(npc_flag::AIMING) || seen.get(&n.reference).is_some_and(|&(_, at)| now - at < FIGHT_HOLD))
+}
+
+/// Note which NPCs' attack counters moved at `now`.
+fn note_attacks(seen: &mut HashMap<u32, (u8, f32)>, npcs: &[NpcState], now: f32) {
+    for n in npcs {
+        match seen.get_mut(&n.reference) {
+            Some((count, at)) if *count != n.attacks => (*count, *at) = (n.attacks, now),
+            Some(_) => {}
+            // First seen: its count is the starting point, not an attack.
+            None => {
+                seen.insert(n.reference, (n.attacks, f32::NEG_INFINITY));
+            }
+        }
+    }
+    let here: BTreeSet<u32> = npcs.iter().map(|n| n.reference).collect();
+    seen.retain(|r, _| here.contains(r));
 }
 
 /// A round's snapshot lag (ms) for the perf line: the (here - host) clock difference over
@@ -2831,7 +2895,7 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
             continue;
         }
         info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
-        out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir });
+        out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir, dressing: false });
     }
 }
 
@@ -2969,11 +3033,14 @@ fn wire_look(look: nvf_play::combat::ExplosionLook) -> u8 {
 }
 
 /// The explosions the other players' games sent: shown as this game's own are (the model,
-/// the light, the screen effect, the shake) and heard at the place, without a blast's
+/// the light, the screen effect, the shake, what it throws up from the ground)
+/// and heard at the place, without a blast's
 /// damage (that is the host's world's, and came as hits).
 pub(super) fn blasts_in(
     mut coop: ResMut<Coop>,
     sfx: Option<Res<nvf_play::sfx::Sfx>>,
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    mut impacts: MessageWriter<nvf_play::combat::RemoteImpact>,
     mut booms: MessageWriter<nvf_play::combat::ExplosionFx>,
     mut sounds: MessageWriter<nvf_play::sfx::PlaySound>,
 ) {
@@ -2990,6 +3057,12 @@ pub(super) fn blasts_in(
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
                 sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });
+            }
+            // The dirt it throws up, on this game's own ground; none where it throws up water.
+            let (ExplosionLook::Own, Some(p), Some(s), Some(set)) = (look, phys.as_deref_mut(), sfx.as_deref(), e.impact_dataset) else { continue };
+            if let Some(hit) = nvf_play::combat::RemoteImpact::blast_ground(p, s, set, b.pos) {
+                debug!("replication: explosion {id} of another game strikes the ground here at {:?}: impact {}", hit.point, hit.impact);
+                impacts.write(hit);
             }
         }
     }
@@ -3308,6 +3381,39 @@ fn set_vitals(g: &mut fnv_game::Game, actor: FormId, (health, full, dt, dr, figh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn npc(reference: u32, flags: u8, attacks: u8) -> NpcState {
+        NpcState { reference, feet: [0.0; 3], heading: 0.0, pitch: 0.0, flags, weapon: 0, attacks, blocks: 0, furniture: 0, base: 0, level: 0, all_levels: false, rolls: 0, hostile: false, space: 7 }
+    }
+
+    /// A fighter standing still is told as often as one on the move, so the guest does not
+    /// fall behind it; out of reach, or at peace, it is only kept alive (#6393).
+    #[test]
+    fn a_fighter_standing_still_is_sent_at_the_top_rate() {
+        assert_eq!(sent_again(true, 500.0), 1.0 / repl::FIGHT_HZ);
+        assert_eq!(sent_again(true, repl::FIGHT_REACH + 1.0), KEEP_ALIVE);
+        assert_eq!(sent_again(false, 500.0), KEEP_ALIVE);
+    }
+
+    /// An NPC is in a fight while it aims, and for a moment after its attack counter
+    /// moves; a dead one, or a first sighting of a counter, is not (#6393).
+    #[test]
+    fn an_npc_that_aims_or_just_attacked_is_in_a_fight() {
+        let mut seen = HashMap::new();
+        let still = npc(1, 0, 3);
+        note_attacks(&mut seen, std::slice::from_ref(&still), 10.0);
+        assert!(!fighting(&seen, &still, 10.0), "a first count is no attack");
+        assert!(fighting(&seen, &npc(1, npc_flag::AIMING, 3), 10.0), "aiming");
+        assert!(!fighting(&seen, &npc(1, npc_flag::AIMING | npc_flag::DEAD, 3), 10.0), "dead");
+        // Its counter moves: in a fight for FIGHT_HOLD, then not.
+        let hit = npc(1, 0, 4);
+        note_attacks(&mut seen, std::slice::from_ref(&hit), 20.0);
+        assert!(fighting(&seen, &hit, 20.5));
+        assert!(!fighting(&seen, &hit, 20.0 + FIGHT_HOLD + 0.1));
+        // One no longer drawn is forgotten.
+        note_attacks(&mut seen, &[], 30.0);
+        assert!(seen.is_empty());
+    }
 
     #[test]
     fn an_actor_near_a_far_guest_is_in_its_area() {
@@ -4298,6 +4404,63 @@ mod tests {
         assert_eq!((r.projectile, r.weapon, r.shooter, r.origin, r.dir), (FormId(0x55), FormId(0x77), FormId(0x100), [1.0, 2.0, 3.0], [0.0, 0.0, 1.0]));
         assert!((r.lead - 0.1).abs() < 1e-6);
         assert!((shot_remote(&Shot { age_ms: 60_000, ..s }).lead - 0.25).abs() < 1e-6);
+    }
+
+    /// The ground impacts `blasts` from another game make here, over flat ground at height 0.
+    fn received_ground_impacts(blasts: &[Blast]) -> Vec<nvf_play::combat::RemoteImpact> {
+        use fnv_combat::fx::{ExplosionFx, FxForms, Impact as ImpactData};
+        use nvf_play::{combat::RemoteImpact, phys::PhysState, sfx::Sfx};
+        let mut forms = FxForms::default();
+        let (set, ipct) = (FormId(0x710), FormId(0x711));
+        forms.explosions.insert(FormId(0x700), ExplosionFx { impact_dataset: Some(set), ..Default::default() });
+        forms.explosions.insert(FormId(0x701), ExplosionFx::default());
+        forms.impact_sets.insert(set, [Some(ipct); 12]);
+        forms.impacts.insert(ipct, ImpactData::default());
+        let mut phys = PhysState::default();
+        phys.world.add_terrain((0, 0), &vec![0.0; fnv_world::land::SIDE * fnv_world::land::SIDE]);
+        phys.world.update_queries();
+        let mut coop = Coop::new(String::new());
+        coop.repl.blasts_in.extend_from_slice(blasts);
+        let mut a = App::new();
+        a.insert_resource(coop)
+            .insert_resource(phys)
+            .insert_resource(Sfx::new(forms))
+            .add_message::<nvf_play::combat::ExplosionFx>()
+            .add_message::<nvf_play::sfx::PlaySound>()
+            .add_message::<RemoteImpact>()
+            .add_systems(Update, blasts_in);
+        a.update();
+        let hits = a.world_mut().resource_mut::<Messages<RemoteImpact>>().drain().collect();
+        a.update();
+        assert!(a.world_mut().resource_mut::<Messages<RemoteImpact>>().drain().next().is_none());
+        hits
+    }
+
+    /// A grenade another player threw goes off just above the ground: its data set's impact
+    /// shows on the ground under it here too (#6477).
+    #[test]
+    fn another_players_blast_strikes_the_ground_under_it() {
+        let hits = received_ground_impacts(&[Blast { explosion: 0x700, pos: [100.0, 200.0, 40.0], look: Blast::OWN }]);
+        assert_eq!(hits.len(), 1);
+        let h = hits[0];
+        assert_eq!((h.impact, h.actor, h.no_spray, h.no_decal), (FormId(0x711), None, false, false));
+        assert_eq!(&h.point[..2], &[100.0, 200.0]);
+        assert!(h.point[2].abs() < 0.01 && h.normal[2] > 0.99);
+    }
+
+    /// None for a blast that throws up water, one without a data set, or one high up.
+    #[test]
+    fn a_blast_over_water_or_far_above_the_ground_strikes_none() {
+        let b = Blast { explosion: 0x700, pos: [100.0, 200.0, 5.0], look: Blast::OWN };
+        let hits = received_ground_impacts(&[
+            Blast { look: Blast::HIDDEN, ..b },
+            Blast { look: Blast::SURFACE, ..b },
+            Blast { explosion: 0x701, ..b },
+            Blast { pos: [100.0, 200.0, 300.0], ..b },
+            Blast { pos: [300.0, 200.0, 5.0], ..b },
+        ]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].point[0], 300.0);
     }
 
     #[test]
