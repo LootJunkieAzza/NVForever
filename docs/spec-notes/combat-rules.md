@@ -1350,9 +1350,11 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
     The GECK wiki says that the function works on an object "not already destroyed"
     [documented: GECK wiki DamageObject]; the game does not keep to that.
 
-  Ours ignores all outside damage to a destroyed object (`Game::damage_object`): right for
-  hits and blasts, wrong for the script function. Not tried: a melee hit on a wreck, and
-  hits on a wrecked vertibird (the shots there missed; three explosions did nothing).
+  Ours does the same since #8289: hits and blasts (`Game::damage_object`) take nothing from
+  a destroyed object, the script function (`Game::script_damage_object`) counts in full; an
+  object that a script's SetDestroyed marked is taken the same way [hypothesis: not tried].
+  Also not tried: a melee hit on a wreck, and hits on a wrecked vertibird (the shots there
+  missed; three explosions did nothing).
 
   [design] Numerical policy (`crates/fnv-game/src/combat.rs`,
   `destruction_damage_threshold` / `destruction_threshold_reached`;
