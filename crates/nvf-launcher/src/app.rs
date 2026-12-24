@@ -2703,11 +2703,13 @@ pub(crate) fn mod_file_keys(folder: &Path) -> Vec<String> {
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_symlink() {
+            // The type comes with the listing: one question to the disk per entry, not two.
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
                 continue;
             }
-            if path.is_dir() {
+            let path = entry.path();
+            if kind.is_dir() {
                 stack.push(path);
                 continue;
             }
@@ -4298,6 +4300,7 @@ impl App {
     }
 
     fn enter_mods(&mut self) {
+        let started = std::time::Instant::now();
         self.warning.enter(self.open_dialogs());
         self.load_mods();
         let gone = self.refresh_profile_list();
@@ -4309,6 +4312,7 @@ impl App {
             self.profile_restored = true;
             self.restore_remembered_profile();
         }
+        self.log_mod(&format!("Mods page opened in {} ms", started.elapsed().as_millis()));
     }
 
     fn page_unsaved(&self) -> bool {
@@ -8239,7 +8243,12 @@ impl App {
     fn find_mod_dir(profile_dir: &Path, name: &str, home_mods: Option<&Path>) -> Option<PathBuf> {
         let mut found = Vec::new();
         if let Some(mods) = home_mods {
-            found.push(mods.join(name));
+            // The first place looked at, before the folder is listed for the others: a long
+            // profile asks this for every row, and almost every mod is right here.
+            let direct = mods.join(name);
+            if direct.is_dir() {
+                return Some(direct);
+            }
             if let Ok(rd) = std::fs::read_dir(mods) {
                 // A dot folder is never a mod or a group of mods (the install staging folder).
                 for entry in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
