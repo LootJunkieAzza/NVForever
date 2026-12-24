@@ -1,0 +1,15 @@
+[[scenario]]
+name = "inplace-load-pause-menu"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs) from the pause menu, the way a player loads: the menu must be gone and the game running after the load"
+note = "the pause menu's Load page picks the save made at 21 s; the pick's keys are a guess from save-write's sequence"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-pause-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "26:-67000:4800:8600", NVF_PLAY_TEST_CONSOLE = "21:save inplace-a;22:close;56:player.getpos x;56.5:close", NVF_PLAY_TEST_PAUSE = "34:52", NVF_PLAY_TEST_PAUSE_MENU = "34.5:load,35:pick,36:pick" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 62
+expect = [
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 1, label = "the pause menu's load is done in this run" },
+  { re = 'console: GetPos on player >> -683\d\d\.', count = 1, label = "the player stands where the save was made" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

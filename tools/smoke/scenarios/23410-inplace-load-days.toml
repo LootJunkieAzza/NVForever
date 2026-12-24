@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-days"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); the in-place counterpart of save-days-write and save-days-load"
+note = "The game's day is set to 25.375 and saved, then moved on to 40 and the save loaded in the same run: the day is the save's, fraction and all, and not --day's"
+areas = ["save", "sky"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/sky.rs"]
+env = { NVFOREVER_HOME = "inplace-days-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "20:set GameDaysPassed to 25.375;21:getglobalvalue GameDaysPassed;save inplace-days;22:close;26:set GameDaysPassed to 40;27:getglobalvalue GameDaysPassed;28:close;32:load inplace-days;33:close;46:getglobalvalue GameDaysPassed;47:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--day", "30"]
+run_seconds = 52
+order = [[{ re = 'console: GetGlobalValue >> 25\.3[7-9]', label = "the day is 25.375 before the save" }, { re = 'console: GetGlobalValue >> 40\.0\d', label = "the day is moved on" }, { re = 'load: .*inplace-days\.nvfsave put back in this run in', label = "the save is loaded in this run" }, { re = 'console: GetGlobalValue >> 25\.(3[7-9]|4\d)', label = "the day after the load is the save's" }]]
+expect = [
+  { re = 'console: GetGlobalValue >> 25\.(3[7-9]|4\d)', count = 2, label = "both reads of the saved day hold its fraction" },
+  { re = 'console: GetGlobalValue >> 30\.', count = 0, label = "--day never comes back" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-blood"
+source = "owner 2026-12-24: blood on the screen stayed after dying and loading (inplace_load.rs); loading a save in the same run must not keep the run before's screen blood"
+note = "Splats are put on the screen, the game saved, the save loaded in the same run: the splats of the run before are cleared by the load"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvf-play/src/screen_splatter.rs"]
+env = { NVFOREVER_HOME = "inplace-blood-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save inplace-b;21:close;24:TriggerScreenSplatter 20;25:close;30:load inplace-b;31:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 45
+expect = [
+  { re = 'screen splatter: [1-9]\d* splats on the screen', min = 1, label = "splats are on the screen before the load" },
+  { re = 'load: .*inplace-b\.nvfsave put back in this run in', count = 1, label = "the load is done in this run" },
+  { re = 'load: [1-9]\d* splats of the run before cleared from the screen', count = 1, label = "the load clears the splats of the run before" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

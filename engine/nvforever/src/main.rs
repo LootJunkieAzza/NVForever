@@ -183,6 +183,7 @@ mod frame_telemetry;
 mod blit_warm;
 mod benchmark;
 mod handoff;
+mod inplace_load;
 mod distant_objects;
 mod full_detail;
 mod furniture;
@@ -2578,6 +2579,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let mut app = App::new();
     if reuse_pilot {
         app.insert_resource(pilot::batch::StartSky::new(sky_state.clone()));
+    }
+    if let Some(play) = play.as_ref().copied().filter(|_| !reuse_pilot) {
+        inplace_load::install(&mut app, play, &sky_state, &args, &npc_packages);
     }
     if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
         sky_state.restore_saved(saved);

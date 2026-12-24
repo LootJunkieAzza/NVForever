@@ -1,0 +1,17 @@
+[[scenario]]
+name = "inplace-load-theft"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); the in-place counterpart of save-theft-write and save-theft-load"
+note = "A carton owned by someone else is taken (theft, karma -5) and the game saved. Loading that save in the same run judges no theft and plays no pick-up sound again"
+areas = ["save", "crime"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/sky.rs"]
+env = { NVFOREVER_HOME = "inplace-theft-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GOTO = "14:-400:540:560", NVF_PLAY_TEST_SCRIPT = "20:activate:0x00106D34", NVF_PLAY_TEST_CONSOLE = "24:player.getav karma;save inplace-theft;25:close;30:load inplace-theft;31:close;44:player.getav karma;45:close" }
+args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 50
+order = [[{ re = 'crime: karma -5 for stealing', label = "karma -5 for the theft" }, { re = 'save: wrote .*inplace-theft\.nvfsave', label = "the save is written" }, { re = 'load: .*inplace-theft\.nvfsave put back in this run in', label = "the save is loaded in this run" }, { re = 'console: GetActorValue on player >> -5\.00', label = "the karma after the load is the save's" }]]
+expect = [
+  { re = 'crime: the player took', count = 1, label = "the pick-up is judged once, before the save, and not again by the load" },
+  { re = 'crime: karma -?\d+ for ', count = 1, label = "karma changes once, for the theft before the save" },
+  { re = 'world sounds: 00106D34 .*picked up', count = 1, label = "the pick-up is heard once" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

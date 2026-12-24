@@ -374,7 +374,9 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   counts on from there. Loading while playing (console `load`, F9, the pause and
   main menus) starts NVForever again with the same arguments and `--load` (those the save decides left out),
   so a save always lands in a world built fresh from the plugins and nothing of the run
-  before carries over.
+  before carries over. That is the default. An opt-in in-place load (`NVF_INPLACE_LOAD=1`,
+  #9867) does the load in the run that is playing when it can, and falls back to this
+  hand-over when it cannot (the in-place load bullet below).
 - **The change of run is hidden** (`engine/nvforever/src/handoff.rs`) [design, owner
   2026-10-16: the window closing and another opening was jarring; owner 2026-11-01,
   #1357: the two runs no longer overlap for the whole load]: the old run puts a loading
@@ -429,6 +431,20 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   window shows; the new run grows to its full size in that time. Holding the new run's
   script build until the swap took the peak to 6.1 GB but the load from 6-12 s to 16 s:
   not done.
+- **In-place load (opt-in, #9867)** (`engine/nvforever/src/inplace_load.rs`; spec note
+  [spec-notes/save-load-in-place.md](../spec-notes/save-load-in-place.md)) [design: owner
+  2026-12-23, the maintainer said on Discord he would like to compare it with the hand-over]:
+  with `NVF_INPLACE_LOAD=1` a load asked for while playing (console `load`, F9, the pause menu)
+  is done in the same run. It reads the save (`nvf_play::save::read_for_load`), builds the
+  residents again, gives the script runtime and the simulation the save and puts the engine's
+  resources back to their start (the steps the pilot batch takes between its chains,
+  `nvf_play::save::reload_for_pilot`), starts the sky on the saved weather and hour, and ends
+  with a covered travel to the save's place. It leaves the load to the hand-over (log line
+  `load: not done in this run (<why>); starting NVForever again for <save>`) when the save
+  was made with another load order, when it cannot be read, when the load is asked from the main
+  menu, and when the restore fails. Smoke `inplace-load-roundtrip`, `-repeat`, `-creature`,
+  `-interior`, `-order-fallback`, `-after-combat`, `-save-in-combat`, `-pause-menu`, `-memory`,
+  `-weather`, `-days`, `-theft`, `-fade-move`, `-refused` and `-blood`.
 - **Console**: `save <name>`, `load [name]` (the quicksave without a name), `saves` (the
   list: name, level, place, game date, kind).
 - **Thumbnail** (`save.rs`): the snapshot is taken at the end of the frame as before; the
@@ -486,8 +502,8 @@ load and save menus carry a Delete hint (`load_and_save_menus.xml`, `save_delete
 shown with a controller); the key, the question and its place are NVForever's]. Smoke
 `save-delete-console`.
 
-Not built: in-place loading
-without a new run (by design, see above), AI agent progress, corpse poses beyond their position, the sitting or
+Not the default: in-place loading without a new run (opt-in `NVF_INPLACE_LOAD=1`, see the
+in-place load bullet above; the default restarts by design, see above). Not built: AI agent progress, corpse poses beyond their position, the sitting or
 lying pose (the player and every NPC stand up, #1573, #2797), playback positions of music and radio.
 
 ### 6.1.1 Repairs on load (2026-12-05)

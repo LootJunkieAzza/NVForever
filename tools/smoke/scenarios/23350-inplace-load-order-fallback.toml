@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-order-fallback"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs) only with the load order that is running: a save made with another one goes to the new run, as before (docs/design/save-load.md 4.1)"
+note = "runs after save-write, whose save (ten masters) it loads into a run of three; the load is not done in this run, the new run takes it. The home is the one save-write uses"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "save-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:load smoke-roundtrip", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--plugins", "FalloutNV.esm", "GunRunnersArsenal.esm", "DeadMoney.esm"]
+run_seconds = 90
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { re = 'load: not done in this run \(the save was made with another load order\)', count = 1, label = "this run does not take a save of another load order" },
+  { re = 'load: handing over to a new run with --load .*smoke-roundtrip\.nvfsave', count = 1, label = "the new run takes it" },
+  { re = 'put back in this run', count = 0, label = "nothing was loaded in place" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

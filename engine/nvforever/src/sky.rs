@@ -1613,6 +1613,25 @@ impl SkyState {
         }
     }
 
+    /// The weather a loaded game was showing, as a cold load's start takes it from the save's header
+    /// ([`SkyState::new`]'s `start`): shown, and kept at the first look at the lists. A load made in
+    /// the running game needs it, because its start sky is the first game's. A weather gone from the
+    /// load order, or a `--weather` pinned for good, leaves the sky as it is.
+    pub(crate) fn start_on_saved_weather(&mut self, world: &WorldData, name: &str) {
+        if self.pinned {
+            return;
+        }
+        let Some(id) = find_weather(world, name) else {
+            warn!("weather: the saved weather {name} is not in the load order; the climate's instead");
+            return;
+        };
+        if let Some(w) = weather(world.lo, world.schema, id) {
+            self.weather = w;
+            self.pick = id;
+            self.resume = Some(id);
+        }
+    }
+
     /// Use the same unplaced sky and saved weather as a cold load. The display
     /// settings have already been applied to this worker's live sky.
     pub(crate) fn restore_pilot_start(&mut self, start: &Self, saved: Option<&serde_json::Value>) {

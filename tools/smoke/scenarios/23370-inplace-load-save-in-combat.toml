@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-save-in-combat"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs): a save made in the middle of a fight is loaded in the same run"
+note = "a creature fights the player (god mode); the game is saved then; the player is moved off and the save loaded. What the creature does after the load is read by hand in the log (informational)"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-saved-combat-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "36:-67000:4800:8600", NVF_PLAY_TEST_CONSOLE = "20:player.placeatme 00167EC7;21:close;30:save inplace-a;31:close;44:load inplace-a;45:close;62:player.getpos x;62.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 72
+expect = [
+  { re = 'npc combat: .* fights the player', min = 1, label = "the creature fights the player before the save" },
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 1, label = "the load is done in this run" },
+  { re = 'console: GetPos on player >> -68[34]\d\d\.', count = 1, label = "the player stands where the save was made (the creature's blows may have moved it a little)" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]
