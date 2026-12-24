@@ -1612,11 +1612,13 @@ fn apply_input(
             continue;
         }
         let normal_token=if let Command::CommitNormalBarter(token)=cmd {Some(token)} else {None};
+        // #9718: pass &mut ScriptState so resolve can price through the Code Mod hook
+        // while still checking menu_allows internally.
         let commands = if let Command::CommitBarter(token) = cmd {
-            let Some(commands) = mobile_barter.resolve(token, m, &mut sim.world, script.as_deref()) else { continue };
+            let Some(commands) = mobile_barter.resolve(token, m, &mut sim.world, script.as_deref_mut()) else { continue };
             commands
         } else if let Command::CommitNormalBarter(token) = cmd {
-            let Some(commands) = normal_barter.resolve(token, m, &mut sim.world, script.as_deref()) else { continue };
+            let Some(commands) = normal_barter.resolve(token, m, &mut sim.world, script.as_deref_mut()) else { continue };
             commands
         } else { [Some(cmd), None] };
         for cmd in commands.into_iter().flatten() {
