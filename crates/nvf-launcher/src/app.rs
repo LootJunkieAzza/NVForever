@@ -10624,7 +10624,11 @@ impl App {
         }
         let picked = self.upd_pick.is_some();
         let Some(l) = self.upd_pick.clone().or_else(|| self.latest.clone()) else { return };
-        let size = update::target().and_then(|t| update::choose_asset(&l.assets, &l.tag, t)).map(|(a, _)| a.size);
+        // From the AppImage, the download is the new AppImage, by hand from the release page.
+        let size = match &self.appimage {
+            Some(_) => update::appimage_asset(&l.assets).map(|a| a.size),
+            None => update::target().and_then(|t| update::choose_asset(&l.assets, &l.tag, t)).map(|(a, _)| a.size),
+        };
         let mut open = true;
         // A set width (most of the launcher's, at most 760): a window left to size itself
         // shrinks to its text and wraps the notes into a narrow column.
@@ -10675,7 +10679,7 @@ impl App {
                     Upd::Idle => {
                         let note = match &install {
                             Ok(_) => "Your saves, settings and mods are not touched. The version you have now is kept, to roll back to from the Game folder page.".to_string(),
-                            Err(e) => e.clone(),
+                            Err(e) => self.appimage.as_ref().map_or_else(|| e.clone(), |a| a.update_note(self.game().as_ref(), &l.assets, &shown_version(&l.version))),
                         };
                         ui.label(RichText::new(note).small().color(theme::p().weak));
                         ui.horizontal(|ui| {

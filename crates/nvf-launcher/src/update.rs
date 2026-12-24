@@ -75,6 +75,15 @@ pub fn choose_asset<'a>(assets: &'a [Asset], tag: &str, target: &str) -> Option<
     assets.iter().find(|a| a.name == name).map(|a| (a, kind))
 }
 
+/// The AppImage's name on a release, the same for every version (tools/release/appimage.sh).
+pub const APPIMAGE_FILE: &str = "NVForever-x86_64.AppImage";
+
+/// The release's AppImage. A release can have none: those before the first with one, and one
+/// whose AppImage job failed (release.yml publishes the archives all the same).
+pub fn appimage_asset(assets: &[Asset]) -> Option<&Asset> {
+    assets.iter().find(|a| a.name == APPIMAGE_FILE)
+}
+
 /// Where this repository's releases keep their files on GitHub, before and after its move.
 pub use crate::news::REPO_DOWNLOADS;
 
@@ -219,6 +228,15 @@ impl AppImage {
                 "This is an unpacked AppImage, which the launcher does not update: download the new AppImage, or the .tar.gz for a folder the launcher updates, from the release page.".into()
             }
         }
+    }
+
+    /// The update window's note for release `shown` (its version as shown) with `assets`:
+    /// [`AppImage::why_not`], or that this release has no AppImage to download.
+    pub fn update_note(&self, game: Option<&GameInstall>, assets: &[Asset], shown: &str) -> String {
+        if appimage_asset(assets).is_some() {
+            return self.why_not(game);
+        }
+        format!("{shown} has no AppImage. Its .tar.gz from the release page, unpacked into a folder of its own, uses the same settings, saves and mods.")
     }
 }
 
@@ -974,6 +992,16 @@ mod tests {
         assert_eq!((a.name.as_str(), k), ("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz", ArchiveKind::TarGz));
         assert!(choose_asset(&assets, "v0.7.0", "x86_64-pc-windows-msvc").is_none());
         assert!(choose_asset(&assets, "v0.8.0", "aarch64-apple-darwin").is_none());
+        assert!(appimage_asset(&assets).is_none());
+        let with = [&assets[..], &[asset(APPIMAGE_FILE)]].concat();
+        assert_eq!(appimage_asset(&with).unwrap().name, APPIMAGE_FILE);
+        // The updater of an unpacked release never takes the AppImage for its archive.
+        assert_eq!(choose_asset(&with, "v0.8.0", "x86_64-unknown-linux-gnu").unwrap().1, ArchiveKind::TarGz);
+        let mounted = AppImage::Mounted("/apps/x.AppImage".into());
+        assert_eq!(mounted.update_note(None, &with, "v0.8.0"), mounted.why_not(None));
+        assert!(mounted.why_not(None).contains(APPIMAGE_FILE));
+        let without = mounted.update_note(None, &assets, "v0.8.0");
+        assert!(without.starts_with("v0.8.0 has no AppImage.") && !without.contains(APPIMAGE_FILE), "{without}");
         assert_eq!(checksums_asset(&assets).unwrap().name, CHECKSUMS);
         // Under the present owner and under the organisation it moves to (#9647).
         for owner in ["LootJunkieAzza", "Forever-Engine"] {
