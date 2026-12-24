@@ -126,6 +126,7 @@
 //! and package idles of actors that are not residents. The props idles hold (ANIO) are
 //! drawn by `anim_objects.rs`.
 
+use fnv_extender::traits::*;
 use crate::limbs::ActorRig;
 use crate::locomotion::Locomotion;
 use crate::residents::Residents;
@@ -136,13 +137,13 @@ use fnv_actor::idle_play::{IdleKeys, IdlePlay};
 use fnv_actor::weapon::Stage;
 use fnv_game::game::Game;
 use fnv_game::idles::{FidgetKind, IdlePicker, IdlePov, IdleRequest, IdleSource, Loops};
-use fnv_game::nvse_knvse::SequenceInfo;
+use fnv_extender::nvse_knvse::SequenceInfo;
 use fnv_game::package::{flags, PackageType};
 use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
 use nvf_assets::anim_play::{BlendPlayer, BoundClip, Clip, Layer, ScriptLayer};
 use nvf_assets::model::ModelCtx;
-use nvf_play::control::PlayerControl;
+use nvf_play::control::{HeldBy, PlayerControl, Pov};
 use nvf_play::player::Player;
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
@@ -752,7 +753,7 @@ struct WantedSequence {
 /// The sequences scripts played on NPCs (not `me`) that run as idles: every played path
 /// but ActivateAnim's requests (`auto_finish` false), which are layered sequences. Each
 /// path is keyed once (#9316).
-fn wanted_sequences(played: &HashMap<FormId, Vec<String>>, sequences: &HashMap<(FormId, bool, String), fnv_game::nvse_anim::ScriptSequence>, me: FormId) -> Vec<WantedSequence> {
+fn wanted_sequences(played: &HashMap<FormId, Vec<String>>, sequences: &HashMap<(FormId, bool, String), fnv_extender::nvse_anim::ScriptSequence>, me: FormId) -> Vec<WantedSequence> {
     played
         .iter()
         .filter(|(a, _)| **a != me)
@@ -806,7 +807,7 @@ pub fn play_npc_sequences(
     // ActivateAnim's requests (they stay until taken back, `auto_finish` false) are
     // layered sequences driven on `BlendPlayer::script_layers` below, not idles.
     let wanted = wanted_sequences(&game.anim_paths.played, &game.anim_paths.sequences, me);
-    let mut layered: Vec<(FormId, fnv_game::nvse_anim::ScriptSequence)> = game
+    let mut layered: Vec<(FormId, fnv_extender::nvse_anim::ScriptSequence)> = game
         .anim_paths
         .sequences
         .iter()
@@ -1111,15 +1112,24 @@ const ACTIVATE_IDLE_HELD: nvf_play::control::ControlLocks = nvf_play::control::C
     sneaking: false,
 };
 
-/// Whether a drink holds the player and the state captured when it began, for the log and
-/// for `nvf_play::control::IdleHold::frozen`. The groups [`hold_activate_idle`] turned on
-/// this frame, which scripts had left off, are in `nvf_play::control::IdleHold::added`, for
-/// [`release_activate_idle`] to turn off again and for refusals and `LockStats` to know the
-/// drink owns them (#8933).
+/// The control groups the player's Cannibal act holds (#9523): moving [observed: capture
+/// `p52m_cannibal_view_key_9523`, 2026-12-24, one trial] and, with it, activating, and the
+/// Pip-Boy, whose own view would show over the act [design]. Looking about is left to the
+/// player [design: not captured].
+const DEVOUR_HELD: nvf_play::control::ControlLocks = nvf_play::control::ControlLocks { looking: false, ..ACTIVATE_IDLE_HELD };
+
+/// Whether a drink or the Cannibal act holds the player and the state captured when it
+/// began, for the log and for `nvf_play::control::IdleHold::frozen`. The groups
+/// [`hold_activate_idle`] turned on this frame, which scripts had left off, are in
+/// `nvf_play::control::IdleHold::added`, for [`release_activate_idle`] to turn off again and
+/// for refusals and `LockStats` to know who owns them (#8933).
 #[derive(Resource, Default)]
 pub(crate) struct ActivateIdleHold {
-    holding: bool,
+    holding: Option<HeldBy>,
     frozen: Option<nvf_play::control::FrozenState>,
+    /// The player lay knocked down last frame: the knockdown gives its own view back as it
+    /// ends (`player_knockdown.rs`), so the act's waits a frame more.
+    lay: bool,
 }
 
 /// Install the activation idle's hold (#8582, #8933): the groups held beside the scripts'
@@ -1133,6 +1143,7 @@ pub(crate) fn install_activate_idle_hold(app: &mut App) {
     use nvf_play::seamless::fade::CrossingLocks;
     app.init_resource::<ActivateIdleHold>()
         .init_resource::<nvf_play::control::IdleHold>()
+        .init_resource::<nvf_play::control::ViewBeforeAct>()
         .add_systems(
             Update,
             release_activate_idle
@@ -1154,31 +1165,77 @@ fn activate_idle_plays(pi: &PlayerIdles) -> bool {
     [pi.first.playing(), pi.third.playing()].into_iter().flatten().any(|p| p.source == IdleSource::Activate && !p.play.ended())
 }
 
+/// Hold the player for the drink or the Cannibal act that plays now ([`ActivateIdleHold`]).
+///
+/// The act (`StartCannibal`) has a clip for the third-person body alone, so from first person
+/// the view goes to third person for as long as it lasts and comes back with its end; the
+/// weapon is put away and stays away; the view key does nothing meanwhile [observed: captures
+/// `p52l_cannibal_ai_on_9523` and `p52m_cannibal_view_key_9523`, 2026-12-24;
+/// docs/spec-notes/perk-activation.md §3]. The stance is kept, and V.A.T.S. and weapon swaps
+/// are turned down, as for a drink [design]. However the act ends (its time, death, a load),
+/// the view is the player's own again; knocked down in it, once they are up [design].
 fn hold_activate_idle(
     pi: Option<Res<PlayerIdles>>,
-    (control, intent): (Option<Res<PlayerControl>>, Option<Res<nvf_play::player::MoveIntent>>),
+    (mut control, intent): (Option<ResMut<PlayerControl>>, Option<Res<nvf_play::player::MoveIntent>>),
+    script: Option<Res<ScriptState>>,
     mut hold: ResMut<ActivateIdleHold>,
     mut idle_hold: ResMut<nvf_play::control::IdleHold>,
+    mut view: ResMut<nvf_play::control::ViewBeforeAct>,
     locks: Option<ResMut<nvf_play::control::ControlLocks>>,
 ) {
-    let plays = pi.as_deref().is_some_and(activate_idle_plays);
-    if plays != hold.holding {
-        hold.holding = plays;
-        if plays {
+    let me = FormId::PLAYER_REF;
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let lies = game.is_some_and(|g| g.knockout(me).is_some());
+    let lay = std::mem::replace(&mut hold.lay, lies);
+    let devours = !lies && game.is_some_and(|g| !g.is_dead(me) && g.in_perk_act(me, fnv_game::activate_choices::Act::Cannibal));
+    let by = if devours {
+        Some(HeldBy::Devour)
+    } else {
+        pi.as_deref().is_some_and(activate_idle_plays).then_some(HeldBy::Drink)
+    };
+    if by != hold.holding {
+        match hold.holding {
+            Some(HeldBy::Drink) => info!("idle: the player's drink lets go of controls"),
+            Some(HeldBy::Devour) => info!("idle: the player's Cannibal act lets go of controls"),
+            None => {}
+        }
+        hold.holding = by;
+        hold.frozen = None;
+        (idle_hold.frozen, idle_hold.by) = (None, HeldBy::default());
+        if by == Some(HeldBy::Devour) {
+            if let Some(c) = control.as_deref_mut() {
+                let was = c.pov;
+                view.0.get_or_insert(was);
+                c.pov = Pov::Third;
+                c.weapon_out = false;
+                info!("idle: the player's Cannibal act holds controls until it ends, in third person (was {was:?})");
+            }
+        }
+        if by.is_some() {
             hold.frozen = control.as_deref().map(|c| nvf_play::control::FrozenState::from_control(c, intent.as_deref()));
+        }
+        if by == Some(HeldBy::Drink) {
             info!("idle: the player's drink holds controls until it ends (Activate)");
-        } else {
-            hold.frozen = None;
-            idle_hold.frozen = None;
-            info!("idle: the player's drink lets go of controls");
         }
     }
-    if !plays {
-        return;
+    if !devours && !lies && !lay {
+        if let (Some(before), Some(c)) = (view.0, control.as_deref_mut()) {
+            view.0 = None;
+            if before != c.pov {
+                c.pov = before;
+                info!("idle: the player's view is {before:?} person again after the Cannibal act");
+            }
+        }
     }
+    let Some(by) = by else { return };
     idle_hold.frozen = hold.frozen;
+    idle_hold.by = by;
     let (Some(mut locks), None) = (locks, idle_hold.added) else { return };
-    let (own, held) = (locks.flags(), ACTIVATE_IDLE_HELD.flags());
+    let held = match by {
+        HeldBy::Drink => ACTIVATE_IDLE_HELD,
+        HeldBy::Devour => DEVOUR_HELD,
+    };
+    let (own, held) = (locks.flags(), held.flags());
     idle_hold.added = Some(nvf_play::control::ControlLocks::from_flags(std::array::from_fn(|i| held[i] && !own[i])));
     let both = nvf_play::control::ControlLocks::from_flags(std::array::from_fn(|i| own[i] || held[i]));
     if both != *locks {
@@ -1319,7 +1376,7 @@ pub fn drive(
     }
     // Who is in a conversation, and their part in it (talking gestures).
     let talk_parts = game.talk_parts();
-    // Scripts' StopIdle and ForceStopIdle (`fnv_game::nvse_plugins`).
+    // Scripts' StopIdle and ForceStopIdle (`fnv_extender::nvse_plugins`).
     let stops = std::mem::take(&mut game.gaps.idle_stops);
     let pov_stops = std::mem::take(&mut game.gaps.idle_stop_pov);
     // The actors whose fidgets with the weapon away end now (`away_fidget_ends`): the
@@ -1503,7 +1560,7 @@ pub fn drive(
         if game.extra.get(&FormId(actor)).is_some_and(|e| e.dead || e.out_cold()) {
             continue;
         }
-        // A script's SetIdleMarkerAnimation(s) first (`fnv_game::nvse_jg4::idle_marker`),
+        // A script's SetIdleMarkerAnimation(s) first (`fnv_extender::nvse_jg4::idle_marker`),
         // copied out so the game can be changed below; the record's is borrowed.
         let edited = |m: FormId| game.other.idle_markers.get(&m).map(|c| Cow::Owned(c.clone()));
         let of_marker = marker
@@ -2006,7 +2063,7 @@ pub fn drive(
                 st.stats.no_clip += 1;
                 st.stats.foreign_clips += 1;
                 info!("idle: {name} does not play {} ({source:?}): its clip is made for the skeleton in {theirs}, not this actor's", game.data.name(idle));
-                failed(st, "its clip is another creature's");
+                failed(st, "its clip is made for another skeleton");
                 continue;
             }
             let section = game.idle_def(idle).map_or(0, |d| d.section);
@@ -2310,8 +2367,9 @@ fn weapon_out(game: &Game, actor: u32) -> bool {
     game.extra.get(&FormId(actor)).is_some_and(|e| e.weapon_out)
 }
 
-/// The creature folder (`creatures\<name>`) a clip lives in, when it is not the folder
-/// of `skeleton`, the creature skeleton that would play it (#2747).
+/// The folder a clip is made for (`creatures\<name>`, or `characters\_male` for a
+/// person's), when it is not that of `skeleton`, the creature skeleton that would play it
+/// (#2747, #9488, #9545).
 ///
 /// An idle names its clip by path, and a dialogue response can name any idle for its
 /// speaker. Mr. House's lines about Ranger Grant (INFO 0x001418A1) give his penthouse
@@ -2322,17 +2380,26 @@ fn weapon_out(game: &Game, actor: u32) -> bool {
 /// skeleton's own rest pose for those bones; the screen's skeleton has bones of the same
 /// names resting at no turn, so played there the screen swung 90° and tipped. A
 /// creature's clips are made for the skeleton of their folder, so a creature plays only
-/// its own folder's clips [design; the owner: the monitors never move]. People
-/// (`characters\`) and clips outside `creatures\` are not judged here.
+/// its own folder's clips [design; the owner: the monitors never move].
+///
+/// A person's clip is no creature's either: it keys the `Bip01` bones the two skeletons
+/// share by name to a person's pose. Vault 112's robobrain fell on its side with
+/// `LooseNPCGiving` (TTW's INFO 0x0609296B names it for the speaker, #9488) and the Mister
+/// Gutsy Sawbones folded up with `LooseDoctorHealPlayer` (his package
+/// `DoctorHoldPosition`, #9545) [observed: player reports; hypothesis: that the original
+/// plays neither]. In FalloutNV.esm that package is the only one of a creature's with a
+/// person's idle [observed]. What a person plays is not judged here, nor a clip outside
+/// `creatures\` and `characters\`.
 fn foreign_creature_clip(skeleton: &str, clip: &str) -> Option<String> {
-    let creature = |p: &str| -> Option<String> {
+    let folder = |p: &str| -> Option<String> {
         let p = p.to_ascii_lowercase().replace('/', "\\");
         let p = p.strip_prefix("meshes\\").unwrap_or(&p).to_string();
         let mut parts = p.split('\\');
-        (parts.next()? == "creatures").then(|| parts.next().map(|n| format!("creatures\\{n}"))).flatten()
+        let top = parts.next().filter(|t| matches!(*t, "creatures" | "characters"))?;
+        parts.next().map(|n| format!("{top}\\{n}"))
     };
-    let own = creature(&skeleton_folder(skeleton)?)?;
-    let theirs = creature(clip)?;
+    let own = folder(&skeleton_folder(skeleton)?).filter(|f| f.starts_with("creatures\\"))?;
+    let theirs = folder(clip)?;
     (own != theirs).then_some(theirs)
 }
 
@@ -2403,7 +2470,7 @@ mod tests {
 
     #[test]
     fn script_sequences_start_and_stop_as_the_path_comparisons_did() {
-        use fnv_game::nvse_anim::ScriptSequence;
+        use fnv_extender::nvse_anim::ScriptSequence;
         let seq = |path: &str, auto_finish| ScriptSequence { path: path.into(), first: false, serial: 1, priority: 0, weight: 1.0, ease_in: None, ease_out: 0.2, stopped: None, auto_finish, clock_offset: 0.0 };
         let mut played: HashMap<FormId, Vec<String>> = HashMap::new();
         let mut sequences = HashMap::new();
@@ -2458,9 +2525,14 @@ mod tests {
         // The screen's own clips, in a subfolder or not, in any case and either slash.
         assert_eq!(foreign_creature_clip(screen, r"meshes\creatures\nvpenthouemaincomputer\idleanims\specialidle_housetalk01.kf"), None);
         assert_eq!(foreign_creature_clip(screen, "meshes/Creatures/NVPenthoueMainComputer/talking.kf"), None);
-        // People and clips outside creatures\ are not judged.
+        // A person's clip on a robot (#9488, #9545), in any case and either slash.
+        let person = Some(r"characters\_male");
+        assert_eq!(foreign_creature_clip(r"meshes\creatures\robobrain\skeleton.nif", r"meshes\Characters\_Male\IdleAnims\NPCGiving.kf").as_deref(), person);
+        assert_eq!(foreign_creature_clip(r"meshes\Creatures\MisterGutsy\Skeleton.nif", "meshes/characters/_male/idleanims/doctorheal.kf").as_deref(), person);
+        // What a person plays is not judged, nor a clip in neither folder.
         assert_eq!(foreign_creature_clip(r"meshes\characters\_male\skeleton.nif", r"meshes\creatures\nvmrhouse\idleanims\specialidle_talka.kf"), None);
-        assert_eq!(foreign_creature_clip(screen, r"meshes\characters\_male\idleanims\talk.kf"), None);
+        assert_eq!(foreign_creature_clip(r"meshes\characters\_male\skeleton.nif", r"meshes\characters\_male\idleanims\talk.kf"), None);
+        assert_eq!(foreign_creature_clip(screen, r"meshes\mymod\talk.kf"), None);
     }
 
     #[test]
@@ -2475,11 +2547,11 @@ mod tests {
         let mut data = fnv_game::GameData::build(empty.lo,empty.schema,table,&json,&refs);
         let idle = FormId(0x7A00);
         data.idles.insert(idle,fnv_game::data::IdleDef {model:Some("Owned/Loop.kf".into()),..Default::default()});
-        let mut game = Game::new(&data,fnv_sim::World::new(&forms,&refs,Default::default()),Default::default());
+        let mut game = fnv_extender::new_game(&data,fnv_sim::World::new(&forms,&refs,Default::default()),Default::default());
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\loop.kf"));
-        fnv_game::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Stop.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Stop.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\stop.kf"));
-        fnv_game::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Loop.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game,&Default::default(),"setidleanimpath",None,&[XVal::Ref(idle.0),XVal::Str("Owned/Loop.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game,idle).as_deref(),Some("meshes\\owned\\loop.kf"));
     }
 
@@ -2495,7 +2567,7 @@ mod tests {
         let table = fnv_script::FunctionTable::load(&functions).unwrap();
         let json = serde_json::from_str(&std::fs::read_to_string(functions).unwrap()).unwrap();
         let data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, &refs);
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         const EDE: u32 = 0x0400_4D16;
         assert!(!out_cold(&game, EDE), "standing: it may fidget");
         let e = game.extra.entry(FormId(EDE)).or_default();
@@ -2530,8 +2602,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
-        let XVal::Ref(clone_raw) = fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap().unwrap() else {
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let XVal::Ref(clone_raw) = fnv_extender::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap().unwrap() else {
             panic!("expected clone FormId");
         };
         let clone = FormId(clone_raw);
@@ -2539,13 +2611,13 @@ mod tests {
         assert_eq!(clip_path(&game, clone).as_deref(), Some("meshes\\owned\\orig.kf"));
 
         // Overriding the clone's path does not alter the original's resolved clip path.
-        fnv_game::nvse::call(&mut game, &Default::default(), "setidleanimpath", None, &[XVal::Ref(clone.0), XVal::Str("Owned/Clone.kf".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut game, &Default::default(), "setidleanimpath", None, &[XVal::Ref(clone.0), XVal::Str("Owned/Clone.kf".into())]).unwrap().unwrap();
         assert_eq!(clip_path(&game, clone).as_deref(), Some("meshes\\owned\\clone.kf"));
         assert_eq!(clip_path(&game, orig).as_deref(), Some("meshes\\owned\\orig.kf"));
 
         // Non-IDLE clone has no definition and no clip path.
         let non_idle = FormId(0x7A02);
-        let XVal::Ref(bad_raw) = fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(non_idle.0), XVal::Num(1.0)]).unwrap().unwrap() else {
+        let XVal::Ref(bad_raw) = fnv_extender::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(non_idle.0), XVal::Num(1.0)]).unwrap().unwrap() else {
             panic!("expected non-idle clone FormId");
         };
         let bad_clone = FormId(bad_raw);
@@ -2715,7 +2787,7 @@ mod tests {
             let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(lo, schema)));
             let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(lo, schema)));
             let data: &'static GameData = Box::leak(Box::new(GameData::build(lo, schema, FunctionTable::load(&path).unwrap(), &json, refs)));
-            Game::new(data, World::new(forms, refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() })
+            fnv_extender::new_game(data, World::new(forms, refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() })
         }
 
         fn add_script_package(g: &mut Game, package: u32) {
@@ -3244,7 +3316,7 @@ mod tests {
     /// when it begins, and lets go once it ends.
     #[test]
     fn a_drink_holds_movement_and_look_until_it_ends() {
-        use nvf_play::control::{ControlLocks, FrozenState, IdleHold, Pov};
+        use nvf_play::control::{ControlLocks, FrozenState, IdleHold};
         use nvf_play::PlaySet;
         let clip = Arc::new(Clip {
             name: "Drink".into(), start: 0.0, stop: 1.0, frequency: 1.0, cycle_type: 0,
@@ -3276,6 +3348,7 @@ mod tests {
             IdleHold {
                 added: Some(ControlLocks { movement: true, looking: true, ..ControlLocks::default() }),
                 frozen: Some(expected_frozen),
+                ..Default::default()
             }
         );
         // Even if PlayerControl changes before enforce_locks, the captured snapshot stays as it began.
@@ -3307,12 +3380,82 @@ mod tests {
             IdleHold {
                 added: Some(ControlLocks { pipboy: true, looking: true, ..ControlLocks::default() }),
                 frozen: Some(FrozenState { weapon_out: false, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+                ..Default::default()
             }
         );
         app2.world_mut().resource_mut::<PlayerIdles>().first.cur.as_mut().unwrap().play.stop();
         app2.update();
         assert_eq!(*app2.world().resource::<ControlLocks>(), moving_locked, "the script's movement lock stays");
         assert_eq!(*app2.world().resource::<IdleHold>(), IdleHold::default());
+    }
+
+    fn game_of(app: &mut App) -> &mut fnv_game::Game<'static> {
+        &mut app.world_mut().resource_mut::<ScriptState>().into_inner().rt.as_mut().unwrap().game
+    }
+
+    /// #9523: Cannibal's act from first person shows the player in third person, unarmed and
+    /// held, turns the view key down, and gives first person back however it ends.
+    #[test]
+    fn the_cannibal_act_holds_the_player_in_third_person_and_gives_the_view_back() {
+        use nvf_play::control::{idle_hold_why, ControlLocks, IdleHold, ViewBeforeAct};
+        use nvf_play::PlaySet;
+        const VICTIM: FormId = FormId(0x0100_0900);
+        let make = |pov: Pov| {
+            let mut app = App::new();
+            app.init_resource::<PlayerIdles>()
+                .init_resource::<ControlLocks>()
+                .insert_resource(PlayerControl { pov, weapon_out: true, sneak: true, ..Default::default() })
+                .insert_resource(ScriptState::over_plugins(&[]))
+                .configure_sets(Update, (PlaySet::Activation, PlaySet::Scripts, PlaySet::Ui).chain());
+            install_activate_idle_hold(&mut app);
+            app.update();
+            assert_eq!(app.world().resource::<PlayerControl>().pov, pov);
+            game_of(&mut app).start_cannibal(VICTIM, FormId::PLAYER_REF);
+            app.update();
+            app
+        };
+        let control = |app: &App| *app.world().resource::<PlayerControl>();
+        for before in [Pov::First, Pov::Third] {
+            let mut app = make(before);
+            let c = control(&app);
+            assert_eq!((c.pov, c.weapon_out, c.sneak), (Pov::Third, false, true));
+            assert_eq!(app.world().resource::<ViewBeforeAct>().0, Some(before), "a save keeps the player's own view");
+            let locks = *app.world().resource::<ControlLocks>();
+            assert!(locks.movement && locks.pipboy && !locks.looking && !locks.pov, "{locks:?}");
+            let hold = *app.world().resource::<IdleHold>();
+            assert_eq!(idle_hold_why(Some(&hold)), "the player is devouring a corpse");
+            // The view key, a drawn weapon: turned down (`enforce_locks`).
+            let mut pressed = PlayerControl { pov: Pov::First, weapon_out: true, ..c };
+            hold.frozen.unwrap().apply(&mut nvf_play::player::MoveIntent { sneak: true, ..Default::default() }, &mut pressed, &locks);
+            assert_eq!((pressed.pov, pressed.weapon_out), (Pov::Third, false));
+            // Its time is up: the view is the player's own, the weapon stays away.
+            game_of(&mut app).time += 8.6;
+            app.update();
+            let c = control(&app);
+            assert_eq!((c.pov, c.weapon_out), (before, false));
+            assert_eq!(*app.world().resource::<ControlLocks>(), ControlLocks::default());
+            assert_eq!(*app.world().resource::<IdleHold>(), IdleHold::default());
+            assert_eq!(app.world().resource::<ViewBeforeAct>().0, None);
+        }
+        // Another actor's act is not the player's.
+        let mut app = make(Pov::First);
+        game_of(&mut app).time += 8.6;
+        app.update();
+        game_of(&mut app).start_cannibal(VICTIM, FormId(0x0100_0901));
+        app.update();
+        assert_eq!(control(&app).pov, Pov::First);
+        // Killed in it.
+        let mut app = make(Pov::First);
+        game_of(&mut app).kill(FormId::PLAYER_REF, None);
+        app.update();
+        assert_eq!(control(&app).pov, Pov::First);
+        assert_eq!(*app.world().resource::<ControlLocks>(), ControlLocks::default());
+        // A load in it: the save's view stands (`save.rs` drops the act's), here third person.
+        let mut app = make(Pov::First);
+        app.insert_resource(ScriptState::over_plugins(&[])).insert_resource(ViewBeforeAct::default());
+        app.update();
+        assert_eq!(control(&app).pov, Pov::Third);
+        assert_eq!(app.world().resource::<IdleHold>().frozen, None);
     }
 
     /// #8933: the drink's hold nests inside a seamless crossing's (`CrossingLocks`), in both
@@ -3473,7 +3616,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut game = fnv_game::Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         let npc = FormId(0x2000);
 
         // Vanilla (no active overrides): exact record path.
@@ -3588,7 +3731,7 @@ mod tests {
         let table = fnv_script::FunctionTable::load(&functions).unwrap();
         let json = serde_json::from_str(&std::fs::read_to_string(functions).unwrap()).unwrap();
         let data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, &refs);
-        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         let actor = 0x2001u32;
 
         // Standing (no furniture): neither on furniture nor transitioning.

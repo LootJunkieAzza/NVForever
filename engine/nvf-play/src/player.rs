@@ -633,7 +633,7 @@ impl Plugin for PlayerPlugin {
             switch(
                 "advanced-movement",
                 "Global Toggle",
-                "On: the switches below shape how your character, view and weapon move. Off: none of them acts, as in the original; each keeps its own choice.",
+                "On: the movement switches below act. Off: they don't, as in the original, and each keeps its own choice. Weapon Inertia and Advanced Recoil go by their own switches alone.",
                 "--no-advanced-movement",
                 |w| w.resource::<Inertia>().advanced,
                 |w, on| w.resource_mut::<Inertia>().advanced = on,
@@ -683,6 +683,9 @@ impl Plugin for PlayerPlugin {
         ] {
             crate::settings::add_setting(app, s);
         }
+        // A Global Toggle saved off from before Advanced Recoil and Weapon Inertia went by their
+        // own switches alone keeps both off (#9744).
+        crate::settings::add_ini_migration(app, crate::settings_layout::GLOBAL_TOGGLE_KEY, crate::settings::with_freed_rows);
         // Under the Global Toggle: how heavy all of it is [design: the owner, 2026-11-15,
         // "add it as Movement Weight under the global toggle ... a dropdown with 25-100%"].
         crate::settings::add_choice_list(
@@ -1803,10 +1806,10 @@ impl NearAid {
 #[derive(Resource, Default)]
 struct Net {
     /// Where the character last stood on something, in the current space (cleared by
-    /// `Travel` and a seamless door's `PlaceSwap`).
+    /// `Travel`, a seamless door's `PlaceSwap` and a script's move within the interior).
     last_grounded: Option<[f32; 3]>,
-    /// A `Travel` or a seamless crossing arrived: check its destination once the character
-    /// is there.
+    /// A `Travel`, a seamless crossing or a script's move within the interior arrived:
+    /// check its destination once the character is there.
     check_arrival: bool,
     /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
     floor: Option<(u32, usize, Option<f32>)>,
@@ -1858,6 +1861,8 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// #5771) is an arrival as a travel is: where the player stood was the place left's, at its
 /// coordinates, and is forgotten. The crossing's swap comes at the end of the frame's
 /// physics, so it is read here in the next frame, before that frame's step [design, #5771].
+/// A script's move within the interior (`PhysState::moved_within`) is an arrival too: where
+/// the player stood before it is not where a fall at its target goes back to (#9791).
 fn interior_net(
     (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
@@ -1867,7 +1872,9 @@ fn interior_net(
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
 ) {
-    if travel.read().count() + swaps.read().count() > 0 {
+    // Taken whatever else arrived, so that none is left for a later place.
+    let within = std::mem::take(&mut phys.moved_within);
+    if travel.read().count() + swaps.read().count() > 0 || within {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -1935,7 +1942,7 @@ fn interior_net(
 
 /// Below the terrain by this much the character has fallen through [engineering choice]:
 /// it is put back on the ground (logged as a warning).
-const FELL_THROUGH: f32 = 1000.0;
+pub(crate) const FELL_THROUGH: f32 = 1000.0;
 
 /// Within this many units of the worldspace's origin on both axes a position is taken for
 /// a default (an unset `[0; 3]` with something added), not a place [engineering choice,
@@ -1974,6 +1981,12 @@ pub(crate) fn fall_rule(feet: [f32; 3], terrain: Option<f32>, placed: Option<[f3
         return FallRule::BackToPlaced(placed, t);
     }
     FallRule::Ground(t)
+}
+
+/// What the fall-through warning says of the last move of the player by a script, so a fall
+/// from a round height names what put the player there (#9615).
+fn script_move_text(last: Option<&(String, [f32; 3])>) -> String {
+    last.map_or_else(String::new, |(by, to)| format!("; the last scripted move put the player at ({:.0}, {:.0}, {:.0}): {by}", to[0], to[1], to[2]))
 }
 
 /// Optional `sneak-bounding-box` setting (#3845): shrink crouch collider height for the
@@ -2026,6 +2039,19 @@ fn move_player_with_tracking(
     world.move_character(character, input)
 }
 
+/// A menu or a conversation is open: the player stands, so no glide is left from the speed
+/// it opened at, once the picture goes on under it (`--menu-pause living`: `elapsed` > 0).
+/// Kept, the speed never eased off (only a played step moves its springs), and
+/// `MovementInertia::clip_intent` had the body run and step on the spot until the menu
+/// closed (#9451). With the clock held the body does not move either, and the player goes
+/// on at the speed it had.
+fn stand_in_menu(inertia: &mut crate::inertia::MovementInertia, elapsed: f32) {
+    if elapsed > 0.0 && inertia.velocity() != [0.0; 2] {
+        info!("movement inertia: a menu or a conversation is open: the player stands");
+        inertia.reset();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut stroke_time: Local<f32>,
@@ -2045,6 +2071,7 @@ fn step(
     (tweaks, mut control, hold, off_chain): StepSettings,
     mut jump_events: jump_event::JumpEvents,
 ) {
+    let _timed = crate::waits::PHYSICS.enter();
     // Owed by the last frame's step off the chain and not settled since (an app without
     // `crate::phys::settle_created`): before anything moves.
     if phys.sinks_owed {
@@ -2068,7 +2095,11 @@ fn step(
         // fire on the first frame after the menu closes (#8370) [design].
         phys.player_script_vel.clear();
         clear_npc_script_vel(&mut phys.npcs);
+        stand_in_menu(&mut inertia, time.delta_secs());
         return;
+    }
+    if *state.get() != PlayState::Playing {
+        stand_in_menu(&mut inertia, time.delta_secs());
     }
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
@@ -2225,7 +2256,7 @@ fn step(
     match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
         FallRule::Stay => {}
         FallRule::Ground(t) => {
-            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
+            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground{}", feet[0], feet[1], feet[2], script_move_text(phys.script_move.as_ref()));
             phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
         }
         FallRule::BackToPlaced(at, t) => {
@@ -2952,6 +2983,15 @@ mod tests {
         assert!(writes_sim_pose(true, true, false));
     }
 
+    /// #9615: the warning names the script that last moved the player, and says nothing of
+    /// one when no script did.
+    #[test]
+    fn the_fall_warning_names_the_last_scripted_move() {
+        assert_eq!(script_move_text(None), "");
+        let last = ("SetPos in Test.esp|TestSCRIPT".to_string(), [-69_798.2, 4024.0, -26_000.0]);
+        assert_eq!(script_move_text(Some(&last)), "; the last scripted move put the player at (-69798, 4024, -26000): SetPos in Test.esp|TestSCRIPT");
+    }
+
     #[test]
     fn the_fall_rule_waits_for_the_placement_and_never_keeps_the_origin() {
         // WastelandNV's cell (0, 0) as the reports found it: terrain z 7256, feet at z 2.
@@ -3584,6 +3624,34 @@ mod tests {
         assert_eq!(p.player.as_ref().unwrap().vertical_speed, 0.0, "nothing applied to the player");
     }
 
+    /// #9451: running with Movement Inertia on, a menu or a conversation over a world that
+    /// goes on leaves no glide for the clips to play; with the clock held the speed is kept.
+    #[test]
+    fn a_menu_over_a_living_world_leaves_no_glide() {
+        for (state, clock_runs) in [(PlayState::Menu, true), (PlayState::Dialogue, true), (PlayState::Menu, false)] {
+            let (mut phys, _) = phys_with_script_overrides();
+            phys.space = crate::phys::cells::Space::Interior(7);
+            phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), crate::phys::LoadedCell::default());
+            let dt = phys.world.params.dt;
+            let feet = phys.player.as_ref().unwrap().feet;
+            let mut app = step_app(state, phys);
+            {
+                let mut m = app.world_mut().resource_mut::<crate::inertia::MovementInertia>();
+                (m.advanced, m.on) = (true, true);
+                m.follow([0.0, 344.0]);
+                m.end_frame(feet, true);
+                assert_eq!(m.clip_intent(0.0, 0.0, false, 0.0).0, 1.0, "no key held: the clips glide on");
+            }
+            if clock_runs {
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(dt * 1.5));
+            }
+            app.update();
+            let m = app.world().resource::<crate::inertia::MovementInertia>();
+            let clips = m.clip_intent(0.0, 0.0, false, 0.0);
+            assert_eq!((clips.0, clips.1), (if clock_runs { 0.0 } else { 1.0 }, 0.0), "{state:?}, clock runs: {clock_runs}");
+        }
+    }
+
     /// #2201: at the default Vertical Sensitivity (1) the mouse and the right stick turn the
     /// view exactly as before; another value changes the pitch only.
     #[test]
@@ -4091,5 +4159,48 @@ mod tests {
         app.update();
         let net = app.world().resource::<Net>();
         assert_eq!((net.last_grounded, net.check_arrival), (None, true));
+    }
+
+    /// #9791: a script's move within the interior to a spot with no floor. Where the player
+    /// stood before it is forgotten, so the net does not bring them back there from the fall;
+    /// they are caught under the target (this made-up cell has nowhere else to stand).
+    #[test]
+    fn a_scripts_move_within_the_interior_is_an_arrival_for_the_net() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        // How the player ends up after a fall at a target 2,000 units past the only floor.
+        let falls_to = |moved_within: bool| {
+            let mut phys = PhysState::default();
+            phys.space = Space::Interior(7);
+            let cell = phys.cell_at([0.0; 3]);
+            phys.cells.insert(cell, Default::default());
+            assert!(phys.world.add_static_box(0x10, [0.0, 0.0, -10.0], [200.0, 200.0, 10.0]));
+            let stood = phys.arrive_player([0.0, 0.0, 1.0]).feet;
+            phys.player.as_mut().unwrap().grounded = true;
+            let mut app = App::new();
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+                .insert_resource(Net::default())
+                .insert_resource(phys)
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: stood, body_eye: None, body_view: None, placed: None })
+                .insert_resource(NoClip(false))
+                .add_message::<Travel>()
+                .add_message::<crate::seamless::PlaceSwap>()
+                .add_systems(Update, interior_net);
+            app.update();
+            assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood));
+            let mut phys = app.world_mut().resource_mut::<PhysState>();
+            phys.arrive_player([2000.0, 0.0, 1.0]);
+            phys.moved_within = moved_within;
+            app.update();
+            assert!(!app.world().resource::<PhysState>().moved_within, "taken once");
+            app.world_mut().resource_mut::<PhysState>().arrive_player([2000.0, 0.0, -400.0]);
+            app.update();
+            app.world().resource::<Player>().feet
+        };
+        assert!(falls_to(true)[0] > 1900.0, "caught at the target");
+        assert!(falls_to(false)[0].abs() < 1.0, "a plain fall still goes back to where they stood");
     }
 }

@@ -376,6 +376,22 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   2026-11-01 the product was kept whole.
 - A new character (Medicine 15) heals 30 × 1.3 = 39 with a Stimpak, and 6 × 6 = 36 with
   the Hardcore one.
+- **An ingestible cast by a script (`CastImmediateOnSelf`) gets the potency and the perk
+  factors (§10) of a use** [observed: capture
+  `p50b_script_stimpak_9784`, save nvfgsout, Lonesome Road loaded, health 100 of 1000,
+  2026-12-24, #9784]. The health gained, the same in both of two rounds and there in full at
+  the first sample after:
+
+  | | Medicine 117 | Medicine 17 | Medicine 117, Better Healing |
+  |---|---|---|---|
+  | `EquipItem` of the Stimpak (a use) | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of the Stimpak | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of `NVDLC04AutoInjectStimpak` | 90 | 40 | 108 |
+
+  (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 to 40
+  is the potency factor's 3 to 1.34 (Medicine 100 and 17), the heal rounded down, so the
+  skill counts no further than 100. The cast makes no addiction roll [hypothesis: not tried in the original]. A spell cast that way keeps its
+  magnitudes [hypothesis].
 
 ## 5. Usage, addiction and withdrawal
 
@@ -441,6 +457,13 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   [observed], so RemoveSpell (scripts.md §7.6) does it.
 - The Cure Addiction archetype (31) removes every addiction of the target [hypothesis
   from its name]; no aid item of the masters uses it [observed].
+- `Dispel` of an addiction takes it off as RemoveSpell does: its effects end, it leaves the
+  spell list and the Pip-Boy, and its withdrawal does not come back (#9321) [hypothesis:
+  Tale of Two Wastelands' doctors cure with a script function that only calls
+  `player.Dispel` on each addiction of a form list (observed: SCPT 0x0C01CA02's source,
+  its load order's numbering), so the original must end one; observer check
+  9321-dispel-an-addiction]. Until #9321 Dispel left addictions alone. DispelAllSpells
+  still does, as it does abilities [hypothesis].
 
 ## 6. Effect timers
 
