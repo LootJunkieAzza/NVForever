@@ -128,8 +128,6 @@ pub const FAMILY: u32 = 256;
 
 /// Negotiated optional text chat lane (`engine/nvf-coop/features/coop-chat.wire`).
 pub const CHAT_FEATURE: u32 = features::CHAT;
-/// Negotiated optional ash and goo pile records (`engine/nvf-coop/features/ash-piles.wire`).
-pub const ASH_PILES_FEATURE: u32 = features::ASH_PILES;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -1415,24 +1413,6 @@ impl Session {
         } else {
             !spawn && self.rel.push(item)
         }
-    }
-
-    /// The ash and goo pile records (`repl::Value::Critical`, `Value::Pile` and what goes with
-    /// them, `repl::Effect::Shader`, `ShaderStop`) for guest `to`, on the reliable stream in
-    /// items of their own (host only). They are the only way out for those records: a guest
-    /// that did not agree on [`ASH_PILES_FEATURE`] is sent nothing, since it would drop a
-    /// whole item for one record it does not know. False when nothing was queued for that
-    /// reason, or the stream refused an item ([`Session::send_reliable`]).
-    pub fn send_ash_piles(&mut self, to: u8, changes: &[crate::repl::Change], effects: &[crate::repl::Effect]) -> bool {
-        if !self.is_host() || !self.supports_peer(to, ASH_PILES_FEATURE) {
-            return false;
-        }
-        let max = crate::rel::ITEM_MAX;
-        let mut all = true;
-        for item in crate::repl::pack_changes(changes, max).into_iter().chain(crate::repl::pack_effects(effects, max)) {
-            all &= self.send_reliable(Some(to), item);
-        }
-        all
     }
 
     /// Send an unreliable code-mod datagram: host to guest `to` (None: every guest),
@@ -3279,11 +3259,6 @@ impl Link {
     /// [`Session::relay_item_use`].
     pub fn relay_item_use(&self, except: u8, item: ItemUse) {
         self.with(|s| s.relay_item_use(except, item));
-    }
-
-    /// [`Session::send_ash_piles`].
-    pub fn send_ash_piles(&self, to: u8, changes: &[crate::repl::Change], effects: &[crate::repl::Effect]) -> bool {
-        self.with(|s| s.send_ash_piles(to, changes, effects))
     }
 
     /// [`Session::send_npc_acts`].

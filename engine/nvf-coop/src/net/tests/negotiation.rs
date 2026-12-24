@@ -157,51 +157,24 @@ fn mixed_lobby_supports_peer_distinguishes_patched_and_unpatched_guests() {
     assert!(!unpatched.supports_peer(0, CHAT_FEATURE));
 }
 
-/// An older guest joins and plays without the ash pile records; the host knows which of its
-/// guests can read them (#6000).
+/// The ash and goo pile records (#6000) travel in the core's change and effect items, which
+/// a game that does not know them drops whole: a lobby does not admit a mixed pair.
 #[test]
-fn ash_piles_are_agreed_on_with_each_guest_alone() {
-    let hub = Hub::new();
-    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
-    let (mut new, mut old) = (guest(&hub, 2), guest(&hub, 3));
-    old.offer.without_feature(ASH_PILES_FEATURE);
-    let now = Instant::now();
-    for s in [&mut new, &mut old, &mut host] {
-        s.tick(now);
+fn a_lobby_does_not_admit_a_mixed_pair_for_ash_piles() {
+    for old_host in [false, true] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        let older = if old_host { &mut host.offer } else { &mut guest.offer };
+        older.without_feature(6000);
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(6000))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
     }
-    new.tick(now);
-    old.tick(now);
-    let (new_id, old_id) = (new.id().unwrap(), old.id().expect("an older guest is let in"));
-    assert!(host.supports_peer(new_id, ASH_PILES_FEATURE) && new.supports_peer(0, ASH_PILES_FEATURE));
-    assert!(!host.supports_peer(old_id, ASH_PILES_FEATURE) && !old.supports_peer(0, ASH_PILES_FEATURE));
-}
-
-/// The host tells two guests of a body turned to ash. The older one is sent none of the
-/// records it would drop a whole item for, and still gets the door that opens after them.
-#[test]
-fn an_older_guest_is_sent_no_ash_pile_records() {
-    use crate::repl::{kind, pack_changes, unpack_changes, unpack_effects, Change, Effect, Value};
-    let hub = Hub::new();
-    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
-    let (mut new, mut old) = (guest(&hub, 2), guest(&hub, 3));
-    old.offer.without_feature(ASH_PILES_FEATURE);
-    let mut clock = Instant::now();
-    run(&mut [&mut host, &mut new, &mut old], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]) && welcomed(&seen[2]));
-    let changes = [Change { reference: 1, value: Value::Critical { stage: 4 } }, Change { reference: 0xFF00_0002, value: Value::Pile { source: 1 } }];
-    let effects = [Effect::Shader { on: 1, shader: 2, millis: 0 }, Effect::ShaderStop { on: 1, shader: 2 }];
-    let door = pack_changes(&[Change { reference: 3, value: Value::Open(true) }], 1000).remove(0);
-    assert!(host.send_ash_piles(new.id().unwrap(), &changes, &effects));
-    assert!(!host.send_ash_piles(old.id().unwrap(), &changes, &effects));
-    assert!(host.send_reliable(None, door.clone()));
-    assert!(!new.send_ash_piles(0, &changes, &effects), "the host's to send");
-    let seen = settle(&mut [&mut host, &mut new, &mut old], &mut clock, Duration::from_millis(10));
-    let items = |seen: &[Event]| seen.iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect::<Vec<_>>();
-    assert_eq!(items(&seen[2]), std::slice::from_ref(&door), "the older guest hears the door alone");
-    let got = items(&seen[1]);
-    assert_eq!(got.len(), 3);
-    assert_eq!(unpack_changes(&got[0]).unwrap(), changes);
-    assert_eq!(unpack_effects(&got[1]).unwrap(), effects);
-    assert_eq!((got[1][0], &got[2]), (kind::EFFECTS, &door));
 }
 
 #[test]

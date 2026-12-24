@@ -1079,9 +1079,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         if !shaders.is_empty() {
             let marks = g.critical_marks();
             for &(id, place, feet, _) in &guests {
-                if !link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE) {
-                    continue;
-                }
                 let held = r.stages_held.entry(id).or_default();
                 let changes = critical_changes(&sim.world, r.shadows.entry(id).or_default(), held, &marks, |rf| in_area(&sim.world, rf, place, feet));
                 let shown = shaders_for(held, &shaders);
@@ -1089,7 +1086,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 *r.changes_sent.entry(id).or_default() += changes.len() as u64;
                 r.sent_at.entry(id).or_default().extend(changes.iter().map(|c| (c.reference, now)));
                 // A full stream refuses it; the stream starts again and resends the whole state.
-                let _ = link.send_ash_piles(id, &changes, &shown);
+                for item in repl::pack_changes(&changes, ITEM).into_iter().chain(repl::pack_effects(&shown, ITEM)) {
+                    let _ = link.send_reliable(Some(id), item);
+                }
             }
         }
         if !effects.is_empty() {
@@ -1374,6 +1373,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         };
         let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf, shared_items), |rf, v| is_authored(&sim.world, rf, v));
         changes.extend(destroyed_changes(shadow, &destroyed));
+        if let Some(marks) = &marks {
+            let held = r.stages_held.entry(id).or_default();
+            changes.extend(critical_changes(&sim.world, shadow, held, marks, |rf| in_area(&sim.world, rf, place, feet)));
+        }
         // Life and Anim each tick, Look on a sweep or on entry.
         for &(n, _) in &scoped {
             let rf = FormId(n.reference);
@@ -1420,18 +1423,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for item in repl::pack_changes(&changes, ITEM) {
                 // A full stream refuses it; the stream starts again and resends the whole state.
                 let _ = link.send_reliable(Some(id), item);
-            }
-        }
-        // Behind the changes that make the bodies and piles they are about.
-        if let Some(marks) = marks.as_ref().filter(|_| link.supports_peer(id, nvf_coop::net::ASH_PILES_FEATURE)) {
-            let held = r.stages_held.entry(id).or_default();
-            let marked = critical_changes(&sim.world, shadow, held, marks, |rf| in_area(&sim.world, rf, place, feet));
-            if !marked.is_empty() {
-                *r.changes_sent.entry(id).or_default() += marked.len() as u64;
-                let sent_at = r.sent_at.entry(id).or_default();
-                sent_at.extend(marked.iter().map(|c| (c.reference, now)));
-                // A full stream refuses it; the stream starts again and resends the whole state.
-                let _ = link.send_ash_piles(id, &marked, &[]);
             }
         }
         // The syncing screen's answer, after the sweep's changes on the same stream.
@@ -1508,8 +1499,8 @@ where
     Some(item)
 }
 
-/// The shaders of a critical stage taken out of the host's `effects`
-/// (`net::ASH_PILES_FEATURE`), and the effects every guest reads.
+/// The shaders of a critical stage taken out of the host's `effects` (they go to the guests
+/// that hold the stage, [`shaders_for`]), and the effects every guest is sent.
 fn pile_effects(effects: Vec<Effect>) -> (Vec<Effect>, Vec<Effect>) {
     effects.into_iter().partition(|e| matches!(e, Effect::Shader { .. } | Effect::ShaderStop { .. }))
 }
@@ -1621,7 +1612,6 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
     let shared_items = r.shared_items;
-    let ash_piles = link.supports_peer(0, nvf_coop::net::ASH_PILES_FEATURE);
     // Drops and pickups a full stream refused go first, in order.
     r.loose_out.flush(|to, item| link.send_reliable(to, item));
     for e in std::mem::take(&mut r.inbox) {
@@ -1699,10 +1689,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             r.poses_in.push((c.reference, bones.clone()));
                         }
                         match c.value {
-                            Value::Critical { stage } if ash_piles => {
+                            Value::Critical { stage } => {
                                 r.stages_in.insert(c.reference, stage);
                             }
-                            Value::Pile { source } if ash_piles => {
+                            Value::Pile { source } => {
                                 r.piles_in.insert(c.reference, source);
                             }
                             _ => {}
@@ -1832,7 +1822,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 // The disintegration and goo shaders, from the host's stage
                                 // change on: drawn here by the same effect-shader system,
                                 // timed by the host's own call.
-                                Effect::Shader { on, .. } | Effect::ShaderStop { on, .. } if !ash_piles || on >= GUEST_CREATED => continue,
+                                Effect::Shader { on, .. } | Effect::ShaderStop { on, .. } if on >= GUEST_CREATED => continue,
                                 Effect::Shader { on, shader, millis } => {
                                     let data = g.data;
                                     let duration = (millis != 0).then(|| f64::from(millis) / 1000.0);
@@ -3188,10 +3178,9 @@ fn set_vitals(g: &mut fnv_game::Game, actor: FormId, (health, full, dt, dr, figh
 mod tests {
     use super::*;
 
-    /// What a guest without the feature is sent beside the shaders holds none of them, and
-    /// keeps its order.
+    /// The effects every guest is sent hold none of a stage's shaders, and keep their order.
     #[test]
-    fn a_critical_stages_shaders_travel_apart_from_the_effects_every_guest_reads() {
+    fn a_critical_stages_shaders_travel_apart_from_the_effects_every_guest_is_sent() {
         let play = Effect::Shader { on: 1, shader: 2, millis: 1800 };
         let stop = Effect::ShaderStop { on: 1, shader: 2 };
         let (music, rules) = (Effect::Music { music: 3 }, Effect::Rules { friendly_fire: true });
