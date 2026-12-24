@@ -252,7 +252,7 @@ pub struct RefState {
     /// no DLL or source consulted; hypothesis: X/Y axes and save persistence].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub made_rot: Option<[f32; 3]>,
-    /// A shot's temporary reference for scripts (`fnv_game::nvse_proj`): the engine draws
+    /// A shot's temporary reference for scripts (`fnv_extender::nvse_proj`): the engine draws
     /// the shot's flying model along its flight, so this reference is neither drawn nor
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -458,7 +458,9 @@ pub struct Snapshot {
     /// keep the whole entries in `refs`). It still grows by one small entry (about 26
     /// bytes of JSON against about 148 for a whole entry) per created reference deleted
     /// over a playthrough: the FormIDs are never given again, and a script variable may
-    /// still hold one [decision: kept rather than forgotten, #1002].
+    /// still hold one [decision: kept rather than forgotten, #1002]. An explosion's
+    /// (`EXPL` base) is forgotten: a script can set one off every frame, thousands in a few
+    /// minutes, and a blast that is over has nothing left to answer for [design, #9550].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_created: BTreeMap<FormId, FormId>,
     /// The inventory sources of references created at run time ([`World::give_items_of`]:
@@ -743,6 +745,9 @@ pub struct World<'a> {
     /// ([`World::set_renamed`]) so the menus, which see only the world, show them (#7305).
     /// Not saved; the stamp is the game layer's count of rename changes.
     renamed: (u64, std::sync::Arc<BTreeMap<FormId, String>>),
+    /// What decides the items' pictures besides their records (`crate::item_icons`, #9643):
+    /// copied from the game layer as `renamed` is, not saved.
+    pub(crate) item_icons: crate::item_icons::ItemIcons,
     /// The player's key is not used on a lock: the engine sets it while the player's
     /// Pick Locks Even With Key tweak and Shift are on (NVForever's tweaks,
     /// docs/design/tweaks.md); not saved.
@@ -869,6 +874,7 @@ impl<'a> World<'a> {
             power_armor_training: false,
             player_equips_broken: false,
             renamed: (0, std::sync::Arc::default()),
+            item_icons: Default::default(),
             player_ignores_keys: false,
             no_lock_encounter_zone_levels: false,
             zone_levels: BTreeMap::new(),
@@ -1593,6 +1599,11 @@ impl<'a> World<'a> {
             self.clone_items.insert(clone, item);
         }
         ok
+    }
+
+    /// The item `item` was cloned from ([`World::add_clone_item`]); itself for any other.
+    pub(crate) fn clone_original(&self, item: FormId) -> FormId {
+        self.clone_items.get(&item).copied().unwrap_or(item)
     }
 
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
@@ -3495,13 +3506,15 @@ impl<'a> World<'a> {
     /// shot that is over) is kept as its FormID and base form only, not its whole state,
     /// so saves do not grow with every item dropped and picked up (#1002) [hypothesis: the
     /// original drops them too; its save M held 574 created forms while its next created
-    /// FormID was 0xFF00155E, save-files.md §6.3].
+    /// FormID was 0xFF00155E, save-files.md §6.3]. A blast that is over leaves nothing
+    /// (`Snapshot::deleted_created`, #9550).
     pub fn snapshot(&self) -> Snapshot {
         let gone = |id: &FormId, s: &RefState| id.is_dynamic() && s.deleted();
         let mut deleted_created = self.deleted_created.clone();
         deleted_created.retain(|id, _| !self.transient_refs.contains(id));
         deleted_created.extend(self.created().filter(|(id, s)| !self.transient_refs.contains(id) && gone(id, s)).map(|(id, s)| (id, s.base)));
-        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id);
+        deleted_created.retain(|_, base| self.forms.sig(*base) != Some(*b"EXPL"));
+        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id) && !self.refs.get(id).is_some_and(|s| gone(id, s));
         let (clock_hour, clock_days_passed) = self.fine_clock.saved();
         Snapshot {
             format: SNAPSHOT_FORMAT.into(),
@@ -3527,6 +3540,12 @@ impl<'a> World<'a> {
             default_open: self.default_open.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
             deleted_created,
         }
+    }
+
+    /// Whether `id` is the reference of an explosion that is over: made at run time from
+    /// an `EXPL` base, and deleted. A save keeps nothing of it ([`World::snapshot`]).
+    pub fn spent_explosion(&self, id: FormId) -> bool {
+        id.is_dynamic() && self.refs.get(&id).is_some_and(|s| s.deleted() && self.forms.sig(s.base) == Some(*b"EXPL"))
     }
 
     /// Take what lasts for the session and not in a save ([`WorldSession`]), to hand it

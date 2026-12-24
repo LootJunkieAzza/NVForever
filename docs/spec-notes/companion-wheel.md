@@ -111,7 +111,7 @@ scripts do the work [observed, FalloutNV.esm]:
   wheel's subtitle place (`Game::update_wheel_line`) [design: as the conversation's own
   lines go on behind it]. The wheel stays open after a command, but for Talk (the
   conversation opens) and Open Inventory (the container menu opens once it is closed)
-  [hypothesis]. Open Inventory's line ("Fine by me.") goes on while the inventory is open,
+  [hypothesis]. Open Inventory's line goes on while the inventory is open,
   heard as it comes up [owner, 2026-10-27] (`Companions::trading`).
 - **What the variables then do**:
   - `Waiting`, `IsFollowingLong`: the companion's Wait (Guard) and Follow LONG/DEFAULT
@@ -214,14 +214,16 @@ scripts do the work [observed, FalloutNV.esm]:
   greeting INFO 0x001467AC offers topic 0x001467A6, whose first line 0x001467AD has a
   follow-up (TCFU) 0x001467AE, and that line's Add Topics (NAME) teach topic 0x001467A2,
   from which the choices lead on to her hire [observed: FalloutNV.esm, INFO TCLT, TCFU and
-  NAME subrecords read with a record scanner; no other INFO names those topics].
+  NAME subrecords, read with `fnvtool esm decode`; a scan of all INFO records found no other
+  that names those topics].
 - The introduction greeting 0x001467AC is Say Once and its result sets
   `VVeronicaBoSRepWarn1` (GLOB 0x00167161) to 6, the threshold her quit check reads; a hire
-  that skips it leaves the threshold 0 [observed: FalloutNV.esm SCRO 0x00167161; in game,
+  that skips it leaves the threshold 0 [observed: FalloutNV.esm, its DATA flags
+  and SCRO 0x00167161, read with `fnvtool esm decode`; in game,
   #8570 pair runs: INFO 0x0015C23A fires right after such a hire].
 - Boone's hire line (INFO 0x0015F30D, topic 0x000964E6) is the follow-up (TCFU) of INFO
   0x000964EA, the first line of topic 0x000964E6, which INFO 0x0009656B offers as a choice
-  [observed: FalloutNV.esm].
+  [observed: FalloutNV.esm, the TCFU and TCLT subrecords, read with `fnvtool esm decode`].
 - A line with a follow-up is followed by it with no choice between (§3.4 of
   `dialogue.md`); the engine's way to a first hire over the co-op wire follows the same
   rule (`Game::coop_hire_way`) [design: the original's talk, walked for a guest].

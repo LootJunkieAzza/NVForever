@@ -7,8 +7,8 @@
 //! `Data` folder. Without it the test prints why it was skipped and passes.
 
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::game::{Game, GameConfig};
-use fnv_game::GameData;
+use fnv_game::game::GameConfig;
+use fnv_game::{Game, GameData};
 use fnv_script::FunctionTable;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
@@ -50,7 +50,7 @@ fn a_guest_beside_an_unhired_boone_is_offered_his_hire_line_once_his_talk_leads_
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
     let world = World::new(&forms, &refs, SimConfig::default());
-    let mut g = Game::new(&data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&data, world, GameConfig::default());
     g.new_game();
     g.world.set_enabled(BOONE_REF, true).ok();
 
@@ -80,7 +80,7 @@ fn a_guest_beside_an_unhired_boone_is_offered_his_hire_line_once_his_talk_leads_
     assert!(offers.contains(&HIRE_LINE), "a restrained Boone offers it too: {offers:X?}");
     // A guest's game, told of the offer, opens a conversation on it and not "nothing to trade".
     let world = World::new(&forms, &refs, SimConfig::default());
-    let mut guest = Game::new(&data, world, GameConfig::default());
+    let mut guest = fnv_extender::new_game(&data, world, GameConfig::default());
     guest.new_game();
     guest.coop_guest = true;
     guest.world.set_enabled(BOONE_REF, true).ok();
@@ -103,7 +103,7 @@ fn veronica_hired_over_the_wire_has_her_introduction_run_first_so_her_quit_check
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
     let world = World::new(&forms, &refs, SimConfig::default());
-    let mut g = Game::new(&data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&data, world, GameConfig::default());
     g.new_game();
     g.world.set_enabled(VERONICA_REF, true).ok();
     // Her introduction's "And?" asks that the player has been inside the bunker.
