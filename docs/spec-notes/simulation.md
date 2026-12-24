@@ -331,7 +331,7 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   (SCPT 0x01010918) sets `bDetected` and activates `X13FAILREF`, whose
   `NVDLC03X13FailureSwitchSCRIPT` (SCPT 0x01014FFC) does `X13TestSafeREF.RemoveItem` of
   the document [observed: decompiled]. The quest pilot's run of 2026-11-19 was seen by
-  a robobrain 9 s after the AddItem ("Test failed. You have been spotted by a patrol.")
+  a robobrain 9 s after the AddItem (its message says the test failed)
   and that script then ran [observed: the pilot log, 02:34:07.84]. The empty safe was
   the authored result of a failed test.
 - **Non-playable items**: ARMO BMDT general flag bit 6 is "Non-Playable" [documented:
