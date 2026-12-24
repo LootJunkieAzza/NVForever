@@ -1275,7 +1275,22 @@ pub fn parse_switch(v: &str) -> Option<bool> {
 
 /// `text` (an INI, or empty) with every row's state, as kept there, in `[Settings]`.
 fn with_switches(text: &str, states: &[(&str, String)]) -> String {
-    states.iter().fold(text.to_string(), |t, (key, v)| ini_set(&t, SECTION, key, v))
+    let text = states.iter().fold(text.to_string(), |t, (key, v)| ini_set(&t, SECTION, key, v));
+    // Every row is written as it is now, so the two freed rows' own values count from here on.
+    if states.iter().any(|(key, _)| *key == crate::settings_layout::GLOBAL_TOGGLE_KEY) {
+        return ini_set(&text, SECTION, crate::settings_layout::FREED_MARK, "1");
+    }
+    text
+}
+
+/// An INI migration ([`add_ini_migration`]): an INI saved with the Global Toggle off while that
+/// switched Advanced Recoil and Weapon Inertia off too reads as both off
+/// (`settings_layout::freed_rows_off`; the launcher's `stored_rows` alike) [design, #9744].
+pub fn with_freed_rows(text: &str) -> String {
+    if !crate::settings_layout::freed_rows_off(|key| ini_get(text, SECTION, key)) {
+        return text.to_string();
+    }
+    crate::settings_layout::FREED_ROWS.iter().fold(text.to_string(), |t, key| ini_set(&t, SECTION, key, "0"))
 }
 
 /// The rows' states stored in `text`: (index in `list`, [`Setting::value`]); values that
@@ -1493,6 +1508,38 @@ fn write(path: &Path, states: &[(&str, String)]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every shipped language's words keep the notes' budget (#9471): a translation of English
+    /// within [`NOTE_BUDGET`] characters stays within it too. Translations are written to the
+    /// English text's meaning, not its length, and the English notes are already near the
+    /// budget; the pause menu checks the two lines at the page's width in its fonts, which are
+    /// game data (the smoke scenario `settings-note-budget-languages`).
+    #[test]
+    fn every_languages_translations_keep_the_notes_budget() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lang");
+        let mut over = Vec::new();
+        let mut files = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "toml") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            let table: toml::Table = toml::from_str(&text).unwrap();
+            let Some(words) = table.get("words").and_then(|w| w.as_table()) else { continue };
+            for (english, shown) in words {
+                let Some(shown) = shown.as_str() else { continue };
+                if english.chars().count() <= NOTE_BUDGET {
+                    if let Some(reason) = note_over_budget(shown).filter(|r| r.contains("characters")) {
+                        over.push(format!("{}: \"{english}\": {reason}", path.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+        assert!(files >= 8, "the shipped languages are in {}", dir.display());
+        assert!(over.is_empty(), "{} translations over the notes' budget:\n{}", over.len(), over.join("\n"));
+    }
 
     #[derive(Resource, Default)]
     struct ProbeEvents(Vec<(String, bool, bool)>);
@@ -1737,6 +1784,29 @@ mod tests {
         assert_eq!(stored(&text, &list, &[], &mut bad), [(1, 1.0), (2, 1.0)]);
         assert_eq!(bad, ["lamp=maybe"]);
         assert_eq!(parse_switch(" Off "), Some(false));
+    }
+
+    /// #9744: a Global Toggle saved off from before it left Advanced Recoil and Weapon Inertia
+    /// alone reads as both off; once the game has saved the rows, their own values count.
+    #[test]
+    fn a_global_toggle_saved_off_keeps_recoil_and_inertia_off_once() {
+        let rows = |t: &str| ["advanced-recoil", "weapon-inertia"].map(|k| ini_get(t, SECTION, k));
+        let off = [Some("0".to_string()), Some("0".to_string())];
+        let old = "[Settings]\nadvanced-movement=0\nadvanced-recoil=1\nweapon-inertia=1\n";
+        let read = with_freed_rows(old);
+        assert_eq!(rows(&read), off);
+        assert_eq!(with_freed_rows(&read), read, "the same when read again before a save");
+        // Weapon Inertia's older key, or no line at all.
+        assert_eq!(rows(&with_freed_rows("[Settings]\nadvanced-movement=off\nweapon-sway=1\n")), off);
+        // The toggle on or absent: as it is.
+        for ini in ["[Settings]\nadvanced-movement=1\nadvanced-recoil=1\n", "[Settings]\nadvanced-recoil=1\n", ""] {
+            assert_eq!(with_freed_rows(ini), ini);
+        }
+        // Saved by the game with recoil switched on again: it stays on.
+        let state = |k: &'static str, v: &str| (k, v.to_string());
+        let saved = with_switches(old, &[state("advanced-movement", "0"), state("advanced-recoil", "1"), state("weapon-inertia", "0")]);
+        assert_eq!(with_freed_rows(&saved), saved);
+        assert_eq!(rows(&saved), [Some("1".to_string()), Some("0".to_string())]);
     }
 
     #[test]

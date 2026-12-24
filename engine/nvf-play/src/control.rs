@@ -189,6 +189,11 @@ pub struct PlayerControl {
     pub reload_wait: Option<f32>,
     /// Use held with the weapon out (the trigger; `crate::combat` reads it).
     pub trigger: bool,
+    /// The VATS mode or a kill camera struck a held [`Self::trigger`] this frame
+    /// ([`Self::suspend_trigger`]): a Use still held when they give the controls back fires
+    /// without a new press, so an automatic weapon keeps firing (#9034) [design: the
+    /// player's report; the original's behaviour is not captured].
+    pub trigger_suspended: bool,
     /// A reload was asked for (Ready Item tapped with the weapon out); `crate::combat`
     /// clears it.
     pub reload: bool,
@@ -242,6 +247,7 @@ impl Default for PlayerControl {
             ready_held: None,
             reload_wait: None,
             trigger: false,
+            trigger_suspended: false,
             reload: false,
             lowered: false,
             ammo_swap: false,
@@ -276,7 +282,18 @@ impl PlayerControl {
         self.reload_wait = None;
         self.drop_aim();
         self.trigger = false;
+        self.trigger_suspended = false;
         self.sprint_held = false;
+    }
+
+    /// Holds the trigger back for a mode that has Use for itself (the VATS mode, a kill
+    /// camera): it does not fire, but a Use held through is still the trigger when the mode
+    /// gives the controls back ([`Self::trigger_suspended`], #9034).
+    pub fn suspend_trigger(&mut self) {
+        if self.trigger {
+            self.trigger = false;
+            self.trigger_suspended = true;
+        }
     }
 
     /// Whether the player's own view is from outside (third person, or circling), whatever a
@@ -668,7 +685,7 @@ pub fn enforce_locks(
 /// Tell the scripts the camera's view (IsPC1stPerson) and whether the player sneaks
 /// (IsSneaking) every frame; movement is told by detection (`nvforever` `detection.rs`).
 /// First JIP's ToggleFirstPerson and TogglePlayerSneaking take effect
-/// (`fnv_game::nvse_gaps`), and the scripted draws and holsters (`fnv_game::nvse_hud`).
+/// (`fnv_extender::nvse_gaps`), and the scripted draws and holsters (`fnv_extender::nvse_hud`).
 pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMut<crate::script::ScriptState>>, mut held_sneak: Option<ResMut<HeldSneakInput>>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let g = &mut rt.game;
@@ -679,7 +696,7 @@ pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMu
         control.sneak = sneak;
         if let Some(held) = held_sneak.as_deref_mut() { held.record_base(sneak); }
     }
-    // SetWeaponOut and HolsterWeapon on the player (`fnv_game::nvse_hud`); an NPC's draw
+    // SetWeaponOut and HolsterWeapon on the player (`fnv_extender::nvse_hud`); an NPC's draw
     // follows the rule the engine draws by, which SetWeaponOut 1 holds.
     for (who, out) in std::mem::take(&mut g.hud.weapon_asks) {
         if who == fnv_sim::FormId::PLAYER_REF {
@@ -1047,6 +1064,7 @@ pub fn read_controls(
         }
         control.drop_aim();
         control.trigger = false;
+        control.trigger_suspended = false;
         control.ready_held = None;
         control.reload_wait = None;
         control.orbit = control.orbit.released();
@@ -1155,13 +1173,21 @@ pub fn read_controls(
     // press that draws does not fire. A pending hotkey swap owns the holster until
     // the next weapon is equipped. Ready Item can still explicitly draw and cancel it.
     let swapping = weapon_wheel.as_deref().is_some_and(crate::weapon_wheel::WeaponWheel::swap_pending);
-    if c.wheel || swapping {
+    // A trigger the VATS mode or a kill camera held back last frame is still latched
+    // (#9034): held through, it fires when they let go of it.
+    let latched = c.trigger || std::mem::take(&mut c.trigger_suspended);
+    if input.kill_cam.as_ref().is_some_and(|k| k.active()) {
+        // A playing kill camera hides Use from the frame (`ControlInput::held`): the latch
+        // waits it out, and Use still held when it ends fires (#9034).
+        c.trigger = false;
+        c.trigger_suspended = latched;
+    } else if c.wheel || swapping {
         c.trigger = false;
     } else if input.just_pressed(Control::Use) && !c.weapon_out {
         c.weapon_out = true;
         c.trigger = false;
     } else {
-        c.trigger = c.weapon_out && input.pressed(Control::Use) && (c.trigger || input.just_pressed(Control::Use));
+        c.trigger = c.weapon_out && input.pressed(Control::Use) && (latched || input.just_pressed(Control::Use));
     }
     for ctl in NOT_BUILT {
         if input.just_pressed(ctl) {
@@ -1272,7 +1298,7 @@ pub fn read_controls(
     let wheel = switches.is_none_or(|s| s.vanity_wheel);
     // The player's tweak: the wheel moves the camera only with Toggle View held [design: docs/design/tweaks.md].
     let wheel = wheel && !(tweaks.as_ref().is_some_and(|t| t.camera_wheel_needs_pov) && !input.pressed(Control::TogglePov));
-    if wheel && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
+    if wheel && !input.wheel_consumed(scroll.delta.y) && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
         c.distance = zoom(c.distance, scroll.delta.y);
     }
     // The player's tweak: drawing goes to first person, holstering to third [design: docs/design/tweaks.md].
@@ -1848,7 +1874,7 @@ pub(crate) fn add_detached_camera(app: &mut App) {
         switch(
             "detached-camera-weapon-out",
             "360 with the weapon out",
-            "Experimental. On: with your weapon out you turn to run whichever way you push too, and face the camera's way to aim or fire. Off: you face where the camera looks.",
+            "Experimental. On: weapon out, you run the way you push and face the camera's way to aim or fire. Off: you face where the camera looks.",
             |w| w.resource::<DetachedCamera>().weapon_out,
             |w, on| w.resource_mut::<DetachedCamera>().weapon_out = on,
         ),

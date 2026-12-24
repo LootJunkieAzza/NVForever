@@ -16,11 +16,12 @@ use crate::data::{
     ARCHETYPE_PARALYSIS, ARCHETYPE_TURBO, ARCHETYPE_VALUE_AND_PARTS, ARCHETYPE_VALUE_MODIFIER,
 };
 use crate::functions::actor as fa;
-use crate::game::Game;
+use crate::game::{ActiveEffect, AidEffectState, Game, InstKey};
 use crate::trace::EventKind;
 use fnv_sim::FormId;
 use rand_core::RngCore;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The usage monitor ("UMON") effect: the EFID 0x0000014F that chems carry with no MGEF
 /// record behind it in any master [observed: FalloutNV.esm; documented: GECK wiki
@@ -102,6 +103,39 @@ pub struct ValueChange {
     /// Held back: an addiction whose chem is active.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub suspended: bool,
+}
+
+/// Ordinary losses keep their exact deadlines; a menu Wait can settle a due pair together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AidExpiryMode {
+    Ordinary,
+    Wait,
+}
+
+impl AidExpiryMode {
+    fn boundary(self, remaining: f64, dt: f64) -> f64 {
+        match self {
+            Self::Ordinary => remaining,
+            Self::Wait => dt,
+        }
+    }
+}
+
+/// One actor's numeric losses at a boundary of the current effect step.
+pub(crate) struct AidExpiryGroup {
+    source: FormId,
+    boundary: f64,
+    ingestion: u32,
+    health: Option<AidExpirySlot>,
+    endurance: Option<AidExpirySlot>,
+}
+
+#[derive(Clone, Copy)]
+struct AidExpirySlot {
+    id: u32,
+    index: usize,
+    elapsed: f64,
+    duration: f64,
 }
 
 /// What a restore of `amount` to `code` with the limbs too ("parts") gives the limbs,
@@ -350,7 +384,8 @@ impl Game<'_> {
     /// order the effects name them: only the effects whose conditions pass now (the perk
     /// checks of skill magazines, Stimpaks and Blood Packs, Hardcore), with the potency
     /// [`Game::ingest`] would use; an effect over time counted whole (its amount a second
-    /// times its seconds); effects on the same value added up. Each amount is signed the
+    /// times its seconds); effects on the same value added up; a Limb Condition effect
+    /// (every limb) under [`crate::item_text::ALL_LIMBS`]. Each amount is signed the
     /// way the value moves: a value that grows ([`grows`]: rads, Hardcore's needs) is
     /// positive for a "Damage" effect, which raises it, and negative for a "Restore"
     /// (#6599). The rads an item gives carry the perks' Modify Radiation Consumed, as
@@ -377,7 +412,8 @@ impl Game<'_> {
         let mut out: Vec<(u16, f64)> = Vec::new();
         for (index, e) in items.iter().enumerate() {
             let label = format!("{} effect {index} (preview)", data.name(base));
-            if !self.conditions_pass(&e.conditions, Some(actor), Some(actor), &label) {
+            let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::Two(item, index as i32), &e.conditions);
+            if !self.conditions_pass(&conds, Some(actor), Some(actor), &label) {
                 continue;
             }
             let m = self.magic_effect_def(e.effect);
@@ -388,9 +424,12 @@ impl Game<'_> {
             };
             // `Game::change_value` takes a growing value's amount the other way round.
             let amount = if grows(c.code) { -amount } else { amount };
-            match out.iter_mut().find(|(code, _)| *code == c.code) {
+            // A Limb Condition effect restores every limb: its own line, not the first
+            // limb's (#9272).
+            let code = if m.as_ref().is_some_and(|m| m.archetype == ARCHETYPE_LIMB_CONDITION) { crate::item_text::ALL_LIMBS } else { c.code };
+            match out.iter_mut().find(|(line, _)| *line == code) {
                 Some(line) => line.1 += amount,
-                None => out.push((c.code, amount)),
+                None => out.push((code, amount)),
             }
         }
         out
@@ -411,27 +450,19 @@ impl Game<'_> {
                 continue;
             }
             let label = format!("{} effect {index} (preview)", data.name(base));
-            if self.conditions_pass(&e.conditions, Some(actor), Some(actor), &label) {
+            let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::Two(item, index as i32), &e.conditions);
+            if self.conditions_pass(&conds, Some(actor), Some(actor), &label) {
                 out.push(e.effect);
             }
         }
         out
     }
 
-    /// An actor uses an ingestible (the caller has taken it from the inventory): its
-    /// effects apply with the item's potency, its usage monitor counts the use, and the
-    /// addiction roll is made. docs/spec-notes/aid-items.md §4–§5.
-    pub fn ingest(&mut self, actor: FormId, item: FormId) -> Ingested {
-        self.ingest_on(actor, item, None)
-    }
-
-    /// [`Game::ingest`] on one limb (its condition code, 25-30), as the Pip-Boy's CND
-    /// page uses a Stimpak on the limb chosen: a Value And Parts restore gives that limb
-    /// its whole amount and the other limbs nothing ([`PARTS_LIMB_SHARE`]).
-    pub fn ingest_on(&mut self, actor: FormId, item: FormId, limb: Option<u16>) -> Ingested {
-        // [documented: SetOnUseAidItemEventHandler] this = the actor, the item.
-        self.jip_event("useaiditem", Some(actor), vec![fnv_script::vm::XVal::Ref(item.0)]);
-        let def = self.ingestible_def(item).unwrap_or_default();
+    /// What `actor`'s skills and perks make of an ingestible: the item's potency from
+    /// Medicine or Survival, and the perks' duration, rads and health factors; with the
+    /// perks that took part, by entry point. For a use ([`Game::ingest_on`]) and for a
+    /// script's cast of the item ([`Game::cast_on_self`]).
+    pub(crate) fn ingest_mods(&mut self, actor: FormId, def: &IngestibleDef) -> (Mods, Vec<(FormId, u8)>) {
         let medicine = fa::actor_value_capped(self, actor, 37);
         let survival = fa::actor_value_capped(self, actor, 44);
         let potency = potency(def.flags, medicine, survival, |n| self.aid_setting(n));
@@ -456,11 +487,34 @@ impl Game<'_> {
         };
         let rads = perk(self, crate::perks::MODIFY_RADIATION_CONSUMED, 1.0);
         let health = perk(self, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0);
-        let mods = Mods { potency, duration, rads, health, limb, ..Mods::default() };
+        (Mods { potency, duration, rads, health, ..Mods::default() }, perks)
+    }
+
+    /// An actor uses an ingestible (the caller has taken it from the inventory): its
+    /// effects apply with the item's potency, its usage monitor counts the use, and the
+    /// addiction roll is made. docs/spec-notes/aid-items.md §4–§5.
+    pub fn ingest(&mut self, actor: FormId, item: FormId) -> Ingested {
+        self.ingest_on(actor, item, None)
+    }
+
+    /// [`Game::ingest`] on one limb (its condition code, 25-30), as the Pip-Boy's CND
+    /// page uses a Stimpak on the limb chosen: a Value And Parts restore gives that limb
+    /// its whole amount and the other limbs nothing ([`PARTS_LIMB_SHARE`]).
+    pub fn ingest_on(&mut self, actor: FormId, item: FormId, limb: Option<u16>) -> Ingested {
+        // [documented: SetOnUseAidItemEventHandler] this = the actor, the item.
+        self.jip_event("useaiditem", Some(actor), vec![fnv_script::vm::XVal::Ref(item.0)]);
+        let def = self.ingestible_def(item).unwrap_or_default();
+        let (mods, mut perks) = self.ingest_mods(actor, &def);
+        let mods = Mods { limb, ..mods };
+        let potency = mods.potency;
         self.emit(EventKind::Ingested { actor, item, potency });
         // Effects whose conditions fail (a Stimpak's Hardcore effects outside Hardcore) are
         // listed inactive and changed nothing: not part of what the use did.
-        let applied: Vec<Applied> = self.apply_magic_item_with(actor, item, Some(actor), false, &mods).into_iter().filter(|a| !a.inactive).collect();
+        let applied: Vec<Applied> = self
+            .apply_ingested_magic_item(actor, item, &mods)
+            .into_iter()
+            .filter(|a| !a.inactive)
+            .collect();
         if actor == FormId::PLAYER_REF {
             for (code, n) in crate::misc_stats::ingest_counts(&def, &applied) {
                 self.count_stat(code, n);
@@ -487,7 +541,9 @@ impl Game<'_> {
         // "Addiction Chance accounts for the Modify Addiction Chance Perk Entry Point"
         // [documented: GECK wiki Addiction Formula].
         if chance > 0.0 {
-            chance = perk(self, crate::perks::MODIFY_ADDICTION_CHANCE, chance).clamp(0.0, 1.0);
+            let (v, by) = self.entry_point(actor, crate::perks::MODIFY_ADDICTION_CHANCE, chance);
+            perks.extend(by.iter().map(|a| (a.perk, crate::perks::MODIFY_ADDICTION_CHANCE)));
+            chance = v.clamp(0.0, 1.0);
         }
         let mut addiction = None;
         if let Some(spell) = def.withdrawal.filter(|_| def.addiction_chance != 0.0) {
@@ -624,7 +680,13 @@ impl Game<'_> {
         });
     }
 
-    fn release_modifier(&mut self, id: u32, target: FormId, mut c: ValueChange) {
+    fn release_modifier(
+        &mut self,
+        id: u32,
+        target: FormId,
+        mut c: ValueChange,
+        endurance_before: Option<f64>,
+    ) {
         let applied = std::mem::take(&mut c.applied);
         if applied == 0.0 {
             self.set_change(id, c);
@@ -639,6 +701,9 @@ impl Game<'_> {
                         && e.caster == Some(target) && g.data.sig(g.unclone(e.source)) == Some(*b"ALCH"))
                 {
                     fa::keep_health_on_release(g, target, applied);
+                }
+                if let Some(before) = endurance_before {
+                    fa::repair_health_after_endurance_release(g, target, before);
                 }
             });
         }
@@ -676,10 +741,356 @@ impl Game<'_> {
 
     /// An effect is about to end: a modifier leaves its pool.
     pub(crate) fn end_change(&mut self, id: u32) {
-        let Some((target, c)) = self.change_of(id) else { return };
-        if c.kind == ChangeKind::Modifier {
-            self.release_modifier(id, target, c);
+        self.end_change_with_selection(id, false);
+    }
+
+    fn is_timed_aid_modifier(&self, e: &ActiveEffect, c: ValueChange) -> bool {
+        c.applied > 0.0 && c.applied.fract() == 0.0 && !c.parts && !c.permanent_pool && !c.suspended
+            && !e.inactive && !e.permanent && e.worn.is_none() && e.duration.is_finite() && e.duration > 0.0
+            && e.caster == Some(e.target) && e.script.is_none()
+            && self.data.sig(e.source) == Some(*b"ALCH")
+            // A live modifier (including an indexed selection) is not evidence that the
+            // authored effect modifies this value: a script can change its Recover flag.
+            && self.data.effect_items.get(&e.source).and_then(|items| items.get(e.index))
+                .filter(|item| item.effect == e.effect && item.duration > 0 && item.conditions.is_empty())
+                .and_then(|item| value_change(self.data.magic_effects.get(&item.effect)?, item, 1.0, false))
+                .is_some_and(|authored| authored.kind == ChangeKind::Modifier
+                    && authored.code == c.code && !authored.parts && authored.amount > 0.0)
+    }
+
+    fn aid_endurance_release_before(&self, target: FormId, applied: f64) -> Option<f64> {
+        use crate::actor_values::ENDURANCE;
+        let before = fa::endurance_before_aid_release(self, target)?;
+        let end_left = fa::temporary(self, target, ENDURANCE) - applied;
+        let after = fa::inspect_permanent_actor_value(self, target, ENDURANCE) + end_left;
+        (end_left >= 0.0
+            && end_left.fract() == 0.0
+            && after.fract() == 0.0
+            && after < before
+            && fa::aid_release_health_pool(self, target).is_some())
+        .then_some(before)
+    }
+
+    pub(crate) fn end_change_with_selection(&mut self, id: u32, selected_temp: bool) {
+        let Some(e) = self.effects.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let Some(c) = e.change.filter(|c| c.kind == ChangeKind::Modifier) else {
+            return;
+        };
+        // The indexed path retains its existing live-slot check, including after restore.
+        let endurance_before = if selected_temp
+            && c.code == crate::actor_values::ENDURANCE
+            && self.is_timed_aid_modifier(e, c)
+        {
+            fa::endurance_before_aid_release(self, e.target)
+        } else {
+            None
+        };
+        self.release_modifier(id, e.target, c, endurance_before);
+    }
+
+    /// Settle the two native modifiers selected by named Dispel, before any Finish or ITR
+    /// callback. Only their contributions move; the original ID list still owns removal.
+    pub(crate) fn settle_named_aid_dispel(&mut self, target: FormId, source: FormId, ids: &[u32]) {
+        use crate::actor_values::{ENDURANCE, HEALTH};
+        if self.data.sig(source) != Some(*b"ALCH") {
+            return;
         }
+        let (mut health, mut endurance) = (None, None);
+        for (index, e) in self
+            .effects
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.target == target && e.source == source && ids.contains(&e.id))
+        {
+            let Some(c) = e.change.filter(|c| c.kind == ChangeKind::Modifier) else {
+                continue;
+            };
+            let slot = match c.code {
+                HEALTH => &mut health,
+                ENDURANCE => &mut endurance,
+                _ => continue,
+            };
+            let Some(group) = e.ingestion_group() else {
+                return;
+            };
+            if !self.is_timed_aid_modifier(e, c) || slot.replace((index, c, group)).is_some() {
+                return;
+            }
+        }
+        let (Some((health_idx, health, health_group)), Some((end_idx, endurance, end_group))) =
+            (health, endurance)
+        else {
+            return;
+        };
+        if health_group != end_group {
+            return;
+        }
+        let Some(before) = self.aid_endurance_release_before(target, endurance.applied) else {
+            return;
+        };
+        if fa::temporary(self, target, HEALTH) < health.applied {
+            return;
+        }
+        // These NPC Health/END writes neither notify player AV handlers nor trigger frenzy.
+        // The first commit compares while the Health bonus is still held; both clear applied.
+        self.commit_aid_release(end_idx, endurance, Some(before));
+        self.commit_aid_release(health_idx, health, None);
+    }
+
+    /// Only targets with a potentially due authored END bonus were selected by the ID scan.
+    pub(crate) fn collect_aid_expiries(
+        &self,
+        mode: AidExpiryMode,
+        dt: f64,
+        expiries: &mut BTreeMap<FormId, Vec<AidExpiryGroup>>,
+    ) {
+        use crate::actor_values::{ENDURANCE, HEALTH};
+        for (index, e) in self.effects.iter().enumerate() {
+            let Some(groups) = expiries.get_mut(&e.target) else {
+                continue;
+            };
+            if e.inactive || e.permanent {
+                continue;
+            }
+            let Some(c) = e
+                .change
+                .filter(|c| c.kind == ChangeKind::Modifier && c.applied != 0.0)
+            else {
+                continue;
+            };
+            if !matches!(c.code, HEALTH | ENDURANCE) {
+                continue;
+            }
+            let remaining = e.duration - e.elapsed;
+            if !remaining.is_finite() || !c.applied.is_finite() {
+                expiries.remove(&e.target);
+                continue;
+            }
+            if !e.expires_after(dt) {
+                continue;
+            }
+            // A later deadline cannot skip an unsupported earlier loss. Leave this
+            // actor's entire pass to the legacy traversal on ambiguity or missing proof.
+            let Some(ingestion) = e
+                .ingestion_group()
+                .filter(|_| self.is_timed_aid_modifier(e, c))
+            else {
+                expiries.remove(&e.target);
+                continue;
+            };
+            // Ordinary equality is exact; the due allowance is not a grouping tolerance.
+            // Wait uses one cutoff, so other due H/END modifiers make the group ambiguous.
+            let boundary = mode.boundary(remaining, dt);
+            let group_index = groups
+                .iter()
+                .position(|g| g.boundary == boundary)
+                .unwrap_or_else(|| {
+                    groups.push(AidExpiryGroup {
+                        source: e.source,
+                        boundary,
+                        ingestion,
+                        health: None,
+                        endurance: None,
+                    });
+                    groups.len() - 1
+                });
+            let group = &mut groups[group_index];
+            let slot = if c.code == HEALTH {
+                &mut group.health
+            } else {
+                &mut group.endurance
+            };
+            if group.source != e.source || group.ingestion != ingestion || slot.is_some() {
+                expiries.remove(&e.target);
+            } else {
+                *slot = Some(AidExpirySlot {
+                    id: e.id,
+                    index,
+                    elapsed: e.elapsed,
+                    duration: e.duration,
+                });
+            }
+        }
+        expiries.retain(|_, groups| groups.iter().any(|g| g.endurance.is_some()));
+    }
+
+    pub(crate) fn settle_aid_expiries(
+        &mut self,
+        expiries: &mut BTreeMap<FormId, Vec<AidExpiryGroup>>,
+        mode: AidExpiryMode,
+        id: u32,
+        hint: usize,
+        (elapsed, duration, dt): (f64, f64, f64),
+        callback_position: Option<(&[u32], usize)>,
+    ) {
+        use crate::actor_values::{ENDURANCE, HEALTH};
+        let Some(i) = crate::game::effect_index(&self.effects, id, Some(hint)) else {
+            return;
+        };
+        let e = &self.effects[i];
+        if e.inactive || e.permanent || e.elapsed != elapsed + dt || e.duration != duration {
+            return;
+        }
+        let (target, source, remaining) = (e.target, e.source, duration - elapsed);
+        let boundary = mode.boundary(remaining, dt);
+        let Some(groups) = expiries.get_mut(&target) else {
+            return;
+        };
+        let valid =
+            |g: &Self, group: &AidExpiryGroup, slot: AidExpirySlot, e: &ActiveEffect, code: u16| {
+                let expected = if slot.id == id {
+                    slot.elapsed + dt
+                } else {
+                    slot.elapsed
+                };
+                e.id == slot.id
+                    && e.target == target
+                    && e.source == group.source
+                    && e.ingestion_group() == Some(group.ingestion)
+                    && e.elapsed == expected
+                    && e.duration == slot.duration
+                    && e.change.is_some_and(|c| {
+                        c.code == code
+                            && c.kind == ChangeKind::Modifier
+                            && g.is_timed_aid_modifier(e, c)
+                    })
+            };
+        let live = |g: &Self, group: &AidExpiryGroup, slot: Option<AidExpirySlot>, code: u16| {
+            let slot = slot?;
+            let index = crate::game::effect_index(&g.effects, slot.id, Some(slot.index))?;
+            let e = &g.effects[index];
+            valid(g, group, slot, e, code).then_some((index, e.change?))
+        };
+        // The anchor is checked after its normal Update. Only an enabled Finish
+        // witness from the same ingestion can settle before a numeric slot.
+        if !groups.iter().any(|g| {
+            g.source == source && g.boundary == boundary && {
+                let h = live(self, g, g.health, HEALTH);
+                let end = live(self, g, g.endurance, ENDURANCE);
+                let pair = h.is_some() && end.is_some();
+                let modifier = h.is_some_and(|(index, _)| index == i)
+                    || end.is_some_and(|(index, _)| index == i);
+                let finish = crate::game::event::SCRIPT_EFFECT_FINISH;
+                let witness = pair
+                    && e.ingestion_group() == Some(g.ingestion)
+                    && duration.is_finite()
+                    && duration > 0.0
+                    && e.script.is_some_and(|script| {
+                        self.data
+                            .enabled_script(script)
+                            .is_some_and(|u| u.has_block(finish))
+                            && !self.script_blocked(InstKey::Effect { id }, script, finish)
+                    });
+                match mode {
+                    AidExpiryMode::Ordinary => modifier || witness,
+                    // Admit an END-only cutoff, not a collected pair that a callback
+                    // has since made incomplete.
+                    AidExpiryMode::Wait => {
+                        (pair && (modifier || witness))
+                            || (g.health.is_none() && end.is_some_and(|(index, _)| index == i))
+                    }
+                }
+            }
+        }) {
+            return;
+        }
+        if let Some((ids, pos)) = callback_position {
+            // Check still-held original IDs only. A callback may pull in a previously
+            // non-due slot or invalidate a selected one without moving it past us.
+            let blocked = self
+                .effects
+                .iter()
+                .filter(|e| e.target == target && !e.inactive && !e.permanent)
+                .any(|e| {
+                    let Some(c) = e.change.filter(|c| {
+                        c.kind == ChangeKind::Modifier
+                            && c.applied != 0.0
+                            && matches!(c.code, HEALTH | ENDURANCE)
+                    }) else {
+                        return false;
+                    };
+                    let (due, deadline, already_visited) = if e.id == id {
+                        (true, remaining, false)
+                    } else if ids[pos + 1..].contains(&e.id) {
+                        (e.expires_after(dt), e.duration - e.elapsed, false)
+                    } else if ids[..pos].contains(&e.id) {
+                        (e.expires_after(0.0), e.duration - e.elapsed + dt, true)
+                    } else {
+                        return false;
+                    };
+                    let slot_boundary = mode.boundary(deadline, dt);
+                    !deadline.is_finite()
+                        || !c.applied.is_finite()
+                        || (due
+                            && slot_boundary <= boundary
+                            && (already_visited
+                                || !groups.iter().any(|g| {
+                                    g.boundary == slot_boundary && {
+                                        let slot = if c.code == HEALTH {
+                                            g.health
+                                        } else {
+                                            g.endurance
+                                        };
+                                        slot.is_some_and(|slot| valid(self, g, slot, e, c.code))
+                                    }
+                                })))
+                });
+            if blocked {
+                expiries.remove(&target);
+                return;
+            }
+        }
+        // Settle the numeric prefix through this boundary. In a tick crossing
+        // distinct deadlines, legacy callback order can still expose later boundaries
+        // to an earlier deadline's observers; correcting that would reorder callbacks.
+        while let Some((index, _)) = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.boundary <= boundary)
+            .min_by(|(_, a), (_, b)| a.boundary.total_cmp(&b.boundary))
+        {
+            let group = groups.swap_remove(index);
+            let health = live(self, &group, group.health, HEALTH);
+            let endurance = live(self, &group, group.endurance, ENDURANCE);
+            let before = if let Some((_, c)) = endurance {
+                self.aid_endurance_release_before(target, c.applied)
+            } else if health.is_some() {
+                fa::endurance_before_aid_release(self, target)
+                    .filter(|_| fa::aid_release_health_pool(self, target).is_some())
+            } else {
+                continue;
+            };
+            let Some(before) = before.filter(|_| {
+                health.is_none_or(|(_, c)| fa::temporary(self, target, HEALTH) >= c.applied)
+            }) else {
+                groups.clear();
+                break;
+            };
+            if let Some((index, c)) = endurance {
+                self.commit_aid_release(index, c, Some(before));
+            }
+            if let Some((index, c)) = health {
+                self.commit_aid_release(index, c, None);
+            }
+        }
+        if groups.is_empty() {
+            expiries.remove(&target);
+        }
+    }
+
+    fn commit_aid_release(
+        &mut self,
+        index: usize,
+        change: ValueChange,
+        endurance_before: Option<f64>,
+    ) {
+        let e = &self.effects[index];
+        // The authorized NPC Health/END commits cannot dispatch player AV or frenzy
+        // handlers, so the checked position survives the write.
+        self.release_modifier(e.id, e.target, change, endurance_before);
+        self.effects[index].aid_state = AidEffectState::TeardownReserved;
     }
 
     /// One frame of an effect that changes a value by the second: the share of the
@@ -742,7 +1153,7 @@ impl Game<'_> {
             }
             c.suspended = sated;
             if sated {
-                self.release_modifier(id, target, c);
+                self.release_modifier(id, target, c, None);
             } else {
                 self.hold_modifier(target, &mut c, Some(id));
             }

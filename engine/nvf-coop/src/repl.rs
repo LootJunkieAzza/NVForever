@@ -29,6 +29,9 @@ pub mod kind {
     pub const CARRY: u8 = 0x11;
     /// Both ways: a player's dropped items ([`super::Loose`]).
     pub const LOOSE: u8 = 0x12;
+    /// Both ways: shared loot, the host's one copy of every container and body
+    /// ([`crate::loot::Loot`]).
+    pub const LOOT: u8 = 0x17;
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
     /// Both ways: mines and traps ([`super::Trap`]).
@@ -973,6 +976,8 @@ pub enum Effect {
     /// kept text (a switch's 1 or 0, a choice's name): sent when one changes and when a
     /// guest's stream starts, shown to a guest read-only. A new row needs no new message.
     Lobby { rows: Vec<(String, String)> },
+    /// One entry of the host's protected companion roster. Zero starts a new roster.
+    HitCompanion { actor: u32, last: bool },
     /// Shared faction standing (the host's `shared-faction-standing` lobby row,
     /// `fnv_game::coop_standing`): `shared` on, the host's real reputations (REPU FormID,
     /// infamy, fame), at most [`STANDING_MAX`], for a guest's Pip-Boy to show; `shared`
@@ -1091,6 +1096,11 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                     rec.extend_from_slice(v.as_bytes());
                 }
             }
+            Effect::HitCompanion { actor, last } => {
+                rec.push(13);
+                rec.extend_from_slice(&actor.to_le_bytes());
+                rec.push(u8::from(*last));
+            }
         }
         if cur.len() + rec.len() > max && cur.len() > 1 {
             out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
@@ -1105,8 +1115,8 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
 /// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
-/// not read. Code 11 is the lobby settings, code 12 the extra-games choice and code 18 the
-/// shared faction standing.
+/// not read. Code 11 is the lobby settings, code 12 the extra-games choice, code 13 a
+/// companion and code 18 the shared faction standing.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -1126,6 +1136,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
             12 => Effect::Games { extra: r.u8()? != 0 },
+            13 => Effect::HitCompanion { actor: r.u32()?, last: r.u8()? != 0 },
             18 => {
                 let shared = r.u8()? != 0;
                 let n = r.u8()? as usize;
@@ -1379,6 +1390,7 @@ mod tests {
         for (i, a) in kinds.iter().enumerate() {
             assert!(!kinds[i + 1..].contains(a), "item kind {a:#x} is used twice");
         }
+        assert!(!kinds.contains(&kind::LOOT), "shared loot needs its own item kind");
     }
 
     use super::*;
@@ -1391,6 +1403,9 @@ mod tests {
         for k in all {
             assert!(k <= crate::guard::ITEM_KIND_MAX);
         }
+        assert!(crate::guard::item_kind_known(kind::LOOT));
+        assert!((0x10..=0x2F).contains(&kind::LOOT));
+        assert!(!all.contains(&kind::LOOT));
         assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
         assert!(all[..2].iter().all(|k| *k <= 0x0F) && all[2..].iter().all(|k| (0x10..=0x2F).contains(k)));
     }
@@ -1769,6 +1784,9 @@ mod tests {
             Effect::Summon { interior: 0x1234, world: 0, pos: [0.0; 3], yaw: 0.0 },
             Effect::Rules { friendly_fire: true },
             Effect::Rules { friendly_fire: false },
+            Effect::HitCompanion { actor: 0, last: false },
+            Effect::HitCompanion { actor: 0x1234, last: true },
+            Effect::HitCompanion { actor: 0, last: true },
             Effect::Lobby { rows: vec![("friendly-fire".into(), "1".into()), ("level".into(), "Normal".into())] },
             Effect::Lobby { rows: Vec::new() },
             Effect::Anim { on: 0x00AB_C002, group: 0x10, flag: 1, settled: false },
@@ -1795,7 +1813,7 @@ mod tests {
         assert!(unpack_effects(&bad).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
-        assert!(unpack_effects(&[kind::EFFECTS, 13, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 13, 0, 0, 0, 0]).is_none(), "truncated companion");
     }
 
     #[test]

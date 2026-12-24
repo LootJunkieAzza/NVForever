@@ -11,6 +11,8 @@ pub(super) const RESTART: u32 = 5908;
 pub(super) const PARTY_GUEST_MENU: u32 = 8122;
 pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const CHAT: u32 = 8124;
+/// What an attack or a reload was (#6398, [`crate::acts`]). A peer without it plays plain ones.
+pub(super) const ACTS: u32 = 6398;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);
@@ -24,6 +26,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         GUEST_PLACE => Some("Guest Placement"),
         6009 => Some("Shared Scene Skip"),
         6382 => Some("Destroyed Doors"),
+        ACTS => Some("Attack and Reload Animations"),
         6661 => Some("Code Mod Sync"),
         7447 => Some("Shared Faction Standing"),
         7518 => Some("Party Force Greet"),
@@ -32,12 +35,15 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         7759 => Some("Enemy Health"),
         7760 => Some("Map Travel"),
         7761 => Some("Item Transfers"),
+        7762 => Some("Shared Loot"),
         7763 => Some("Blocking Sync"),
         7764 => Some("Projectile Flight Visuals"),
         7765 => Some("Impact Events"),
         7766 => Some("Trap Sync"),
         7767 => Some("Table Games"),
         7779 => Some("Perk Triggers"),
+        8119 => Some("Friendly Fire Effects"),
+        8120 => Some("Quest Log Sync"),
         PARTY_GUEST_MENU => Some("Party Guest Menu"),
         CHAT => Some("Co-op Chat"),
         8167 => Some("Party Host Busy"),

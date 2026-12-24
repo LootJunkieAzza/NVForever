@@ -1030,6 +1030,21 @@ provisionally; no hair resolution or morphing change is justified yet.
 Observer check [210](../handoff/observer-checks.md) compares Roy from behind
 and VNovacDoctorMerc2 to distinguish those alternatives [design, #2714].
 
+[hypothesis, #2714: from a one-off look at the model files in `Fallout - Meshes.bsa` on
+2026-12-12 (main 3ccc21dfd) whose tool was not kept, so it is not a repeatable
+measurement] Seating plays no part: the scalp of `headold.nif` that the hair covers is
+skinned almost wholly to Bip01 Head, and the hair hangs rigidly from Bip01 Head, so the
+chair pose moves both alike. The difference is in the shapes: morphed for the same face,
+`hairbase.nif` sits closely on `headhuman.nif` and `hairbaseold.nif` on `headold.nif`,
+while `hairbase.nif` worn on `headold.nif` sinks into the scalp in places and stands
+proud of it in others. So `hairbase.nif` looks fitted to `headhuman.nif` and
+`hairbaseold.nif` to `headold.nif`.
+
+[observed: smoke `roy-hair-seated`, frames `roy_hair_front.png` / `roy_hair_talk.png`,
+with Arcade Gannon, seated in the same fort, as the control] In NVForever this looks
+like a raised cap with scalp showing at its back edge. The engine draws what the records
+name. Whether the original does the same is still observer check 210.
+
 ## 5. CLI contract
 
 - `fnvtool actor forms <Data> <plugins…> --schema <dir>` → `fnv.actor.forms/1`:
@@ -3190,7 +3205,7 @@ the player report of #9134) [observed].
   a model list changed and the skeleton not keeps the record's skeleton, and the other
   way round. The animation folder is the skeleton's (animation.md §4), so the clips
   follow the skeleton [design: as GetSkeletonModel already reads the change,
-  `fnv_game::nvse_nx::skeleton_model`].
+  `fnv_extender::nvse_nx::skeleton_model`].
 - **Whose change counts**: the Model/Animation source's (§10.1 templates), the creature
   whose MODL and NIFZ are drawn. A change to a creature that takes its model from a
   template changes nothing drawn [hypothesis: the creature's own fields are hidden behind

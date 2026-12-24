@@ -83,6 +83,58 @@ fn mixed_builds_share_state_and_negotiate_optional_chat() {
     }
 }
 
+/// A power attack of the host's NPC reaches the guest that agreed to the lane and not the one
+/// that did not; both hear the pose that counts it. A guest's own swing goes through the host
+/// to the others, and never back to it.
+#[test]
+fn acts_reach_only_the_guests_that_agreed_to_the_lane() {
+    use crate::acts::{Attack, Swing, What};
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let (mut new, mut old, mut other) = (guest(&hub, 2), guest(&hub, 3), guest(&hub, 4));
+    old.offer.without_feature(features::ACTS);
+    let mut clock = Instant::now();
+    let welcomed = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Welcomed(_)));
+    run(&mut [&mut host, &mut new, &mut old, &mut other], &mut clock, Duration::from_millis(10), |seen| seen[1..].iter().all(|s| welcomed(s)));
+    let ids = [&new, &old, &other].map(|g| g.id().unwrap());
+    let heard = |s: &mut Session| s.take_events().into_iter().filter_map(|e| if let Event::Acts { from, acts } = e { Some((from, acts)) } else { None }).collect::<Vec<_>>();
+    let power = Act { who: Who::Npc(9), count: 4, what: What::Attack(Attack { kind: attack::POWER_FORWARD, ..Attack::default() }) };
+    let pose = ActorPose { reference: 9, feet: [0.0; 3], heading: 0.0, pitch: 0.0, flags: 0, attacks: 4, blocks: 0 };
+    for id in ids {
+        host.send_npc_acts(id, &[power]);
+        host.send_actors(id, &[pose]);
+    }
+    for g in [&mut new, &mut old, &mut other] {
+        g.tick(clock);
+    }
+    let first = new.take_events();
+    let at = |f: fn(&Event) -> bool| first.iter().position(f);
+    assert!(at(|e| matches!(e, Event::Acts { .. })).unwrap() < at(|e| matches!(e, Event::Actors { .. })).unwrap(), "what it was, before its count");
+    assert_eq!(first.iter().filter(|e| matches!(e, Event::Acts { from: 0, acts } if acts == &[power])).count(), 1, "once for its copies");
+    let events = old.take_events();
+    assert!(events.iter().any(|e| matches!(e, Event::Actors { .. })) && !events.iter().any(|e| matches!(e, Event::Acts { .. })));
+    heard(&mut other);
+
+    let swing = Attack { kind: attack::SWING, swing: Swing { group: Swing::LEFT, form_b: true }, turn: 0 };
+    // The state that counts it follows it at once: the others hear the swing first, without
+    // the host's game in between.
+    new.send_own_attack(7, swing);
+    new.set_state(PlayerState { attacks: 7, attack_kind: attack::SWING, ..PlayerState::at(Place::Interior(1), [0.0; 3], 0.0) });
+    clock += Duration::from_millis(100);
+    new.tick(clock);
+    host.tick(clock);
+    let told = Act { who: Who::Player(ids[0]), count: 7, what: What::Attack(swing) };
+    assert_eq!(heard(&mut host), [(ids[0], vec![told])]);
+    for g in [&mut new, &mut old, &mut other] {
+        g.tick(clock);
+    }
+    assert_eq!((heard(&mut new), heard(&mut old)), (vec![], vec![]));
+    let events = other.take_events();
+    let swung = events.iter().position(|e| matches!(e, Event::Acts { from: 0, acts } if acts == &[told]));
+    let counted = events.iter().position(|e| matches!(e, Event::State { state, .. } if state.attacks == 7));
+    assert!(swung.is_some() && swung < counted, "{swung:?} {counted:?}");
+}
+
 #[test]
 fn mixed_lobby_supports_peer_distinguishes_patched_and_unpatched_guests() {
     let hub = Hub::new();
@@ -177,6 +229,60 @@ fn incompatible_rules_and_cores_never_allocate_a_slot() {
         assert_eq!(guest.id(), None);
         assert!(host.peers.is_empty() && host.take_events().is_empty());
     }
+}
+
+#[test]
+fn friendly_fire_effects_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const FRIENDLY_FIRE_EFFECTS: u32 = 8119;
+    use crate::repl::{pack_effects, unpack_effects, Effect};
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), FRIENDLY_FIRE_EFFECTS));
+    assert!(good.supports(addr(1), FRIENDLY_FIRE_EFFECTS));
+    for item in pack_effects(&[Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }], crate::rel::ITEM_MAX) {
+        assert!(host.send_reliable(Some(1), item));
+    }
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => unpack_effects(item),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }]);
+
+    // Peer missing 8119 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(FRIENDLY_FIRE_EFFECTS);
+        } else {
+            guest.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(FRIENDLY_FIRE_EFFECTS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[255, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
 }
 
 #[test]
@@ -540,6 +646,63 @@ fn unknown_extensions_are_skipped_but_bad_lengths_count() {
     packet[10..12].copy_from_slice(&1025u16.to_le_bytes());
     host.handle(&packet, addr(2), now);
     assert_eq!(host.bad_messages(1), bad + 3);
+}
+
+#[test]
+fn quest_log_gaps_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const QUEST_LOG_GAPS: u32 = 8120;
+    use crate::progress::{self, Item};
+    use crate::story::StoryEntry;
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), QUEST_LOG_GAPS));
+    assert!(good.supports(addr(1), QUEST_LOG_GAPS));
+    let target = StoryEntry::Target { quest: 0x0015_D980, slot: 0, objective: 10, target: 0x0015_D981, ignores_locks: true, at: Some((0x3C, [1.0, 2.0, 3.0])) };
+    assert!(host.send_reliable(Some(1), progress::encode_story(std::slice::from_ref(&target))));
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => match progress::decode(item)? {
+                Item::Story(entries) => Some(entries),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![target]);
+
+    // Peer missing 8120 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(QUEST_LOG_GAPS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(QUEST_LOG_GAPS);
+        } else {
+            guest.offer.without_feature(QUEST_LOG_GAPS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(QUEST_LOG_GAPS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[254, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
 }
 
 #[test]

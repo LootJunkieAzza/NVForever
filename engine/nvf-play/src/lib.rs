@@ -59,6 +59,7 @@ pub mod codemod_p2b1;
 pub mod codemod_p2c;
 pub mod codemod_p2c1;
 pub mod codemod_p2d;
+mod vehicle_prompt;
 pub mod codemod_p3a;
 pub mod codemod_p3_1_assets;
 pub mod codemod_p3b;
@@ -70,6 +71,9 @@ pub mod codemod_p3h;
 pub mod codemod_audio_live;
 pub mod codemod_p4a;
 pub mod codemod_p4b;
+pub mod codemod_p4c_bridge;
+pub mod codemod_p4c_procedural;
+pub mod codemod_p4c_world;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -229,6 +233,7 @@ pub mod save;
 pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
+pub mod script_error_log;
 pub mod script_input;
 pub mod script_switches;
 mod script_texture_filter;
@@ -653,8 +658,10 @@ impl Plugin for PlayPlugin {
             .add_message::<world_sounds::ImpactPicked>()
             .add_message::<ui_sounds::UiSound>()
             .add_systems(First, cjk_font::update)
+            .add_systems(PostUpdate, cjk_font::fallback_text.before(bevy::text::load_font_assets_into_font_collection))
             .add_systems(PostUpdate, interface::fallback_halo_follows_ink.before(bevy::ui::UiSystems::Layout))
             .init_resource::<furniture::PlayerSeat>()
+            .add_plugins(furniture::register)
             .configure_sets(Update, (PlaySet::Input, PlaySet::Physics, PlaySet::Activation, PlaySet::Scripts, PlaySet::Ui, PlaySet::Sync).chain())
             .add_plugins((sim::SimPlugin, phys::PhysPlugin, player::PlayerPlugin, activate::ActivatePlugin, menu::MenuPlugin, dropped::DroppedPlugin, moved::MovedPlugin, pause::PausePlugin, wait::WaitPlugin, flashlight::FlashlightPlugin))
             .add_plugins((script::ScriptPlugin, codemod_p2a::CodemodPhase2aPlugin, codemod_audio_live::CodemodAudioLivePlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin))
@@ -744,7 +751,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(codemod_p2c::Phase2cPlugin)
             .add_plugins(codemod_p2c1::CodemodPhase2c1Plugin)
             .add_plugins(codemod_p2d::CodemodPhase2dPlugin)
-            .add_plugins(codemod_p4b::CodemodPhase4bPlugin);
+            .add_plugins(vehicle_prompt::VehiclePromptPlugin)
+            .add_plugins(codemod_p4b::CodemodPhase4bPlugin)
+            .add_plugins(codemod_p4c_bridge::CodemodPhase4cBridgePlugin);
         test_aid::setup(app);
         stress::setup(app);
         if benchmark {
