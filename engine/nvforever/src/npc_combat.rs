@@ -20,7 +20,8 @@
 //!   short of it at a distance by its weapon's reach (a shotgun or flamer close, a
 //!   sniper rifle far, a launcher clear of its own blast).
 //! - **When it fires**: only while it detects and sees its target (the latest
-//!   detection of the pair: above 0, in sight), after a reaction time from the moment it
+//!   detection of the pair: above 0, in sight; one it detected in the last 10 s it also
+//!   sees undetected, in plain view: `Game::fighter_sees`, #9213), after a reaction time from the moment it
 //!   first saw it in this fight, with its weapon drawn, and a gun only facing it (within
 //!   [`FIRE_FACING`] of straight ahead; owner's playtest list 5 item 33). A gun keeps its own cycle
 //!   (`fnv_combat::attack::Cycle`: fire rate, magazine, reload) as the player's does;
@@ -217,7 +218,6 @@ use fnv_combat::spread::{self, Stance};
 use fnv_combat::vec::{self, V3};
 use fnv_game::awareness::State;
 use fnv_game::combat_style::{melee_attack_chance, melee_block_chance, Opponent};
-use fnv_game::detection::Band;
 use fnv_sim::FormId;
 use nvf_play::blocking::{ActorBlocks, Block};
 use nvf_play::combat::{ActorFire, ActorStrike, BlockedBlow, Combat, CombatStats};
@@ -1263,6 +1263,21 @@ pub fn closing_speed(own: [f32; 2], target: [f32; 2], to: [f32; 2], cap: f32) ->
     along(own).min(cap) - along(target)
 }
 
+/// A gunman that has not seen its target for this long says why in the log [engineering
+/// choice].
+const UNSEEN_LOG_SECONDS: f32 = 2.0;
+
+/// Why a gunman does not see its target (`Game::fighter_sees`), for the log: from the
+/// latest measurement `d` of the pair, and whether the target is `cloaked`.
+fn unseen_reason(d: Option<&fnv_game::detection::Detection>, cloaked: bool) -> String {
+    match d {
+        None => "is not measured".into(),
+        Some(d) if !d.clear => "is behind something".into(),
+        Some(d) if !d.seen => "is outside its field of view".into(),
+        Some(d) => format!("is in plain view but undetected (value {:.1}{})", d.value, if cloaked { ", cloaked" } else { "" }),
+    }
+}
+
 /// How far beyond its strike distance a creature closing in at `closing` units/s may begin
 /// a blow whose clip reaches its `Hit` key after `hit` seconds: the ground it covers until
 /// then (owner's playtest list 7 item 36: feral ghouls and radscorpions waited until they
@@ -2291,7 +2306,7 @@ pub(crate) fn fight(
             // Confidence: once hurt, now and then, would it rather flee? At its flee spot,
             // attacked or cornered, does it stand and fight? (module notes)
             let away = (feet[0] - tfeet[0]).hypot(feet[1] - tfeet[1]);
-            let sees_now = g.detection.get(me, target).is_some_and(|d| d.band == Band::Detected && d.seen);
+            let sees_now = g.fighter_sees(me, target);
             fighter.flee_check_in -= dt;
             let gs = g.group_settings();
             let target_name = tactics::who(g, target);
@@ -2462,7 +2477,7 @@ pub(crate) fn fight(
                 g.awareness.engage.remove(&me);
             }
             // Can it see its target? (Test aid: it does, whatever detection says.)
-            let sees = sees_through_walls() || g.detection.get(me, target).is_some_and(|d| d.band == Band::Detected && d.seen);
+            let sees = sees_through_walls() || g.fighter_sees(me, target);
             fighter.seen_for = if sees { fighter.seen_for + dt } else { 0.0 };
             // A wall that stopped its shot (`combat_tactics`): forgotten for a target it
             // no longer sees or no longer fights; with no step aside that clears it, it
@@ -2529,7 +2544,14 @@ pub(crate) fn fight(
             // review): no path to a player on a rock in range is no reason to stop shooting.
             let marked = !fleeing && g.awareness.tactics.out_of_reach.get(&me).is_some_and(|o| o.target == target);
             let no_line = !sees || fighter.tactic.wall.is_some_and(|w| w.step.is_none());
+            let blind_before = fighter.gun_blind_for;
             fighter.gun_blind_for = if no_line { fighter.gun_blind_for + dt } else { 0.0 };
+            // Why a gunman does not fire, once each time it has not seen its target for a
+            // while (#9213; a wall in the way has its own line).
+            if !sees && matches!(arm, Arm::Gun(_)) && blind_before < UNSEEN_LOG_SECONDS && fighter.gun_blind_for >= UNSEEN_LOG_SECONDS {
+                let cloaked = g.detection_pair(me, target).target_invisible;
+                info!("npc combat: {me_name} holds fire: {target_name} {} ({away:.0} units away)", unseen_reason(g.detection.get(me, target), cloaked));
+            }
             let gun_reaches = matches!(arm, Arm::Gun(_)).then(|| GunShot { in_range: range_hold != Some(RangeHold::Far), blind_for: fighter.gun_blind_for });
             let unreachable = hides_out_of_reach(marked, gun_reaches);
             if !unreachable && fighter.reach_hide.take().is_some() {
@@ -5036,6 +5058,18 @@ mod tests {
         assert_eq!(resume, 1800.0);
         // A blast wider than the reach: it stops at the edge of its reach.
         assert_eq!(gun_reach(1000.0, 1.0, 10_000.0, 1500.0).engage().0, 900.0);
+    }
+
+    /// #9213: the log says why a gunman holds its fire at a target it does not see.
+    #[test]
+    fn a_gunman_that_does_not_see_its_target_says_why() {
+        use fnv_game::detection::Detection;
+        let d = Detection { value: -9.6, seen: true, clear: true, ..Default::default() };
+        assert_eq!(unseen_reason(Some(&d), true), "is in plain view but undetected (value -9.6, cloaked)");
+        assert_eq!(unseen_reason(Some(&d), false), "is in plain view but undetected (value -9.6)");
+        assert_eq!(unseen_reason(Some(&Detection { seen: false, ..d }), true), "is outside its field of view");
+        assert_eq!(unseen_reason(Some(&Detection { seen: false, clear: false, ..d }), true), "is behind something");
+        assert_eq!(unseen_reason(None, false), "is not measured");
     }
 
     /// #2351: a gun's step back (`combat_tactics::back_off_band`) ends no farther than where

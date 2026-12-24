@@ -326,6 +326,9 @@ const HEAD_SLOTS: u32 = first_person::HEAD_SLOTS;
 /// landing, seconds [engineering choice: steps and slopes leave the ground briefly].
 const AIRBORNE_LOOP: f32 = 0.15;
 const AIRBORNE_LAND: f32 = 0.35;
+/// How long after its touchdown a crouched jump is still measured, seconds: the landing
+/// clip's time and more (`Motion::crouched_jump`).
+const CROUCHED_JUMP_AFTER: f32 = 1.0;
 /// The jump loop (falling) starts only with the ground farther below the feet than this,
 /// or out of the controller's reach, game units: running down a slope or sliding over
 /// rocks leaves the ground for a few steps without a fall [engineering choice: the
@@ -1316,6 +1319,9 @@ struct SightsLine {
     /// how far the sights' turn of the arms is off the one they gave the held gun.
     gun_off_hold: f32,
     arms_off_hold: f32,
+    /// While such a clip is in: how far aside or up it has moved the sighting point off the
+    /// held gun's line, units (its kick along the barrel left out; #9701).
+    sight_off_line: f32,
     /// While such a clip is in: the most it would have brought the sights nearer the eye
     /// than they are held, and the gun was kept out instead (`keep_sights_ahead`); logged
     /// as the clip ends.
@@ -1748,6 +1754,7 @@ impl Rig {
         if !busy {
             line.held_turn = turn;
         } else if let Some(h) = held {
+            line.sight_off_line = (now.sight - h.sight).reject_from(h.barrel.normalize_or_zero()).length();
             line.gun_off_hold = h.barrel.angle_between(now.barrel).to_degrees();
             line.arms_off_hold = line.held_turn.angle_between(turn).to_degrees();
         }
@@ -1878,8 +1885,31 @@ impl Rig {
             Some(c) => debug!("player {:?} rig: {key:?} plays {} ({:.3} s, shot at {:?}, repeats to {:?})", self.view, c.path, c.clip.length(), c.keys.hit, c.keys.loop_end),
             None => debug!("player {:?} rig: {key:?}: none of {:?} in {}", self.view, key.candidates(), self.folder),
         }
+        let found = found.map(|c| self.over_the_sights(ctx, key, &c).unwrap_or(c));
         self.clips.insert(key, found.clone());
         found
+    }
+
+    /// First person down the sights, an attack with only a hip clip (`2hrattack4.kf`, the
+    /// Laser Rifle's) while the aim has its down-the-sights clip: that hip clip played over
+    /// the sights' hold (`sights_shot`, #9701). `None` for any other choice.
+    fn over_the_sights(&mut self, ctx: &mut ActorCtx, key: ClipKey, c: &Arc<ClipInfo>) -> Option<Arc<ClipInfo>> {
+        let ClipKey::Attack(stance, prefix, _, true) = key else { return None };
+        if self.view != View::First || sights_shot::is_sights_form(&c.path) {
+            return None;
+        }
+        let hold = self.clip(ctx, ClipKey::Aim(stance, prefix, Aim::Level, true)).filter(|h| sights_shot::is_sights_form(&h.path))?;
+        // Kept by both files' paths, as the crouch is (`ClipKey::Crouch`).
+        let norm = format!("{}#over:{}", fnv_vfs::normalize(&c.path), fnv_vfs::normalize(&hold.path));
+        if let Some(cached) = self.clip_info_by_path.get(&norm) {
+            return cached.clone();
+        }
+        let info = sights_shot::over_the_hold(&c.clip, &hold.clip, &self.animator.skel).map(|clip| Arc::new(ClipInfo::new(c.path.clone(), Arc::new(clip), None)));
+        if info.is_some() {
+            info!("player {:?} rig: {} has no down-the-sights form: its shot is played over {}", self.view, c.path, hold.path);
+        }
+        self.clip_info_by_path.insert(norm, info.clone());
+        info
     }
 
     /// The up or down form of clip `c` (`2hrattackleftup.kf` beside `2hrattackleft.kf`),
@@ -2067,8 +2097,9 @@ struct Motion {
     marking_aim: Option<(f32, f32, bool)>,
     /// Down the sights while an attack's, reload's or jam's clip played: the most it turned
     /// the gun off the held gun's axis, and the most the sights' turn of the arms was off
-    /// the held gun's (degrees; `SightsLine`, the exit summary, #4960).
-    sights_peak: [f32; 2],
+    /// the held gun's (degrees; `SightsLine`, the exit summary, #4960); the most it took the sights aside of
+    /// the held gun's line (units, #9701).
+    sights_peak: [f32; 3],
     /// The first-person rig's steps a second, walking and running (the exit summary).
     steps: StepCount,
     /// Where the game last put the player as last seen (`Player::placed`): a new place is a
@@ -2088,6 +2119,10 @@ struct Motion {
     /// Whether the body in first person last stood further back for a wide view's open
     /// neck (`own_neck_clear`), as logged (#5328).
     neck_clear_told: bool,
+    /// The body in first person through crouched jumps: seconds left of the one going on
+    /// ([`CROUCHED_JUMP_AFTER`]) and the most its eyes stood over the view's, units (`None`:
+    /// no crouched jump yet; the exit summary, #9768).
+    crouched_jump: (f32, Option<f32>),
     /// Seconds since the motion's last debug line.
     third_log: f32,
     /// A script moving the upper body by nodes holds the motion back
@@ -2159,7 +2194,7 @@ impl Default for Motion {
             sights_eased: 0.0,
             sights_ran: false,
             marking_aim: None,
-            sights_peak: [0.0; 2],
+            sights_peak: [0.0; 3],
             steps: StepCount::default(),
             placed_seen: None,
             third: ThirdMotion::default(),
@@ -2168,6 +2203,7 @@ impl Default for Motion {
             third_told: None,
             first_body_told: None,
             neck_clear_told: false,
+            crouched_jump: (0.0, None),
             third_log: 0.0,
             third_stood_down: false,
             vats_shots: 0,
@@ -2750,6 +2786,8 @@ mod sequence_pose_aid;
 
 #[path = "player_body/mirror_legs.rs"]
 mod mirror_legs;
+#[path = "player_body/sights_shot.rs"]
+mod sights_shot;
 #[path = "player_body/vats_aim.rs"]
 mod vats_aim;
 
@@ -2977,11 +3015,15 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
         );
         info!("player body summary: weapon lowering {}, lowered {} times, most {:.2}", if body.weapon_lower { "on" } else { "off" }, m.lower.times, m.lower.peak);
         info!(
-            "player body summary: true iron sights {}; while a clip moved the gun down the sights it turned it up to {:.1} degrees off its hold, and the sights turned the arms up to {:.1} degrees off the held gun's line-up",
+            "player body summary: true iron sights {}; while a clip moved the gun down the sights it turned it up to {:.1} degrees off its hold, and the sights turned the arms up to {:.1} degrees off the held gun's line-up; the sights went up to {:.1} units aside of the held gun's line",
             if body.true_iron_sights { "on" } else { "off" },
             m.sights_peak[0],
-            m.sights_peak[1]
+            m.sights_peak[1],
+            m.sights_peak[2]
         );
+        if let Some(over) = m.crouched_jump.1 {
+            info!("player body summary: through the crouched jumps the body's eyes stood at most {over:.1} units over the view's");
+        }
         let p = m.third.peaks();
         if p.frames > 0 {
             info!(
@@ -4723,7 +4765,9 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // fifth playtest, 2026-11-14: "jumping from crouch … looks like the character stands and
     // then jumps"; tenth: "sometimes still"; the trace `movement-inertia-trace-crouch-jump`].
     let first_inertia = f.inertia && rig.view == View::First;
-    let keep_crouch = f.crouch_jump && rig.view == View::First && f.stance == Stance::Sneak;
+    // The body drawn under the arms keeps it too: stood up by its jump clip, with the view
+    // still at the crouched eye, it was in front of the camera (#9768).
+    let keep_crouch = f.crouch_jump && (rig.view == View::First || f.upright) && f.stance == Stance::Sneak;
     if f.airborne >= AIRBORNE_LOOP && !keep_crouch {
         if let Some(c) = rig.clip(ctx, ClipKey::Jump(f.stance, f.drawn, main_dir, false)) {
             want.push((c, TAG_JUMP, 1.0, Mode::Loop));
@@ -7266,7 +7310,7 @@ fn drive_body(
         }
     }
     if let Some(l) = body.first.as_ref().map(|f| f.sights_line) {
-        m.sights_peak = [m.sights_peak[0].max(l.gun_off_hold), m.sights_peak[1].max(l.arms_off_hold)];
+        m.sights_peak = [m.sights_peak[0].max(l.gun_off_hold), m.sights_peak[1].max(l.arms_off_hold), m.sights_peak[2].max(l.sight_off_line)];
     }
     let first_eye = first.map(|(e, _)| e);
     // The steps of the phase the rig's movement clips just advanced, for the exit summary.
@@ -7439,6 +7483,14 @@ fn drive_body(
         if (clear > curve) != m.neck_clear_told {
             m.neck_clear_told = clear > curve;
             info!("player body: first person, {} units behind the camera{}", clear.max(curve).round(), if clear > curve { " for the wide view's open neck" } else { "" });
+        }
+        m.crouched_jump.0 = match (stance == Stance::Sneak, m.airborne > 0.0) {
+            (true, true) => CROUCHED_JUMP_AFTER,
+            (true, false) => (m.crouched_jump.0 - dt).max(0.0),
+            (false, _) => 0.0,
+        };
+        if m.crouched_jump.0 > 0.0 {
+            m.crouched_jump.1 = Some(m.crouched_jump.1.map_or(head.z - cam.z, |most| most.max(head.z - cam.z)));
         }
         if let Ok(mut t) = transforms.get_mut(body.third.root) {
             t.translation += upright_body_offset(root, cam, head, player.pitch, vfov);

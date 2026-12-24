@@ -958,7 +958,11 @@ on again. This is in addition to §10.3 (an ally that sees a fight joins it). Lo
   of sight [design: owner 2026-10-19, fighters "flicker between targets"], or when
   another is nearer than half its target's distance (`TARGET_COMMIT_NEARER`: without
   it NCR troopers kept firing at Fiends 2,000 units off while melee Fiends charged
-  them, took no cover and lost the battle). A target out
+  them, took no cover and lost the battle). A target undetected but in plain view (cloaked,
+  in the dark) counts as detected for the 5 s, and is fired at, while it was detected in
+  the last 10 s [design, #9213: alert.md §2]. A gunman that has not seen its target for 2 s
+  logs why (`holds fire: … is in plain view but undetected`, `is outside its field of
+  view`, `is behind something`). A target out
   of sight is remembered, and the fighter goes back to it when it shows again within
   the margin.
 - **Strafing** [design: owner 2026-10-16, troopers "look like they dont know if they want

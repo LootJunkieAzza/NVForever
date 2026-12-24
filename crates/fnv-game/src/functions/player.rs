@@ -275,7 +275,7 @@ pub fn get_level(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
 /// `RemoveNote note`: the player no longer has it, carried or added.
 pub fn remove_note(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let note = a.form(0)?;
-    g.player.notes.remove(&note);
+    g.player.remove_note(note);
     let carried = g.world.item_count(FormId::PLAYER_REF, note).unwrap_or(0);
     if carried > 0 {
         let _ = g.world.remove_item(FormId::PLAYER_REF, note, carried);

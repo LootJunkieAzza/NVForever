@@ -4094,7 +4094,10 @@ impl Core {
                 fnv_ai::goal::place_of_ref(game, target).filter(|p| p.space == a.walker.space)
             };
             if let Some(p) = at {
-                self.aims.insert(r.actor, p.pos);
+                // A target it only still knows of (`awareness::TARGET_HOLD`, #9215): it turns
+                // to where it last knew it to be.
+                let known = aw.targets.get(&target).filter(|_| use_target.is_none() && !aw.perceives(target));
+                self.aims.insert(r.actor, known.map_or(p.pos, |x| x.at));
                 if let Some(t) = use_target {
                     self.use_aims.insert(r.actor, t);
                 }

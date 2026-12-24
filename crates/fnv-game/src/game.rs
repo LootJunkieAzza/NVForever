@@ -132,6 +132,10 @@ pub mod event {
 /// in a 192 KiB thread, five times out of five (the test runs them at 384 KiB)
 /// [observed: same test].
 pub const MAX_DEPTH: u32 = 256;
+/// Malformed expressions traced in one game (`EventKind::MalformedExpression`), and the
+/// characters kept of each [design, #9619].
+const MALFORMED_SAID: usize = 1024;
+const MALFORMED_CHARS: usize = 300;
 
 /// The stack the script nesting may use on one thread before a nested run moves to a
 /// thread of its own: one level takes about 3.5 KiB (a result script) to 9 KiB (a
@@ -997,6 +1001,23 @@ pub struct ControlHold {
 }
 
 impl PlayerState {
+    /// The player gets `note`, the newest of their notes; `false` when they had it, which
+    /// keeps its place.
+    pub fn add_note(&mut self, note: FormId) -> bool {
+        if !self.notes.insert(note) {
+            return false;
+        }
+        self.note_order.retain(|n| *n != note);
+        self.note_order.push(note);
+        true
+    }
+
+    /// The player no longer has `note`; `false` when they had not.
+    pub fn remove_note(&mut self, note: FormId) -> bool {
+        self.note_order.retain(|n| *n != note);
+        self.notes.remove(&note)
+    }
+
     pub(crate) fn same_hold_owner(a: &ControlsCaller, b: &ControlsCaller) -> bool {
         if a.quest.is_some() || a.reference.is_some() || b.quest.is_some() || b.reference.is_some() {
             a.quest == b.quest && a.reference == b.reference
@@ -1235,6 +1256,26 @@ impl PlayerState {
 mod table_release_tests {
     use super::*;
 
+    /// #9600: notes keep the order they were got in, one got again is the newest, and a save
+    /// from before the order was kept still reads.
+    #[test]
+    fn notes_keep_the_order_they_were_got_in() {
+        let mut p = PlayerState::default();
+        for n in [0x30, 0x10, 0x20] {
+            assert!(p.add_note(FormId(n)));
+        }
+        assert!(!p.add_note(FormId(0x30)), "had already: its place stays");
+        assert_eq!(p.note_order, [FormId(0x30), FormId(0x10), FormId(0x20)]);
+        assert!(p.remove_note(FormId(0x30)) && !p.remove_note(FormId(0x30)));
+        assert!(p.add_note(FormId(0x30)));
+        assert_eq!(p.note_order, [FormId(0x10), FormId(0x20), FormId(0x30)]);
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert_eq!(serde_json::from_value::<PlayerState>(v.clone()).unwrap(), p);
+        v.as_object_mut().unwrap().remove("note_order");
+        let old: PlayerState = serde_json::from_value(v).unwrap();
+        assert_eq!((old.notes.len(), old.note_order.len()), (3, 0));
+    }
+
     fn held(r: u32) -> PlayerState {
         PlayerState { controls_disabled: [true, true, true, true, false, false, false], controls_disabled_by: Some(ControlsCaller { unit: "table".into(), quest: None, reference: Some(FormId(r)) }), ..PlayerState::default() }
     }
@@ -1335,6 +1376,13 @@ pub struct PlayerState {
     pub teammate_perks: BTreeSet<FormId>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub notes: BTreeSet<FormId>,
+    /// The notes in the order they were got, the newest last: the Pip-Boy lists them newest
+    /// first, after a save and a load too [observed: captures `o50i_notes_quests_9600`,
+    /// `o50d_notes_loaded_9600`, 2026-12-23, docs/spec-notes/pipboy.md §5.3]. A note the
+    /// player has that is not here (a save from before #9600, an imported one) came at an
+    /// unknown time. Change it with [`Self::add_note`] and [`Self::remove_note`].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub note_order: Vec<FormId>,
     /// Notes read in the Pip-Boy (GetNoteRead, `Game::mark_note_read`), and those
     /// SetNoteRead marked with `serialize` 1 [documented: SetNoteRead].
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
@@ -2864,6 +2912,12 @@ pub struct Game<'a> {
     /// This load order's unique quest rewards, computed on first use
     /// (`Game::coop_uniques`). Not part of the saved state.
     pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
+    /// The perks this load order's companions lend while they follow, read on first use
+    /// (`crate::coop_perks::companion_perks`). Not part of the saved state.
+    pub coop_lent_perks_cache: std::sync::OnceLock<Vec<FormId>>,
+    /// This load order's faction disguises, read on first use (`Game::coop_disguises`).
+    /// Not part of the saved state.
+    pub coop_disguises_cache: std::sync::OnceLock<Vec<crate::coop_disguises::Disguise>>,
     /// A co-op guest that chose to share quest progress this session (the join
     /// question; nvf-play `coop_progress` keeps it current).
     pub coop_joint_on: bool,
@@ -3340,6 +3394,9 @@ pub struct Game<'a> {
     /// Calls the script VM skipped as not built yet, by the name the error gives
     /// ([`fnv_script::vm::VmError::not_built_name`]; `crate::script_misses`, #7896).
     pub not_built: BTreeMap<String, u64>,
+    /// The malformed expressions already traced as `MalformedExpression` (by address).
+    /// Not part of the saved state.
+    malformed_said: std::collections::HashSet<usize>,
     /// Which unit's calls of an unimplemented function were traced (the unit by its key,
     /// shared with the unit: an `Arc<str>` orders as its text does, and checking a call
     /// against the set copies no text, where a `String` key was one copy per call of such
@@ -4626,6 +4683,8 @@ impl<'a> Game<'a> {
             coop_view: Default::default(),
             coop_companion_cache: std::sync::OnceLock::new(),
             coop_uniques_cache: std::sync::OnceLock::new(),
+            coop_lent_perks_cache: std::sync::OnceLock::new(),
+            coop_disguises_cache: std::sync::OnceLock::new(),
             coop_joint_on: false,
             coop_prereqs_cache: std::sync::OnceLock::new(),
             coop_questlines_cache: std::sync::OnceLock::new(),
@@ -4754,6 +4813,7 @@ impl<'a> Game<'a> {
             unhandled: BTreeMap::new(),
             stubbed: BTreeMap::new(),
             not_built: BTreeMap::new(),
+            malformed_said: Default::default(),
             coverage: None,
             unhandled_seen: BTreeSet::new(),
             arg_unread_seen: BTreeSet::new(),
@@ -4893,7 +4953,7 @@ impl<'a> Game<'a> {
     /// [documented: issue #1163, the owner's request; hypothesis: that the original
     /// shows it for script-added notes too, docs/handoff/observer-checks.md].
     pub fn file_note(&mut self, note: FormId) -> bool {
-        if !self.player.notes.insert(note) {
+        if !self.player.add_note(note) {
             return false;
         }
         // A result script's AddNote is a hand-out for co-op guests like an AddItem
@@ -12869,6 +12929,17 @@ impl Host for Exec<'_, '_> {
         }
         let unit = self.unit.key();
         self.game.emit(EventKind::Skipped { unit, what: what.to_string() });
+    }
+
+    fn malformed(&mut self, e: &fnv_script::ir::Expr) {
+        // The compiled scripts live as long as the game, so an expression's address names it.
+        let said = &mut self.game.malformed_said;
+        if said.len() >= MALFORMED_SAID || !said.insert(std::ptr::from_ref(e) as usize) {
+            return;
+        }
+        let d = fnv_script::decompile::Decompiler { unit: &self.unit.unit, table: &self.game.data.table, names: &fnv_script::decompile::NoNames };
+        let text = d.expr(e).chars().take(MALFORMED_CHARS).collect();
+        self.game.emit(EventKind::MalformedExpression { unit: self.unit.key(), text });
     }
 
     fn skipped_in(&mut self, stmt: &fnv_script::ir::Stmt) {

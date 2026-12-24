@@ -233,6 +233,7 @@ pub mod save;
 pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
+pub mod script_error_log;
 pub mod script_input;
 pub mod script_switches;
 mod script_texture_filter;

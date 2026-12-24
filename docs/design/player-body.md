@@ -532,6 +532,11 @@ off by default since 2026-11-16) [design]:
   0.15 s into the air lifted it 9 units ("sometimes still", the tenth playtest; trace
   `movement-inertia-trace-crouch-jump`). A drop off a ledge still eases the view down
   over it (physics' step lift, `nvf_play::phys::step_lift`), up to about 10 units behind.
+  The body drawn in first person (§1.5) keeps the crouch with the arms (#9768): its jump
+  clips stood it up while the view stayed at the crouched eye, which put the body in front
+  of the camera. In third person it still jumps with its own clips. Smoke test:
+  `first-person-body-crouch-jump`, which reads how far the body's eyes stood over the
+  view's from the exit summary.
 - The Pip-Boy with movement inertia on: its clip is played into its hold at the `Hit` key
   (0.33 s) and out of it along a cubic that keeps the clip's own speed at the far ends and
   has none at the hold (`player_body::pipboy_clip_time`), in the clip's own time. Held at

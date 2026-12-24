@@ -1373,8 +1373,8 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
             let rx = RIGHT_AT.x;
             // The titles are the settings recipe_menu.xml names (`sMadeAt`,
             // `sSkillRequirement`, `sIngredients`; the list's `sRecipes`): the load order's
-            // text, else NVForever's own label [design, #4495: in place of the words read
-            // from the original's screen].
+            // text, else the string table's label, the words seen on the original's screen
+            // (`fnv_ui::strings`, #8362; `sIngredients` too).
             let [made_at, skill_needed, ingredients] =
                 ["sMadeAt", "sSkillRequirement", "sIngredients"].map(crate::pipboy::labels::built_in_label);
             if !sharp {

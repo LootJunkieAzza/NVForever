@@ -132,7 +132,8 @@ word:
 Jobs `o50b_cards_8362` (shots `.035` to `.182`), `o50h_weapon_card_9474`, `o50i_notes_quests_9600`
 and `o50j_menu_labels_8362`, all from `nvftest`. The shots below are `o50j`'s unless another
 job is named. "Ours" is NVForever's own fallback in `crates/fnv-ui/src/strings.rs` on
-2026-12-23; **bold** marks a word that differs.
+2026-12-23; **bold** marks a word that differed. Since #8362 and #9607 ours are the words
+seen, wherever the load order has no GMST for them.
 
 | Setting's place | The original shows | Ours |
 |---|---|---|
@@ -162,7 +163,8 @@ job is named. "Ours" is NVForever's own fallback in `crates/fnv-ui/src/strings.r
 | V.A.T.S. | `Accept E)`, `Return RMB)` at the right (`o50e_vats_parts_9449`, `giantscorp_180`) | Return |
 
 The weight and value words on the barter and crafting cards are therefore `WG` and `VAL`,
-not "Wg" (`menu::look::sharp_card_title`). In the headlines the weight is `Wg`.
+not "Wg". In the headlines the weight is `Wg`. NVForever's cards with the sharp letters
+still write "Wg" (`menu::look::sharp_card_title`) [design].
 
 WG and VAL are the whole stack's: five Nuka-Colas read WG 5.00 and VAL 100, five Stimpaks
 VAL 375 (`o50b.070.aid_r2`, `.076.aid_r4`).

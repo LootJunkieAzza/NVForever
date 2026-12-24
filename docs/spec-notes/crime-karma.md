@@ -434,9 +434,12 @@ hold that starts with a paid sip and goes on into unpaid ones counts its first u
 
 The prompt (`activate::owned_by_other`): a water source to drink from (`Action::Drink`)
 shows in the crime colour when its own owner is someone other than the player. That is
-the case seen in the original (the valve) and the one the engine judges as a crime. Not
-marked: any other activator (Activate, talk, doors that travel or open, furniture,
-terminals, bodies) and anything a cell's owner owns, since the engine treats using them
+the case seen in the original (the valve) and the one the engine judges as a crime. A bed
+(`Action::Sleep`, "Sleep" over its name) shows in it when it would refuse the player for its
+owner (`fnv_game::rest::bed_owned_by_another`): GoodspringsFaction's red, nobody's and
+PlayerFaction's amber, as in the original (below); not while the player's Sleep in Owned Beds tweak lets them sleep in it
+[design]. Not marked: any other activator (Activate, talk, doors that travel or open, other
+furniture, terminals, bodies) and anything a cell's owner owns, since the engine treats using them
 as no crime and a red prompt would claim a theft that does not happen [hypothesis that
 the original marks them or not; to be checked in the original, observer check
 5911-owned-water-valve, "Still open"].
@@ -449,8 +452,7 @@ amber; after `SetOwnership GoodspringsFaction` red; after `SetOwnership PlayerFa
 again (`o50m`, shots `queen_1`, `queen_nowowned_1`, `queen_mine_1`). Activating an owned bed
 refuses at once: the corner message "You cannot sleep in an owned bed." with the sad Vault
 Boy, the player standing, `GetSleeping` and `GetSitting` 0 and no menu over the next 36
-samples (4 frames apart). The player does not lie down first. NVForever does not mark the
-bed yet; the rule is `fnv_game::rest::bed_owned_by_another`, which the refusal uses.
+samples (4 frames apart). The player does not lie down first.
 
 ## 4. Karma
 

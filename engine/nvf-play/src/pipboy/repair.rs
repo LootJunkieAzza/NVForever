@@ -583,7 +583,8 @@ pub fn keys(
 }
 
 /// The ITEMS page's repair hint for the selected row's offer: its word ("Repair", or
-/// "Maintain" at full condition) and whether R does anything. With no offer (an item
+/// "Maintain" at full condition [observed: both words, docs/spec-notes/screen-strings-observed.md,
+/// `o50h_weapon_card_9474` `weap_170` and `weap_201`]) and whether R does anything. With no offer (an item
 /// nothing repairs: aid, misc, ammo) "Repair", dim (#1896). The word: its setting's text
 /// when the load order defines it (`super::labels`, #1443). The page draws it
 /// (`super::items::page_hints`).

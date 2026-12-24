@@ -7739,7 +7739,26 @@ fn draw(world: &mut World) {
         });
     });
     world.flush();
-    world.resource_mut::<PauseView>().drawn = Some(now);
+    // What the first page's column shows, said when it changes: a pause menu that drew no
+    // entry (#6798) looked the same in the log as one that did (#7901).
+    let before = world.resource_mut::<PauseView>().drawn.replace(now);
+    let now = world.resource::<PauseView>().drawn.clone();
+    if let Some(now) = now.filter(|n| n.page == Page::Main && !n.under_main) {
+        let same = before.is_some_and(|b| b.page == Page::Main && !b.under_main && b.column == now.column && b.pause_overlay == now.pause_overlay);
+        if !same {
+            let mut drawn: Vec<usize> = world.query::<&PauseButton>().iter(world).filter_map(|b| if let PauseButton::Column(i) = b { Some(*i) } else { None }).collect();
+            drawn.sort_unstable();
+            info!("{}", column_line(&drawn.iter().filter_map(|&i| now.column.get(i)).map(|c| c.0.as_ref()).collect::<Vec<_>>()));
+        }
+    }
+}
+
+/// The log's line of the entries the pause menu's column draws.
+fn column_line(entries: &[&str]) -> String {
+    match entries {
+        [] => "pause menu: the column draws no entry".to_string(),
+        e => format!("pause menu: the column draws {}", e.join(", ")),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7901,6 +7920,10 @@ fn finish_resume(world: &mut World) {
 /// The Mods page's nine past blank pages, one test each (#7901).
 #[cfg(test)]
 mod mods_page_regressions;
+
+/// The mod of the Mods page's smoke scenarios (`tools/smoke/fixtures/mods-page-home`), headless.
+#[cfg(test)]
+mod mods_page_smoke_fixture;
 
 /// The pause menu over the Pip-Boy (#8986).
 #[cfg(test)]

@@ -1658,6 +1658,8 @@ fn apply_engine(world: &mut World) {
     }
     // Before the trigger part, which a save from before #7353 does not have (#8724).
     crate::script_trigger::loading(world);
+    // Nor the quests' order one from before #9600: none of this run's stays.
+    crate::pipboy::data::DataState::restore_quest_order(world, Vec::new());
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = e.extra.get(h.key) {

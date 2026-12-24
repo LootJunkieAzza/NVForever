@@ -82,6 +82,7 @@ pub mod companion_wheel;
 pub mod campfire;
 pub mod coop;
 pub mod coop_companions;
+pub mod coop_disguises;
 pub mod coop_joint;
 pub mod coop_prereqs;
 pub mod coop_questlines;
