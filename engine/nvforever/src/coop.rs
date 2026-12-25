@@ -5180,8 +5180,12 @@ fn place_like_host<'a>(world: &mut fnv_sim::World<'a>, g: &mut fnv_game::Game<'a
         } else {
             FormId(s.space)
         };
-        // Elsewhere: another interior, or another worldspace, than where it belongs.
-        let elsewhere = st_cell.is_none_or(|c| c != target && ((s.space != 0 && s.space != my_space) || player_space.is_none() || world.placed.world_of(c) != player_space));
+        // Elsewhere: another interior, or another worldspace, than where it belongs; or it
+        // comes from a cell of this worldspace that is not loaded into one that is (a
+        // script's MoveTo, a walk from afar): not a resident here yet, so nothing else moves
+        // or draws it.
+        let from_afar = |c: FormId| !g.loaded_cells.contains(&c) && g.loaded_cells.contains(&target);
+        let elsewhere = st_cell.is_none_or(|c| c != target && ((s.space != 0 && s.space != my_space) || player_space.is_none() || world.placed.world_of(c) != player_space || from_afar(c)));
         if elsewhere {
             let to = target;
             if let Ok(st) = world.get(id) {
@@ -7694,6 +7698,49 @@ mod tests {
         assert!(!world.is_enabled(FormId(UNPLACED)).unwrap() && g.is_dead(FormId(UNPLACED)), "a sample at the origin is no place: left for the next");
         // Revived where the host has it, not where the corpse (or nothing) put it here.
         assert_eq!(world.peek(FormId(ALIVE)).map(|s| s.pos), Some([10.0, 20.0, 30.0]), "stands up at the host's feet");
+    }
+
+    /// An NPC the host has near this player, placed outdoors in a cell of the same worldspace
+    /// that is not loaded here (Easy Pete, moved from his porch to the players by a script),
+    /// is brought here: the AI takes it in as moved, so it is drawn. One already in a loaded
+    /// cell is left to the drawing, and one the host has in a cell not loaded here stays.
+    #[test]
+    fn an_npc_from_an_unloaded_cell_of_this_worldspace_is_brought_here() {
+        const WORLD: u32 = 0x0010_A000;
+        const HERE: u32 = 0x0010_C000;
+        const NEXT: u32 = 0x0010_C001;
+        const FAR: u32 = 0x0010_C002;
+        const BEYOND: u32 = 0x0010_C003;
+        const MOVED: u32 = 0x0010_4C80;
+        const NEAR: u32 = 0x0010_4C81;
+        const AWAY: u32 = 0x0010_4C82;
+        let mut table = fnv_sim::RefTable::default();
+        for (cell, grid) in [(HERE, (0, 0)), (NEXT, (1, 0)), (FAR, (20, 0)), (BEYOND, (30, 0))] {
+            table.cell_world.insert(FormId(cell), FormId(WORLD));
+            table.world_grid.entry(FormId(WORLD)).or_default().insert(grid, FormId(cell));
+        }
+        for (id, cell) in [(FormId::PLAYER_REF.0, HERE), (MOVED, FAR), (NEAR, NEXT), (AWAY, FAR)] {
+            let mut p = placed(id, false);
+            p.cell = Some(FormId(cell));
+            table.refs.insert(p.id, p);
+        }
+        let forms = fnv_sim::FormStore::default();
+        let data = test_game_data(&table);
+        let mut world = fnv_sim::World::new(&forms, &table, Default::default());
+        let _ = world.get(FormId::PLAYER_REF).unwrap();
+        let mut g = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &table, Default::default()), Default::default());
+        g.loaded_cells.extend([FormId(HERE), FormId(NEXT)]);
+        let mut npcs: HashMap<u32, NpcTrack> = HashMap::new();
+        for (r, x) in [(MOVED, 100.0), (NEAR, 200.0), (AWAY, 30.5 * 4096.0)] {
+            npcs.entry(r).or_default().samples.push_back((10.0, net::NpcState { reference: r, space: WORLD, ..ede_state([x, 20.0, 30.0], 0) }));
+        }
+
+        place_like_host(&mut world, &mut g, &npcs, &HashSet::new(), 5.0, 10.2);
+        assert_eq!(world.peek(FormId(MOVED)).map(|s| (s.cell, s.pos)), Some((Some(FormId(HERE)), [100.0, 20.0, 30.0])), "in the host's place");
+        assert_eq!(g.take_teleported().into_iter().collect::<Vec<_>>(), vec![FormId(MOVED)], "that one alone, for the AI to take in");
+
+        place_like_host(&mut world, &mut g, &npcs, &HashSet::new(), 5.0, 10.2);
+        assert!(g.take_teleported().is_empty(), "once");
     }
 
     fn test_game_data(table: &fnv_sim::RefTable) -> fnv_game::GameData {
