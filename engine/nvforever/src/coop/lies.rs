@@ -442,6 +442,10 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
                 if other { ": on its other side" } else { "" }
             );
         }
+        // The next fall is not steered to where this one lay.
+        if let Some(t) = npcs.get_mut(&r) {
+            t.acts.lies = Heard::default();
+        }
         false
     });
 }
