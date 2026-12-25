@@ -22,16 +22,16 @@ const NEAR: FormId = FormId(0x802);
 /// The fuse's length, seconds.
 const FUSE: f64 = 2.0;
 
-/// The made-up quest script: sets up a counter and a fuse; while the player is near, the fuse
-/// counts down and the quest beeps; when it runs out the script kills the player and tears
-/// its own state down; away from it the fuse is set again. The kill condition (the fuse at
-/// zero) lives in the script's own variables.
+/// The made-up quest script: sets up a counter and a fuse; away from the danger the fuse is
+/// set anew; near it every run of the script (each half second, the quest's delay) beeps and
+/// takes half a second off the fuse; when none is left the script kills the player and then
+/// tears its own state down. The kill condition (the fuse at zero) lives in the script's own
+/// variables.
 const SOURCE: &str = "scn SynthFuseScript\nint left\nfloat fuse\nint done\nint ready\nBegin GameMode\n\
 if ready == 0\nset ready to 1\nset left to 3\nset fuse to 2\nendif\n\
-if SynthNear == 1 && done == 0\n\
-if fuse > 0\nset fuse to fuse - GetSecondsPassed\nset SynthBeeps to SynthBeeps + 1\n\
-else\nplayer.KillActor\nset done to 1\nset left to 0\nStopQuest SynthFuseQuest\nendif\n\
-elseif SynthNear == 0\nset fuse to 2\nendif\nEnd\n";
+if SynthNear == 0\nset fuse to 2\n\
+elseif fuse > 0\nset SynthBeeps to SynthBeeps + 1\nset fuse to fuse - 0.5\n\
+elseif done == 0\nplayer.KillActor\nset left to 0\nStopQuest SynthFuseQuest\nset done to 1\nendif\nEnd\n";
 
 struct Env;
 impl fnv_script::compile::Env for Env {
