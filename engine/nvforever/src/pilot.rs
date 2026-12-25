@@ -4049,7 +4049,7 @@ fn usable_walkthrough_weapon(p: &mut Pilot, h: &mut Hands) -> Option<Walkthrough
         let traits = g.world.forms.item(weapon)?.weapon_traits?;
         match reach_of(g.data.weapon_anim_types.get(&weapon).copied()) {
             Reach::Melee => {
-                let distance = g.world.forms.setting_f32("fCombatDistance").unwrap_or_else(|| fnv_combat::Rules::defaults().combat_distance);
+                let distance = g.world.setting_f32("fCombatDistance").unwrap_or_else(|| fnv_combat::Rules::defaults().combat_distance);
                 let reach = g.data.record_field(weapon, "DNAM", "reach").and_then(Json::as_f64).filter(|reach| *reach > 0.0).unwrap_or(1.0);
                 Some(WalkthroughReach::Melee(nvf_play::combat::player_melee_reach(radius, distance * reach as f32, g.tweaks.melee_reach_mult)))
             }

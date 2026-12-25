@@ -3648,6 +3648,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "fnv-codemod-wit",
  "fnv-game",
  "fnv-install",
  "fnv-save",
@@ -3672,6 +3673,13 @@ dependencies = [
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "fnv-codemod-wit"
+version = "0.10.1"
+dependencies = [
+ "wasmtime",
 ]
 
 [[package]]
@@ -3774,6 +3782,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "thiserror 2.0.21",
  "tracing",
 ]
