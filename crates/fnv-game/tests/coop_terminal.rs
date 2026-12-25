@@ -327,7 +327,7 @@ fn the_host_shares_a_stages_pay_and_keeps_its_own_items() {
     let gifts: Vec<_> = h.coop_rewards.gifts.iter().map(|g| (g.item, g.count, g.stage)).collect();
     assert_eq!(gifts, vec![(FormId(GIFT), 1, Some(10))], "for the guests that lack it");
     let now = h.frame;
-    assert_eq!(h.coop_rewards.due(now + AFTER), vec![QuestReward { quest: FormId(QUEST), xp: 40.0, caps: 25 }]);
+    assert_eq!(h.coop_rewards.due(now + AFTER), vec![QuestReward { quest: FormId(QUEST), award: h.coop_rewards.last_award, xp: 40.0, caps: 25 }]);
     assert!(h.party.acting.is_none() && h.party.terminal_unit.is_none());
     // A stage the host's game had done pays nobody again.
     h.coop_rewards.gifts.clear();
@@ -365,6 +365,26 @@ fn a_guest_is_paid_once_for_the_stage_it_set() {
     // The next pay is whole again.
     g.take_coop_quest_reward(SCRIPT_XP, 15.0, 0).unwrap();
     assert_eq!(g.player.xp, xp + 55.0);
+}
+
+/// The same with a host that numbers its awards: only what the choice did not pay is given.
+#[test]
+fn a_numbered_award_pays_a_guest_only_what_its_choice_did_not() {
+    let f = fixture();
+    let rewards = host_rewards(&f);
+    let r = &rewards[0];
+    assert!(r.award != 0);
+    for (more_xp, more_caps) in [(0.0, 0), (10.0, 5)] {
+        let mut g = guest(&f);
+        let xp = g.player.xp;
+        choose_stage(&mut g);
+        let now = g.frame;
+        assert!(g.coop_rewards.choice.pays(now, r.quest), "the early part waits");
+        assert_eq!(g.take_coop_award(r.quest, r.award, r.xp + more_xp, r.caps + more_caps).unwrap(), Some((more_xp, more_caps)));
+        assert_eq!(g.take_coop_award(r.quest, r.award, r.xp + more_xp, r.caps + more_caps).unwrap(), None, "a catch-up replay");
+        assert!(!g.coop_rewards.choice.pays(now, r.quest), "used up");
+        assert_eq!((g.player.xp, count(&mut g, CAPS)), (xp + 40.0 + more_xp, 25 + more_caps));
+    }
 }
 
 #[test]
