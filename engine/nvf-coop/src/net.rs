@@ -2066,6 +2066,8 @@ impl Session {
             return;
         }
         if matches!(msg, Msg::RewardEarly(_)) && !self.supports(to, features::REWARD_EARLY) {
+            return;
+        }
         if matches!(msg, Msg::StoryWait(_)) && !self.supports(to, features::STORY_WAIT) {
             return;
         }
