@@ -1535,8 +1535,8 @@ the hand-built HUD (the default) keeps:
   even when the numeric value stays the same.
 - [design, #9868] A runtime template's text under no clip at all (a script's AddTileFromTemplate,
   as the distance text of the mod Just Visual Objectives, read from the mod's own shipped
-  prefab and from the script text inside its plugin; the mod's page and version are not stated by
-  those files) also reads its measured height, and follows its string, as injected text does. The place of that text is computed from its own height (it
+  prefab and from the script text inside its plugin; those files state no version: the latest
+  release on 2026-12-24, by the word of whoever ran it) also reads its measured height, and follows its string, as injected text does. The place of that text is computed from its own height (it
   stands over the icon by it); without a height the text stood on the icon [observed:
   2026-12-24, our own run: the text's width read 103 and its height was absent, the text and the
   icon stood at the same y; with the height the text stands over the icon]. [hypothesis: the
