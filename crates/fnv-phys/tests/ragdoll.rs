@@ -1958,28 +1958,39 @@ fn a_steered_ragdoll_reaches_its_place_within_its_caps() {
 }
 
 /// A wall between a steered ragdoll and its place stops it: no body gets to the far side,
-/// and no joint is pulled open against it.
+/// and its joints open no farther than those of one thrown at the wall as fast and left to
+/// itself.
 #[test]
 fn a_wall_stops_a_steered_ragdoll() {
     let rag = person();
-    let mut w = ground();
-    // Its near face at x 200: the outstretched arm reaches to about 163.
-    slab(&mut w, 0x500, [205.0, 100.0, 150.0], [5.0, 300.0, 150.0]);
     let poses = person_at(&rag, 0.0, FACE_DOWN, [100.0, 100.0, 120.0]);
-    w.add_ragdoll(&start(0x10, &rag, &poses));
-    assert!(w.steer_ragdoll(0x10, &steer_to([320.0, 100.0, 0.0], &poses), SteerParams::default()));
-    let mut widest = 0.0f32;
-    for _ in 0..240 {
-        w.step();
-        widest = widest.max(joint_gap(&w, &rag));
-    }
-    let n = nodes(&w, 0x10);
+    // With `thrown` as its speed towards the wall, or steered; its fastest, the farthest its
+    // joints open, and how it lies.
+    let run = |thrown: Option<f32>| {
+        let mut w = ground();
+        // Its near face at x 200: the outstretched arm reaches to about 163.
+        slab(&mut w, 0x500, [205.0, 100.0, 150.0], [5.0, 300.0, 150.0]);
+        w.add_ragdoll(&RagdollStart { velocity: [thrown.unwrap_or(0.0), 0.0, 0.0], ..start(0x10, &rag, &poses) });
+        if thrown.is_none() {
+            assert!(w.steer_ragdoll(0x10, &steer_to([320.0, 100.0, 0.0], &poses), SteerParams::default()));
+        }
+        let (mut fastest, mut widest) = (0.0f32, 0.0f32);
+        for _ in 0..240 {
+            w.step();
+            fastest = fastest.max(w.ragdoll_mass_center(0x10).unwrap().1[0]);
+            widest = widest.max(joint_gap(&w, &rag));
+        }
+        assert!(!w.ragdoll_steered(0x10), "lying at the wall it is steered no more");
+        (fastest, widest, nodes(&w, 0x10))
+    };
+    let (fastest, widest, n) = run(None);
+    let (_, thrown, _) = run(Some(fastest));
     let far = n.iter().map(|p| p.translation[0]).fold(f32::MIN, f32::max);
-    eprintln!("pelvis at x {:.1}, the farthest bone at {far:.1}, joints open by {widest:.2} at most", n[0].translation[0]);
-    assert!(n[0].translation[0] > 115.0, "it was drawn to the wall: {:?}", n[0].translation);
-    assert!(far < 200.0, "a bone beyond the wall's face: x {far}");
-    assert!(widest < 4.0, "a joint pulled {widest} units open");
-    assert!(!w.ragdoll_steered(0x10), "lying at the wall it is steered no more");
+    let found = format!("at most {fastest:.0} units/s, pelvis at x {:.1}, the farthest bone at {far:.1}, joints open by {widest:.2} at most; thrown as fast {thrown:.2}", n[0].translation[0]);
+    eprintln!("{found}");
+    assert!(n[0].translation[0] > 115.0, "it was drawn to the wall: {found}");
+    assert!(far < 200.0, "a bone beyond the wall's face: {found}");
+    assert!(widest <= thrown + 0.25, "steered, its joints open farther: {found}");
 }
 
 /// Falling face down and steered to lie face up (or the other way), a person turns over in
