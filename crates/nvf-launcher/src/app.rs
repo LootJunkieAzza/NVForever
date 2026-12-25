@@ -2315,8 +2315,8 @@ impl App {
                 ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
                 ui.label(RichText::new("Launcher").small().color(theme::p().weak));
                 self.theme_picker(ui);
-                self.countdown(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let left = ui.min_rect().right();
+                let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(h) = &self.home {
                         if ui.small_button("Open folder").on_hover_text("Open NVForever's folder (settings, saves, logs)").clicked() {
                             launch::open_folder(&h.root);
@@ -2329,6 +2329,8 @@ impl App {
                         }
                     }
                 });
+                let right = buttons.response.rect.left();
+                self.countdown(ui, left, right);
             });
         }));
     }
@@ -2441,9 +2443,10 @@ impl App {
         }
     }
 
-    /// The site's next-release countdown in the middle of the top bar, as the site's own bar
-    /// shows it; nothing when the site announces none or the moment has passed.
-    fn countdown(&self, ui: &mut egui::Ui) {
+    /// The site's next-release countdown in the top bar, centred when there is room between
+    /// `left` (the title and picker) and `right` (the update/folder buttons), shifted into the
+    /// gap when tight, and skipped when it would not fit without overlapping.
+    fn countdown(&self, ui: &mut egui::Ui, left: f32, right: f32) {
         let Some(n) = &self.next else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let (lead, time) = match n.at {
@@ -2451,13 +2454,13 @@ impl App {
             Some(_) => return,
             None => (format!("NVForever {} is coming soon", n.version), None),
         };
-        // The middle of the whole bar, not of what the row has left after the logo.
         let rect = ui.clip_rect();
         let p = ui.painter();
         let lead_g = p.layout_no_wrap(lead, egui::FontId::proportional(15.0), theme::p().weak);
         let time_g = time.map(|t| p.layout_no_wrap(t, egui::FontId::proportional(18.0), theme::p().accent_text));
         let w = lead_g.size().x + time_g.as_ref().map_or(0.0, |g| g.size().x + 12.0) + 40.0;
-        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(w, 34.0));
+        let Some(cx) = countdown_pill_x(rect.center().x, left, right, w) else { return };
+        let pill = egui::Rect::from_center_size(egui::pos2(cx, rect.center().y), Vec2::new(w, 34.0));
         p.rect(pill, CornerRadius::same(theme::p().radius(17)), theme::p().selected, Stroke::new(1.0, theme::p().gold_dim), egui::StrokeKind::Inside);
         let lead_w = lead_g.size().x;
         p.galley(egui::pos2(pill.left() + 16.0, pill.center().y - lead_g.size().y / 2.0), lead_g, theme::p().weak);
@@ -2466,7 +2469,21 @@ impl App {
         }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
+}
 
+/// Horizontal centre for the top-bar countdown pill between `left` and `right` with an 8 pt
+/// margin on each side. Stays at `bar_center_x` when it fits, shifts into the remaining gap when
+/// tight, and returns `None` when it cannot fit without overlapping.
+fn countdown_pill_x(bar_center_x: f32, left: f32, right: f32, width: f32) -> Option<f32> {
+    let min_x = left + 8.0;
+    let max_x = right - 8.0;
+    if width <= 0.0 || width > max_x - min_x {
+        return None;
+    }
+    Some(bar_center_x.clamp(min_x + width / 2.0, max_x - width / 2.0))
+}
+
+impl App {
     fn nav(&mut self, root: &mut egui::Ui) {
         egui::Panel::left("nav").exact_size(180.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(10))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             // Closer together in a low window, so that the last ones stay in sight.
@@ -10749,6 +10766,17 @@ mod tests {
 
     /// #5085: the Benchmark page names TTW only when it runs TTW's scenes, and its fixed look's
     /// window is the engine's benchmark window (`--size`'s default).
+    #[test]
+    fn countdown_pill_avoids_overlap() {
+        // Wide bar (1216 pt): stays centred at 608.
+        assert_eq!(countdown_pill_x(608.0, 320.0, 1000.0, 260.0), Some(608.0));
+        // Tight bar (900 pt) where centred would touch the left side: shifts right without touching right.
+        let cx = countdown_pill_x(450.0, 360.0, 700.0, 260.0).unwrap();
+        assert!(cx - 130.0 >= 368.0 && cx + 130.0 <= 692.0, "{cx}");
+        // Too narrow at 900 pt with wide controls: skipped rather than overlapping.
+        assert_eq!(countdown_pill_x(450.0, 360.0, 620.0, 260.0), None);
+    }
+
     #[test]
     fn benchmark_page_words() {
         assert_eq!(bench_scenes_line(false), "The 8 New Vegas scenes.");
