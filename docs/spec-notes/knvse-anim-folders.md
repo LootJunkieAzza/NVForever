@@ -243,8 +243,8 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   (`anim_paths::apply_stances`, `weapons::Stance::with_replacements`, #1461): the stance is
   shared by every actor of a skeleton and weapon type, so an actor with files holds one of
   its own. A replacement without the `prn:` or `Attach`/`Detach` keys keeps those of the
-  clip it replaces, and a crouched draw, holster or aim file is taken only where the game
-  has that crouched clip [design]. Its attack, reload, block and aim-form clips do so too
+  clip it replaces, and the stance takes a crouched draw, holster or aim file only where the
+  game has that crouched clip [design]. Its attack, reload, block and aim-form clips do so too
   (`attack_anims.rs`: the actor's files from `anim_paths::ActorAnimFiles`, by the clip
   each stands for, §3). Weapon sets (including
   `Mod1`–`Mod3`, direct `.kf` folders, and `chances.txt` weighted picks) are read and

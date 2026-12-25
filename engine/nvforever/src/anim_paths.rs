@@ -322,6 +322,7 @@ fn apply_stances(
 mod tests {
     use super::*;
     use crate::locomotion::ClipSet;
+    use fnv_actor::weapon::EquipClip;
     use fnv_game::game::RunCtx;
     use fnv_script::vm::XVal;
     use nvf_assets::actor::PreparedSkeleton;
@@ -446,11 +447,27 @@ mod tests {
     /// has a clip of that name beside the one it would replace, which the mounted files tell.
     #[test]
     fn a_stances_replacements_are_told_from_the_games_own_clips() {
+        use bevy::ecs::system::RunSystemOnce;
+        const LONGER: &str = "meshes\\animgroupoverride\\m\\_male\\1hpaim v2.kf";
+        const STOCK: &str = "meshes\\animgroupoverride\\m\\_male\\1hpaim_a.kf";
         let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|dir| {
-            let people = dir.join("meshes").join("characters").join("_male");
-            std::fs::create_dir_all(&people).unwrap();
-            std::fs::copy(dir.join("meshes").join("mtidle.kf"), people.join("1hpaim_a.kf")).unwrap();
+            let meshes = dir.join("meshes");
+            let (people, own) = (meshes.join("characters").join("_male"), meshes.join("animgroupoverride").join("m").join("_male"));
+            for (folder, name) in [(&people, "1hpaim_a.kf"), (&own, "1hpaim_a.kf"), (&own, "1hpaim v2.kf")] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::copy(meshes.join("mtidle.kf"), folder.join(name)).unwrap();
+            }
         });
+        // Both files are read before the first frame, so one frame settles both actors.
+        app.world_mut()
+            .run_system_once(|mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+                for file in [LONGER, STOCK] {
+                    assert!(ctx.clip(file).is_some(), "{file} loads");
+                    assert!(ctx.clip_ready(file));
+                }
+            })
+            .unwrap();
         let skel = Arc::new(PreparedSkeleton { names: vec![Some("Weapon".into())], parents: vec![None], locals: vec![Transform::IDENTITY], by_name: HashMap::from([("Weapon".to_string(), 0)]), ..Default::default() });
         let shared = crate::weapons::tests::aim_only(&skel);
         let mut actor = |reference: u32| {
@@ -465,20 +482,10 @@ mod tests {
         let file = |name: &str| vec![format!("AnimGroupOverride\\M\\_male\\{name}")];
         app.insert_resource(ActorAnimFiles(HashMap::from([(0x2000, file("1hpAim v2.kf")), (0x2001, file("1hpAim_a.kf"))])));
         app.add_systems(Update, apply_stances);
-        let shares = |app: &App, e: Entity| Arc::ptr_eq(&app.world().get::<WeaponHold>(e).unwrap().stance, &shared);
-        for _ in 0..2000 {
-            app.update();
-            if !shares(&app, longer) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(!shares(&app, longer), "a file with more in its name plays for the aim");
-        for _ in 0..50 {
-            app.update();
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(shares(&app, stock), "1hpaim_a is a clip of the game's own there");
+        app.update();
+        let aim = |e: Entity| app.world().get::<WeaponHold>(e).unwrap().stance.path_for(EquipClip::Aim, false).to_ascii_lowercase();
+        assert_eq!(aim(longer), LONGER, "a file with more in its name plays for the aim");
+        assert!(Arc::ptr_eq(&app.world().get::<WeaponHold>(stock).unwrap().stance, &shared), "1hpaim_a is a clip of the game's own there");
     }
 
     #[test]

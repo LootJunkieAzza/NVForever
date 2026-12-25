@@ -433,8 +433,9 @@ pub fn replacement_files(paths: &[String], stances: &[&str]) -> Vec<(Move, Strin
     order.sort_by_cached_key(|&i| (found.iter().rposition(|f| (f.0, &f.1) == (found[i].0, &found[i].1)), found[i].2));
     let meshes = |p: &str| {
         let p = p.replace('/', "\\");
+        let p = p.trim_start_matches('\\');
         // A script may name the file from `meshes\` on.
-        if p.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("meshes\\")) { p } else { format!("meshes\\{p}") }
+        if p.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("meshes\\")) { p.to_string() } else { format!("meshes\\{p}") }
     };
     order.into_iter().map(|i| (found[i].0, meshes(found[i].3))).collect()
 }
@@ -2695,8 +2696,10 @@ mod tests {
                 (Move::Right, "meshes\\y\\mtRight v2.kf".to_string()),
             ]
         );
-        let named = replacement_files(&["Meshes/x/mtForward v2.kf".to_string()], &[STANCE]);
-        assert_eq!(named, [(Move::Forward, "Meshes\\x\\mtForward v2.kf".to_string())], "named from `meshes\\` on: not put before it twice");
+        for named in ["Meshes/x/mtForward v2.kf", "\\Meshes\\x\\mtForward v2.kf"] {
+            let found = replacement_files(&[named.to_string()], &[STANCE]);
+            assert_eq!(found, [(Move::Forward, "Meshes\\x\\mtForward v2.kf".to_string())], "named from `meshes\\` on: not put before it twice");
+        }
         let mut src = MockClips { clips: found.iter().map(|(_, p)| (p.to_ascii_lowercase(), dummy_clip("x"))).collect() };
         let (set, _) = ClipSet::default().with_replacements(&mut src, &PreparedSkeleton::default(), &paths);
         assert_eq!(set.clips[&Move::Forward].path, "meshes\\x\\mtForward.kf");
