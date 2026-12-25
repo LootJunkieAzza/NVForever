@@ -289,8 +289,12 @@ pick works: in a headless run of the untie path, 17 members of the faction are p
 alive and the victim is TecLegionaryRaider5REF (ACHR 0x0011F654, base 0x00123192)
 [observed: our headless walkthrough techatticup-hostages-2926, its `assault alarm:` log
 line; the reference from fnvtool esm decode]. That run predates #7055; since then the
-victim is the first of the members within reach of the player, which is raider 5 only if
-it stands within 1,900 units of the player at the hostage (not yet rerun). The reporter's hostage turned because the
+alarm turns the 5 members near the player at the hostage, the first being
+TecLegionaryRaider4ShotREF (0x0011F65E, about 900 units off); raider 5 is about 4,600
+units away and stays calm [observed: the same walkthrough, rerun 2026-12-24]. With the
+player where check 241's distances fit (marker 0x0012319F; that `coc` put it there:
+hypothesis), it turns 9 of the 17, as many as in the original, raider 5 among them
+[observed: our headless walkthrough techatticup-alarm-reach-7055]. The reporter's hostage turned because the
 mine had been cleared first, the usual order: no member was alive and the old fallback
 picked the caller [hypothesis, fits the reporter's log]. The walkthrough
 techatticup-hostages-dead-2926 kills the faction's actors first and expects nobody to
@@ -521,9 +525,10 @@ highway patrol station; "should be good"). AI observer campaigns `functions_roun
   Vilified) [documented: GECK wiki Reputation]; it "has no actual impact on the combat
   reactions of actors". The reputation functions are built (`functions/reputation.rs`).
   Scripts change reputation, and a seen theft or kill adds infamy with the victim's
-  reputations: 2 and 30 points [documented: Fallout wiki "Reputation (Fallout: New
-  Vegas)"; hypothesis: that "caught" and "openly" mean seen, and that the points are
-  infamy]. A faction owner, an NPC owner's base and a killed reference each find their
+  reputations: 2 for a theft [hypothesis], 30 for a kill for each of the victim's factions
+  that names the reputation, if somebody other than the victim sees it [observed:
+  reputation.md §2]; that a theft must be seen is [hypothesis: observer check
+  9672-infamy-for-thefts-and-kills]. A faction owner, an NPC owner's base and a killed reference each find their
   reputations differently (reputation.md §3).
 
 ## 6. In play (`nvf-play` `crime.rs`)

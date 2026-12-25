@@ -82,6 +82,9 @@ mod codemod_visual;
 mod codemod_weather;
 mod codemod_world_builder;
 mod codemod_render_fx;
+mod surface_sim;
+mod surface_weather;
+mod weather_curtains;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -178,6 +181,7 @@ mod dlss;
 mod dlss_download;
 mod nv_low_latency;
 mod frame_pace;
+mod frame_parts;
 mod menu_pace;
 mod frame_telemetry;
 mod blit_warm;
@@ -2915,6 +2919,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
     .add_plugins(blit_warm::BlitWarmPlugin)
+    // What the stall watch reads when no frame comes (#9254).
+    .add_plugins(stall_watch::plugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
     .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || benchmark_reads_ini })
@@ -3146,6 +3152,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Last, crash::report_exit.after(bevy::window::ExitSystems));
     if let Some(probe) = actor_feet::from_env() {
         app.insert_resource(probe).add_systems(Last, actor_feet::probe);
+    }
+    if let Some(probe) = actor_feet::pose_from_env() {
+        app.insert_resource(probe).add_systems(Last, actor_feet::pose_probe);
     }
     if let Some(radius) = args.actor_turn_test {
         app.insert_resource(locomotion::TurnTest { radius, started: 0, finished: 0, degrees: 0.0 })
@@ -3643,6 +3652,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
                     info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
                     info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);
+                    info!("actor walks taken up again: {} walks stopped for a moment went on in their step", c.walks_taken_up);
                 }
                 if c.held_frames + c.dead_tracks > 0 {
                     info!(
@@ -4048,6 +4058,11 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase3c_bridge(bridge3c.clone());
         app.insert_resource(bridge3c);
+        let surface = nvf_play::codemods::SurfaceWeatherBridge::default();
+        launch.set_surface_weather_bridge(surface.clone());
+        app.insert_resource(surface);
+        nvf_play::save::add_save_hook(app, surface_weather::SAVE_HOOK);
+        app.add_plugins(weather_curtains::WeatherCurtainsPlugin);
         app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
         let bridge3e = app
             .world()
