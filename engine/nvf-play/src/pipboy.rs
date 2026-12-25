@@ -50,6 +50,7 @@
 pub mod data;
 pub mod device_screen;
 pub mod frame;
+pub mod cosmetic;
 pub mod glance;
 pub mod hotkey_panel;
 pub mod items;
@@ -617,6 +618,8 @@ pub struct PipBoyAid {
     /// The maps' Place Marker (`placemarker`), as X or a click on its hint, taken by the
     /// DATA page.
     pub place_marker: bool,
+    /// Press the cosmetic outfits' key on the selected row ([`cosmetic`]).
+    pub look: bool,
 }
 
 /// Where the test aid points.
@@ -797,7 +800,7 @@ impl Plugin for PipBoyPlugin {
                     repair::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
                     item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
                     hotkey_panel::track,
-                    items::keys.run_if(takes_keys),
+                    (items::keys.run_if(takes_keys), cosmetic::keys.run_if(takes_keys), cosmetic::mark).chain(),
                     (report_menu, advance, sync_pipboy_mode).chain(),
                     script_toggle::drop_unshown,
                     camera_on,
@@ -824,6 +827,7 @@ impl Plugin for PipBoyPlugin {
             .add_systems(Update, glance::hold_controls.before(PlaySet::Input))
             .add_systems(Update, ((glance::update, glance::lower_on_events, glance::refresh_inventory).chain().after(crate::menu::MenuSystems).before(follow_menu), glance::tab_keys.run_if(takes_keys).before(apply_input), glance::page_buttons.run_if(takes_keys).before(apply_input), glance::mirror.after(advance)).in_set(PlaySet::Ui));
         glance::setup(app);
+        cosmetic::setup(app);
         test_aid::setup(app);
         crate::save::add_save_hook(app, data::CUSTOM_MARKER_SAVE_HOOK);
         crate::save::add_save_hook(app, data::QUEST_ORDER_SAVE_HOOK);

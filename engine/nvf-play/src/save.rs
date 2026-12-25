@@ -1669,6 +1669,8 @@ fn apply_engine(world: &mut World) {
     crate::script_trigger::loading(world);
     // Nor the quests' order one from before #9600: none of this run's stays.
     crate::pipboy::data::DataState::restore_quest_order(world, Vec::new());
+    // Nor the cosmetic outfit one from before #9876.
+    crate::pipboy::cosmetic::clear(world);
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = e.extra.get(h.key) {

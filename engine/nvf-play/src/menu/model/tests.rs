@@ -2314,7 +2314,7 @@ fn row_key_all_matches_indexed_keys_for_duplicates_references_and_ysi_folders() 
     let row = |item: u32, at: Option<f32>, mods: u8, folder: Option<FolderRow>, reference: Option<FormId>| Row {
         item: FormId(item), at, name: format!("Item {item}"), count: 1, weight: None, value: None,
         kind: None, equipped: false, quest: false, condition: None, icon: None, price: None,
-        bartered: false, loaded: false, dim: false, mods, mods_value: 0, folder, reference, live: false, source: None, ysi: None,
+        bartered: false, loaded: false, dim: false, mods, mods_value: 0, folder, reference, live: false, look: false, source: None, ysi: None,
     };
     let rows = vec![
         row(1, None, 0, None, None),
@@ -2338,7 +2338,7 @@ fn ammo_the_weapon_cannot_fire_is_dim() {
     let row = |item: u32, kind: ItemKind| Row {
         item: FormId(item), at: None, name: format!("Item {item}"), count: 1, weight: None, value: None,
         kind: Some(kind), equipped: false, quest: false, condition: None, icon: None, price: None,
-        bartered: false, loaded: false, dim: true, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None,
+        bartered: false, loaded: false, dim: true, mods: 0, mods_value: 0, folder: None, reference: None, live: false, look: false, source: None, ysi: None,
     };
     let mut rows = vec![row(1, ItemKind::Ammo), row(2, ItemKind::Ammo), row(3, ItemKind::Ammo), row(4, ItemKind::Weapon)];
     let dims = |rows: &[Row]| rows.iter().map(|r| r.dim).collect::<Vec<_>>();

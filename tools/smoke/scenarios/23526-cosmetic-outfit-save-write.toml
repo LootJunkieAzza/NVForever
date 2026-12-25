@@ -1,0 +1,15 @@
+[[scenario]]
+name = "cosmetic-outfit-save-write"
+source = "[design, #9876] docs/design/cosmetic-outfits.md: a choice is kept in the save; the first half of the round trip, cosmetic-outfit-save-load reads what this run saves, so run them together"
+areas = ["pipboy", "save"]
+paths = ["engine/nvf-play/src/pipboy/cosmetic.rs", "engine/nvf-play/src/save.rs"]
+env = { NVFOREVER_HOME = "cosmetic-outfit-save-home", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:cosmetic-outfits,3:cosmetic-outfit-key=G", NVF_PLAY_TEST_SCRIPT = "5:call:player:AddItem:ArmorCombat:1,5:call:player:AddItem:ArmorCombatHelmet:1,5:call:player:AddItem:OutfitLucasSimms:1,6:call:player:EquipItem:ArmorCombat,6:call:player:EquipItem:ArmorCombatHelmet", NVF_PLAY_TEST_PIPBOY = "8:open,9:page=items,9.5:tab=1,10.5:key=down,10.7:key=down,10.9:key=down,11.1:key=down,11.3:key=down,12:look,14:close", NVF_PLAY_TEST_CONSOLE = "18:save smoke-cosmetic;19:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-67758,2867,8900", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 24
+order = [[
+  { re = "cosmetic outfit: Sheriff's Duster \\(0x00020429\\) shown", label = "the outfit is shown" },
+  { re = 'save: wrote .*smoke-cosmetic\.nvfsave \(manual, ', label = "the save is written" },
+]]
+forbid = [
+  { re = 'panicked at', label = "nothing panics" },
+]

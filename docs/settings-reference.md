@@ -157,6 +157,26 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   lies down as a sleeping NPC does first (`docs/spec-notes/furniture.md` §7).
 - Registered in `engine/nvf-play/src/furniture.rs`
 
+### `cosmetic-outfits`: Cosmetic outfits
+
+- On the page: On: the key below on apparel in the Pip-Boy shows it on you while what you wear
+  keeps its effects. Co-op players see it too. Not in the original.
+- In full: Off by default (#9876). On: the Cosmetic outfit key (C at first) on a carried piece of
+  apparel on the ITEMS page has the player drawn wearing it, in place of the worn pieces it
+  shares a body slot with; the key again stops. Protection, weight, wear, effects and faction disguise stay those of what is worn.
+  The choice is saved with the character (`docs/design/cosmetic-outfits.md`).
+- Registered in `engine/nvf-play/src/pipboy/cosmetic.rs`
+
+### `cosmetic-outfit-key`: Cosmetic outfit key
+
+- On the page: The key that shows or hides the selected apparel's look in the Pip-Boy. Only keys
+  the Pip-Boy does not use are listed.
+- Its choices: C (the default), B, G, I, J, K, L, M, N, O, P, T, U, V, Y and Z. One that a
+  control acting in the Pip-Boy has in Controls (at first B, Voice: Push to Talk, and Y, Chat)
+  is dimmed with that control's name.
+- Greyed while Cosmetic outfits is off.
+- Registered in `engine/nvf-play/src/pipboy/cosmetic.rs`
+
 ## Gameplay › V.A.T.S.
 
 ### `vats-style`: V.A.T.S. style

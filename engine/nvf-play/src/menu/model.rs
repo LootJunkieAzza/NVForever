@@ -149,6 +149,9 @@ pub struct Row {
     /// A live explosive planted in this pocket (`Extra::live`): a row of its own, named
     /// with [`LIVE_NOTE`], that no command takes, moves or puts up (#1640).
     pub live: bool,
+    /// Apparel the player is drawn wearing in place of what is worn
+    /// (`crate::pipboy::cosmetic`): said after its name.
+    pub look: bool,
     /// Inventory container holding this row's units (for example the player, a merchant's
     /// main stock container, or an extra `also_from` merchant container) so `GetSelectedItemRef`
     /// resolves the true owner across multi-container merchants and staged barter offers
@@ -227,7 +230,7 @@ impl Row {
             FolderRow::Open(f) => f.name().to_string(),
             FolderRow::Back => BACK.to_string(),
         };
-        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, source: None, ysi: None }
+        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, look: false, source: None, ysi: None }
     }
 
     /// A clickable ySI category or subfolder row carrying its resolved display name, member
@@ -254,7 +257,7 @@ impl Row {
             mods_value: 0,
             folder: Some(FolderRow::Open(Folder::Ysi(id))),
             reference: None,
-            live: false,
+            live: false, look: false,
             source: None,
             ysi: Some(fnv_game::ui_ysi::YsiItemDisplay {
                 tag: Some(cat.tag.clone()),
@@ -524,7 +527,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
             mods_value: forms.mods_value(item, extra.mods),
             folder: None,
             reference: None,
-            live: extra.live,
+            live: extra.live, look: false,
             source: Some(holder),
             ysi: None,
         });
@@ -571,7 +574,7 @@ fn add_dropped_beside(world: &World<'_>, holder: FormId, l: &mut Listing) {
             mods_value: forms.mods_value(s.base, s.extra.mods),
             folder: None,
             reference: Some(r),
-            live: false,
+            live: false, look: false,
             source: None,
             ysi: None,
         };
@@ -1439,7 +1442,7 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
             mods_value: 0,
             folder: None,
             reference: Some(r),
-            live: false,
+            live: false, look: false,
             source: None,
             ysi: None,
         });
@@ -2309,7 +2312,7 @@ impl MenuModel {
                             mods_value: 0,
                             folder: None,
                             reference: None,
-                            live: false,
+                            live: false, look: false,
                             source: None,
                             ysi: None,
                         }),
@@ -2352,7 +2355,7 @@ impl MenuModel {
                                 mods_value: 0,
                                 folder: None,
                                 reference: None,
-                                live: false,
+                                live: false, look: false,
                                 source: None,
                                 ysi: None,
                             }),
@@ -3231,7 +3234,7 @@ pub fn report_progress_fixture(mode: Mode, step: usize) -> MenuModel {
             mods_value: 0,
             folder: None,
             reference: None,
-            live: false,
+            live: false, look: false,
             source: None,
             ysi: None,
         })

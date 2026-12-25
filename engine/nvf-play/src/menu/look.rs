@@ -228,6 +228,12 @@ fn title_case(t: &str) -> String {
 /// false (`MenuModel::quantity_suffix`, the Command Extender's ToggleItemQuantitySuffix)
 /// the name alone [hypothesis: docs/spec-notes/ext-small.md, #9207].
 pub fn row_text(r: &Row, suffix: bool) -> String {
+    let text = counted_text(r, suffix);
+    // Our word: the original marks no such row [design, #9876].
+    if r.look { format!("{text} [{}]", fnv_util::words::tr("Look")) } else { text }
+}
+
+fn counted_text(r: &Row, suffix: bool) -> String {
     if suffix && (r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_))))) {
         format!("{} ({})", r.name, r.count)
     } else {

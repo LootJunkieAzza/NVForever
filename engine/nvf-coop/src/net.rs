@@ -67,6 +67,7 @@ use std::time::{Duration, Instant};
 use crate::acts::{self, Act, Receiver as ActsReceiver, Who};
 use crate::guard::{FormCheck, Guard, Kind, Rate, Reason, Rule, Stats, Verdict};
 use crate::item_use::{self, ItemUse, Receiver as ItemUseReceiver, Sender as ItemUseSender};
+use crate::outfit::{self, Outfit};
 use crate::rel::{Frame, Reliable, ITEM_MAX, PACKET_BUDGET};
 use crate::seam::{Admission, Admit, Transport};
 use crate::voice::{self, Receiver as VoiceReceiver, Sender as VoiceSender, VoiceFrame};
@@ -802,6 +803,9 @@ pub enum Msg {
     /// One animated item-use event ([`crate::item_use`]), optional kind-32 lane: a guest's
     /// to the host, and from it to the other guests that negotiated the lane.
     ItemUse(ItemUse),
+    /// A player's cosmetic outfit ([`crate::outfit`]), optional kind-32 lane: a guest's to
+    /// the host, which passes it on, and the host's own.
+    Outfit(Outfit),
     /// What some actors did ([`crate::acts`]), optional kind-32 lane: the host's NPCs' to
     /// each guest near them, and a player's to every other player.
     Acts(Vec<Act>),
@@ -839,6 +843,7 @@ impl Msg {
             Msg::JoinDiag(_) => Kind::JoinDiag,
             Msg::CodemodUnreliable { .. } => Kind::CodemodUnreliable,
             Msg::ItemUse(_) => Kind::ItemUse,
+            Msg::Outfit(_) => Kind::Outfit,
             Msg::Acts(_) => Kind::Acts,
         }
     }
@@ -938,6 +943,8 @@ pub enum Event {
     /// optional lane. On the host, a guest's reaches the other guests only through
     /// [`Session::relay_item_use`].
     ItemUse(ItemUse),
+    /// A player's newest cosmetic outfit (on the host, already passed on).
+    Outfit(Outfit),
     /// What some actors did, each act taken once: from the host (`from` 0), or on the host
     /// from guest `from`, whose own player's they are (the other guests have been told).
     Acts { from: u8, acts: Vec<Act> },
@@ -951,7 +958,7 @@ impl Event {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
             Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } | Event::Restarted { id } | Event::CodemodUnreliable { id, .. } => Some(*id),
             Event::Incompatible(_) | Event::JoinRejected(_) | Event::Refused | Event::HostLost | Event::HostRestarting | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
-            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::ReviveAnswered { .. } | Event::Actors { .. } | Event::Voice(_) | Event::ItemUse(_) | Event::Acts { .. } => None,
+            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::ReviveAnswered { .. } | Event::Actors { .. } | Event::Voice(_) | Event::ItemUse(_) | Event::Outfit(_) | Event::Acts { .. } => None,
         }
     }
 
@@ -1152,6 +1159,9 @@ pub struct Session {
     /// The optional item-use lane: local event numbers and duplicate/order check on heard ones.
     item_use_out: ItemUseSender,
     item_use_in: ItemUseReceiver,
+    outfit_seq: u16,
+    /// The order check on outfits heard, as the item uses' ([`item_use::Receiver`]).
+    outfit_in: ItemUseReceiver,
     /// The optional lane of acts: each act heard is taken once.
     acts_in: ActsReceiver,
 }
@@ -1219,6 +1229,8 @@ impl Session {
             diag_pages: join_diag::pack_profile(1, &crate::join_error::JoinProfile::default()),
             item_use_out: ItemUseSender::default(),
             item_use_in: ItemUseReceiver::default(),
+            outfit_seq: 0,
+            outfit_in: ItemUseReceiver::default(),
             acts_in: ActsReceiver::default(),
         }
     }
@@ -1235,6 +1247,7 @@ impl Session {
         self.pending_welcome = None;
         self.host_build = None;
         self.item_use_in.clear();
+        self.outfit_in.clear();
         self.acts_in.clear();
         self.world.hit_copies.clear();
         *candidates = vec![to];
@@ -1665,6 +1678,20 @@ impl Session {
         true
     }
 
+    /// This player's cosmetic outfit (empty for none): to the host, or from the host to
+    /// every guest that negotiated the lane ([`COPIES`] times). False when this player has
+    /// no id yet or a guest is awaiting negotiation.
+    pub fn send_outfit(&mut self, items: Vec<u32>) -> bool {
+        let Some(player) = self.id() else { return false };
+        if !self.is_host() && self.host_agreement.is_none() {
+            return false;
+        }
+        let seq = self.outfit_seq;
+        self.outfit_seq = seq.wrapping_add(1);
+        self.to_all_copies(&Msg::Outfit(Outfit { player, seq, items }));
+        true
+    }
+
     /// Guest `except`'s [`Event::ItemUse`], once taken: to every other guest that negotiated
     /// the lane ([`COPIES`] times; host only).
     pub fn relay_item_use(&self, except: u8, item: ItemUse) {
@@ -1800,6 +1827,7 @@ impl Session {
                 *host_lost = true;
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.outfit_in.clear();
                 self.acts_in.clear();
                 self.world.hit_copies.clear();
                 self.events.push(Event::HostLost);
@@ -2009,6 +2037,9 @@ impl Session {
         if matches!(msg, Msg::ItemUse(_)) && !self.supports(to, features::ITEM_USE) {
             return;
         }
+        if matches!(msg, Msg::Outfit(_)) && !self.supports(to, features::OUTFIT) {
+            return;
+        }
         if matches!(msg, Msg::Acts(_)) && !self.supports(to, features::ACTS) {
             return;
         }
@@ -2069,6 +2100,7 @@ impl Session {
         if let Event::Left(id) = &e {
             self.voice_in.forget(*id);
             self.item_use_in.forget(*id);
+            self.outfit_in.forget(*id);
             self.acts_in.forget(*id);
         }
         if let Event::State { id, .. } | Event::Look { id, .. } = &e {
@@ -2109,6 +2141,10 @@ impl Session {
                     self.events_dropped += 1;
                 }
             }
+        }
+        // Of a player's outfits only the newest matters.
+        if let Event::Outfit(o) = &e {
+            self.events.retain(|old| !matches!(old, Event::Outfit(p) if p.player == o.player));
         }
         // Nor do the acts, whose attacks are counted in the poses and states anyway.
         if matches!(e, Event::Acts { .. }) {
@@ -2211,6 +2247,7 @@ impl Session {
                     // A game started again numbers its voice and item-use runs from 0, so the order checks forget the old run.
                     self.voice_in.forget(id);
                     self.item_use_in.forget(id);
+                    self.outfit_in.forget(id);
                     self.acts_in.forget(id);
                     self.push_event(Event::RelReset { id });
                     if restarted {
@@ -2428,6 +2465,16 @@ impl Session {
                     self.push_event(Event::ItemUse(u));
                 }
             }
+            // Checked by the guard (the sender's own id, wearable forms, rate); copies and
+            // older ones end here, the rest go on to the other guests at once.
+            Msg::Outfit(o) => {
+                if let Some(from) = peer {
+                    if self.outfit_in.take(o.player, o.seq, now) {
+                        self.relay_from(from, &Msg::Outfit(o.clone()));
+                        self.push_event(Event::Outfit(o));
+                    }
+                }
+            }
             // Checked by the guard (its own player's attacks, rate); copies end here. The rest
             // go on to the other guests at once, as the state that counts them does, or that
             // state would get there first.
@@ -2548,6 +2595,7 @@ impl Session {
                 self.pending_welcome = None;
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.outfit_in.clear();
                 self.acts_in.clear();
                 self.world.hit_copies.clear();
                 for p in std::mem::take(&mut self.peers) {
@@ -2576,6 +2624,7 @@ impl Session {
                 self.pending_welcome = None;
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.outfit_in.clear();
                 self.acts_in.clear();
                 self.world.hit_copies.clear();
                 if id.is_some() {
@@ -2642,6 +2691,7 @@ impl Session {
                 self.host_agreement = None;
                 self.pending_welcome = None;
                 self.item_use_in.clear();
+                self.outfit_in.clear();
                 self.acts_in.clear();
                 self.world.hit_copies.clear();
                 *asked = true;
@@ -2820,6 +2870,11 @@ impl Session {
             Msg::ItemUse(u) => {
                 if Some(u.player) != me && self.item_use_in.take(u.player, u.seq, now) {
                     self.push_event(Event::ItemUse(u));
+                }
+            }
+            Msg::Outfit(o) => {
+                if Some(o.player) != me && self.outfit_in.take(o.player, o.seq, now) {
+                    self.push_event(Event::Outfit(o));
                 }
             }
             // From the host: its NPCs' acts, and the other players' (never this one's).
@@ -3255,6 +3310,11 @@ impl Link {
         self.with(|s| s.send_item_use(kind))
     }
 
+    /// [`Session::send_outfit`].
+    pub fn send_outfit(&self, items: Vec<u32>) -> bool {
+        self.with(|s| s.send_outfit(items))
+    }
+
     /// [`Session::relay_item_use`].
     pub fn relay_item_use(&self, except: u8, item: ItemUse) {
         self.with(|s| s.relay_item_use(except, item));
@@ -3639,6 +3699,14 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
                 b.extend_from_slice(&body);
             }
         }
+        Msg::Outfit(o) => {
+            if let Some(body) = outfit::encode(o) {
+                b.push(32);
+                b.extend_from_slice(&features::OUTFIT.to_le_bytes());
+                b.extend_from_slice(&(body.len() as u16).to_le_bytes());
+                b.extend_from_slice(&body);
+            }
+        }
         Msg::Acts(acts) => {
             if let Some(body) = acts::encode(acts) {
                 b.push(32);
@@ -3913,6 +3981,7 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
                 (features::RESTART, []) => Msg::Restarting,
                 (features::ITEM_USE, body) => Msg::ItemUse(item_use::decode(body)?),
                 (features::ACTS, body) => Msg::Acts(acts::decode(body)?),
+                (features::OUTFIT, body) => Msg::Outfit(outfit::decode(body)?),
                 _ => return None,
             };
             r.0 = &[];
@@ -4101,6 +4170,8 @@ mod tests {
             Msg::State { id: 1, seq: 4, state: PlayerState { flags: flag::LIGHT | flag::SNEAKING, light: YELLOW_SPOT, ..state(6.0) } },
             Msg::ItemUse(ItemUse { player: 2, seq: 7, kind: item_use::use_kind::DRINK }),
             Msg::ItemUse(ItemUse { player: 0, seq: u16::MAX, kind: item_use::use_kind::INJECT }),
+            Msg::Outfit(Outfit { player: 2, seq: 7, items: vec![0x0100_F3A4, 0x10] }),
+            Msg::Outfit(Outfit { player: 0, seq: u16::MAX, items: vec![] }),
             Msg::Acts(vec![Act { who: Who::Npc(0x0010_A2B3), count: 300, what: acts::What::Reload { round: true } }]),
             Msg::Bye { id: 3 },
             Msg::Restarting,
@@ -5848,6 +5919,31 @@ mod tests {
 
     /// Item uses cross the host relay once per use across UDP copies, and leaving forgets
     /// the peer's run so a rejoin starts cleanly at seq 0.
+    #[test]
+    fn an_outfit_reaches_the_others_and_a_guest_can_send_only_its_own() {
+        let (mut host, mut guests, _) = host_and(2);
+        let (mut a, mut b) = (guests.remove(0), guests.remove(0));
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a, &mut b], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]) && welcomed(&seen[2]));
+        let outfits = |s: &mut Session| s.take_events().into_iter().filter_map(|e| if let Event::Outfit(o) = e { Some(o) } else { None }).collect::<Vec<_>>();
+        for (seq, items) in [vec![0x10, 0x20], vec![]].into_iter().enumerate() {
+            assert!(a.send_outfit(items.clone()));
+            host.tick(clock);
+            let want = vec![Outfit { player: 1, seq: seq as u16, items }];
+            assert_eq!(outfits(&mut host), want, "the copies are one event");
+            a.tick(clock);
+            b.tick(clock);
+            assert!(outfits(&mut a).is_empty(), "the sender does not hear its own");
+            assert_eq!(outfits(&mut b), want);
+        }
+        assert!(host.send_outfit(vec![0x30]));
+        a.tick(clock);
+        assert_eq!(outfits(&mut a), vec![Outfit { player: 0, seq: 0, items: vec![0x30] }]);
+        let from = a.transport.local_addr().unwrap();
+        host.handle(&encode(&Msg::Outfit(Outfit { player: 2, seq: 0, items: vec![0x10] })), from, clock);
+        assert!(outfits(&mut host).is_empty(), "another player's outfit is refused");
+    }
+
     #[test]
     fn item_use_crosses_the_relay_once_per_use_and_forgets_on_leave() {
         use crate::item_use::use_kind;

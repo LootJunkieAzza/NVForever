@@ -516,7 +516,7 @@ fn the_item_card_leaves_out_an_effect_whose_condition_fails() {
         mods_value: 0,
         folder: None,
         reference: None,
-        live: false,
+        live: false, look: false,
         source: None,
         ysi: None,
     };

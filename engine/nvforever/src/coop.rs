@@ -871,6 +871,7 @@ impl Plugin for CoopPlugin {
             // Always: outside a lobby it discards this player's queued item uses, so a lobby
             // opened later does not send the single player game's ones.
             .add_systems(Update, send_uses.after(voice::pump).before(matches::near))
+            .add_systems(Update, send_outfit.after(send_uses).before(matches::near))
             // Like send_uses, consume pickup notices outside a lobby too, so the first
             // shared frame cannot claim an item picked up in single player.
             .add_systems(Update, loot::tick.after(replication::replicate).before(follow_looks))
@@ -2106,6 +2107,8 @@ struct Peer {
     character: Option<String>,
     /// On the host: its actor in this world ([`stand_ins`]).
     actor: Option<FormId>,
+    /// What it is drawn wearing in place of its state's armour, when not empty (`Event::Outfit`).
+    outfit: Vec<u32>,
     /// Down, as last seen ([`downed`]); drawn anew (standing) on the next frame.
     down: bool,
     /// Its body is drawn knocked down here (a duel's loser, a push), not dead.
@@ -3258,6 +3261,15 @@ fn take_events(
                     }
                 }
                 coop.uses_heard.push(u);
+            }
+            // What another player is drawn wearing (`nvf_play::pipboy::cosmetic`).
+            Event::Outfit(o) => {
+                if let Some(p) = coop.peers.get_mut(&o.player) {
+                    if p.outfit != o.items {
+                        info!("co-op: {}'s cosmetic outfit: {:X?}", p.shown_name(o.player), o.items);
+                        p.outfit = o.items;
+                    }
+                }
             }
             // What the host's NPCs or another player did ([`acts`]).
             Event::Acts { from, acts } => {
@@ -5389,6 +5401,38 @@ fn peer_pipboys(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<
     }
 }
 
+/// What [`send_outfit`] sent last, and when (seconds of real time).
+#[derive(Default)]
+struct OutfitSent(Option<(Vec<u32>, f32)>);
+
+impl OutfitSent {
+    /// Whether `outfit` is due at `now`: changed, or not sent for a while. None is said
+    /// only after one was.
+    fn due(&self, outfit: &[u32], now: f32) -> bool {
+        match &self.0 {
+            None => !outfit.is_empty(),
+            Some((last, at)) => now - at >= if last == outfit { nvf_coop::outfit::RESEND } else { nvf_coop::outfit::SPACING }.as_secs_f32(),
+        }
+    }
+}
+
+/// Tell the others what this player is drawn wearing (`nvf_play::pipboy::cosmetic`), when it
+/// is not what it wears.
+fn send_outfit(coop: Res<Coop>, cosmetics: Option<Res<nvf_play::pipboy::cosmetic::Cosmetics>>, world: Option<Res<ActorWorld>>, sim: Option<Res<nvf_play::sim::SimState>>, time: Res<Time<Real>>, mut sent: Local<OutfitSent>) {
+    let Some(link) = coop.link.as_ref() else {
+        sent.0 = None;
+        return;
+    };
+    let (Some(cosmetics), Some(world), Some(sim)) = (cosmetics, world, sim) else { return };
+    let outfit: Vec<u32> = Equipment::of(&world, Some(&sim.world), FormId::PLAYER_REF.0)
+        .and_then(|e| cosmetics.outfit(&sim.world, &e.worn))
+        .map_or_else(Vec::new, |o| o.iter().take(net::MAX_WORN).map(|i| i.0).collect());
+    let now = time.elapsed_secs();
+    if sent.due(&outfit, now) && link.send_outfit(outfit.clone()) {
+        sent.0 = Some((outfit, now));
+    }
+}
+
 /// Send this player's queued animated item uses on the optional lane, or discard them
 /// outside a co-op session so single player is unchanged.
 fn send_uses(coop: Res<Coop>, used: Option<ResMut<crate::puppet_use::LocalUse>>) {
@@ -5822,7 +5866,9 @@ fn act(
     attacks: &mut MessageWriter<PlayAttack>,
 ) -> Option<FormId> {
     let weapon = (s.weapon != 0).then_some(FormId(s.weapon));
-    let gear = Equipment { worn: s.worn().iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: 0 };
+    // Its disguises stay with what its state wears ([`stand_ins`]).
+    let drawn_worn = if p.outfit.is_empty() { s.worn() } else { &p.outfit };
+    let gear = Equipment { worn: drawn_worn.iter().map(|&w| FormId(w)).collect(), weapon, weapon_mods: 0 };
     if let Ok((worn, marked)) = dressed.get(e) {
         if !marked {
             // Its head is the other player's: it does not turn to look at this one.
@@ -6874,6 +6920,20 @@ mod tests {
     /// A peer's optional-lane item use reaches its puppet once while the peer is here and
     /// up, not before the peer has a state (initial contact), and not while away, down or
     /// lost (dropped rather than replayed later).
+    #[test]
+    fn an_outfit_is_sent_on_a_change_and_again_and_none_only_after_one() {
+        let mut s = OutfitSent::default();
+        assert!(!s.due(&[], 100.0), "nothing shown: nothing said");
+        assert!(s.due(&[1], 100.0));
+        s.0 = Some((vec![1], 100.0));
+        assert!(!s.due(&[1], 101.0));
+        assert!(s.due(&[1], 102.0), "again, for a lost packet or a late guest");
+        assert!(!s.due(&[2], 100.1), "a change waits its spacing");
+        assert!(s.due(&[2], 100.3));
+        s.0 = Some((vec![], 100.0));
+        assert!(s.due(&[], 102.0), "taken off is said again too");
+    }
+
     #[test]
     fn a_players_item_use_is_played_once_and_not_when_away_down_or_lost() {
         use nvf_coop::item_use::{use_kind, ItemUse};
