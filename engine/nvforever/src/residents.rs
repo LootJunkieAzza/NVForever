@@ -563,15 +563,18 @@ fn catch_up(from: [f32; 3], to: [f32; 3], run: f32, dt: f32) -> [f32; 3] {
 
 /// The farthest from the host's place a guest's copy gets up from where it lies here, game
 /// units [design: twice [`CATCH_UP_MAX`]; its rise would slide it faster than a run]. Farther,
-/// it gets up at the host's place.
+/// it is at the host's place once it rises.
 const RISE_MAX: f32 = 2.0 * CATCH_UP_MAX;
 
 /// Where a guest draws the host's actor while it gets up: from where it lay here (`laid`) to
 /// where the host has it (`host`), with `left` of the way to go
 /// ([`crate::knockouts::KnockedOut::rising`]). `None` when that is further than [`RISE_MAX`].
+/// Not judged while all of the way is left, the first 40 % of the clip: the host's place is
+/// where the NPC stood before it was thrown until the host has laid it over its body there and
+/// told so, which takes the trip, a pose's interval and the 0.1 s poses are drawn behind.
 fn rises_at(laid: [f32; 3], host: [f32; 3], left: f32) -> Option<[f32; 3]> {
     let near = (laid[0] - host[0]).hypot(laid[1] - host[1]) <= RISE_MAX;
-    near.then(|| std::array::from_fn(|i| host[i] + (laid[i] - host[i]) * left))
+    (left >= 1.0 || near).then(|| std::array::from_fn(|i| host[i] + (laid[i] - host[i]) * left))
 }
 
 /// The length of one update of the walks of an hour passed in the Wait menu, seconds
@@ -7594,13 +7597,16 @@ mod rising_tests {
     use super::*;
 
     /// A guest's copy gets up from where it lies here and ends at the host's place; from too
-    /// far off, there at once.
+    /// far off, it is there as it rises.
     #[test]
     fn a_copy_rises_from_where_it_lies_to_the_hosts_place() {
         let (laid, host) = ([100.0, 0.0, 10.0], [140.0, 30.0, 20.0]);
         assert_eq!(rises_at(laid, host, 1.0), Some(laid));
         assert_eq!(rises_at(laid, host, 0.5), Some([120.0, 15.0, 15.0]));
         assert_eq!(rises_at(laid, host, 0.0), Some(host));
-        assert_eq!(rises_at([host[0] + RISE_MAX + 1.0, host[1], host[2]], host, 1.0), None);
+        // Thrown far: the host's place is the old one yet as it begins, and is judged later.
+        let far = [host[0] + RISE_MAX + 1.0, host[1], host[2]];
+        assert_eq!(rises_at(far, host, 1.0), Some(far));
+        assert_eq!(rises_at(far, host, 0.99), None);
     }
 }

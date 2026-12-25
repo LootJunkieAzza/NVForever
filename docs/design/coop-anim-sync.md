@@ -170,7 +170,8 @@ Both games run a ragdoll of their own, and the same throw gives similar falls, n
   rest goes before both.
 - **Getting up** it starts where it lies here and on the side it lies on here: the clip has to
   fit the body on the screen. The way to the host's place and heading goes over the last 60 % of
-  the clip, when it rises. More than 256 units off, it gets up at the host's place.
+  the clip, when it rises. More than 256 units off, it is at the host's
+  place as soon as it rises.
 - The log of a guest says at each get-up how far off the body lay, how it was turned, and which
   side was up in both games.
 - **A peer without the tag** skips it, one without the lane is sent nothing. The copy then lies
