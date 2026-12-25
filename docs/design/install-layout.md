@@ -9,7 +9,7 @@ beyond reading the game data.
 |---|---|---|---|
 | **Original game** | `F:\SteamLibrary\steamapps\common\Fallout New Vegas` | Steam only | `Data\*.esm`, `*.bsa`, loose files: **read-only input** for NVForever |
 | **NVForever program** | `C:\Games\NVForever\` (any folder outside the game) | installer / you | `nvforever.exe`, `fnvtool.exe`, `schemas\` |
-| **NVForever home** | `Documents\My Games\NVForever\` (or the launcher's Home folder, or `NVFOREVER_HOME`; [Moving the home](#moving-the-home-6080)) | NVForever | `NVForever.ini`, `plugins.txt` (its own load order), `saves\`, `logs\` (run logs, crash reports), `mods\`, `themes\` (the launcher's player-made themes), `picture-loading` (while the launcher decodes a theme picture; a leftover one skips that picture once) |
+| **NVForever home** | `Documents\My Games\NVForever\` (or the launcher's Home folder, or `NVFOREVER_HOME`; [Moving the home](#moving-the-home-6080)) | NVForever | `NVForever.ini`, `plugins.txt` (its own load order), `saves\`, `logs\` (run logs, crash reports), `mods\`, `themes\` (the launcher's player-made themes), `picture-loading` (while the launcher decodes a theme picture; a leftover one skips that picture once), `style-loading` (the same for a launcher style; a leftover one keeps that style off until it is picked again) |
 | NVForever cache | `%LOCALAPPDATA%\NVForever\cache\` (`<home>\cache` with a chosen home or `NVFOREVER_HOME`) | NVForever | generated LOD; can be deleted |
 
 The home is beside the original game's own `My Games\FalloutNV` (owner request
@@ -25,6 +25,10 @@ the one of the two installs that has the files serves both (#8793, [DLSS](../dls
 `<program>\ffx\` after the player accepts AMD's license
 ([owner decision 2026-12-01, #5046](https://github.com/LootJunkieAzza/NVForever/pull/5046)).
 Both downloads use staging beside their destinations and keep the original game's folder read-only.
+
+The Linux AppImage's programs run from a read-only mount, so nothing is written beside
+them: the launcher's updater replaces the AppImage file as a whole ([linux-appimage.md](linux-appimage.md),
+#6630), and the DLSS folder is Windows only.
 
 The original game's user folder
 `%USERPROFILE%\Documents\My Games\FalloutNV` (its INIs and saves) and its plugin list

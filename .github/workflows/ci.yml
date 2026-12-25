@@ -74,6 +74,7 @@ jobs:
     outputs:
       code: ${{ steps.changes.outputs.code }}
       build: ${{ steps.changes.outputs.build }}
+      appimage: ${{ steps.changes.outputs.appimage }}
       wasm: ${{ steps.changes.outputs.wasm }}
     steps:
       - uses: actions/checkout@v7
@@ -97,8 +98,17 @@ jobs:
           fi
           if [ -n "$base" ]; then
             wasm=$(git diff --no-renames --name-only -z "$base" HEAD | python3 tools/codemod_wasm/changes.py)
+            # The AppImage's own files (the appimage job): a push to main counts them as a pull
+            # request does. The job downloads its tools, so an outage there must not turn every
+            # push to main red (main-red.yml goes by the whole run).
+            if git diff --no-renames --name-only "$base" HEAD | grep -E '^tools/release/(appimage|tests/test_appimage\.py|nvforever\.sh|nvf-viewer\.sh)|^\.github/workflows/(build|release|ci)\.yml$|^crates/nvf-launcher/assets/(logo-256|icon-64)\.png$' > /dev/null; then
+              appimage=true
+            else
+              appimage=false
+            fi
           else
             wasm=true
+            appimage=true
           fi
           # A draft builds nothing (#9641, header): `build` is `code` for any other run.
           draft=false
@@ -106,8 +116,10 @@ jobs:
             echo "Draft pull request: the Rust jobs run when it is marked ready."
             draft=true
             wasm=false
+            appimage=false
           fi
           echo "wasm=$wasm" >> "$GITHUB_OUTPUT"
+          echo "appimage=$appimage" >> "$GITHUB_OUTPUT"
           if [ "$EVENT_NAME" != pull_request ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
@@ -487,6 +499,34 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: python -m unittest discover -s tools/release/tests -v
 
+  # Builds an AppImage with tools/release/appimage.sh from a stub tarball (programs that print
+  # their name) and starts it unpacked: the script, AppRun's choice of program and the
+  # metadata check, as release.yml's appimage job runs them (#6630). On 24.04, the release
+  # build's system.
+  appimage:
+    needs: changes
+    if: needs.changes.outputs.appimage == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y file appstream
+      - name: Build and start (unpacked)
+        env:
+          NVF_APPIMAGE_BUILD: "1"
+        run: python3 -m unittest discover -s tools/release/tests -p test_appimage.py -v
+      # Started mounted too, through the runner's FUSE. Not counted yet: how often the
+      # runner's FUSE fails on its own is not known; it joins the check once it has a record.
+      - name: Start mounted (not counted yet)
+        continue-on-error: true
+        env:
+          NVF_APPIMAGE_BUILD: "1"
+          NVF_APPIMAGE_MOUNT: "1"
+        run: python3 -m unittest -v test_appimage.BuildTest.test_mounted_run
+        working-directory: tools/release/tests
+
   # This job is skipped only when the exact changed paths cannot affect guest bytes.
   # It is an optional, independently reported check: it is not part of the required
   # aggregate below, so a failure here does not fail the required `ci` check (and
@@ -536,13 +576,13 @@ jobs:
   # (a docs-only pull request and a draft skip core, engine and the Windows jobs), fails when any failed or was
   # cancelled. The optional codemod-wasm byte check is deliberately not included.
   ci:
-    needs: [changes, core, engine, engine-game-tests, engine-play-tests, engine-clippy, windows-clippy, windows-play-tests, tools]
+    needs: [changes, core, engine, engine-game-tests, engine-play-tests, engine-clippy, windows-clippy, windows-play-tests, tools, appimage]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Every check passed
         run: |
-          echo 'changes=${{ needs.changes.result }} core=${{ needs.core.result }} engine=${{ needs.engine.result }} engine-game-tests=${{ needs.engine-game-tests.result }} engine-play-tests=${{ needs.engine-play-tests.result }} engine-clippy=${{ needs.engine-clippy.result }} windows-clippy=${{ needs.windows-clippy.result }} windows-play-tests=${{ needs.windows-play-tests.result }} tools=${{ needs.tools.result }}'
+          echo 'changes=${{ needs.changes.result }} core=${{ needs.core.result }} engine=${{ needs.engine.result }} engine-game-tests=${{ needs.engine-game-tests.result }} engine-play-tests=${{ needs.engine-play-tests.result }} engine-clippy=${{ needs.engine-clippy.result }} windows-clippy=${{ needs.windows-clippy.result }} windows-play-tests=${{ needs.windows-play-tests.result }} tools=${{ needs.tools.result }} appimage=${{ needs.appimage.result }}'
           case '${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}' in
             true) exit 1 ;;
           esac

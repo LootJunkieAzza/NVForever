@@ -152,6 +152,19 @@ class SharedBuild(unittest.TestCase):
         self.assertEqual(problems("release.yml", no_name, self.BUILD),
                          ["release.yml: does not pass the required input archive_name"])
 
+    def test_one_line_switches_the_appimage_off(self):
+        # Passes with the switch either way: turning it off is one edit, with no test to change.
+        release = jobs(read("release.yml"))
+        appimage, publish = release["appimage"], release["publish"]
+        self.assertEqual(len(re.findall(r"^    if: (?:true|false)(?: +#.*)?$", appimage, re.M)), 1)
+        self.assertEqual(len(re.findall(r"^    if:", appimage, re.M)), 1)
+        # Switched off, the job is `skipped`: the release goes out, and nothing warns.
+        gate = re.search(r"^    if: (.*)$", publish, re.M).group(1)
+        self.assertIn("!cancelled()", gate)
+        self.assertNotIn("needs.appimage", gate)
+        warning = re.search(r"      - name: No AppImage\n        if: (.*)\n        run: echo \"::warning ", publish)
+        self.assertEqual(warning.group(1), "needs.appimage.result != 'success' && needs.appimage.result != 'skipped'")
+
     def test_the_archive_names_keep_their_forms(self):
         # The launcher finds a release's archive by name (docs/design/launcher.md).
         self.assertIn("      archive_name: NVForever-${{ inputs.tag || github.ref_name }}\n", read("release.yml"))
