@@ -50,8 +50,6 @@ pub enum Reason {
     NoPath,
     StillReading,
     PlainPath,
-    Hidden,
-    Solid,
 }
 
 impl Reason {
@@ -74,8 +72,6 @@ impl Reason {
             Reason::NoPath => "Drop the file from a folder, or type its path.",
             Reason::StillReading => "A picture in this theme is still being read; try again in a moment or restart the launcher.",
             Reason::PlainPath => "Paste a plain path.",
-            Reason::Hidden => "Picture hidden: text is hard to read.",
-            Reason::Solid => "Picture hidden: these colours need solid panels to keep text readable.",
         }
     }
 }
@@ -425,8 +421,9 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
 }
 
 /// Where a picture of `size` (pixels) is drawn in a window of `screen` (points), and the part
-/// of the picture drawn there (texture coordinates, 0 to 1).
-pub fn place(screen: Rect, size: Vec2, fit: Fit) -> (Rect, Rect) {
+/// of the picture drawn there (texture coordinates, 0 to 1). `at` is how much of what Cover cuts off
+/// goes at the left and at the top, 0 to 1.
+pub fn place(screen: Rect, size: Vec2, fit: Fit, at: Vec2) -> (Rect, Rect) {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     if screen.width() <= 0.0 || screen.height() <= 0.0 || size.x <= 0.0 || size.y <= 0.0 {
         return (Rect::from_min_size(screen.min, Vec2::ZERO), whole);
@@ -439,9 +436,9 @@ pub fn place(screen: Rect, size: Vec2, fit: Fit) -> (Rect, Rect) {
             (Rect::from_center_size(screen.center(), s), whole)
         }
         Fit::Cover => {
-            // The picture's part that has the window's proportions, around its centre.
+            // The picture's part that has the window's proportions.
             let part = if pa > sa { vec2(sa / pa, 1.0) } else { vec2(1.0, pa / sa) };
-            (screen, Rect::from_center_size(pos2(0.5, 0.5), part))
+            (screen, Rect::from_min_size(((Vec2::splat(1.0) - part) * at).to_pos2(), part))
         }
     }
 }
@@ -737,33 +734,49 @@ mod tests {
 
     #[test]
     fn placement() {
+        const MID: Vec2 = Vec2::splat(0.5);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 500.0));
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         // A square picture in a 2:1 window.
         let sq = vec2(800.0, 800.0);
-        assert_eq!(place(screen, sq, Fit::Stretch), (screen, whole));
-        let (r, uv) = place(screen, sq, Fit::Contain);
+        assert_eq!(place(screen, sq, Fit::Stretch, MID), (screen, whole));
+        let (r, uv) = place(screen, sq, Fit::Contain, MID);
         assert_eq!((r, uv), (Rect::from_center_size(pos2(500.0, 250.0), vec2(500.0, 500.0)), whole));
-        let (r, uv) = place(screen, sq, Fit::Cover);
+        let (r, uv) = place(screen, sq, Fit::Cover, MID);
         assert_eq!(r, screen);
         assert_eq!(uv, Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
         // A wide picture in a tall window, and odd sizes.
         let tall = Rect::from_min_size(pos2(3.0, 7.0), vec2(333.0, 777.0));
-        let (r, _) = place(tall, vec2(1920.0, 1080.0), Fit::Contain);
+        let (r, _) = place(tall, vec2(1920.0, 1080.0), Fit::Contain, MID);
         assert!((r.width() - 333.0).abs() < 0.01 && r.height() < 777.0 && (r.center() - tall.center()).length() < 0.01);
-        let (_, uv) = place(tall, vec2(1920.0, 1080.0), Fit::Cover);
+        let (_, uv) = place(tall, vec2(1920.0, 1080.0), Fit::Cover, MID);
         assert!((uv.height() - 1.0).abs() < 1e-6 && uv.width() < 1.0 && (uv.center().x - 0.5).abs() < 1e-6);
         // A minimised (zero-size) window draws nothing.
         let none = Rect::from_min_size(pos2(0.0, 0.0), Vec2::ZERO);
         for f in Fit::ALL {
-            assert_eq!(place(none, sq, f).0.area(), 0.0);
+            assert_eq!(place(none, sq, f, MID).0.area(), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_position_picks_what_cover_keeps() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 500.0));
+        // A tall picture in a wide window is cut at the top and bottom, a wide one at its sides.
+        let (tall, wide) = (vec2(500.0, 1000.0), vec2(4000.0, 1000.0));
+        for (at, top, left) in [(0.0, 0.0, 0.0), (0.5, 0.375, 0.25), (1.0, 0.75, 0.5)] {
+            assert_eq!(place(screen, tall, Fit::Cover, vec2(0.0, at)), (screen, Rect::from_min_size(pos2(0.0, top), vec2(1.0, 0.25))));
+            assert_eq!(place(screen, wide, Fit::Cover, vec2(at, 1.0)), (screen, Rect::from_min_size(pos2(left, 0.0), vec2(0.5, 1.0))));
+        }
+        // The other fits show all of it.
+        for fit in [Fit::Contain, Fit::Stretch] {
+            assert_eq!(place(screen, tall, fit, Vec2::ZERO), place(screen, tall, fit, vec2(0.5, 0.5)));
         }
     }
 
     #[test]
     fn every_reason_is_one_sentence() {
         use Reason::*;
-        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath, StillReading, PlainPath, Hidden, Solid] {
+        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath, StillReading, PlainPath] {
             let t = r.text();
             assert!(t.ends_with('.') && !t.ends_with("..") && t.chars().next().unwrap().is_uppercase(), "{t}");
         }
