@@ -238,14 +238,80 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Resolve a bare executable name in absolute `PATH` directories only (skipping empty or
+/// relative entries and never searching the current working directory) [design]. On Windows
+/// only `.exe` files are resolved so script wrappers cannot shadow a binary.
+pub(crate) fn resolve_in_path(name: &str) -> Option<PathBuf> {
+    resolve_in_path_from(name, std::env::var_os("PATH").as_deref())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+fn resolve_in_path_from(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return None;
+    }
+    let path_env = path_env?;
+    let file_name = if cfg!(windows) {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        }
+    } else {
+        name.to_string()
+    };
+    for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(&file_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn explorer_exe_from(system_root: Option<&Path>, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if let Some(root) = system_root.filter(|r| r.is_absolute()) {
+        let candidate = root.join("explorer.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    resolve_in_path_from("explorer.exe", path_env)
+}
+
 fn open(target: &str) {
     #[cfg(windows)]
-    let r = Command::new("explorer").arg(target).spawn();
+    let program = {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR")).map(PathBuf::from);
+        explorer_exe_from(root.as_deref(), std::env::var_os("PATH").as_deref())
+    };
     #[cfg(target_os = "macos")]
-    let r = Command::new("open").arg(target).spawn();
+    let program = Some(PathBuf::from("/usr/bin/open")).filter(|p| p.is_file()).or_else(|| resolve_in_path("open"));
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let r = Command::new("xdg-open").arg(target).spawn();
-    if let Err(e) = r {
+    let program = resolve_in_path("xdg-open");
+    let Some(program) = program else {
+        eprintln!("launcher: could not open {target}: system opener executable was not found");
+        return;
+    };
+    if let Err(e) = Command::new(program).arg(target).spawn() {
         eprintln!("launcher: could not open {target}: {e}");
     }
 }
@@ -379,5 +445,41 @@ mod tests {
         ] {
             assert!(!is_web_url(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn resolve_in_path_skips_relative_and_cwd_entries() {
+        let root = std::env::temp_dir().join(format!("nvf-launcher-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let abs_dir = root.join("abs_bin");
+        let sys_root = root.join("win_root");
+        std::fs::create_dir_all(&abs_dir).unwrap();
+        std::fs::create_dir_all(&sys_root).unwrap();
+        let tool_file = if cfg!(windows) { "7z.exe" } else { "7z" };
+        let tool_path = abs_dir.join(tool_file);
+        std::fs::write(&tool_path, b"MZ").unwrap();
+        std::fs::write(sys_root.join("explorer.exe"), b"MZ").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let non_exec_dir = root.join("non_exec_bin");
+            std::fs::create_dir_all(&non_exec_dir).unwrap();
+            let non_exec = non_exec_dir.join(tool_file);
+            std::fs::write(&non_exec, b"text").unwrap();
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let skip_non_exec = std::env::join_paths([non_exec_dir.as_path(), abs_dir.as_path()]).unwrap();
+            assert_eq!(resolve_in_path_from("7z", Some(skip_non_exec.as_os_str())), Some(tool_path.clone()));
+        }
+
+        let rel_only = std::env::join_paths([Path::new("."), Path::new("relative_dir")]).unwrap();
+        assert_eq!(resolve_in_path_from("7z", Some(rel_only.as_os_str())), None);
+
+        let mixed = std::env::join_paths([Path::new("."), abs_dir.as_path()]).unwrap();
+        assert_eq!(resolve_in_path_from("7z", Some(mixed.as_os_str())), Some(tool_path));
+        assert_eq!(resolve_in_path_from("../7z", Some(mixed.as_os_str())), None);
+
+        assert_eq!(explorer_exe_from(Some(&sys_root), Some(rel_only.as_os_str())), Some(sys_root.join("explorer.exe")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

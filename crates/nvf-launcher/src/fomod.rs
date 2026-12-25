@@ -2095,9 +2095,11 @@ fn extract_external(src: &Path, dest: &Path) -> Result<(), String> {
     let mut last = String::new();
     let mut missing = true;
     'tools: for Tool { lister, listings, names, bin, args } in &attempts {
+        let Some(lister_path) = crate::launch::resolve_in_path(lister) else { continue 'tools };
+        let Some(bin_path) = crate::launch::resolve_in_path(bin) else { continue 'tools };
         let mut outputs = Vec::new();
         for list_args in listings {
-            match Command::new(lister).args(list_args).output() {
+            match Command::new(&lister_path).args(list_args).output() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'tools,
                 Err(e) => return Err(format!("{lister}: {e}")),
                 Ok(out) if !out.status.success() => {
@@ -2118,7 +2120,7 @@ fn extract_external(src: &Path, dest: &Path) -> Result<(), String> {
         }
         // An outside tool says nothing about how far it is: the bar has no end while it runs.
         progress_unknown();
-        match run_stoppable(bin, args) {
+        match run_stoppable(&bin_path, args) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) if stopped() => return Err(STOPPED.into()),
             Err(e) => return Err(format!("{bin}: {e}")),
@@ -2144,7 +2146,7 @@ const TOOL_ERR_MAX: usize = 64 * 1024;
 /// unexpected question gets end of input; nothing fills a pipe), and stderr is read by a thread
 /// of its own that is never waited for after a kill, since a program the tool started may keep
 /// that pipe open.
-fn run_stoppable(bin: &str, args: &[String]) -> std::io::Result<(bool, String)> {
+fn run_stoppable(bin: &Path, args: &[String]) -> std::io::Result<(bool, String)> {
     use std::io::Read as _;
     use std::process::Stdio;
     let mut child = Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
