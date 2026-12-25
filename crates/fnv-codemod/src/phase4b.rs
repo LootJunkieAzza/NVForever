@@ -539,26 +539,43 @@ fn validate_label(s: &str, field: &str, max_len: usize) -> Result<(), String> {
 }
 
 pub fn validate_asset_path(path: &str, field: &str) -> Result<(), String> {
-    if path.is_empty()
+    // #8192: `game:/...` names a game-data file; validate its remainder.
+    let rest = path.strip_prefix(crate::phase2a::GAME_ASSET_PREFIX).unwrap_or(path);
+    if rest.is_empty()
         || path.len() > MAX_ASSET_PATH_BYTES
-        || path.contains('\0')
-        || path.starts_with('/')
-        || path.starts_with('\\')
-        || path.contains("..")
-        || path.contains(':')
+        || rest.contains(['\0', ':', '\\'])
+        || rest.starts_with('/')
     {
         return Err(format!(
-            "{field} must be a safe relative package path ({path:?})"
+            "{field} must be a safe relative package or game:/ path ({path:?})"
         ));
     }
-    Ok(())
+    if rest.len() != path.len() {
+        crate::phase2a::require_scoped_game_asset_api(path)
+            .map_err(|e| format!("{field}: {e}"))?;
+    }
+    crate::phase2a::validate_path_segments(rest, field)
 }
 
-fn validate_audio_asset(path: &str, field: &str) -> Result<(), String> {
+/// A destructible's mesh: the rule of the glTF loader that reads it
+/// (`assets/...` or `game:/...`, `.glb`/`.gltf`), so a path that could never
+/// load is refused at the call; `.nif` models are tracked in #8779.
+fn validate_gltf_asset(path: &str, field: &str) -> Result<(), String> {
+    if path.to_ascii_lowercase().ends_with(".nif") {
+        return Err(format!(
+            "{field} must be a .glb or .gltf asset (.nif models are not loaded yet, #8779)"
+        ));
+    }
+    crate::phase2a::validate_asset_path(path, &[".glb", ".gltf"], false, field)
+}
+
+/// An audio path of this phase (radio, music stems, cutscenes, fracture
+/// sounds): package-relative or `game:/...`, `.ogg`/`.wav` only.
+pub fn validate_audio_asset(path: &str, field: &str) -> Result<(), String> {
     validate_asset_path(path, field)?;
     let lower = path.to_ascii_lowercase();
     if !(lower.ends_with(".ogg") || lower.ends_with(".wav")) {
-        return Err(format!("{field} must be a .ogg or .wav package asset"));
+        return Err(format!("{field} must be a .ogg or .wav package or game:/ asset"));
     }
     Ok(())
 }
@@ -753,7 +770,7 @@ pub fn validate_destructible(spec: &DestructibleSpec) -> Result<(), String> {
         }
         prev_threshold = stage.hp_threshold;
         if let Some(asset) = &stage.replacement_asset {
-            validate_asset_path(asset, "stage.replacement_asset")?;
+            validate_gltf_asset(asset, "stage.replacement_asset")?;
         }
         if let Some(sound) = &stage.sound_asset {
             validate_audio_asset(sound, "stage.sound_asset")?;
@@ -769,7 +786,7 @@ pub fn validate_destructible(spec: &DestructibleSpec) -> Result<(), String> {
             ));
         }
         if let Some(asset) = &debris.chunk_asset {
-            validate_asset_path(asset, "debris.chunk_asset")?;
+            validate_gltf_asset(asset, "debris.chunk_asset")?;
         }
         if !debris.impulse_scale.is_finite() || !(0.0..=100.0).contains(&debris.impulse_scale) {
             return Err("debris.impulse_scale must be in 0..=100".into());

@@ -332,7 +332,7 @@ fn script_entries_parse_and_bad_kinds_reject_the_source() {
 
     // An unsupported script release leaves the compiled release installable.
     for runtime in ["luau", "script-host"] {
-        for (api, runs) in [("0.1", true), ("0.3.1", true), ("0.4", true), ("0.99", false)] {
+        for (api, runs) in [("0.1", true), ("0.3.1", true), ("0.4", true), ("0.4.1", true), ("0.99", false)] {
             let mut index = valid_index();
             let mut entry = script_entry("script-mod");
             entry["runtime"] = json!(runtime);

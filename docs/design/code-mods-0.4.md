@@ -165,8 +165,8 @@ Tags follow the charter: **[documented]** and **[observed]** cite their source;
     `0.0..=1_000_000.0`.
   - `stages`: `<= MAX_FRACTURE_STAGES` (`8`) stages with strictly descending
     `hp_threshold` in `[0, max_hp)`, optional `.glb`/`.gltf`
-    `replacement_asset`, optional `.ogg`/`.wav` `sound_asset`, and optional
-    `vfx_id`.
+    `replacement_asset` (under `assets/`, or `game:/` at `0.4.1`), optional
+    `.ogg`/`.wav` `sound_asset`, and optional `vfx_id`.
   - Debris quotas: `1..=MAX_DEBRIS_CHUNKS_PER_PROP` (`24`) chunks per prop,
     `MAX_ACTIVE_DEBRIS_GLOBAL = 128` active chunks globally, `impulse_scale` in
     `0.0..=100.0`, `lifetime_secs` in `0.25..=60.0`.
