@@ -776,8 +776,8 @@ fn shown_value(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool_kit::headless::Headless;
-    use crate::tool_kit::window::{Shown, ToolWindow};
+    use crate::headless::Headless;
+    use crate::window::{Shown, ToolWindow};
 
     #[derive(Default, Debug, PartialEq)]
     struct Got {

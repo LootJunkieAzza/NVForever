@@ -5,7 +5,7 @@
 
 use super::look::Look;
 use super::theme;
-use crate::interface;
+use nvf_play::interface;
 use bevy_egui::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Theme};
 
 /// The view's size in units.
@@ -44,12 +44,14 @@ impl Headless {
     pub fn pass<R>(&self, events: Vec<Event>, mut ui: impl FnMut(&egui::Context) -> R) -> R {
         let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEW)), events, ..Default::default() };
         let mut kept = None;
-        let _ = self.ctx.run_ui(raw, |root| {
+        let mut output = self.ctx.run_ui(raw, |root| {
             let r = ui(root.ctx());
             if kept.is_none() && !root.ctx().will_discard() {
                 kept = Some(r);
             }
         });
+        // There is no renderer to upload texture changes in a headless pass.
+        output.textures_delta.clear();
         kept.expect("egui kept no pass")
     }
 
@@ -64,7 +66,8 @@ impl Headless {
             }
         }
         let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEW)), ..Default::default() };
-        let output = self.ctx.run_ui(raw, |root| ui(root.ctx()));
+        let mut output = self.ctx.run_ui(raw, |root| ui(root.ctx()));
+        output.textures_delta.clear();
         let mut out = Vec::new();
         for clipped in &output.shapes {
             collect(&clipped.shape, &mut out);

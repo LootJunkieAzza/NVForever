@@ -5900,7 +5900,6 @@ version = "0.10.1"
 dependencies = [
  "arboard",
  "bevy",
- "bevy_egui",
  "bevy_winit",
  "directories",
  "fnv-actor",
@@ -6006,6 +6005,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-tool-kit"
+version = "0.10.1"
+dependencies = [
+ "bevy",
+ "bevy_egui",
+ "fnv-util",
+ "nvf-play",
+]
+
+[[package]]
 name = "nvf-viewer"
 version = "0.10.1"
 dependencies = [
@@ -6072,6 +6081,7 @@ dependencies = [
  "nvf-rtgi-live",
  "nvf-signal",
  "nvf-signal-server",
+ "nvf-tool-kit",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
  "objc2-metal-fx",
