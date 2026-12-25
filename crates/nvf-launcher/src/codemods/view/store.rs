@@ -5,9 +5,9 @@ use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
 use eframe::egui::{text::LayoutJob, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
 
-const CARD_HEIGHT: f32 = 206.0;
+const CARD_HEIGHT: f32 = 190.0;
 const GAP: f32 = 8.0;
-const PICTURE_HEIGHT: f32 = 48.0;
+const PICTURE_HEIGHT: f32 = 36.0;
 const SWITCH_WIDTH: f32 = 110.0;
 const CHANGED: &str = "Changed without a new version";
 const NO_MATCH: &str = "No code mods match these filters.";
@@ -898,7 +898,7 @@ fn draw_card(
         picture.center(),
         egui::Align2::CENTER_CENTER,
         initial,
-        crate::fonts::title(30.0),
+        crate::fonts::title(24.0),
         if card.opens { p.accent_text } else { p.weak },
     );
     let strong = if card.opens { p.text } else { p.weak };
