@@ -1507,7 +1507,7 @@ fn spawn_prompt(root: &mut ChildSpawnerCommands, (amount, most): (i32, i32), wor
 pub(crate) fn view_with_effects(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &Open, forms: Option<&mut EffectForms>) -> View {
     let mut v = view(rt, sim, open);
     let output = v.rows.get(v.selected).and_then(|r| rt.game.data.recipe(r.recipe)).and_then(|r| r.outputs.first().copied()).map(|o| o.0);
-    v.effects = output.zip(forms).and_then(|(o, f)| effects_of(sim, f, o));
+    v.effects = output.zip(forms).and_then(|(o, f)| effects_of(sim, &rt.game, f, o));
     v
 }
 
@@ -1627,11 +1627,11 @@ fn draw(
 
 /// An item's effects as the Pip-Boy's ITEMS page writes them: an aid item's own, an
 /// apparel's or a weapon's enchantment's.
-fn effects_of(sim: &SimState, forms: &mut crate::pipboy::stats::read::Forms, item: FormId) -> Option<String> {
+fn effects_of(sim: &SimState, game: &fnv_game::Game<'_>, forms: &mut crate::pipboy::stats::read::Forms, item: FormId) -> Option<String> {
     use crate::pipboy::stats::model::{changes_text, Change};
     let aid = sim.forms.item(item).is_some_and(|it| it.kind == fnv_sim::forms::ItemKind::Aid);
-    let ench = if aid { Some(item.0) } else { forms.item_ench(item.0) }?;
-    let e = forms.ench(ench);
+    let ench = if aid { Some(item.0) } else { forms.live_item_ench(Some(game), item.0) }?;
+    let e = forms.live_ench(Some(game), ench);
     if e.changes.is_empty() {
         return None;
     }

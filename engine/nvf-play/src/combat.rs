@@ -6493,7 +6493,7 @@ fn remote_hit_items(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimS
     let more = hit.more;
     with_world(rt, sim, |rt| {
         if let Some(blast) = more.blast {
-            return blast_effect(&c.forms, hit.weapon, blast).into_iter().collect();
+            return blast_effect(&c.forms, Some(&rt.game), hit.weapon, blast).into_iter().collect();
         }
         let unarmed = hit.weapon.is_none() || hit.weapon == c.fists;
         let mut items = hit_effects::hit_items(&c.forms, &rt.game, Some(by), hit.weapon, unarmed, None, &mut stats.hit_effects);
@@ -6514,11 +6514,12 @@ fn remote_hit_items(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimS
 /// round has its own), or with none (a grenade, a mine, a charge). `None` for any other
 /// pair: a hit from another game gets a blast's effect only from a weapon that has that
 /// blast [design].
-pub(crate) fn blast_effect(forms: &CombatForms, weapon: Option<FormId>, blast: FormId) -> Option<FormId> {
+pub(crate) fn blast_effect(forms: &CombatForms, game: Option<&fnv_game::Game<'_>>, weapon: Option<FormId>, blast: FormId) -> Option<FormId> {
     let id = weapon?;
     let w = forms.weapons.get(&id)?;
     let sets_off = std::iter::once(None).chain(forms.ammo_choices(w).into_iter().map(Some)).any(|a| forms.chain_with(id, w, a).explosion == Some(blast));
-    forms.explosions.get(&blast).filter(|_| sets_off)?.enchantment
+    let record = forms.explosions.get(&blast).filter(|_| sets_off)?.enchantment;
+    game.map_or(record, |g| g.object_effect_or(blast, record))
 }
 
 /// The fatigue a shot of `weapon` loaded with `ammo` takes, by the ammunition's Fatigue
@@ -7421,7 +7422,7 @@ fn melee(
             if !sim.is_actor(r.0) && sim.present(r.0) {
                 let info = HitInfo { attacker: Some(FormId::PLAYER_REF), weapon: Some(id), location: -1, ..HitInfo::default() };
                 let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
-                let items: Vec<FormId> = c.forms.weapons.get(&id).and_then(|w| w.enchantment).into_iter().collect();
+                let items: Vec<FormId> = hit_effects::object_effect(&c.forms, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id).into_iter().collect();
                 let ran = ran | script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.magic_effect_hits(r, &items, Some(FormId::PLAYER_REF))));
                 let a = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
                 let h = HitInput { weapon: &w, projectiles: 1, condition: weapon_condition, ammo_effects: &[], part: HitPart::default(), power: power_mult };
@@ -7709,7 +7710,7 @@ fn gas_hit(c: &Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: 
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return };
     let attacker = attacker.filter(|a| *a != FormId(0));
     let weapon = weapon.filter(|w| *w != FormId(0));
-    let items: Vec<FormId> = weapon.and_then(|w| c.forms.weapons.get(&w)).and_then(|w| w.enchantment).into_iter().collect();
+    let items: Vec<FormId> = weapon.and_then(|w| hit_effects::object_effect(&c.forms, Some(&rt.game), w)).into_iter().collect();
     let (ran, dummy) = with_world(rt, sim, |rt| {
         let info = HitInfo { attacker, weapon, location: -1, ..HitInfo::default() };
         let ran = rt.game.hit_object(r, info) | rt.game.magic_effect_hits(r, &items, attacker);
@@ -8924,6 +8925,10 @@ fn fly(
             }
             continue;
         };
+        // The blast's object effect as scripts changed it (`SetObjectEffect`, #9747).
+        if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
+            x.enchantment = rt.game.object_effect_or(id, x.enchantment);
+        }
         let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
         // Splash Damage's Adjust Explosion Radius, for the cause's blasts (the player's
         // and its teammates'; perk-entry-points.md §8).
@@ -9275,6 +9280,7 @@ fn fly(
         let Some(mut w) = w else { continue };
         script_weapon_critical_damage(game_ref, id, &mut w);
         script_weapon_on_hit(game_ref, id, &mut w);
+        w.enchantment = game_ref.map_or(w.enchantment, |g| g.object_effect_or(id, w.enchantment));
         if let Some(s) = &shot {
             w.base_damage = s.damage.round() as i32;
         }
@@ -9402,7 +9408,7 @@ fn fly(
                 let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
                 // The weapon's object effect reaches the object: its OnMagicEffectHit
                 // blocks (the Vault 22 traps catch the flamer's burn this way).
-                let items: Vec<FormId> = c.forms.weapons.get(&id).and_then(|w| w.enchantment).into_iter().collect();
+                let items: Vec<FormId> = w.enchantment.into_iter().collect();
                 let ran = ran | script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.magic_effect_hits(r, &items, Some(shooter))));
                 // A destructible object takes the hit's damage (no armour) (step C7).
                 let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);

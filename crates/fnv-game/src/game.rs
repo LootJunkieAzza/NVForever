@@ -842,6 +842,10 @@ pub struct ActiveEffect {
     /// value change and no script running (aid-items.md §13).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub inactive: bool,
+    /// It started from an entry a script had changed or added, not from the record's: its
+    /// magnitude, duration and base effect are its own (aid-items.md §13 item 10).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub scripted: bool,
     #[serde(skip)]
     pub aid_state: AidEffectState,
 }
@@ -4322,6 +4326,9 @@ pub struct Session {
     /// intentional typed/raw load-reset policy in `combat-style-session.md`),
     /// transient clones, array values, and dynamic `0xFF` ref values].
     base_field_overrides: Vec<((FormId, String), fnv_script::vm::XVal)>,
+    /// The effect list edits of the loaded plugins' magic items (`SetNthEffectTraitNumeric`,
+    /// `SetNthEffectBase`, `AddNewEffect`, `RemoveNthEffect`).
+    effect_edits: crate::ext_state::nvse_jip14::EffectEdits,
     /// Loaded plugin base-form `ACBS/flags` overrides (`OtherState::acbs_flags`),
     /// kept synchronized with `base_field_overrides["ACBS/flags"]`.
     acbs_flags: std::collections::HashMap<FormId, u32>,
@@ -7252,7 +7259,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, lev_actors: std::mem::take(&mut self.other.lev_actors), lev_flags: std::mem::take(&mut self.other.lev_flags), ..session }
+        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, effect_edits: self.take_effect_edits(), acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, lev_actors: std::mem::take(&mut self.other.lev_actors), lev_flags: std::mem::take(&mut self.other.lev_flags), ..session }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -7287,6 +7294,7 @@ impl<'a> Game<'a> {
         self.other.acbs_flags = s.acbs_flags;
         self.actor_flags_gen += 1;
         self.other.power_armor = s.power_armor;
+        self.put_effect_edits(s.effect_edits);
         for ((form, key), val) in s.base_field_overrides {
             match (key.as_str(), &val) {
                 ("ACBS/flags", fnv_script::vm::XVal::Num(x)) if x.is_finite() => {
@@ -7827,7 +7835,7 @@ impl<'a> Game<'a> {
         if !has_block && self.handlers.is_empty() {
             return false;
         }
-        let effects: Vec<FormId> = items.iter().filter_map(|i| self.data.effect_items.get(i)).flatten().map(|e| e.effect).collect();
+        let effects: Vec<FormId> = items.iter().flat_map(|i| self.effect_list(*i).iter().map(|e| e.effect).collect::<Vec<_>>()).collect();
         let mut ran = false;
         for e in effects {
             ran |= self.ref_event(target, event::ON_MAGIC_EFFECT_HIT, Some(Value::Ref(e.0)), caster);
@@ -11248,6 +11256,9 @@ impl<'a> Game<'a> {
                 usage,
                 worn: mods.worn,
                 inactive: !pass,
+                scripted: data.effect_items.get(&self.unclone(source)).and_then(|own| own.get(index)).is_none_or(|own| {
+                    (own.effect, own.magnitude, own.duration) != (e.effect, e.magnitude, e.duration)
+                }),
                 aid_state: proof,
             });
             self.emit(EventKind::EffectStarted { id, target, source, effect: e.effect });
@@ -13640,6 +13651,7 @@ mod effect_lookup_tests {
             usage: 0.0,
             worn: None,
             inactive: false,
+            scripted: false,
             aid_state: Default::default(),
         }
     }

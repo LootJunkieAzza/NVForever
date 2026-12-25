@@ -161,11 +161,11 @@ fn weapon_forms() -> (CombatForms, FormId, FormId, FormId, FormId) {
 #[test]
 fn a_blasts_effect_is_read_only_for_a_weapon_that_can_set_it_off() {
     let (f, launcher, grenade, expl, ench) = weapon_forms();
-    assert_eq!(blast_effect(&f, Some(launcher), expl), Some(ench), "a launcher's round sets it off");
-    assert_eq!(blast_effect(&f, Some(grenade), expl), Some(ench), "a grenade has no ammunition and sets it off");
-    assert_eq!(blast_effect(&f, Some(launcher), FormId(0x999)), None, "an explosion it cannot set off");
-    assert_eq!(blast_effect(&f, None, expl), None, "no weapon");
-    assert_eq!(blast_effect(&f, Some(FormId(0x777)), expl), None, "not a weapon");
+    assert_eq!(blast_effect(&f, None, Some(launcher), expl), Some(ench), "a launcher's round sets it off");
+    assert_eq!(blast_effect(&f, None, Some(grenade), expl), Some(ench), "a grenade has no ammunition and sets it off");
+    assert_eq!(blast_effect(&f, None, Some(launcher), FormId(0x999)), None, "an explosion it cannot set off");
+    assert_eq!(blast_effect(&f, None, None, expl), None, "no weapon");
+    assert_eq!(blast_effect(&f, None, Some(FormId(0x777)), expl), None, "not a weapon");
 }
 
 #[test]
@@ -358,6 +358,42 @@ fn a_relayed_headshot_wears_the_helmet_like_the_equivalent_body_shot() {
         assert!((helmet - armor_condition(a, VEST)).abs() < 1e-6);
         assert_eq!(armor_condition(a, HELMET), helmet);
     });
+}
+
+/// #9747: a hit applies the object effect a script gave the weapon, with the magnitude a
+/// script gave the effect, and none when a script took it off.
+#[test]
+fn a_hit_applies_the_object_effect_a_script_gave_the_weapon() {
+    let started = |a: &App| a.world().resource::<ScriptState>().rt.as_ref().unwrap().game.effects.iter().filter(|e| e.target == TARGET).map(|e| (e.source, e.magnitude)).collect::<Vec<_>>();
+    let mut given = app();
+    query(&mut given, "SetObjectEffect RemoteHitGun RemoteHitBurning\nSetNthEffectTraitNumeric RemoteHitBurning 0 0 9");
+    send(&mut given, GUN, HitMore::default());
+    assert_eq!(started(&given), [(BURNING, 9)], "a plain gun burns now");
+    let mut taken = app();
+    query(&mut taken, "SetObjectEffect RemoteHitFlamer");
+    send(&mut taken, FLAMER, HitMore::default());
+    assert!(started(&taken).is_empty(), "the flamer burns no more");
+}
+
+/// #9747: so does a blast: the explosion's object effect a script gave it counts, for a
+/// weapon that can set it off.
+#[test]
+fn a_blast_applies_the_object_effect_a_script_gave_the_explosion() {
+    let (f, launcher, _, expl, ench) = weapon_forms();
+    let mut a = app();
+    let mut script = a.world_mut().resource_mut::<ScriptState>();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    assert_eq!(blast_effect(&f, Some(game), Some(launcher), expl), Some(ench), "no script changed it");
+    // The explosion of these forms is no record of the game's: a clone of a gun stands in.
+    let XVal::Ref(clone) = game.run_query("Begin Function {}\nref r\nlet r := TempCloneForm RemoteHitGun\nSetObjectEffect r RemoteHitBurning\nSetFunctionValue r\nEnd", RunCtx::default()).unwrap() else { panic!("a clone") };
+    let mut f = f;
+    let blast = f.explosions[&expl].clone();
+    f.explosions.insert(FormId(clone), blast);
+    for p in f.projectiles.values_mut().filter(|p| p.explosion.is_some()) {
+        p.explosion = Some(FormId(clone));
+    }
+    assert_eq!(blast_effect(&f, Some(game), Some(launcher), FormId(clone)), Some(BURNING));
+    assert_eq!(blast_effect(&f, Some(game), None, FormId(clone)), None);
 }
 
 /// #6327: a guest's kill landed through a relayed hit gives the guest the kill's whole XP

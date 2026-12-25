@@ -586,6 +586,12 @@ impl Game<'_> {
         self.object_effect_override_with_orig(form, self.unclone(form))
     }
 
+    /// The object effect a hit with weapon `form`, or its blast, applies: a live
+    /// `SetObjectEffect`'s, else `record`, the one the engine read for it (#9747).
+    pub fn object_effect_or(&self, form: FormId, record: Option<FormId>) -> Option<FormId> {
+        self.object_effect_override(form).unwrap_or(record)
+    }
+
     /// Effective object effect (`EITM`) of a form (`ARMO`, `WEAP`, `EXPL`, …), preferring
     /// a live `SetObjectEffect` session override on the form or its `TempCloneForm`
     /// original before falling back to authored record data. Returns `None` when cleared

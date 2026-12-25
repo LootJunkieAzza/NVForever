@@ -599,3 +599,24 @@ fn zero_and_hidden_variable_changes_are_not_shown() {
     assert!(shown_change(61, 5.0), "EMP Resistance is shown");
     assert!(shown_change(72, 1.0), "Ignore Crippled Limbs is shown");
 }
+
+/// #9747: the ITEMS card and the EFF list tell an enchantment's effects as scripts changed
+/// them.
+#[test]
+fn the_pages_tell_the_effects_scripts_changed() {
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([plugin()]));
+    let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+    let mut forms = Forms::new(lo, schema);
+    let mut script = ScriptState::over_plugins(plugins);
+    let g = &mut script.rt.as_mut().unwrap().game;
+    let hat = forms.item_ench(HAT).unwrap();
+    let was = forms.ench(hat);
+    let now = forms.live_ench(Some(g), hat);
+    assert_eq!((&now.changes, &now.effects), (&was.changes, &was.effects));
+    g.run_query(&format!("Begin Function {{}}\nref h\nref e\nlet h := StringToRef \"{HAT:08X}\"\nlet e := StringToRef \"{hat:08X}\"\nSetNthEffectTraitNumeric e 0 0 9\nSetObjectEffect h\nEnd"), Default::default()).unwrap();
+    let now = forms.live_ench(Some(g), hat);
+    assert_eq!((now.changes[0].1, now.changes.len(), &now.name), (9.0, was.changes.len(), &was.name));
+    assert_eq!(forms.live_item_ench(Some(g), HAT), None);
+    assert_eq!(forms.live_item_ench(None, HAT), Some(hat));
+}
