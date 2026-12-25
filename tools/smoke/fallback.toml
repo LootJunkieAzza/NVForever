@@ -51,7 +51,7 @@ scenarios = ["pause-mods-page", "pause-mods-page-jam", "pause-mods-json-menu"]
 name = "dependencies"
 always = true
 why = "#7893: a lock-file or workspace change (a dependency's version, a profile) selected no scenario or a few; it changes every build: the game starts, loads, plays and saves, and the tools read the data."
-paths = ["Cargo.lock", "Cargo.toml", "engine/Cargo.lock", "engine/Cargo.toml", ".cargo/config.toml"]
+paths = ["Cargo.lock", "Cargo.toml", "engine/Cargo.lock", "engine/Cargo.toml", "engine/.config/hakari.toml", "engine/workspace-hack/", ".cargo/config.toml"]
 scenarios = [
   "load-phases-goodsprings", "new-game-pipeline-gate", "tiles-hud-hardcore", "save-write", "save-load",
   "esm-coverage", "script-sweep",
@@ -260,3 +260,7 @@ none = "The model viewer is a program of its own; no smoke scenario starts it."
 [[crate]]
 dir = "engine/nvforever"
 baseline = ["load-phases-goodsprings", "new-game-pipeline-gate", "frame-generation", "save-write", "save-load"]
+
+[[crate]]
+dir = "engine/workspace-hack"
+none = "Cargo feature-unification workspace-hack crate (cargo-hakari); no runtime code of its own."

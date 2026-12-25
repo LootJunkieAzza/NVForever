@@ -79,6 +79,7 @@ unsafe-libopus = "0.2"
 # for atomic, no-replace publication of imported saves.
 directories = "6"
 tempfile = "3"
+workspace-hack = { version = "0.10", path = "../workspace-hack" }
 
 # The console's paste (clipboard.rs) reads the Windows clipboard directly, as Bevy's
 # clipboard is off: the version nvforever already builds (docs/design/dependencies.md).
