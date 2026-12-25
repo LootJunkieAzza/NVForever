@@ -618,18 +618,12 @@ pub fn plugin_path_in(data: &Path, roots: &[PathBuf], name: &str) -> PathBuf {
 /// plugin left there loose, outside any mod folder, as editor mode saves one
 /// (`nvf-play` `editor.rs`), and as main read the mods folder.
 pub fn layered_plugin_files(layers: &[PathBuf], mods_top: Option<&Path>) -> std::collections::HashMap<String, PathBuf> {
-    layered_plugin_files_with(layers, mods_top, plugins_in_tree)
-}
-
-/// [`layered_plugin_files`] with the plugins of a mod folder given by `listing` (called with the
-/// folder, and to answer as [`plugins_in_tree`] does), for a caller that has them already.
-pub fn layered_plugin_files_with(layers: &[PathBuf], mods_top: Option<&Path>, listing: impl Fn(&Path) -> Vec<(String, PathBuf)>) -> std::collections::HashMap<String, PathBuf> {
     let mut found = std::collections::HashMap::new();
     for layer in layers.iter().rev() {
         // A layer is a mod's content root, `<Name>/Data` when it has one. The launcher lists
         // a mod's plugins from `<Name>` itself, so they are found there too.
         let folder = if layer.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Data")) { layer.parent().unwrap_or(layer) } else { layer.as_path() };
-        let mut listed = listing(folder);
+        let mut listed = plugins_in_tree(folder);
         listed.sort_by_key(|(_, path)| path.components().count());
         for (name, path) in listed {
             found.entry(name.to_ascii_lowercase()).or_insert(path);
@@ -819,6 +813,28 @@ mod tests {
         let parallel = began.elapsed();
         println!("{} plugins: one after another {} ms, side by side {} ms", one.len(), serial.as_millis(), parallel.as_millis());
         assert_eq!(one, both);
+    }
+
+    #[test]
+    fn plugin_walk_side_by_side_matches_one_after_another() {
+        let t = std::env::temp_dir().join(format!("nvf-walk-side-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        // Two mod folders with one plugin name in different case, a loose plugin at the top,
+        // a folder the walk skips, and a deeper copy of a name a shallower one already has.
+        for (dir, file) in [("One", "A.esp"), ("One", "Only1.esp"), ("Two", "a.ESP"), ("Two", "Only2.esm"), ("Two/sub", "Only1.esp"), ("docs", "Skipped.esp"), ("One/docs", "Skipped2.esp")] {
+            std::fs::create_dir_all(t.join(dir)).unwrap();
+            std::fs::write(t.join(dir).join(file), dir).unwrap();
+        }
+        std::fs::write(t.join("Loose.esp"), "top").unwrap();
+        std::fs::write(t.join("Note.txt"), "no").unwrap();
+        let (mut one, mut both) = (Vec::new(), Vec::new());
+        walk_plugins(&t, 32, &mut one);
+        walk_plugins_side_by_side(&t, 32, &mut both);
+        assert_eq!(one, both);
+        let mut lower: Vec<String> = one.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
+        lower.sort();
+        assert_eq!(lower, ["a.esp", "loose.esp", "only1.esp", "only2.esm"], "one copy of each name, none from docs");
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     fn names(v: &[&str]) -> Vec<String> {

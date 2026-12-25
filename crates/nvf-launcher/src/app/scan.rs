@@ -563,6 +563,29 @@ mod tests {
     }
 
     #[test]
+    fn read_folders_side_by_side_matches_one_after_another() {
+        let (home, root) = home("side");
+        let mods = home.mods();
+        // Two folders with one plugin name in different case, a loose plugin at the top of the
+        // mods folder, a skipped `docs` folder, and a name whose folder is gone.
+        for (dir, file) in [("One", "A.esp"), ("Two", "a.ESP"), ("Two", "B.esm"), ("docs", "Skipped.esp")] {
+            std::fs::create_dir_all(mods.join(dir)).unwrap();
+            std::fs::write(mods.join(dir).join(file), dir).unwrap();
+        }
+        std::fs::write(mods.join("Loose.esp"), "top").unwrap();
+        let names: Vec<String> = ["One", "Gone", "Two", "docs"].iter().map(|s| s.to_string()).collect();
+        let together = read_folders(&home, &mods, &names);
+        let one_by_one: Vec<Option<Read>> = names.iter().map(|n| read_folder(&home, &mods, n)).collect();
+        assert_eq!(one_by_one, together);
+        assert!(together[1].is_none(), "the folder that is gone");
+        assert_eq!(together[0].as_ref().map(|r| r.listed.clone()), Some(vec!["A.esp".to_string()]));
+        assert_eq!(together[2].as_ref().map(|r| r.listed.clone()), Some(vec!["B.esm".to_string(), "a.ESP".to_string()]));
+        // A folder named `docs` is read when a row names it; only a walk inside a folder skips one.
+        assert_eq!(together[3].as_ref().map(|r| r.listed.clone()), Some(vec!["Skipped.esp".to_string()]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_folder_named_in_another_case_than_its_row_is_found_not_gone() {
         let (home, root) = home("case");
         std::fs::create_dir_all(home.mods().join("Foo")).unwrap();
