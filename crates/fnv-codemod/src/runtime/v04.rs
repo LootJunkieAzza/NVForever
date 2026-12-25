@@ -21,10 +21,11 @@ use crate::phase4c_world::{self, Phase4cWorldCommand, Phase4cWorldHost, Phase4cW
 
 use fnv_codemod_wit::v04 as wit_v04;
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
-    events_v04, external_bridge, motion_debug, motion_kernels, motion_types, movement_control,
-    physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
-    world_destruct,
+    anim_assets, anim_events, anim_ik_v04, box_queries, camera_cinematic, combat_vats,
+    dialogue_v04, events_v04, external_bridge, first_person, first_person_feel, greybox,
+    motion_debug, motion_kernels, motion_types, movement_control, physical_rig, player_gait,
+    pose_control, procedural_gfx, radio_audio, third_person_body, third_person_camera,
+    vfx_render_v04, world_builder_v04, world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -265,6 +266,25 @@ impl pose_control::Host for Data {
     }
 }
 
+impl Data {
+    /// A movement claim in `mode` (`claim-movement`, `claim-full-movement`).
+    fn claim_movement_in(
+        &mut self,
+        actor: u32,
+        mode: RootMotionMode,
+    ) -> Result<movement_control::MovementClaim, types::Error> {
+        let token = self.claim(
+            "movement-control",
+            "anim.movement",
+            actor,
+            HandleKind::MovementClaim,
+            phase4a::MAX_MOVEMENT_CLAIMS_PER_MOD,
+            |token| Phase4aCommand::ClaimMovement { token, actor, mode },
+        )?;
+        Ok(movement_control::MovementClaim { token })
+    }
+}
+
 impl movement_control::Host for Data {
     fn claim_movement(
         &mut self,
@@ -275,15 +295,16 @@ impl movement_control::Host for Data {
             movement_control::RootMotionMode::ModDisplacement => RootMotionMode::ModDisplacement,
             movement_control::RootMotionMode::EngineVelocity => RootMotionMode::EngineVelocity,
         };
-        let token = self.claim(
-            "movement-control",
-            "anim.movement",
-            actor,
-            HandleKind::MovementClaim,
-            phase4a::MAX_MOVEMENT_CLAIMS_PER_MOD,
-            |token| Phase4aCommand::ClaimMovement { token, actor, mode },
-        )?;
-        Ok(movement_control::MovementClaim { token })
+        self.claim_movement_in(actor, mode)
+    }
+
+    /// `mod-velocity` (§32): a new function, not a mode, so 0.4 components built
+    /// before it still link.
+    fn claim_full_movement(
+        &mut self,
+        actor: u32,
+    ) -> Result<movement_control::MovementClaim, types::Error> {
+        self.claim_movement_in(actor, RootMotionMode::ModVelocity)
     }
 
     fn release_movement(
@@ -530,6 +551,114 @@ impl motion_debug::Host for Data {
             text,
             color: from_rgba(color),
         });
+    }
+}
+
+impl Data {
+    /// `box-queries` runs where `physics-movement` does: `physics.write`, either
+    /// instance, not in a hook.
+    fn box_query_stage(&self) -> Result<(), types::Error> {
+        self.v04_read_stage("box-queries", "physics.write")?;
+        if self.in_hook {
+            return Err(wrong_stage("box-queries imports cannot run in a hook"));
+        }
+        Ok(())
+    }
+}
+
+impl box_queries::Host for Data {
+    fn sweep_box(
+        &mut self,
+        center: types::Vec3,
+        half_extents: types::Vec3,
+        delta: types::Vec3,
+    ) -> Result<Option<box_queries::BoxHit>, types::Error> {
+        self.box_query_stage()?;
+        let (center, half, delta) = (from_vec3(center), from_vec3(half_extents), from_vec3(delta));
+        crate::phase2b::validate_box_query(center, half, Some(delta)).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(None);
+        };
+        let hit = host.sweep_box(center, half, delta).map_err(failed)?;
+        Ok(hit.map(|h| box_queries::BoxHit {
+            distance: h.distance,
+            point: to_vec3(h.point),
+            normal: to_vec3(h.normal),
+            hit_ref: h.hit_ref,
+        }))
+    }
+
+    fn overlap_box(&mut self, center: types::Vec3, half_extents: types::Vec3) -> Result<bool, types::Error> {
+        self.box_query_stage()?;
+        let (center, half) = (from_vec3(center), from_vec3(half_extents));
+        crate::phase2b::validate_box_query(center, half, None).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(false);
+        };
+        host.overlap_box(center, half).map_err(failed)
+    }
+}
+
+impl first_person::Host for Data {
+    fn set_first_person_body(&mut self, claim: pose_control::PoseClaim, on: bool) -> Result<(), types::Error> {
+        self.v04_claim_stage("first-person", "anim.pose")?;
+        let token = HandleToken::new(claim.token).ok_or_else(|| invalid_arg("claim token cannot be 0"))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.handles().get(&owner, token, HandleKind::PoseClaim).map_err(handle_error)?;
+        state.record_phase4a_command(&owner, Phase4aCommand::SetFirstPersonBody { token, on });
+        Ok(())
+    }
+
+    fn place_eye(&mut self, actor: u32, eye: first_person::Eye) -> Result<(), types::Error> {
+        self.v04_api("first-person")?;
+        self.check_permission("anim.pose")?;
+        let Some(buffer) = self.keys.as_mut().filter(|_| self.motion) else {
+            return Err(wrong_stage("first-person.place-eye is only available in on-motion-prepare"));
+        };
+        let eye = phase4a::ModEye { pos: from_vec3(eye.pos), turn: [eye.yaw, eye.pitch, eye.roll] };
+        buffer.push_eye(actor, eye).map_err(invalid_arg)
+    }
+}
+
+impl greybox::Host for Data {
+    fn add_solid(
+        &mut self,
+        min: types::Vec3,
+        max: types::Vec3,
+        color: types::Vec3,
+    ) -> Result<greybox::Solid, types::Error> {
+        self.v04_claim_stage("greybox", "world.build")?;
+        let (min, max, color) = (from_vec3(min), from_vec3(max), from_vec3(color));
+        phase4a::validate_solid(min, max, color).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let held = state.handles().owner_kind_backends(&owner, HandleKind::GreyboxSolid);
+        if held.len() >= phase4a::MAX_SOLIDS_PER_MOD {
+            return Err(failed(format!(
+                "greybox-solid quota exceeded (max {} per mod)",
+                phase4a::MAX_SOLIDS_PER_MOD
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(HandleKind::GreyboxSolid, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase4a_command(&owner, Phase4aCommand::AddSolid { token, min, max, color });
+        Ok(greybox::Solid { token: token.get() })
+    }
+
+    fn remove_solid(&mut self, s: greybox::Solid) -> Result<(), types::Error> {
+        self.release(
+            "greybox",
+            "world.build",
+            s.token,
+            HandleKind::GreyboxSolid,
+            |token| Phase4aCommand::RemoveSolid { token },
+        )
     }
 }
 
@@ -2423,6 +2552,296 @@ fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_wo
         voice_asset: stage.voice_asset,
         voice_actor: stage.voice_actor,
         voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+impl Data {
+    /// `first-person-feel`'s orders: each is kept by the engine for this mod.
+    fn feel_command(
+        &mut self,
+        permission: &str,
+        command: impl FnOnce(crate::modifiers::OwnerScope) -> crate::phase2b::Phase2bCommand,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("first-person-feel", permission)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(&owner, command(owner.clone()));
+        Ok(())
+    }
+}
+
+impl first_person_feel::Host for Data {
+    fn get_weapon_feel(&mut self) -> Result<Option<first_person_feel::WeaponFeel>, types::Error> {
+        self.v04_read_stage("first-person-feel", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.weapon_feel(&self.scope.owner)).map(|f| first_person_feel::WeaponFeel {
+            weapon_weight: f.weapon_weight,
+            agility: f.agility,
+            strength: f.strength,
+            draw: f.draw,
+            aim_up: f.aim_up,
+            aim_down: f.aim_down,
+        }))
+    }
+
+    fn set_weapon_pace(
+        &mut self,
+        pace: Option<first_person_feel::WeaponPace>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, WeaponPace};
+        let pace = pace
+            .map(|p| {
+                WeaponPace { draw: p.draw, aim_up: p.aim_up, aim_down: p.aim_down, hands: p.hands }
+                    .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        self.feel_command("physics.write", |owner| Phase2bCommand::SetWeaponPace { owner, pace })
+    }
+
+    fn set_camera_motion(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetCameraMotion {
+            owner,
+            on,
+        })
+    }
+
+    fn set_clip_smoothing(&mut self, on: bool) -> Result<(), types::Error> {
+        self.feel_command("input.bind", |owner| crate::phase2b::Phase2bCommand::SetClipSmoothing {
+            owner,
+            on,
+        })
+    }
+}
+
+impl player_gait::Host for Data {
+    fn get_gait_state(&mut self) -> Result<Option<player_gait::GaitState>, types::Error> {
+        self.v04_read_stage("player-gait", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.gait_state(&self.scope.owner)).map(|g| player_gait::GaitState {
+            ahead: g.ahead,
+            aside: g.aside,
+            sneaking: g.sneaking,
+            aiming: g.aiming,
+            attacking: g.attacking,
+            reloading: g.reloading,
+            swapping_weapon: g.swapping_weapon,
+            overencumbered: g.overencumbered,
+            in_water: g.in_water,
+            toddler: g.toddler,
+            action_points: g.action_points,
+            action_points_most: g.action_points_most,
+            action_points_free: g.action_points_free,
+        }))
+    }
+
+    fn set_sprint(&mut self, sprint: Option<player_gait::Sprint>) -> Result<(), types::Error> {
+        use crate::phase2b::{GaitSprint, Phase2bCommand, SprintHeartbeat};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        let sprint = sprint
+            .map(|s| {
+                GaitSprint {
+                    share: s.share,
+                    speed: s.speed,
+                    action_points_per_second: s.action_points_per_second,
+                    winded: s.winded,
+                    heartbeat: match s.heartbeat {
+                        player_gait::Heartbeat::Off => SprintHeartbeat::Off,
+                        player_gait::Heartbeat::Slow => SprintHeartbeat::Slow,
+                        player_gait::Heartbeat::Fast => SprintHeartbeat::Fast,
+                    },
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGaitSprint { owner: owner.clone(), sprint },
+        );
+        Ok(())
+    }
+
+    fn set_ground_weight(&mut self, weight: Option<f32>) -> Result<(), types::Error> {
+        use crate::phase2b::{Phase2bCommand, LEAST_GROUND_WEIGHT};
+        self.v04_claim_stage("player-gait", "physics.write")?;
+        if weight.is_some_and(|w| !w.is_finite()) {
+            return Err(invalid_arg("ground weight must be finite"));
+        }
+        let weight = weight.map(|w| w.clamp(LEAST_GROUND_WEIGHT, 1.0));
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGroundWeight { owner: owner.clone(), weight },
+        );
+        Ok(())
+    }
+}
+
+impl third_person_body::Host for Data {
+    fn get_body_state(&mut self) -> Result<Option<third_person_body::BodyState>, types::Error> {
+        self.v04_read_stage("third-person-body", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.body_state(&self.scope.owner)).map(|b| third_person_body::BodyState {
+            ready: b.ready,
+            speed_right: b.speed_right,
+            speed_ahead: b.speed_ahead,
+            speed_up: b.speed_up,
+            airborne: b.airborne,
+            moving: b.moving,
+            clip_ahead: b.clip_ahead,
+            turns_to_travel: b.turns_to_travel,
+            heading: b.heading,
+            pitch: b.pitch,
+            look_yaw: b.look_yaw,
+            aiming: b.aiming,
+            weapon_out: b.weapon_out,
+            interior: b.interior,
+            footsteps: b.footsteps,
+            placements: b.placements,
+        }))
+    }
+
+    fn set_body_offset(
+        &mut self,
+        offset: Option<third_person_body::BodyOffset>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-body", "input.bind")?;
+        let offset = offset
+            .map(|o| {
+                crate::phase2b::BodyOffset {
+                    lean_ahead: o.lean_ahead,
+                    lean_right: o.lean_right,
+                    turn: o.turn,
+                    shift_right: o.shift_right,
+                    shift_ahead: o.shift_ahead,
+                    waist_turn: o.waist_turn,
+                    chest_tilt: o.chest_tilt,
+                    head_turn: o.head_turn,
+                    head_look: o.head_look,
+                    head_tilt: o.head_tilt,
+                    camera_up: o.camera_up,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetBodyOffset { owner: owner.clone(), offset },
+        );
+        Ok(())
+    }
+}
+
+impl third_person_camera::Host for Data {
+    fn get_camera_state(
+        &mut self,
+    ) -> Result<Option<third_person_camera::CameraState>, types::Error> {
+        self.v04_read_stage("third-person-camera", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.camera_state()).map(|c| third_person_camera::CameraState {
+            third_person: c.third_person,
+            aiming: c.aiming,
+            weapon_out: c.weapon_out,
+            wheel_distance: c.wheel_distance,
+            orbit_yaw: c.orbit_yaw,
+            orbiting: c.orbiting,
+        }))
+    }
+
+    fn set_camera_spot(
+        &mut self,
+        spot: Option<third_person_camera::CameraSpot>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        let spot = spot.map(|s| crate::phase2b::CameraSpot {
+            right: s.right,
+            up: s.up,
+            max_distance: s.max_distance,
+        });
+        if let Some(s) = &spot {
+            s.validate().map_err(invalid_arg)?;
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetCameraSpot { owner: owner.clone(), spot },
+        );
+        Ok(())
+    }
+
+    fn start_orbit(&mut self, orbit: third_person_camera::CameraOrbit) -> Result<(), types::Error> {
+        let orbit = crate::phase2b::CameraOrbit {
+            turn: [orbit.turn_across, orbit.turn_up_down],
+            max_distance: orbit.max_distance,
+        };
+        self.set_camera_orbit(Some(orbit))
+    }
+
+    fn stop_orbit(&mut self) -> Result<(), types::Error> {
+        self.set_camera_orbit(None)
+    }
+
+    fn get_posture(&mut self) -> Result<Option<third_person_camera::Posture>, types::Error> {
+        self.v04_read_stage("third-person-camera", "game.read")?;
+        let host = self.scope.state().phase2b();
+        Ok(host.and_then(|h| h.posture(&self.scope.owner)).map(|p| third_person_camera::Posture {
+            sneaking: p.sneaking,
+            weapon_out: p.weapon_out,
+            aiming: p.aiming,
+            firing: p.firing,
+            idling: p.idling,
+        }))
+    }
+
+    fn set_free_camera(
+        &mut self,
+        camera: Option<third_person_camera::FreeCamera>,
+    ) -> Result<(), types::Error> {
+        use crate::phase2b::{BodyTurn, FreeCamera, Phase2bCommand};
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        let camera = camera
+            .map(|c| {
+                FreeCamera {
+                    body: match c.body {
+                        third_person_camera::BodyTurn::Travel => BodyTurn::Travel,
+                        third_person_camera::BodyTurn::Face => BodyTurn::Face,
+                        third_person_camera::BodyTurn::Hold => BodyTurn::Hold,
+                    },
+                    travel_share: c.travel_share,
+                    face_share: c.face_share,
+                    lean: c.lean,
+                }
+                .bounded()
+            })
+            .transpose()
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetFreeCamera { owner: owner.clone(), camera },
+        );
+        Ok(())
+    }
+}
+
+impl Data {
+    fn set_camera_orbit(
+        &mut self,
+        orbit: Option<crate::phase2b::CameraOrbit>,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("third-person-camera", "input.bind")?;
+        if let Some(o) = &orbit {
+            o.validate().map_err(invalid_arg)?;
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            crate::phase2b::Phase2bCommand::SetCameraOrbit { owner: owner.clone(), orbit },
+        );
+        Ok(())
     }
 }
 

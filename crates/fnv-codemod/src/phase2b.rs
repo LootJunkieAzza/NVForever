@@ -480,6 +480,274 @@ impl EventV02 {
     }
 }
 
+/// The player's third-person camera as `third-person-camera.get-camera-state` gives it
+/// (API 0.4, #9752).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraState {
+    pub third_person: bool,
+    pub aiming: bool,
+    pub weapon_out: bool,
+    /// Game units, the mouse wheel's.
+    pub wheel_distance: f32,
+    /// Radians from behind the player.
+    pub orbit_yaw: f32,
+    /// A mod's orbit is on.
+    pub orbiting: bool,
+}
+
+/// How a mod lets the look circle the camera around the player (`start-orbit`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraOrbit {
+    /// The mouse's turn across, and up and down, as multiples of the view's.
+    pub turn: [f32; 2],
+    pub max_distance: Option<f32>,
+}
+
+/// The most an orbit may multiply the mouse's turn by [design].
+pub const MAX_ORBIT_TURN: f32 = 20.0;
+
+impl CameraOrbit {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.turn.iter().all(|t| t.is_finite() && *t > 0.0 && *t <= MAX_ORBIT_TURN) {
+            return Err("camera orbit: the turns must be above 0 and at most 20");
+        }
+        if self.max_distance.is_some_and(|d| !d.is_finite() || d <= 0.0) {
+            return Err("camera orbit: max-distance must be finite and above 0");
+        }
+        Ok(())
+    }
+}
+
+/// What the player does, as `third-person-camera.get-posture` gives it (API 0.4, #9799).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Posture {
+    pub sneaking: bool,
+    pub weapon_out: bool,
+    pub aiming: bool,
+    pub firing: bool,
+    pub idling: bool,
+}
+
+/// What the body does under a mod's detached camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyTurn {
+    Travel,
+    Face,
+    Hold,
+}
+
+/// The detached camera a mod asks for (`third-person-camera.set-free-camera`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreeCamera {
+    pub body: BodyTurn,
+    pub travel_share: f32,
+    pub face_share: f32,
+    pub lean: bool,
+}
+
+impl FreeCamera {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        if !self.travel_share.is_finite() || !self.face_share.is_finite() {
+            return Err("free camera: every number must be finite");
+        }
+        let share = |v: f32| v.clamp(0.02, 1.0);
+        Ok(FreeCamera {
+            travel_share: share(self.travel_share),
+            face_share: share(self.face_share),
+            ..self
+        })
+    }
+}
+
+/// Where a mod puts the third-person camera (`set-camera-spot`): right and up of the
+/// pivot, game units, and no farther behind than `max_distance`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraSpot {
+    pub right: f32,
+    pub up: f32,
+    pub max_distance: Option<f32>,
+}
+
+/// The farthest a camera spot may be from the pivot, sideways or up, game units [design].
+pub const MAX_CAMERA_SPOT_OFFSET: f32 = 200.0;
+
+impl CameraSpot {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let near = |v: f32| v.is_finite() && v.abs() <= MAX_CAMERA_SPOT_OFFSET;
+        if !near(self.right) || !near(self.up) {
+            return Err("camera spot: right and up must be within 200 units");
+        }
+        if self.max_distance.is_some_and(|d| !d.is_finite() || d <= 0.0) {
+            return Err("camera spot: max-distance must be finite and above 0");
+        }
+        Ok(())
+    }
+}
+
+/// The player's third-person body as `third-person-body.get-body-state` gives it (API 0.4).
+/// Speeds in units/s along the heading, angles in radians, turns positive to the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodyState {
+    pub ready: bool,
+    pub speed_right: f32,
+    pub speed_ahead: f32,
+    pub speed_up: f32,
+    pub airborne: bool,
+    pub moving: bool,
+    pub clip_ahead: bool,
+    pub turns_to_travel: bool,
+    pub heading: f32,
+    pub pitch: f32,
+    pub look_yaw: f32,
+    pub aiming: bool,
+    pub weapon_out: bool,
+    pub interior: bool,
+    pub footsteps: u32,
+    pub placements: u32,
+}
+
+/// What a mod lays over the third-person body's pose (`set-body-offset`): radians, turns
+/// positive to the right and tilts up; the shifts and the camera in game units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodyOffset {
+    pub lean_ahead: f32,
+    pub lean_right: f32,
+    pub turn: f32,
+    pub shift_right: f32,
+    pub shift_ahead: f32,
+    pub waist_turn: f32,
+    pub chest_tilt: f32,
+    pub head_turn: f32,
+    pub head_look: f32,
+    pub head_tilt: f32,
+    pub camera_up: f32,
+}
+
+/// The most a body offset turns or tilts anything (radians) and moves it (units) [design].
+pub const MAX_BODY_ANGLE: f32 = std::f32::consts::FRAC_PI_2;
+pub const MAX_BODY_SHIFT: f32 = 64.0;
+
+impl BodyOffset {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        let mut o = self;
+        let angles = [
+            &mut o.lean_ahead,
+            &mut o.lean_right,
+            &mut o.turn,
+            &mut o.waist_turn,
+            &mut o.chest_tilt,
+            &mut o.head_turn,
+            &mut o.head_look,
+            &mut o.head_tilt,
+        ];
+        let mut finite = true;
+        for a in angles {
+            finite &= a.is_finite();
+            *a = a.clamp(-MAX_BODY_ANGLE, MAX_BODY_ANGLE);
+        }
+        for s in [&mut o.shift_right, &mut o.shift_ahead, &mut o.camera_up] {
+            finite &= s.is_finite();
+            *s = s.clamp(-MAX_BODY_SHIFT, MAX_BODY_SHIFT);
+        }
+        finite.then_some(o).ok_or("body offset: every number must be finite")
+    }
+}
+
+/// How the player moves on foot, as `player-gait.get-gait-state` gives it (API 0.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GaitState {
+    pub ahead: f32,
+    pub aside: f32,
+    pub sneaking: bool,
+    pub aiming: bool,
+    pub attacking: bool,
+    pub reloading: bool,
+    pub swapping_weapon: bool,
+    pub overencumbered: bool,
+    pub in_water: bool,
+    pub toddler: bool,
+    pub action_points: f32,
+    pub action_points_most: f32,
+    pub action_points_free: bool,
+}
+
+/// The heartbeat a mod's sprint plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SprintHeartbeat {
+    #[default]
+    Off,
+    Slow,
+    Fast,
+}
+
+/// The sprint a mod asks for (`player-gait.set-sprint`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GaitSprint {
+    pub share: f32,
+    pub speed: f32,
+    pub action_points_per_second: f32,
+    pub winded: f32,
+    pub heartbeat: SprintHeartbeat,
+}
+
+impl GaitSprint {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        let all = [self.share, self.speed, self.action_points_per_second, self.winded];
+        if all.iter().any(|v| !v.is_finite()) {
+            return Err("sprint: every number must be finite");
+        }
+        Ok(GaitSprint {
+            share: self.share.clamp(0.0, 1.0),
+            speed: self.speed.clamp(1.0, 3.0),
+            action_points_per_second: self.action_points_per_second.clamp(0.0, 1000.0),
+            winded: self.winded.clamp(0.0, 1.0),
+            heartbeat: self.heartbeat,
+        })
+    }
+}
+
+/// The least a mod's ground weight may be (`player-gait.set-ground-weight`); the most is 1.
+pub const LEAST_GROUND_WEIGHT: f32 = 0.25;
+
+/// The weapon in hand and who holds it, as `first-person-feel.get-weapon-feel` gives them
+/// (API 0.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WeaponFeel {
+    pub weapon_weight: Option<f32>,
+    pub agility: f32,
+    pub strength: f32,
+    pub draw: f32,
+    pub aim_up: f32,
+    pub aim_down: f32,
+}
+
+/// The pace of the weapon in hand a mod sets (`first-person-feel.set-weapon-pace`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponPace {
+    pub draw: f32,
+    pub aim_up: f32,
+    pub aim_down: f32,
+    pub hands: f32,
+}
+
+impl WeaponPace {
+    /// Held to the bounds; an error for a number that is none.
+    pub fn bounded(self) -> Result<Self, &'static str> {
+        if [self.draw, self.aim_up, self.aim_down, self.hands].iter().any(|v| !v.is_finite()) {
+            return Err("weapon pace: every number must be finite");
+        }
+        Ok(WeaponPace {
+            draw: self.draw.clamp(0.1, 4.0),
+            aim_up: self.aim_up.clamp(0.05, 3.0),
+            aim_down: self.aim_down.clamp(0.05, 3.0),
+            hands: self.hands.clamp(0.1, 5.0),
+        })
+    }
+}
+
 /// Committed Phase 2B mutations delivered to [`Phase2bHost`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase2bCommand {
@@ -493,6 +761,55 @@ pub enum Phase2bCommand {
     HoldFacing {
         owner: OwnerScope,
         yaw: Option<f32>,
+    },
+    /// Sprint as the mod asks (`Some`), or no longer (`None`) (`player-gait`, 0.4).
+    SetGaitSprint {
+        owner: OwnerScope,
+        sprint: Option<GaitSprint>,
+    },
+    /// The ground inertia at a weight (`Some`), or as the settings have it (`None`).
+    SetGroundWeight {
+        owner: OwnerScope,
+        weight: Option<f32>,
+    },
+    /// Detach the third-person camera (`Some`), or put it behind the player again (`None`)
+    /// (`third-person-camera`, 0.4).
+    SetFreeCamera {
+        owner: OwnerScope,
+        camera: Option<FreeCamera>,
+    },
+    /// The weapon's pace (`Some`), or as the settings have it (`None`) (`first-person-feel`, 0.4).
+    SetWeaponPace {
+        owner: OwnerScope,
+        pace: Option<WeaponPace>,
+    },
+    /// The engine's first-person camera motion on for this mod, or no longer.
+    SetCameraMotion {
+        owner: OwnerScope,
+        on: bool,
+    },
+    /// The engine's eased first-person clips on for this mod, or no longer.
+    SetClipSmoothing {
+        owner: OwnerScope,
+        on: bool,
+    },
+    /// Lay an offset over the third-person body (`Some`), or give it back (`None`)
+    /// (`third-person-body`, 0.4).
+    SetBodyOffset {
+        owner: OwnerScope,
+        offset: Option<BodyOffset>,
+    },
+    /// Put the third-person camera at a spot (`Some`), or give it back (`None`)
+    /// (`third-person-camera`, 0.4).
+    SetCameraSpot {
+        owner: OwnerScope,
+        spot: Option<CameraSpot>,
+    },
+    /// Circle the camera around the player (`Some`), or end that (`None`)
+    /// (`third-person-camera`, 0.4).
+    SetCameraOrbit {
+        owner: OwnerScope,
+        orbit: Option<CameraOrbit>,
     },
     /// Put the player's weapon away (`player-facing.put-weapon-away`, 0.3).
     PutWeaponAway {
@@ -688,6 +1005,22 @@ pub trait Phase2bHost: Send + Sync {
         Ok(None)
     }
 
+    /// Code Mods 0.4 `box-queries.sweep-box`: an axis-aligned box (`center`,
+    /// `half_extents`) swept along `delta`, the player left out.
+    fn sweep_box(
+        &self,
+        _center: [f32; 3],
+        _half_extents: [f32; 3],
+        _delta: [f32; 3],
+    ) -> Result<Option<SweepHit>, String> {
+        Ok(None)
+    }
+
+    /// Code Mods 0.4 `box-queries.overlap-box`.
+    fn overlap_box(&self, _center: [f32; 3], _half_extents: [f32; 3]) -> Result<bool, String> {
+        Ok(false)
+    }
+
     fn ground_info(&self, _target: u32) -> Result<GroundInfo, String> {
         Ok(GroundInfo::default())
     }
@@ -718,6 +1051,33 @@ pub trait Phase2bHost: Send + Sync {
 
     fn axis(&self, _kind: AxisKind) -> f32 {
         0.0
+    }
+
+    /// This frame's third-person camera (`third-person-camera`, API 0.4); `None` with no
+    /// player in the world.
+    fn camera_state(&self) -> Option<CameraState> {
+        None
+    }
+
+    /// The player's third-person body as last posed (`third-person-body`, API 0.4); `None`
+    /// with no body in the world.
+    fn body_state(&self, _owner: &OwnerScope) -> Option<BodyState> {
+        None
+    }
+
+    /// How the player moves on foot (`player-gait`, API 0.4); `None` with no player.
+    fn gait_state(&self, _owner: &OwnerScope) -> Option<GaitState> {
+        None
+    }
+
+    /// What the player does (`third-person-camera`, API 0.4); `None` with no player.
+    fn posture(&self, _owner: &OwnerScope) -> Option<Posture> {
+        None
+    }
+
+    /// The weapon in hand (`first-person-feel`, API 0.4); `None` with no player.
+    fn weapon_feel(&self, _owner: &OwnerScope) -> Option<WeaponFeel> {
+        None
     }
 
     /// This frame's controller state for `pad-input` (API 0.3, #8003).
@@ -818,6 +1178,11 @@ struct RecordingState {
     just_released: bool,
     axes: [f32; 4],
     pad: PadSnapshot,
+    camera: Option<CameraState>,
+    body: Option<BodyState>,
+    gait: Option<GaitState>,
+    feel: Option<WeaponFeel>,
+    posture: Option<Posture>,
     actors_in_radius: Vec<u32>,
     refs_in_radius: Vec<u32>,
     navmesh_path: Vec<[f32; 3]>,
@@ -830,6 +1195,26 @@ struct RecordingState {
 }
 
 impl RecordingPhase2bHost {
+    pub fn set_camera_state(&self, camera: Option<CameraState>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).camera = camera;
+    }
+
+    pub fn set_body_state(&self, body: Option<BodyState>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).body = body;
+    }
+
+    pub fn set_gait_state(&self, gait: Option<GaitState>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).gait = gait;
+    }
+
+    pub fn set_posture(&self, posture: Option<Posture>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).posture = posture;
+    }
+
+    pub fn set_weapon_feel(&self, feel: Option<WeaponFeel>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).feel = feel;
+    }
+
     pub fn set_velocity_fixture(&self, v: [f32; 3]) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).velocity = v;
     }
@@ -955,6 +1340,19 @@ impl Phase2bHost for RecordingPhase2bHost {
         Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).velocity)
     }
 
+    fn sweep_box(
+        &self,
+        _center: [f32; 3],
+        _half_extents: [f32; 3],
+        _delta: [f32; 3],
+    ) -> Result<Option<SweepHit>, String> {
+        Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).sweep_hit.clone())
+    }
+
+    fn overlap_box(&self, _center: [f32; 3], _half_extents: [f32; 3]) -> Result<bool, String> {
+        Ok(self.state.lock().unwrap_or_else(PoisonError::into_inner).sweep_hit.is_some())
+    }
+
     fn sweep_capsule(
         &self,
         _from: [f32; 3],
@@ -1031,6 +1429,26 @@ impl Phase2bHost for RecordingPhase2bHost {
             AxisKind::LookX => a[2],
             AxisKind::LookY => a[3],
         }
+    }
+
+    fn camera_state(&self) -> Option<CameraState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).camera
+    }
+
+    fn body_state(&self, _owner: &OwnerScope) -> Option<BodyState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).body
+    }
+
+    fn gait_state(&self, _owner: &OwnerScope) -> Option<GaitState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).gait
+    }
+
+    fn posture(&self, _owner: &OwnerScope) -> Option<Posture> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).posture
+    }
+
+    fn weapon_feel(&self, _owner: &OwnerScope) -> Option<WeaponFeel> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).feel
     }
 
     fn pad_snapshot(&self) -> PadSnapshot {
@@ -1470,5 +1888,43 @@ mod tests {
             vec![*b"NPC_", *b"WEAP"]
         );
         assert!(validate_form_types(&["TOOLONG".into()]).is_err());
+    }
+}
+
+/// Largest half side of a `box-queries` box, game units (as a capsule sweep's radius).
+pub const MAX_BOX_HALF_EXTENT: f32 = 500.0;
+/// Longest `box-queries` sweep, game units (as a capsule sweep's).
+pub const MAX_BOX_SWEEP_LENGTH: f32 = 100_000.0;
+
+/// Check a `box-queries` box and, for a sweep, its motion.
+pub fn validate_box_query(center: [f32; 3], half_extents: [f32; 3], delta: Option<[f32; 3]>) -> Result<(), String> {
+    if !center.iter().all(|v| v.is_finite()) {
+        return Err("center must be finite".into());
+    }
+    if !half_extents.iter().all(|&h| h.is_finite() && h > 0.0 && h <= MAX_BOX_HALF_EXTENT) {
+        return Err(format!("half-extents must be above 0 and at most {MAX_BOX_HALF_EXTENT}"));
+    }
+    if let Some(d) = delta {
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if !len.is_finite() || len > MAX_BOX_SWEEP_LENGTH {
+            return Err(format!("delta must be finite and at most {MAX_BOX_SWEEP_LENGTH} long"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod box_query_tests {
+    use super::*;
+
+    #[test]
+    fn box_queries_take_finite_boxes_within_bounds() {
+        assert!(validate_box_query([0.0; 3], [20.0, 20.0, 60.0], Some([100.0, 0.0, 0.0])).is_ok());
+        assert!(validate_box_query([0.0; 3], [20.0, 20.0, 60.0], None).is_ok());
+        assert!(validate_box_query([f32::NAN, 0.0, 0.0], [20.0; 3], None).is_err());
+        assert!(validate_box_query([0.0; 3], [0.0, 20.0, 60.0], None).is_err(), "flat");
+        assert!(validate_box_query([0.0; 3], [MAX_BOX_HALF_EXTENT + 1.0, 1.0, 1.0], None).is_err());
+        assert!(validate_box_query([0.0; 3], [1.0; 3], Some([MAX_BOX_SWEEP_LENGTH + 1.0, 0.0, 0.0])).is_err());
+        assert!(validate_box_query([0.0; 3], [1.0; 3], Some([f32::INFINITY, 0.0, 0.0])).is_err());
     }
 }

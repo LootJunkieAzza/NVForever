@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// Disjoint from normal plugin slots (`0x00..=0xFD`), `CLONE_BASE`
 /// (`0xFE00_0000..0xFE20_0000`), `COMPILED_BASE` (`0xFE20_0000..0xFE40_0000`),
 /// `TEMP_REF_BASE` (`0xFE40_0000..0xFE7E_0000`), `BULLET_SNAP_SOUND_BASE`
-/// (`0xFE7E_0000..0xFE7F_0000`), `CAMERA_OVERLAY_BASE` low slots (`0xFE7F_0001..=2`),
+/// and the greybox solids (`0xFE7E_0000..0xFE7F_0000`), `CAMERA_OVERLAY_BASE` low slots (`0xFE7F_0001..=2`),
 /// `LAMBDA_BASE` (`0xFE80_0000..0xFF00_0000`), and `FormId::FIRST_DYNAMIC`
 /// (`0xFF00_0000..`).
 /// Runtime-defined forms (`[CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END)` = 12,288 IDs),

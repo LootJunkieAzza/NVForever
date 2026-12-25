@@ -1778,6 +1778,12 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     assert!(!staged_ready(&staged, centre(9, 9)), "streamed around another arrival");
     let mut staged = staged.0.expect("staged");
 
+    // A code mod's greybox solids stand wherever the player is: the place left keeps none,
+    // and the crossing counts as a travel, which puts them back (`codemod_p4a`).
+    let solid = crate::codemod_p4a::GREYBOX_SOLID_FORM_BASE + 3;
+    assert!(here.world.add_static_box(solid, [start[0], start[1], 9000.0], [10.0; 3]));
+    let (serial, staged_serial) = (here.travel_serial, staged.travel_serial);
+
     // Through, to the arrival a little above the ground: put down on it, standing still.
     let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
     let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0 });
@@ -1795,9 +1801,14 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
         assert!(!matches!(hit.owner, Owner::Character { .. }), "no character left behind: {hit:?}");
     }
 
+    assert!(!staged.world.ref_ids().chain(here.world.ref_ids()).any(|id| id == solid), "no solid left behind");
+    assert!(here.travel_serial > serial.max(staged_serial));
+    let serial = here.travel_serial;
+
     // And back.
     let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0 });
     assert!(here.cells.contains_key(&PhysCell::Exterior(0, 0)) && staged.cells.contains_key(&PhysCell::Exterior(5, 5)), "going back loads nothing");
+    assert!(here.travel_serial > serial, "a travel again");
     let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");

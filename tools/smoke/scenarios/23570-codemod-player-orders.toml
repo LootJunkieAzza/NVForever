@@ -1,0 +1,28 @@
+[[scenario]]
+name = "codemod-player-orders"
+source = "[design] Code mods API 0.4 (docs/codemods/api-0.4.md §11-§15): a mod takes all nine orders of third-person-camera, third-person-body, player-gait and first-person-feel and builds a greybox solid; reloaded, then stopped by the game (an endless loop), each instance's orders end with it (#9752, #9756, #9757, #9761, #9797, #9799; the review of the pull request #9760)"
+note = "Written 2026-12-24 in a session without game data: not run yet. A Luau package, no build needed. The console calls the mod; the player walks in third person from 7 s, so an order left behind would show as the sprint starting again once the console closes, and the orbit, which movement ends, may already be gone at a reload (hence seven to nine). The instance after the reload takes nothing by itself: what is on after 10 s would be the old one's."
+areas = ["codemod", "camera", "player-body", "controls"]
+paths = ["crates/fnv-codemod/src/phase2b.rs", "crates/fnv-codemod/src/runtime/v04.rs", "crates/fnv-codemod/luau-host/src/api_v04.rs", "engine/nvf-play/src/codemod_p2b.rs", "engine/nvf-play/src/codemod_p4a.rs", "engine/nvf-play/src/sprint.rs", "engine/nvforever/src/codemod_greybox.rs", "schemas/codemod/wit-v04/**", "tools/smoke/fixtures/codemod-player-orders/**"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_MOVE = "7:1:0,22:0:0", NVF_PLAY_TEST_CONSOLE = "5:PlayerOrders_Take;5.5:close;10:codemod reload player-orders;10.5:close;14:PlayerOrders_Take;14.5:close;18:PlayerOrders_Fail;18.5:close" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--hour", "12", "--no-voice", "--no-messages", "--codemod", "{repo}/tools/smoke/fixtures/codemod-player-orders"]
+run_seconds = 25
+expect = [
+  { text = "codemod[player-orders]: player-orders: ready, nothing taken", count = 2, label = "the mod starts, and again after the reload" },
+  { text = "codemod[player-orders]: player-orders: nine orders taken, 1 solid built", count = 2, label = "each instance takes its orders" },
+  { re = 'codemod\[player-orders\]: reloaded', label = "the console reloads it" },
+  { re = "code mods: [7-9] of player-orders's camera, movement and body orders ended with it \\(Reload\\)", count = 1, label = "the reload ends the first instance's orders" },
+  { re = "code mods: [7-9] of player-orders's camera, movement and body orders ended with it \\(GameplayTrap\\)", count = 1, label = "the stop ends the second's" },
+  { re = 'codemod\[player-orders\]: gameplay stopped after', label = "the endless loop runs out of its budget" },
+  { text = "sprint: a code mod's started", min = 2, label = "the engine runs the sprint asked for, for each instance" },
+]
+forbid = [
+  { re = 'codemod\[player-orders\]: init failed' },
+  { text = "sprint: a code mod's started", after = 'ended with it \(Reload\)', until = 'nine orders taken', label = "walking on after the reload does not sprint again: the order is gone" },
+  { text = "sprint: a code mod's started", after = 'ended with it \(GameplayTrap\)', label = "nor after the stop" },
+]
+order = [[
+  { text = "player-orders: nine orders taken", label = "taken" },
+  { text = "ended with it (Reload)", label = "given back at the reload" },
+  { text = "ended with it (GameplayTrap)", label = "given back at the stop" },
+]]

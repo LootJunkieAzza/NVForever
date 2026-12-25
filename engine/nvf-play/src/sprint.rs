@@ -63,6 +63,12 @@
 //!   the faster one from the last 20%"]. AP spent by VATS alone, with no sprint, plays none.
 //!   Sprint's switch (and the Global Toggle) turns it off.
 //!
+//! **A code mod's sprint** ([`Sprint::follow`], `player-gait.set-sprint`, API 0.4, #9744): the
+//! mod says how much of a sprint, how fast, its AP a second, how winded and the heartbeat;
+//! this module eases it, spends the AP and hands it on as its own, which stands aside. Let
+//! go of, it eases out here. [`update`] also tells the mod how the player moves (once asked)
+//! and passes its ground inertia to [`MovementInertia::by_mod`].
+//!
 //! Test aids: `NVF_SPRINT_AP_PER_SECOND=<n>` and `NVF_SPRINT_SPEED=<x>` replace
 //! [`SPRINT_AP_PER_SECOND`] and [`SPRINT_SPEED`] for the run ([`SprintTuning::from_env`]),
 //! for trying values in game without a build.
@@ -75,6 +81,7 @@ use crate::inertia::MovementInertia;
 use crate::player::MoveIntent;
 use crate::stance::StanceMotion;
 use bevy::prelude::*;
+use fnv_codemod::phase2b::{GaitSprint, GaitState, SprintHeartbeat};
 
 /// A full sprint is this many times the run speed the player has now (after perks, Speed
 /// Mult, armour and the rest) [design, #3000; the request: "default 1.45x run"].
@@ -293,6 +300,18 @@ impl Winded {
 
     pub fn value(&self) -> f32 {
         self.out.value.clamp(0.0, 1.0)
+    }
+}
+
+/// A code mod's sprint only counts while the player has a way to go: a mod whose ticks stop
+/// (a menu) must not spend the AP of someone standing still.
+trait WhileMoving {
+    fn while_moving(self, forward: f32, right: f32) -> Self;
+}
+
+impl WhileMoving for GaitSprint {
+    fn while_moving(self, forward: f32, right: f32) -> Self {
+        GaitSprint { share: if forward == 0.0 && right == 0.0 { 0.0 } else { self.share }, ..self }
     }
 }
 
@@ -544,6 +563,23 @@ impl Sprint {
         step
     }
 
+    /// One frame of a code mod's sprint (module notes); the AP to spend.
+    pub fn follow(&mut self, by: &GaitSprint, ap: Option<Ap>, dt: f32) -> f32 {
+        let dt = dt.max(0.0);
+        self.sprinting = by.share > 0.0;
+        // Its own state starts anew when the mod lets go: the winded value fades from here.
+        (self.latched, self.spent_out, self.from_sprint) = (false, false, false);
+        self.winded = Winded { peak: by.winded, since: 0.0, out: Spring { value: by.winded, rate: 0.0 } };
+        self.heart = match by.heartbeat {
+            SprintHeartbeat::Off => HeartPace::Off,
+            SprintHeartbeat::Slow => HeartPace::Slow,
+            SprintHeartbeat::Fast => HeartPace::Fast,
+        };
+        self.share.step(by.share, omega_for(SHARE_SECONDS), dt);
+        self.share.snap(by.share, 1e-4, 1e-3);
+        if self.sprinting { ap.map_or(0.0, |a| (by.action_points_per_second * dt).min(a.now.max(0.0))) } else { 0.0 }
+    }
+
     /// The sprint's share now (0–1).
     pub fn share(&self) -> f32 {
         self.share.value.clamp(0.0, 1.0)
@@ -593,7 +629,8 @@ fn spend_ap(script: Option<&mut crate::script::ScriptState>, sim: Option<&mut cr
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     time: Res<Time>,
-    inertia: Option<Res<MovementInertia>>,
+    mut inertia: Option<ResMut<MovementInertia>>,
+    (layers, bridge): (Option<Res<crate::codemod_p2b::CameraLayerState>>, Option<Res<crate::codemod_p2b::Phase2bBridge>>),
     control: Res<PlayerControl>,
     intent: Res<MoveIntent>,
     (phys, combat): (Option<Res<crate::phys::PhysState>>, Option<Res<crate::combat::Combat>>),
@@ -604,20 +641,26 @@ pub fn update(
     mut sim: Option<ResMut<crate::sim::SimState>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
 ) {
-    let on = inertia.as_deref().is_some_and(MovementInertia::sprint_on);
+    let ground = layers.as_deref().and_then(|l| l.ground_weight());
+    if let Some(m) = inertia.as_mut().filter(|m| m.by_mod != ground) {
+        m.by_mod = ground;
+    }
+    let by_mod = layers.as_deref().and_then(|l| l.sprint());
+    let asked = bridge.as_deref().filter(|b| b.gait_state_asked());
+    let on = by_mod.is_none() && inertia.as_deref().is_some_and(MovementInertia::sprint_on);
     // At rest with the switch off and nothing left to ease out: nothing to read.
-    if !on && !sprint.sprinting && sprint.share() == 0.0 && sprint.winded() == 0.0 && sprint.heart() == HeartPace::Off {
-        if (stance.sprinting, stance.sprint_share, stance.winded) != (false, 0.0, 0.0) {
-            (stance.sprinting, stance.sprint_share, stance.winded) = (false, 0.0, 0.0);
+    if !on && by_mod.is_none() && asked.is_none() && !sprint.sprinting && sprint.share() == 0.0 && sprint.winded() == 0.0 && sprint.heart() == HeartPace::Off {
+        if *stance != StanceMotion::default() {
+            *stance = StanceMotion::default();
         }
         return;
     }
     let god = crate::combat::god_mode();
     // Read while the control is held, a sprint runs (its end measures out of breath) or its
     // heartbeat may still beat.
-    let ap = if god || !(control.sprint_held || sprint.sprinting || sprint.from_sprint) { None } else { player_ap(script.as_deref_mut(), sim.as_deref_mut()) };
+    let ap = if god || !(control.sprint_held || sprint.sprinting || sprint.from_sprint || by_mod.is_some() || asked.is_some()) { None } else { player_ap(script.as_deref_mut(), sim.as_deref_mut()) };
     let in_water = phys.as_deref().and_then(|p| p.player.as_ref().map(|c| (p, c))).is_some_and(|(p, c)| c.swimming || p.world.water_surface_at(c.feet[0], c.feet[1]).is_some_and(|w| w - c.feet[2] > WATER_DEPTH));
-    let step = sprint.update(SprintInput {
+    let input = SprintInput {
         dt: time.delta_secs(),
         on,
         held: control.sprint_held,
@@ -634,7 +677,39 @@ pub fn update(
         toddler: toddler.as_deref().is_some_and(|t| t.active),
         ap,
         ap_per_second: tuning.ap_per_second,
-    });
+    };
+    if let Some(b) = asked {
+        // Unlimited: whatever the mod asks of them is there.
+        let points = ap.unwrap_or(Ap { now: 0.0, max: 0.0 });
+        b.publish_gait_state(Some(GaitState {
+            ahead: input.forward,
+            aside: input.right,
+            sneaking: input.sneaking,
+            aiming: input.aiming,
+            attacking: input.attacking,
+            reloading: input.reloading,
+            swapping_weapon: input.swapping_weapon,
+            overencumbered: input.encumbered,
+            in_water,
+            toddler: input.toddler,
+            action_points: points.now,
+            action_points_most: points.max,
+            action_points_free: ap.is_none(),
+        }));
+    }
+    if let Some(by) = by_mod.map(|by| by.while_moving(input.forward, input.right)) {
+        let was = sprint.sprinting;
+        let spend = sprint.follow(&by, ap, input.dt);
+        if spend > 0.0 {
+            spend_ap(script.as_deref_mut(), sim.as_deref_mut(), spend);
+        }
+        if sprint.sprinting != was {
+            info!("sprint: a code mod's {}", if was { "ended" } else { "started" });
+        }
+        *stance = StanceMotion { sprinting: sprint.sprinting, sprint_share: sprint.share(), winded: sprint.winded(), sprint_speed: Some(by.speed) };
+        return;
+    }
+    let step = sprint.update(input);
     if step.spend > 0.0 {
         spend_ap(script.as_deref_mut(), sim.as_deref_mut(), step.spend);
     }
@@ -658,6 +733,24 @@ pub fn update(
     stance.sprinting = sprint.sprinting;
     stance.sprint_share = sprint.share();
     stance.winded = sprint.winded();
+    let speed = stance.sprint_speed.and_then(|s| mods_speed_left(s, sprint.sprinting, stance.sprint_share, tuning.speed, time.delta_secs()));
+    if stance.sprint_speed != speed {
+        stance.sprint_speed = speed;
+    }
+}
+
+/// The speed a code mod's sprint leaves once it lets go, at `share` of a sprint: kept while
+/// the share eases out, whether the engine's own Sprint is on or off; eased to the engine's
+/// `own` speed when its Sprint takes over (`sprinting`) before that. None: the engine's.
+fn mods_speed_left(speed: f32, sprinting: bool, share: f32, own: f32, dt: f32) -> Option<f32> {
+    if share == 0.0 {
+        return None;
+    }
+    if !sprinting {
+        return Some(speed);
+    }
+    let left = (speed - own) * (-omega_for(SHARE_SECONDS) * dt.max(0.0)).exp();
+    (left.abs() > 1e-3).then_some(own + left)
 }
 
 /// Take `sprint-mode`'s choice by its name.
@@ -729,6 +822,56 @@ mod tests {
 
     fn held(ap: Option<Ap>) -> SprintInput {
         SprintInput { dt: DT, held: true, forward: 1.0, ap, ..SprintInput::default() }
+    }
+
+    /// #9744: a code mod's sprint eases in as the engine's own, spends the AP there is, holds
+    /// what it says of the breath and the heartbeat, and eases out once let go of.
+    #[test]
+    fn a_code_mods_sprint_is_eased_spent_and_let_go() {
+        let by = GaitSprint { share: 1.0, speed: 1.6, action_points_per_second: 10.0, winded: 0.5, heartbeat: SprintHeartbeat::Fast };
+        let mut s = Sprint::default();
+        let ap = Some(Ap { now: 50.0, max: 100.0 });
+        let spent: f32 = (0..60).map(|_| s.follow(&by, ap, DT)).sum();
+        assert!((spent - 10.0).abs() < 1e-3, "{spent}");
+        assert!(s.sprinting && s.share() > 0.99 && s.heart() == HeartPace::Fast && s.winded() == 0.5);
+        assert!((s.follow(&by, Some(Ap { now: 0.05, max: 100.0 }), DT) - 0.05).abs() < 1e-6, "never more than there is");
+        assert_eq!(s.follow(&by, None, DT), 0.0, "god mode");
+        assert_eq!((by.while_moving(0.0, 0.0).share, by.while_moving(0.0, 1.0).share), (0.0, 1.0));
+        assert_eq!(s.follow(&GaitSprint { share: 0.0, ..by }, ap, DT), 0.0, "none while it does not sprint");
+        s.follow(&by, ap, DT);
+        // Let go, with the engine's own Sprint off.
+        let off = SprintInput { on: false, ..SprintInput::default() };
+        let step = s.update(SprintInput { dt: DT, ..off });
+        assert_eq!(step.ended, Some(Blocked::SwitchedOff));
+        assert!(!s.sprinting && s.share() > 0.8 && s.heart() == HeartPace::Off, "eased: {}", s.share());
+        run(&mut s, off, 8.0);
+        assert_eq!((s.share(), s.winded()), (0.0, 0.0));
+    }
+
+    /// A code mod's sprint let go of leaves no jump in the speed, with the engine's own
+    /// Sprint on or off, and none either when that takes over while it eases out.
+    #[test]
+    fn a_code_mods_speed_eases_out_under_the_engines_sprint() {
+        let by = GaitSprint { share: 1.0, speed: 2.0, ..Default::default() };
+        let pace = |s: &Sprint, speed: Option<f32>| 1.0 + s.share() * (speed.unwrap_or(SPRINT_SPEED) - 1.0);
+        for (on, held) in [(false, false), (true, false), (true, true)] {
+            let mut s = Sprint::default();
+            for _ in 0..120 {
+                s.follow(&by, None, DT);
+            }
+            let (mut speed, mut last) = (Some(by.speed), pace(&s, Some(by.speed)));
+            assert!(last > 1.99);
+            for _ in 0..240 {
+                s.update(SprintInput { on, held, dt: DT, forward: 1.0, ..SprintInput::default() });
+                speed = speed.and_then(|v| mods_speed_left(v, s.sprinting, s.share(), SPRINT_SPEED, DT));
+                let now = pace(&s, speed);
+                assert!((now - last).abs() < 0.12, "on {on} held {held}: {last} to {now}");
+                last = now;
+            }
+            assert_eq!(speed, None, "on {on} held {held}: the mod's speed is over");
+            let end = if held { SPRINT_SPEED } else { 1.0 };
+            assert!((last - end).abs() < 0.01, "on {on} held {held}: {last}");
+        }
     }
 
     /// The AP the drain leaves after `seconds` held from `ap`, spending as the system does.

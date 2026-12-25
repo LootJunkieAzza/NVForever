@@ -1772,6 +1772,150 @@ declare nvf: {
         close_dialogue_scene: (scene: number) -> (boolean?, HostError?),
     },
 
+    box_queries: {
+        -- physics.write. Axis-aligned boxes against the world's collision, the player's own body
+        -- left out: half extents above 0 and at most 500, a sweep at most 100000 long. nil: nothing
+        -- is met. A solid the box starts in or touches and moves out of or along does not count.
+        sweep_box: (center: Vec3, half_extents: Vec3, delta: Vec3) -> ({
+            distance: number, point: Vec3, normal: Vec3, hit_ref: FormId?,
+        }?, HostError?),
+        -- Whether solid collision lies inside the box; touching its faces does not count.
+        overlap_box: (center: Vec3, half_extents: Vec3) -> (boolean?, HostError?),
+    },
+
+    greybox: {
+        -- world.build. A box with collision in one flat colour (channels 0 to 1); each side above 0
+        -- and at most 20000 units, 1024 per mod, not saved. It belongs to no cell or worldspace: it
+        -- stands at these coordinates wherever the player is, so remove it when they leave the place.
+        add_solid: (min: Vec3, max: Vec3, color: { r: number, g: number, b: number }) -> (number?, HostError?),
+        remove_solid: (solid: number) -> (boolean?, HostError?),
+    },
+
+    third_person_camera: {
+        -- game.read. nil until the player is in the world. `third_person` is the
+        -- player's own view from behind only; `aiming` is a gun aimed, in either view;
+        -- `orbit_yaw` is radians from behind the player.
+        state: () -> ({
+            third_person: boolean, aiming: boolean, weapon_out: boolean,
+            wheel_distance: number, orbit_yaw: number, orbiting: boolean,
+        }?, HostError?),
+        -- input.bind. Right and up of the player's upper body, game units, no farther
+        -- behind than max_distance. The game moves the camera; nil gives it back.
+        set_spot: (spot: { right: number, up: number, max_distance: number? }?) -> (boolean?, HostError?),
+        -- input.bind. The look circles the camera around the player until stop_orbit, or
+        -- until the player moves, leaves third person or opens a menu (`state().orbiting`).
+        -- The turns are multiples of how far the mouse turns the view.
+        start_orbit: (orbit: { turn_across: number, turn_up_down: number, max_distance: number? }) -> (boolean?, HostError?),
+        stop_orbit: () -> (boolean?, HostError?),
+        -- game.read. What the player does; nil until they are in the world (and on the first call).
+        posture: () -> ({
+            sneaking: boolean, weapon_out: boolean, aiming: boolean, firing: boolean, idling: boolean,
+        }?, HostError?),
+        -- input.bind. The look turns the camera around the player, and the body turns to the way
+        -- it moves, to face where the camera looks, or holds its heading. Kept until set again or
+        -- nil. The shares are of the turn left, made each 60th of a second (0.02 to 1; 0.1 and
+        -- 0.2 when left out).
+        set_free: (camera: {
+            body: "travel" | "face" | "hold",
+            travel_share: number?,
+            face_share: number?,
+            lean: boolean?,
+        }?) -> (boolean?, HostError?),
+    },
+
+    first_person_feel: {
+        -- game.read. nil until the player is in the world (and on the first call). weapon_weight
+        -- is nil for fists; draw, aim_up and aim_down are the game's own pace.
+        state: () -> ({
+            weapon_weight: number?,
+            agility: number,
+            strength: number,
+            draw: number,
+            aim_up: number,
+            aim_down: number,
+        }?, HostError?),
+        -- physics.write. Kept until set again or nil. draw: times the clips' speed (0.1 to 4);
+        -- aim_up, aim_down: seconds (0.05 to 3); hands: times their usual time (0.1 to 5).
+        set_weapon_pace: (pace: {
+            draw: number,
+            aim_up: number,
+            aim_down: number,
+            hands: number?,
+        }?) -> (boolean?, HostError?),
+        -- input.bind. The engine's own effects, on whatever the settings say.
+        set_camera_motion: (on: boolean) -> (boolean?, HostError?),
+        set_clip_smoothing: (on: boolean) -> (boolean?, HostError?),
+    },
+
+    player_gait: {
+        -- game.read. nil until the player is in the world (and on the first call). ahead and
+        -- aside are the movement keys after the engine's locks, -1 to 1.
+        state: () -> ({
+            ahead: number,
+            aside: number,
+            sneaking: boolean,
+            aiming: boolean,
+            attacking: boolean,
+            reloading: boolean,
+            swapping_weapon: boolean,
+            overencumbered: boolean,
+            in_water: boolean,
+            toddler: boolean,
+            action_points: number,
+            action_points_most: number,
+            action_points_free: boolean,
+        }?, HostError?),
+        -- physics.write. Kept until set again or nil; the engine eases it and spends the
+        -- Action Points. share 0 to 1, speed times the run's (1 to 3), winded 0 to 1.
+        set_sprint: (sprint: {
+            share: number?,
+            speed: number?,
+            action_points_per_second: number?,
+            winded: number?,
+            heartbeat: ("off" | "slow" | "fast")?,
+        }?) -> (boolean?, HostError?),
+        -- physics.write. The engine's ground inertia at 0.25 to 1; nil: the settings' own.
+        set_ground_weight: (weight: number?) -> (boolean?, HostError?),
+    },
+
+    third_person_body: {
+        -- game.read. nil until the body is in the world (and on the first call). Speeds are
+        -- units a second along the heading, angles radians, turns positive to the right.
+        state: () -> ({
+            ready: boolean,
+            speed_right: number,
+            speed_ahead: number,
+            speed_up: number,
+            airborne: boolean,
+            moving: boolean,
+            clip_ahead: boolean,
+            turns_to_travel: boolean,
+            heading: number,
+            pitch: number,
+            look_yaw: number,
+            aiming: boolean,
+            weapon_out: boolean,
+            interior: boolean,
+            footsteps: number,
+            placements: number,
+        }?, HostError?),
+        -- input.bind. Laid over the game's pose until set again or nil; the game fades it in
+        -- and out. Radians and game units; a field left out is 0.
+        set_offset: (offset: {
+            lean_ahead: number?,
+            lean_right: number?,
+            turn: number?,
+            shift_right: number?,
+            shift_ahead: number?,
+            waist_turn: number?,
+            chest_tilt: number?,
+            head_turn: number?,
+            head_look: number?,
+            head_tilt: number?,
+            camera_up: number?,
+        }?) -> (boolean?, HostError?),
+    },
+
     events_v04: {
         subscribe: (kind: EventV04Kind) -> (),
         unsubscribe: (kind: EventV04Kind) -> (),

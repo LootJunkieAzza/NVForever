@@ -865,7 +865,7 @@ fn install_audio(lua: &Lua) -> Result<()> {
     Ok(())
 }
 
-fn vec3_table(lua: &Lua, v: Vec3) -> Result<Table> {
+pub(crate) fn vec3_table(lua: &Lua, v: Vec3) -> Result<Table> {
     let t = lua.create_table()?;
     t.set("x", v.x)?;
     t.set("y", v.y)?;

@@ -111,7 +111,14 @@ mod bindings {
             "nvforever:api/vfx-render-v04@0.4.0": nvforever_codemod::v04::vfx_render_v04,
             "nvforever:api/anim-ik-v04@0.4.0": nvforever_codemod::v04::anim_ik_v04,
             "nvforever:api/dialogue-v04@0.4.0": nvforever_codemod::v04::dialogue_v04,
+            "nvforever:api/third-person-camera@0.4.0": nvforever_codemod::v04::third_person_camera,
+            "nvforever:api/first-person-feel@0.4.0": nvforever_codemod::v04::first_person_feel,
+            "nvforever:api/player-gait@0.4.0": nvforever_codemod::v04::player_gait,
+            "nvforever:api/third-person-body@0.4.0": nvforever_codemod::v04::third_person_body,
             "nvforever:api/events-v04@0.4.0": nvforever_codemod::v04::events_v04,
+            "nvforever:api/box-queries@0.4.0": nvforever_codemod::v04::box_queries,
+            "nvforever:api/greybox@0.4.0": nvforever_codemod::v04::greybox,
+            "nvforever:api/first-person@0.4.0": nvforever_codemod::v04::first_person,
         },
     });
 }
