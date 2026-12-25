@@ -165,6 +165,10 @@ dir = "crates/fnv-save"
 baseline = ["save-write", "save-load", "walkthrough-roundtrip"]
 
 [[crate]]
+dir = "crates/fnv-save-convert"
+baseline = ["save-write", "save-load"]
+
+[[crate]]
 dir = "crates/fnv-script"
 baseline = ["script-runner-tool", "console-compiled-source", "scripts-from-source", "script-sweep"]
 

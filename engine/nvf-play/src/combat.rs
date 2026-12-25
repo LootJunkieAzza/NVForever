@@ -4677,7 +4677,9 @@ fn companion_nerve(script: Option<&mut ScriptState>, sim: &mut SimState, actor: 
 /// always a critical, docs/spec-notes/combat-rules.md §4): the player's, made sneaking
 /// (`sneaking`: as a swing lands, as a shot left), on a target that does not have the
 /// player in its Detected band now; a pair detection has not measured counts as unseen,
-/// as does every target without a script runtime.
+/// as does every target without a script runtime. On a co-op guest, whose actors detect
+/// no one, the host's word of who sees the player, and a foe fighting it sees it
+/// (`Game::sees_player_for_sneak_attack`, #8176).
 fn sneak_attack(script: Option<&ScriptState>, attacker: FormId, sneaking: bool, target: FormId) -> bool {
     use fnv_game::detection::Band;
     // The player's tweak: an NPC the player has not detected sneak-attacks the player
@@ -4692,7 +4694,7 @@ fn sneak_attack(script: Option<&ScriptState>, attacker: FormId, sneaking: bool, 
     attacker == FormId::PLAYER_REF
         && (sneaking || standing)
         && !script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_sneak_criticals)
-        && script.and_then(|s| s.rt.as_ref()).is_none_or(|rt| rt.game.detection.get(target, FormId::PLAYER_REF).is_none_or(|d| d.band != Band::Detected))
+        && script.and_then(|s| s.rt.as_ref()).is_none_or(|rt| !rt.game.sees_player_for_sneak_attack(target))
 }
 
 /// The hit log's note on a critical: a sneak attack's says so.
@@ -10628,6 +10630,22 @@ mod tests {
         assert!(sneak_attack(None, FormId::PLAYER_REF, true, target));
         assert!(!sneak_attack(None, FormId::PLAYER_REF, false, target));
         assert!(!sneak_attack(None, FormId(0x000F5704), true, target));
+    }
+
+    /// #8176: a co-op guest's actors detect no one (their AI is off), so its sneak attacks
+    /// go by the host's word: no sneak attack on a foe fighting it or one that has it
+    /// Detected; one the host says does not see it is.
+    #[test]
+    fn a_guests_sneak_attacks_go_by_the_hosts_word() {
+        let (foe, watcher, unaware) = (FormId(0x00104F0A), FormId(0x00104F0B), FormId(0x00104F0C));
+        let mut script = ScriptState::over_plugins(&[]);
+        assert!(sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "measured by no one: unseen");
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.coop_guest = true;
+        g.coop_sneak = Some(fnv_game::coop_sneak::SneakSeen { fighting: Some(foe), searching: None, detected_by: vec![watcher] });
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "a foe fighting the guest");
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, true, watcher), "one that has it Detected");
+        assert!(sneak_attack(Some(&script), FormId::PLAYER_REF, true, unaware));
     }
 
     #[test]

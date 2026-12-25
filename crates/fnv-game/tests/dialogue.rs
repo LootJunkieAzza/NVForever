@@ -24,6 +24,8 @@ mod sonic_emitter_scene;
 mod chosen_topic_chain;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
+#[path = "dialogue/unsaid_say_to.rs"]
+mod unsaid_say_to;
 
 const G_OUT: u32 = 0x800;
 const G_GATE: u32 = 0x801;

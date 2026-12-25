@@ -2,7 +2,7 @@
 //! Power Armor items during `.fos` -> `.nvfsave` conversion.
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::fos_convert::{convert_fos, inspect_fos, ConvertOptions};
+use fnv_save_convert::fos_convert::{convert_fos, inspect_fos, ConvertOptions};
 use fnv_game::game::GameConfig;
 use fnv_game::GameData;
 use fnv_save::fos::{Fos, PLAYER_BASE, PLAYER_REF, TYPE_ACHR};

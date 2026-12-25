@@ -18,7 +18,7 @@ use bevy::window::PrimaryWindow;
 #[cfg(windows)]
 use bevy::window::RawHandleWrapper;
 
-use fnv_game::fos_convert::{convert_fos, ConvertOptions};
+use fnv_save_convert::fos_convert::{convert_fos, ConvertOptions};
 use fnv_save::fos::{self, Fos, FosHeader};
 use fnv_util::words::{tr, trf};
 
@@ -548,6 +548,22 @@ pub(super) fn choose(
     clicked: Option<PauseButton>,
     pressed: &Pressed,
     act: &impl Fn(&str) -> bool,
+    inputs: &Inputs,
+    commands: &mut Commands,
+    tab_back: bool,
+) -> bool {
+    choose_dyn(menu, view, selected, clicked, pressed, act, inputs, commands, tab_back)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn choose_dyn(
+    menu: &mut SaveMenu,
+    view: &mut PauseView,
+    selected: &mut usize,
+    clicked: Option<PauseButton>,
+    pressed: &Pressed,
+    act: &dyn Fn(&str) -> bool,
     inputs: &Inputs,
     commands: &mut Commands,
     tab_back: bool,

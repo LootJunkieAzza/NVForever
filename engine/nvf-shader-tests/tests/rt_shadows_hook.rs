@@ -312,14 +312,15 @@ fn faithful_keeps_its_composed_text() {
     // signature, its call and the four constants SOFT_DISTANCE, SOFT_SIZE_SHARE, SOFT_SCALE_SAME, SOFT_SCALE_UNIFORM where the composer keeps unused
     // constants (the soft-fade variant is compiled
     // by `blended_discard.rs`),
+    // and for #8996, whose `DIRECTIONAL_LIGHT_FLAGS_NVF_FAR_FADE_BIT` in vendored `mesh_view_types.wesl` and last-cascade fade in `shadows.wesl` change the composed text,
     // and for #9699, whose only change to the composed text is `nif_material.wesl`'s vertex colours: an additive shape's
     // are made linear by the power 2.2 (`emissive_rule.z` 2)), with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0x7c47_9ecc_1461_b3ffu64), (true, false, 0xa485_ea5a_ead8_0897),
-        (false, true, 0x036d_901a_99c4_8117), (true, true, 0x3694_e88b_0071_a8a3),
+        (false, false, 0xb1c3_fce2_2312_94c9u64), (true, false, 0xd197_c6c7_2024_a64d),
+        (false, true, 0x4ec6_d7b8_d6a9_e4d1), (true, true, 0x81df_186c_230f_c78d),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }
