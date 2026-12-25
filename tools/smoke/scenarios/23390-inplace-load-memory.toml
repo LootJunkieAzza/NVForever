@@ -1,7 +1,7 @@
 [[scenario]]
 name = "inplace-load-memory"
 source = "owner 2026-12-23: loading without a new run (inplace_load.rs); the new run existed to keep memory down (#1357): ten loads of one save in one run must not climb"
-note = "ten loads of one save in one run, each followed by one 'travel: memory before it: process private N MB' line: a steady climb over the ten is a leak (read the ten values after the run; the expectations below only count the lines) [observed: 2026-12-24, v0.10.2 3308 to 3352 MB over ten loads]"
+note = "ten loads of one save in one run, each followed by one 'travel: memory before it: process private N MB' line: a steady climb over the ten is a leak (the last expectation below holds every value under 3800 MB, about 15% over the observed ones [design]) [observed: 2026-12-24, v0.10.2 3308 to 3352 MB over ten loads]"
 areas = ["save"]
 paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
 env = { NVFOREVER_HOME = "inplace-memory-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "23:-66000:4800:8600,37:-66300:5000:8600,51:-66600:5200:8600,65:-66900:4800:8600,79:-66000:5000:8600,93:-66300:5200:8600,107:-66600:4800:8600,121:-66900:5000:8600,135:-66000:5200:8600,149:-66300:4800:8600", NVF_PLAY_TEST_CONSOLE = "21:save inplace-a;26:load inplace-a;27:close;40:load inplace-a;41:close;54:load inplace-a;55:close;68:load inplace-a;69:close;82:load inplace-a;83:close;96:load inplace-a;97:close;110:load inplace-a;111:close;124:load inplace-a;125:close;138:load inplace-a;139:close;152:load inplace-a;153:close;170:player.getpos x;170.5:close" }
@@ -10,6 +10,7 @@ run_seconds = 180
 expect = [
   { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 10, label = "ten loads are done in this run" },
   { re = 'travel: memory before it: process private \d+ MB', count = 10, label = "one memory line for each load" },
+  { re = 'travel: memory before it: process private (?P<n>\d+) MB', range = [1000, 3800], all = true, label = "every memory value stays under the limit (a climb past it is a leak)" },
   { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
   { re = 'panicked at', count = 0, label = "no panic" },
 ]

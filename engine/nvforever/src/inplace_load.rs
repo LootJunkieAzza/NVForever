@@ -130,8 +130,7 @@ fn load(world: &mut World, path: &Path) -> Result<(), String> {
     let saved_sky = body.engine.extra.get(sky::SAVE_HOOK.key).cloned();
     let pending = PendingLoad { path: path.to_path_buf(), body, order, code_mod_versions: header.codemods.clone() };
 
-    if let Some(mut current) = world.remove_resource::<crate::residents::Residents>() {
-        current.clear_pilot_draws(world);
+    if world.contains_resource::<crate::residents::Residents>() {
         let (names, speed, keep, npc_timescale) = {
             let i = world.resource::<InPlace>();
             (i.residents.clone(), i.walk_speed, i.keep_apart, i.npc_timescale)
@@ -142,6 +141,10 @@ fn load(world: &mut World, path: &Path) -> Result<(), String> {
         let refs = world.resource::<nvf_play::sim::SimState>().refs;
         let mut fresh = crate::residents::Residents::build_with_refs(world.resource::<crate::world::WorldData>(), &names, clock, speed, true, refs)?;
         fresh.set_keep_apart(keep);
+        // the new ones are built first: a build that fails leaves the run's own residents as they were
+        if let Some(mut current) = world.remove_resource::<crate::residents::Residents>() {
+            current.clear_pilot_draws(world);
+        }
         world.insert_resource(fresh);
     }
 
