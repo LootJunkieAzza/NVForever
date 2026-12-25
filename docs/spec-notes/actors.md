@@ -2173,7 +2173,16 @@ stopped and started, as Victor's walk had before #258). Code:
     the standing clip meanwhile. Rule [design]: for creatures (`Blend::set_off_at_once`, set on
     every creature's locomotion), a walk or run asked for while the clip playing is a
     standing one starts at once, fading from that clip; changes between moves still wait
-    for the fade. People keep the eased fade (their movement look is the owner's).
+    for the fade. People do too since #3670.
+  - **A walk stopped for a moment** (#9492) [observed in the code: `residents.rs` gives a
+    walker no velocity for the one frame in which it opens a door or looks for its way
+    anew]: that frame began the fade into the idle, and setting off within it started
+    from the idle alone, so the legs went from mid-stride to standing in one frame and
+    the walk began again at its first step. Rule [design]: the same walk or run (either
+    gait) asked for again while it still fades out comes back in from the weight it has,
+    in the step it was in (`Locomotion::take_up`); another direction, or a change of set,
+    sets off as above. The run's log counts them (`actor walks taken up again`).
+    [hypothesis] That this is the jump the player saw on Mabel Henderson's leg.
 - **Not done**: the aim's up and down forms for creatures that have them (ghoul,
   protectron, smbehemoth, smspinebreaker: `h2haimup.kf`, `h2haimdown.kf`; people's are
   in `attack_anims.rs`); the creature alert look is not compared with the original game
@@ -2568,15 +2577,41 @@ Per prefix (length of equip / unequip in seconds; where the weapon hangs, §9.2)
 - That NPCs show holstered weapons at the pelvis or on the back is [hypothesis, from the
   holster clips]; an in-game screenshot of an NPC with a holstered pistol and one with a
   rifle would settle it.
-- **The held model's own root** (#4721). A shape of the held model hangs at bone ∘
-  `Weapon` (the clip's place) ∘ the model root's own transform ∘ the shape's place below
-  the root, the rule observed for a creature's rigid parts (§ on creature head parts:
-  "bone ∘ root ∘ shape") [hypothesis: held weapons are attached the same way]. NPCs
-  (`weapons::spawn_model`) always did; the player's third-person rig hung the model at
-  the identity under `Weapon` and dropped the root until #4721
-  (`player_body::held_model_root`); its first-person rig (`WNAM` files) still does
-  [design: not checked]. The 9mm pistol's root is the identity (above), so this alone
-  does not move it. The gap a player saw between a holstered pistol or dynamite and the
+- **The held model's own root is left out** (#9461). A shape of the held model hangs at
+  bone ∘ `Weapon` (the clip's place) ∘ the shape's place below the model's root; the
+  root's own transform is not applied, as a placed reference's own place replaces it.
+  Measured in the original, third person: the `ProjectileNode` of the turned model stands
+  where the plain sibling's does, relative to the `Weapon` node (game units along the
+  world's axes, the actor facing south; the hand itself moves by up to 1 unit between
+  readings) [observed: p52o_turned_weapon_root_9461, 2026-12-24, save nvfairport]:
+
+  | Who, how | Plain | Turned |
+  |---|---|---|
+  | Player, missile launcher drawn (0x00004340, 0x00162019) | (12.0, −40.4, −5.8) | (11.1, −40.6, −5.3) |
+  | Player, missile launcher holstered | (30.8, 15.7, −24.7) | the same |
+  | Player, Tesla cannon drawn (0x000E2BEC, 0x0015A47F) | (11.4, −15.6, −1.5) | (11.6, −15.2, −1.6) |
+  | Player, Tesla cannon holstered | (17.6, 6.0, −5.3) | the same |
+  | NPC, missile launcher holstered | (30.8, 15.5, −24.8) | the same |
+
+  Not measured, so the same rule is a [hypothesis] there: a weapon an NPC has drawn,
+  Elijah's own cannon (the same model file as 0x0015A47F's), the SMMG and the other turned
+  models, and first person. This holds for the player in both views (`player_body`)
+  and for NPCs, their muzzle included (`weapons::spawn_model`, `PreparedPart::muzzle`).
+  A creature's rigid parts and head parts do keep theirs ("bone ∘ root ∘ shape" below).
+  Survey of the 243 models the 506 WEAP of the ten plugins name as `MODL`: ten have a root
+  that is turned, none one that is moved or scaled [observed: `fnvtool nif decode`]. By the
+  turn: 180 degrees `missilelauncherunique.nif` and `nvdlc04smmg.nif`; 120
+  `baseballbat.nif` (about its own length); 109 `nvdlc05mfcmine.nif`; 90
+  `teslacannonproto.nif` (Elijah's Tesla cannon and `WeapNVTeslaCannonUnique`) and
+  `nvdlc03handteleporter.nif`; 5 `tireiron.nif`; about 1 `flamer.nif`, `flamerunique.nif`
+  and `nv_slavebackpackweapon.nif`. Below the root these models lie as their unturned
+  siblings do: the unique missile launcher's `ProjectileNode` is at the plain one's place,
+  Elijah's cannon's at `dlc03teslacannon.nif`'s; with the turn they are on the other side
+  or above, and the SMMG's muzzle points backwards [observed: the same decode]. From
+  #4721 until #9461 the player's third-person rig kept the root, as NPCs did from the
+  start, and Elijah's cannon was held over the head pointing sideways [observed: player
+  reports R-7BUFDZ7H, R-RBY875DU]. The 9mm pistol's root is the identity, so none of this
+  moves it. The gap a player saw between a holstered pistol or dynamite and the
   right thigh is the holster clips' own place: `1hpholster.kf` holds `Weapon` at (1.7,
   −2.2, −15.6) under `Bip01 Pelvis`, `1gtholster.kf` at (2.4, 0.2, −14.6), about 8 units
   off the right thigh bone's line posed with `mtidle.kf` (pistol 8.8, dynamite 7.5)

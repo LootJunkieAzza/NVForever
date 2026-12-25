@@ -487,6 +487,10 @@ same rule, observer-checks.md P3 16]. Other actors, hostile or not, still count
 [hypothesis: a neutral seeing the player is what theft and pickpocketing care about;
 not checked in the original, observer-checks.md P3 16]. An actor with the player that
 is in Combat with the player still gives `[DANGER]` [design].
+In the original, after one of three hostiles is killed the word stays `[DANGER]` when the
+others had joined its fight, and goes to `[DETECTED]` or `[HIDDEN]`, not `[CAUTION]`, when
+they had not [observed: p52d_sneak_group_9443, p52j_sneak_group_late_9443, #9443; the table
+is in docs/design/combat-ai.md §12.3].
 Who counts for `[DANGER]` and `[CAUTION]` (`Game::fights_player`,
 `Game::searches_for_player`; the level-up gate, `fnv_game::experience::hunters`, by the
 same rule and one more: hostiles near in a companion's fight or called to the fight,
@@ -1729,7 +1733,14 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   `InfoWrap` hidden (`visible == 0` while `HUDMainMenu` is visible, or `alpha <= 0`) or
   moved outside the virtual viewport (`tile_hidden_or_offscreen`), and the hand-built
   crosshair is suppressed whenever `hud_reticle_suppressed` sees `ReticleCenter` hidden or
-  offscreen. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
+  offscreen, or the crosshair's picture in it, `ReticleCenter/reticle_center` (#9910): JAM's
+  crosshair hides that copy and not the rect, and stood beside NVForever's own [documented: issue
+  #9910, the reporter's reading of the mod's script and of their screen; not run by us]. The
+  picture's place counts from `ReticleCenter`'s, so a small negative `x` or `y` is still on the
+  screen. The rect's `visible` 0 counts only while the HUD's root shows and not while aiming:
+  the engine writes it itself then (§14.1, #7741). The picture's `visible` the engine never
+  writes, its own hides being the root's and the rect's, so a 0 there is a script's and always
+  counts, while aiming and with the root hidden too. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
   rendering is unchanged.
 - [design] **Thresholds in `hud_info_suppressed`**: when screen dimensions are unavailable,
   both `tile_hidden_or_offscreen` and `hud_info_suppressed` fall back to a `1707 × 960`
