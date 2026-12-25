@@ -2329,7 +2329,7 @@ impl EffectCtx for PlayCtx<'_> {
     }
 
     fn setting_text(&self, name: &str) -> Option<String> {
-        match self.sim.forms.settings.get(&name.to_ascii_lowercase()) {
+        match self.sim.world.setting_value(name) {
             Some(fnv_sim::settings::Setting::Str(s)) => Some(s.clone()),
             _ => None,
         }
@@ -3572,13 +3572,13 @@ pub(crate) fn run_scripts(
                             (Default::default(), ts)
                         };
                         if !rebind.is_empty() || !tombstones.is_empty() {
-                            match serde_json::to_value(&*snap).ok().and_then(|mut v| {
+                            match fnv_game::snapshot_serde::snapshot_to_value(&snap).ok().and_then(|mut v| {
                                 let rep = fnv_save::rebind_runtime_forms_json(&mut v, &rebind, &tombstones);
                                 info!(
                                     "load: runtime_forms_v1 restored: {} rebound, {} tombstoned forms, {} refs dropped, {} items dropped",
                                     rep.rebound_ids, rep.tombstoned_forms, rep.dropped_refs, rep.dropped_items
                                 );
-                                serde_json::from_value(v).ok()
+                                fnv_game::snapshot_serde::snapshot_from_value(v).ok()
                             }) {
                                 Some(rebound) => Box::new(rebound),
                                 None => snap,

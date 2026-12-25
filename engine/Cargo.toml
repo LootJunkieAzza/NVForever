@@ -3,7 +3,7 @@
 [workspace]
 resolver = "2"
 members = ["nvf-assets", "nvf-shader-types", "nvf-play", "nvf-rtgi", "nvf-rtgi-live", "nvf-viewer", "nvforever", "nvf-coop", "nvf-shader-tests", "nvf-android"]
-exclude = ["vendor/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx-shaders-spv"]
+exclude = ["vendor/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx-shaders-spv", "vendor/opus-rs"]
 
 [workspace.package]
 version = "0.10.1"
