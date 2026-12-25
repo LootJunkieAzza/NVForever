@@ -431,13 +431,13 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
   allow, and cards over it only as see-through. A theme whose own colours are unreadable is not rescued.
 - **Not dressed:** dialogs, menus, tooltips, scroll bars, the red and gold buttons, the rows of the mod
   list and the load order, the theme editor. The launcher's logo stays its own.
-- **The art is not under the GPL.** `CREDITS` in each folder names the artist, how the pictures were made and
-  their licence. The pictures are named one by one in `.github/workflows/game-data-guard.yml` (LEGAL.md,
+- **The art is under `GPL-3.0-or-later`** (matching the project licence). `CREDITS` in each folder names Certified
+  Unlucky, Nano Banana 3, how the pieces were cut/rebuilt, and the licence. The pictures are named one by one in `.github/workflows/game-data-guard.yml` (LEGAL.md,
   "Licence").
 
 ### Phase 5: custom fonts (planned, not built)
 
-All items are `[design]` (#6949). A style may name a font file (`skin.font`). It
+All items are `[design]` (#6949, pending maintainer decision). A style may name a font file (`skin.font`). It
 replaces only the existing heading (`TITLE`) family: the title, page headings and sidebar labels; body
 text, the editor and the Mods page stay on the system font. The file is a TTF or OTF, at most 2 MiB,
 checked with the style's pictures. A file that cannot be parsed, or a
@@ -447,7 +447,7 @@ similar) and sit beside its licence text, and the credit names its author.
 
 ### Phase 6: animation (planned, not built)
 
-Animated parts (lamps, tube glow) come after Phase 5, as their own design. Styles up to Phase 5 are static.
+All items are `[design]` (#6949, pending maintainer decision). Animated parts (lamps, tube glow) come after Phase 5, as their own design. Styles up to Phase 5 are static.
 The cost to weigh then is repaint load on weak hardware.
 
 ### Tests
