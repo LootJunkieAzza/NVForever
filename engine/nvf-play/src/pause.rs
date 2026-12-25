@@ -513,7 +513,11 @@ impl WorldAidClock {
     }
 
     pub fn from_env() -> WorldAidClock {
-        let set = |name: &str| std::env::var(name).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off" | "false"));
+        Self::from_env_with(|name| std::env::var(name).ok())
+    }
+
+    fn from_env_with(get: impl Fn(&str) -> Option<String>) -> WorldAidClock {
+        let set = |name: &str| get(name).is_some_and(|v| !matches!(v.trim(), "" | "0" | "off" | "false"));
         let clock = if set("NVF_PLAY_TEST_WAIT_READY") { WorldAidClock::waiting_ready() } else { WorldAidClock::new(set("NVF_PLAY_AIDS_FROM_SCRIPTS")) };
         clock.waiting_crossings(set("NVF_PLAY_TEST_WAIT_CROSSING"))
     }
@@ -8484,10 +8488,8 @@ mod tests {
     /// whatever NVF_PLAY_AIDS_FROM_SCRIPTS says; it is set as the smoke runner sets it.
     #[test]
     fn the_world_aids_clock_systems_build_into_a_schedule() {
-        // SAFETY: this test's own variable; no other test reads it.
-        unsafe { std::env::set_var("NVF_PLAY_AIDS_FROM_SCRIPTS", "1") };
         let mut world = World::new();
-        world.insert_resource(WorldAidClock::from_env());
+        world.insert_resource(WorldAidClock::from_env_with(|name| (name == "NVF_PLAY_AIDS_FROM_SCRIPTS").then(|| "1".to_string())));
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::script::run_scripts, crate::script::start_world_aids, crate::test_aid::wait_ready, crate::test_aid::wait_crossings, tick_play_clock).chain());
         schedule.initialize(&mut world).expect("the schedule builds");
