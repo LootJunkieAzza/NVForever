@@ -2842,6 +2842,10 @@ mod tests {
         let tank = Props { alpha: Some((4333, 0)), z_write: true, textures: vec!["tank.dds".into()], ..Default::default() };
         let rules = |p: &Props| solid_core_rules(p, None, shape_alpha_mode(p));
         assert!(rules(&tank));
+        // #8960: the Marigold Station mutagen tank, `Mutagen01:0` (flags 4333, threshold 0,
+        // shader_flags_2 1 = ZBuffer_Write, lit, material alpha 1, no environment map) [observed:
+        // fnvtool nif decode, as the issue gives it].
+        assert!(rules(&Props { alpha: Some((4333, 0)), z_write: true, material_alpha: Some(1.0), textures: vec![r"textures\clutter\questitems\ms04mutagen01.dds".into()], ..Default::default() }));
         assert!(rules(&Props { material_alpha: Some(1.0), ..tank.clone() }));
         // The corn rows: blend and test below the cut.
         assert!(rules(&Props { alpha: Some((0x12ED, 0)), ..tank.clone() }));
@@ -2946,6 +2950,11 @@ mod tests {
         assert!(plain(&Props { env: Some(crate::env_map::EnvFlags { window: true, ..env }), ..rifle.clone() }));
         assert!(!blend_writes_depth(&rifle, Some(0.5), AlphaMode::Blend, || crate::texture::SolidTexels::Whole), "a vertex-alpha cut");
         assert!(!blend_writes_depth(&rifle, None, AlphaMode::Opaque, || crate::texture::SolidTexels::Whole), "drawn opaque");
+        // #8960: a texture three quarters solid (an atlas with a pane, `SolidTexels::Surface`) has
+        // its core at all times where it is placed, but writes no depth in the main pass: the
+        // pane's depth would hide what is behind it.
+        assert!(!blend_writes_depth(&rifle, None, AlphaMode::Blend, || crate::texture::SolidTexels::Surface));
+        assert!(blend_writes_depth(&rifle, None, AlphaMode::Blend, || crate::texture::SolidTexels::Whole));
         let hair = build(&Props { hair: true, ..rifle.clone() });
         assert_eq!(hair.extension.alpha_cut, HAIR_DEPTH_CUT, "hair keeps its own cut");
     }
