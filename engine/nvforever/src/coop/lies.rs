@@ -34,6 +34,9 @@ const BACK: f32 = 0.1;
 /// A falling body told no more for this long falls on by itself, seconds [design: two lost in
 /// a row; a gap measured longer ago is closed already, and would be closed twice].
 const HOLD: f32 = 0.2;
+/// Two places told one after the other were at least this far apart on the host, seconds
+/// [design: a little under [`EVERY`], so that one that came late is made good by the next].
+const APART: f32 = 0.9 * EVERY;
 /// The places kept of a fall, here and as told: more than [`HOLD`] and [`BACK`] of them.
 const KEPT: f32 = 0.5;
 /// A body whose place told moves slower than this lies, though its ragdoll is still awake,
@@ -256,34 +259,42 @@ pub(super) struct Heard {
     /// The places of the fall it is in, with when they were heard (seconds of `Time`).
     kept: VecDeque<(f32, Trunk)>,
     newest: Option<Lie>,
+    /// Its count: the host counts each NPC's places.
+    count: u16,
 }
 
 impl Heard {
-    pub fn told(&mut self, lie: &Lie, now: f32) {
+    pub fn told(&mut self, lie: &Lie, count: u16, now: f32) {
         let mut at = now;
         if let Some(&(last, _)) = self.kept.back() {
             if now - last > HOLD {
                 // The fall before, or a rest it was roused from.
                 self.kept.clear();
             } else {
-                // Two in one frame, one late: apart as they were told.
-                at = now.max(last + EVERY * 0.5);
+                // One late and the next with it: apart as they were told, or the body would
+                // seem twice as fast. Never far ahead of when it came.
+                let n = match count.wrapping_sub(self.count) {
+                    n @ 1..=2 => f32::from(n),
+                    _ => 1.0,
+                };
+                at = now.max((last + n * APART).min(now + EVERY)).max(last + EVERY * 0.5);
             }
         }
-        self.newest = Some(*lie);
+        (self.newest, self.count) = (Some(*lie), count);
         keep(&mut self.kept, at, Trunk::told(lie));
     }
 
-    /// The newest word of it, unless there was none for [`STATE_LOST`].
-    fn newest(&self, now: f32) -> Option<(f32, &Trunk, &Lie)> {
+    /// The newest word of the fall that began at `since`, unless there was none for
+    /// [`STATE_LOST`]. One from longer than [`HOLD`] before is of the fall before.
+    fn newest(&self, since: f32, now: f32) -> Option<(f32, &Trunk, &Lie)> {
         let (at, trunk) = self.kept.back()?;
         let lie = self.newest.as_ref()?;
-        (now - at <= STATE_LOST).then_some((*at, trunk, lie))
+        (now - at <= STATE_LOST && *at >= since - HOLD).then_some((*at, trunk, lie))
     }
 
     /// Where it lies, once it does: at rest, or hardly moving.
-    fn lies(&self, now: f32) -> Option<Lie> {
-        let (at, trunk, lie) = self.newest(now)?;
+    fn lies(&self, since: f32, now: f32) -> Option<Lie> {
+        let (at, trunk, lie) = self.newest(since, now)?;
         if lie.at_rest {
             return Some(*lie);
         }
@@ -295,9 +306,9 @@ impl Heard {
 /// Where this game's falling trunk (`own`, its last moments) should be now to fall as the
 /// host's: the newest places told are a little old, so the two are compared at a moment both
 /// are known for ([`BACK`]), and the gap between them then is added to where it is now. With
-/// the velocity the host's had. `None`: not known, it falls by itself.
-fn aim(heard: &Heard, own: &VecDeque<(f32, Trunk)>, now: f32) -> Option<(Trunk, Vec3)> {
-    let (last, newest, lie) = heard.newest(now)?;
+/// the velocity the host's had. The fall began at `since`. `None`: not known, it falls by itself.
+fn aim(heard: &Heard, own: &VecDeque<(f32, Trunk)>, since: f32, now: f32) -> Option<(Trunk, Vec3)> {
+    let (last, newest, lie) = heard.newest(since, now)?;
     let t = now - BACK;
     let (t, (there, velocity)) = if lie.at_rest && t >= last {
         // It stays there until told otherwise.
@@ -326,6 +337,9 @@ fn steering(velocity: Vec3) -> SteerParams {
 pub(super) struct Fall {
     /// When it began (`KnockOut::at`): another fall starts anew.
     began: f64,
+    /// That moment in seconds of `Time`, before the body was drawn here if it lay already:
+    /// what was heard before it is of another fall.
+    since: f32,
     /// Its trunk's last moments (seconds of `Time`).
     own: VecDeque<(f32, Trunk)>,
     /// Since when no camera here has seen it.
@@ -375,7 +389,7 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
         down.insert(r);
         let fall = falls.entry(r).or_default();
         if fall.began != k.at {
-            *fall = Fall { began: k.at, ..Fall::default() };
+            *fall = Fall { began: k.at, since: now - (rt.game.time - k.at) as f32, ..Fall::default() };
         }
         // Not falling yet, or built again next frame.
         let Some(nodes) = phys.world.ragdoll_nodes(r) else { continue };
@@ -388,7 +402,7 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
         if repl.is_carried(r) {
             continue;
         }
-        let apart = acts.lies.lies(now).filter(|lie| !Trunk::told(lie).near(&own) && !repl.waits_to_lay(r));
+        let apart = acts.lies.lies(fall.since, now).filter(|lie| !Trunk::told(lie).near(&own) && !repl.waits_to_lay(r));
         if apart.is_none() {
             fall.unseen = None;
         }
@@ -413,7 +427,7 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
         }
         // With the throw it falls by, or, told none, once it must have come.
         let started = acts.had_throw(k.at) || rt.game.time - k.at >= f64::from(BACK);
-        let to = if started { aim(&acts.lies, &fall.own, now) } else { None };
+        let to = if started { aim(&acts.lies, &fall.own, fall.since, now) } else { None };
         if let Some((to, velocity)) = to {
             let steer = RagdollSteer { at: to.at.to_array(), velocity: velocity.to_array(), turn: rows(to.pelvis), chest: chest.zip(to.chest).map(|(i, q)| (i, rows(q))) };
             if phys.world.steer_ragdoll(r, &steer, steering(velocity)) && !std::mem::replace(&mut fall.steered, true) {
@@ -431,7 +445,7 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
         phys.world.stop_steering(r);
         // Getting up (the dead stay as they lie): how well the two fit.
         let up = rt.game.knockout(FormId(r)).filter(|k| !k.lying() && !rt.game.is_dead(FormId(r)));
-        if let (Some(k), Some((_, own)), Some((_, there, lie))) = (up, fall.own.back(), npcs.get(&r).and_then(|t| t.acts.lies.newest(now))) {
+        if let (Some(k), Some((_, own)), Some((_, there, lie))) = (up, fall.own.back(), npcs.get(&r).and_then(|t| t.acts.lies.newest(fall.since, now))) {
             let other = k.facing_up.zip(lie.face_up).is_some_and(|(here, there)| here != there);
             info!(
                 "co-op: {r:08X} gets up {:.0} units from where it does on the host, turned {:.0}° from it, face {} here and {} there{}",
@@ -484,7 +498,7 @@ mod tests {
         for i in 0..=(now * 60.0).round() as u32 {
             let t = i as f32 / 60.0;
             if i.is_multiple_of(6) {
-                heard.told(&as_told(&fall(t, off)), t);
+                heard.told(&as_told(&fall(t, off)), (i / 6) as u16, t);
             }
             keep(&mut own, t, fall(t, 0.0));
         }
@@ -534,7 +548,7 @@ mod tests {
         for frame in 20..60 {
             let now = frame as f32 / 60.0;
             let (heard, own) = falls(now, 0.0);
-            let (to, velocity) = aim(&heard, &own, now).unwrap_or_else(|| panic!("at {now}"));
+            let (to, velocity) = aim(&heard, &own, 0.0, now).unwrap_or_else(|| panic!("at {now}"));
             let is = fall(now, 0.0);
             assert!(to.at.distance(is.at) < 1.0, "at {now}: {} {}", to.at, is.at);
             assert!(to.pelvis.angle_between(is.pelvis) < 0.02 && to.chest.unwrap().angle_between(is.chest.unwrap()) < 0.02, "at {now}");
@@ -547,35 +561,75 @@ mod tests {
     fn a_fall_is_aimed_at_the_hosts() {
         let now = 0.75;
         let (heard, own) = falls(now, 40.0);
-        let (to, _) = aim(&heard, &own, now).unwrap();
+        let (to, _) = aim(&heard, &own, 0.0, now).unwrap();
         assert!((to.at - fall(now, 0.0).at).distance(Vec3::Y * 40.0) < 1.0, "{}", to.at);
         // One place told gives no speed, and a fall told no more is not steered.
         let mut first = Heard::default();
-        first.told(&as_told(&fall(0.7, 40.0)), 0.7);
-        assert!(aim(&first, &own, now).is_none());
+        first.told(&as_told(&fall(0.7, 40.0)), 7, 0.7);
+        assert!(aim(&first, &own, 0.0, now).is_none());
         let mut later = own.clone();
         for i in 46..=60 {
             keep(&mut later, i as f32 / 60.0, fall(i as f32 / 60.0, 0.0));
         }
-        assert!(aim(&heard, &later, 1.0).is_none(), "the last place is 0.3 s old");
+        assert!(aim(&heard, &later, 0.0, 1.0).is_none(), "the last place is 0.3 s old");
         // Nor is one with nothing heard at all, or before its own body fell.
-        assert!(aim(&Heard::default(), &own, now).is_none() && aim(&heard, &VecDeque::new(), now).is_none());
+        assert!(aim(&Heard::default(), &own, 0.0, now).is_none() && aim(&heard, &VecDeque::new(), 0.0, now).is_none());
     }
 
     /// At rest there, its place holds between the words of it, and not for good.
     #[test]
     fn a_body_at_rest_is_where_it_was_told_until_it_is_told_no_more() {
         let mut heard = Heard::default();
-        heard.told(&lie([100.0, 0.0, 0.0], Quat::IDENTITY, true), 1.0);
+        heard.told(&lie([100.0, 0.0, 0.0], Quat::IDENTITY, true), 1, 1.0);
         let mut own = VecDeque::new();
         let here = Trunk { at: Vec3::new(70.0, 0.0, 0.0), pelvis: Quat::IDENTITY, chest: None };
         for i in 0..=5 {
             keep(&mut own, 1.7 + i as f32 * 0.05, here);
         }
-        let (to, velocity) = aim(&heard, &own, 1.95).unwrap();
+        let (to, velocity) = aim(&heard, &own, 0.0, 1.95).unwrap();
         assert!(to.at.distance(Vec3::X * 100.0) < 1e-3 && velocity == Vec3::ZERO && to.chest.is_none());
-        assert!(heard.lies(1.0 + STATE_LOST).is_some() && heard.lies(1.1 + STATE_LOST).is_none());
-        assert!(aim(&heard, &own, 1.1 + STATE_LOST).is_none());
+        assert!(heard.lies(0.0, 1.0 + STATE_LOST).is_some() && heard.lies(0.0, 1.1 + STATE_LOST).is_none());
+        assert!(aim(&heard, &own, 0.0, 1.1 + STATE_LOST).is_none());
+    }
+
+    /// A place still kept from the fall before is not this one's; the word that came just
+    /// ahead of the lying state is, and so is all that was told of one that lay all along.
+    #[test]
+    fn a_fall_is_not_steered_to_where_the_last_one_lay() {
+        let mut heard = Heard::default();
+        heard.told(&lie([100.0, 0.0, 0.0], Quat::IDENTITY, true), 1, 1.0);
+        let mut own = VecDeque::new();
+        for i in 0..=5 {
+            keep(&mut own, 2.5 + i as f32 * 0.05, Trunk { at: Vec3::ZERO, pelvis: Quat::IDENTITY, chest: None });
+        }
+        assert!(aim(&heard, &own, 2.5, 2.75).is_none() && heard.lies(2.5, 2.75).is_none());
+        assert!(aim(&heard, &own, 0.5, 2.75).is_some() && heard.lies(0.5, 2.75).is_some(), "it lay there already");
+        assert!(heard.lies(1.1, 2.75).is_some(), "its state came a moment later");
+        heard.told(&lie([300.0, 0.0, 0.0], Quat::IDENTITY, true), 2, 2.6);
+        assert_eq!(heard.lies(2.5, 2.75).map(|l| l.pelvis.at[0]), Some(300.0));
+    }
+
+    /// Two places that come in one frame, the first late, were told a tenth of a second apart:
+    /// the body is hardly faster for it, and no place is put far ahead of when it came.
+    #[test]
+    fn places_that_come_together_give_no_double_speed() {
+        let mut heard = Heard::default();
+        let at = |x: f32| lie([x, 0.0, 0.0], Quat::IDENTITY, false);
+        // 300 units a second; the counts wrap.
+        for (n, x, now) in [(65534, 0.0, 1.0), (65535, 30.0, 1.19), (0, 60.0, 1.19), (1, 90.0, 1.3), (2, 120.0, 1.4)] {
+            heard.told(&at(x), n, now);
+            assert!(heard.kept.back().unwrap().0 <= now + EVERY + 1e-4);
+        }
+        assert_eq!(heard.kept.len(), 5);
+        for &(told, _) in heard.kept.iter().skip(1) {
+            let (_, v) = trunk_at(&heard.kept, told - 0.01).unwrap();
+            assert!((140.0..340.0).contains(&v.x), "{v}");
+        }
+        // One lost between two that came together: twice as far apart.
+        let mut lost = Heard::default();
+        lost.told(&at(0.0), 1, 1.0);
+        lost.told(&at(60.0), 3, 1.1);
+        assert!((lost.kept[1].0 - 1.18).abs() < 1e-3, "{}", lost.kept[1].0);
     }
 
     /// It lies once it hardly moves, though the host's ragdoll is awake yet.
@@ -583,17 +637,17 @@ mod tests {
     fn a_body_that_hardly_moves_lies() {
         let mut heard = Heard::default();
         let at = |x: f32| lie([x, 0.0, 0.0], Quat::IDENTITY, false);
-        heard.told(&at(0.0), 0.0);
-        assert!(heard.lies(0.0).is_none(), "one place says no speed");
-        heard.told(&at(30.0), 0.1);
-        assert!(heard.lies(0.1).is_none(), "300 units a second");
-        heard.told(&at(31.0), 0.2);
-        assert!(heard.lies(0.2).is_some() && heard.lies(0.5).is_none());
+        heard.told(&at(0.0), 1, 0.0);
+        assert!(heard.lies(0.0, 0.0).is_none(), "one place says no speed");
+        heard.told(&at(30.0), 2, 0.1);
+        assert!(heard.lies(0.0, 0.1).is_none(), "300 units a second");
+        heard.told(&at(31.0), 3, 0.2);
+        assert!(heard.lies(0.0, 0.2).is_some() && heard.lies(0.0, 0.5).is_none());
         // The next fall does not begin in this one.
-        heard.told(&at(500.0), 3.0);
+        heard.told(&at(500.0), 4, 3.0);
         assert_eq!(heard.kept.len(), 1);
         // Two heard in one frame keep apart.
-        heard.told(&at(510.0), 3.0);
+        heard.told(&at(510.0), 5, 3.0);
         assert!(heard.kept[1].0 > heard.kept[0].0);
     }
 
@@ -602,10 +656,10 @@ mod tests {
     fn a_copy_keeps_the_place_it_was_told() {
         let mut c = acts::CopyActs::default();
         c.told(&Act { who: Who::Npc(7), count: 1, what: What::Lies(lie([5.0; 3], Quat::IDENTITY, true)) }, 2.0);
-        assert_eq!(c.lies.lies(2.5).map(|l| l.pelvis.at), Some([5.0; 3]));
+        assert_eq!(c.lies.lies(0.0, 2.5).map(|l| l.pelvis.at), Some([5.0; 3]));
         assert_eq!(c.next(2.5, true, true), None, "nothing to play");
         assert!(!c.had_throw(0.0));
-        assert!(acts::CopyActs::default().lies.lies(2.5).is_none());
+        assert!(acts::CopyActs::default().lies.lies(0.0, 2.5).is_none());
     }
 
     /// One lying in sight is left as it lies; out of view for half a second it is moved. One
