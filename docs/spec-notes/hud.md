@@ -1742,10 +1742,10 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   `HUDMainMenu/InfoWrap/Info/visible`) therefore
   persist across steady frames while still updating on resolution or UI-scale changes.
 - [design] **Suppression of hand-built prompt and crosshair**: in `reticle::draw`, the
-  hand-built crosshair prompt is suppressed whenever `hud_info_suppressed` sees `Info` or
+  hand-built crosshair prompt is suppressed whenever `hud_info_hide` sees `Info` or
   `InfoWrap` hidden (`visible == 0` while `HUDMainMenu` is visible, or `alpha <= 0`) or
-  moved outside the virtual viewport (`tile_hidden_or_offscreen`), and the hand-built
-  crosshair is suppressed whenever `hud_reticle_suppressed` sees `ReticleCenter` hidden or
+  moved outside the virtual viewport (`tile_hide`), and the hand-built
+  crosshair is suppressed whenever `hud_reticle_hide` sees `ReticleCenter` hidden or
   offscreen, or the crosshair's picture in it, `ReticleCenter/reticle_center` (#9910): JAM's
   crosshair hides that copy and not the rect, and stood beside NVForever's own [documented: issue
   #9910, the reporter's reading of the mod's script and of their screen; not run by us]. The
@@ -1755,11 +1755,11 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   writes, its own hides being the root's and the rect's, so a 0 there is a script's and always
   counts, while aiming and with the root hidden too. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
   rendering is unchanged.
-- [design] **Thresholds in `hud_info_suppressed`**: when screen dimensions are unavailable,
-  both `tile_hidden_or_offscreen` and `hud_info_suppressed` fall back to a `1707 × 960`
+- [design] **Thresholds in `hud_info_hide`**: when screen dimensions are unavailable,
+  both `tile_hide` and `hud_info_hide` fall back to a `1707 × 960`
   virtual viewport (16:9 at 960 interface units high). As defense-in-depth for scripts that
   push `Info`'s caption children (`justify_center_text:2`, `justify_center_hotrect`) far
-  offscreen rather than moving `Info` itself, `hud_info_suppressed` also treats child
+  offscreen rather than moving `Info` itself, `hud_info_hide` also treats child
   positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
   `y >= 1960` at the 960-unit reference height) as suppressed.
 - [design] **Why `HardcoreMode` is the model to follow**: on `main`,
