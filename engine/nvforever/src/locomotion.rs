@@ -420,7 +420,7 @@ impl ClipSet {
 /// the move's (`mtForward v2.kf`, #9842) come before one of its name
 /// (`fnv_actor::clip_names::replacement`, in the form of a list so that a file that does not
 /// load leaves the one under it). The game's own longer names of moves are the limping and
-/// toddler clips, which `clip_names` knows [observed: the base meshes archive's file list],
+/// toddler clips, which `clip_names` knows [observed: `fnvtool bsa list` of `Fallout - Meshes.bsa`],
 /// so no file list is asked.
 pub fn replacement_files(paths: &[String], stances: &[&str]) -> Vec<(Move, String)> {
     let moves: HashMap<String, Move> = stances.iter().flat_map(|s| Move::ALL.into_iter().map(move |m| (format!("{s}{}", m.group()).to_ascii_lowercase(), m))).collect();
@@ -431,7 +431,12 @@ pub fn replacement_files(paths: &[String], stances: &[&str]) -> Vec<(Move, Strin
     // Each file at the place of the last one of its folder for the move.
     let mut order: Vec<usize> = (0..found.len()).collect();
     order.sort_by_cached_key(|&i| (found.iter().rposition(|f| (f.0, &f.1) == (found[i].0, &found[i].1)), found[i].2));
-    order.into_iter().map(|i| (found[i].0, format!("meshes\\{}", found[i].3.replace('/', "\\")))).collect()
+    let meshes = |p: &str| {
+        let p = p.replace('/', "\\");
+        // A script may name the file from `meshes\` on.
+        if p.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("meshes\\")) { p } else { format!("meshes\\{p}") }
+    };
+    order.into_iter().map(|i| (found[i].0, meshes(found[i].3))).collect()
 }
 
 /// Apply the in-place policy for the selected move, including script replacements
@@ -2690,6 +2695,8 @@ mod tests {
                 (Move::Right, "meshes\\y\\mtRight v2.kf".to_string()),
             ]
         );
+        let named = replacement_files(&["Meshes/x/mtForward v2.kf".to_string()], &[STANCE]);
+        assert_eq!(named, [(Move::Forward, "Meshes\\x\\mtForward v2.kf".to_string())], "named from `meshes\\` on: not put before it twice");
         let mut src = MockClips { clips: found.iter().map(|(_, p)| (p.to_ascii_lowercase(), dummy_clip("x"))).collect() };
         let (set, _) = ClipSet::default().with_replacements(&mut src, &PreparedSkeleton::default(), &paths);
         assert_eq!(set.clips[&Move::Forward].path, "meshes\\x\\mtForward.kf");

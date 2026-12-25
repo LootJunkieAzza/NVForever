@@ -211,7 +211,7 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   - Clips of the game with a separator in their own name stay clips of their own: the melee
     `1hmattackright_a.kf` and `_b`, `2hrhandgrip3_combatshotgun.kf`, the creatures'
     `h2hattackright_chop.kf` (the protectron), the limping `mtforward_hurt.kf` and the first
-    person's `mtforward_toddler.kf` [observed: the file list of `Fallout - Meshes.bsa`]. They are told by the file being
+    person's `mtforward_toddler.kf` [observed: `fnvtool bsa list` of `Fallout - Meshes.bsa`]. They are told by the file being
     there in the replaced clip's folder, the last two by their ending, as they lie in other
     folders.
   - Of several files for one clip the later wins, as above, whatever more its name has: a
@@ -243,8 +243,8 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   (`anim_paths::apply_stances`, `weapons::Stance::with_replacements`, #1461): the stance is
   shared by every actor of a skeleton and weapon type, so an actor with files holds one of
   its own. A replacement without the `prn:` or `Attach`/`Detach` keys keeps those of the
-  clip it replaces, and a crouched file is taken only where the game has that crouched
-  clip [design]. Its attack, reload, block and aim-form clips do so too
+  clip it replaces, and a crouched draw, holster or aim file is taken only where the game
+  has that crouched clip [design]. Its attack, reload, block and aim-form clips do so too
   (`attack_anims.rs`: the actor's files from `anim_paths::ActorAnimFiles`, by the clip
   each stands for, §3). Weapon sets (including
   `Mod1`–`Mod3`, direct `.kf` folders, and `chances.txt` weighted picks) are read and

@@ -20,7 +20,7 @@ const SEPARATORS: [char; 4] = [' ', '_', '-', '.'];
 const OWN_RULE: [&str; 2] = ["_order_", "_partial"];
 /// Endings of the game's limping and toddler clips (`mtforward_hurt.kf`,
 /// `mtforward_toddler.kf`), clips of their own that lie in other folders than the clips they
-/// are named after [observed: the file list of `Fallout - Meshes.bsa`].
+/// are named after [observed: `fnvtool bsa list` of `Fallout - Meshes.bsa`].
 const OWN_FOLDER: [&str; 2] = ["_hurt", "_toddler"];
 
 /// How a file came to stand for a clip.

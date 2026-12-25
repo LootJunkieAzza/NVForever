@@ -987,7 +987,7 @@ pub(crate) mod tests {
         let files: Vec<String> = ["M\\_male\\1hpAim v1.9.kf", "M\\_male\\sneak1hpAim v1.9.kf", "M\\_male\\1hpAimUp v1.9.kf", "M\\_male\\1hpEquip_a.kf", "M\\_male\\1hpUnequip_partial.kf", "M\\_male\\1hpForward v1.9.kf"]
             .map(String::from)
             .to_vec();
-        let want = shared.replacements(&files, |p| p.ends_with("\\1hpequip_a.kf"));
+        let want = shared.replacements(&files, |p| p.eq_ignore_ascii_case(r"meshes\characters\_male\1hpequip_a.kf"));
         assert_eq!(
             want.clips.iter().map(|(k, f)| (*k, f.to_ascii_lowercase())).collect::<Vec<_>>(),
             [((EquipClip::Aim, false), "meshes\\m\\_male\\1hpaim v1.9.kf".to_string()), ((EquipClip::Aim, true), "meshes\\m\\_male\\sneak1hpaim v1.9.kf".to_string())],

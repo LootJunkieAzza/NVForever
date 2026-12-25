@@ -442,6 +442,45 @@ mod tests {
         assert!(Arc::ptr_eq(&held(&app, b), &own));
     }
 
+    /// #9842: `1hpAim v2.kf` stands for the level aim; `1hpAim_a.kf` does not where the game
+    /// has a clip of that name beside the one it would replace, which the mounted files tell.
+    #[test]
+    fn a_stances_replacements_are_told_from_the_games_own_clips() {
+        let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|dir| {
+            let people = dir.join("meshes").join("characters").join("_male");
+            std::fs::create_dir_all(&people).unwrap();
+            std::fs::copy(dir.join("meshes").join("mtidle.kf"), people.join("1hpaim_a.kf")).unwrap();
+        });
+        let skel = Arc::new(PreparedSkeleton { names: vec![Some("Weapon".into())], parents: vec![None], locals: vec![Transform::IDENTITY], by_name: HashMap::from([("Weapon".to_string(), 0)]), ..Default::default() });
+        let shared = crate::weapons::tests::aim_only(&skel);
+        let mut actor = |reference: u32| {
+            app.world_mut()
+                .spawn((
+                    ActorRig { reference, base: 1, body: 1, skeleton: "skeleton.nif".into(), skel: skel.clone(), nodes: vec![], base_scale: 1.0 },
+                    WeaponHold::new(shared.clone(), true, 0),
+                ))
+                .id()
+        };
+        let (longer, stock) = (actor(0x2000), actor(0x2001));
+        let file = |name: &str| vec![format!("AnimGroupOverride\\M\\_male\\{name}")];
+        app.insert_resource(ActorAnimFiles(HashMap::from([(0x2000, file("1hpAim v2.kf")), (0x2001, file("1hpAim_a.kf"))])));
+        app.add_systems(Update, apply_stances);
+        let shares = |app: &App, e: Entity| Arc::ptr_eq(&app.world().get::<WeaponHold>(e).unwrap().stance, &shared);
+        for _ in 0..2000 {
+            app.update();
+            if !shares(&app, longer) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!shares(&app, longer), "a file with more in its name plays for the aim");
+        for _ in 0..50 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(shares(&app, stock), "1hpaim_a is a clip of the game's own there");
+    }
+
     #[test]
     fn refresh_anim_data_forces_npc_locomotion_stand_rebuild_one_shot() {
         let (mut app, _files) = crate::outfits::tests::asset_fixture();

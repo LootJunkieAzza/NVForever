@@ -32,8 +32,8 @@ const RATE: f32 = 60.0;
 
 /// Whether a clip's file is a down-the-sights form (`2hrattack3is.kf`, `2hraimis.kf`), a
 /// kNVSE replacement with more after the clip's name (`2hrAimIS v1.9.kf`, #9842) too: the
-/// guns' aims and attacks have no separator in their own names [observed: the file list of
-/// `Fallout - Meshes.bsa`], so the name up to the first one tells.
+/// guns' aims and attacks have no separator in their own names [observed: `fnvtool bsa
+/// list` of `Fallout - Meshes.bsa`], so the name up to the first one tells.
 pub(super) fn is_sights_form(path: &str) -> bool {
     fnv_actor::clip_names::names(path).last().is_some_and(|n| n.ends_with("is"))
 }
