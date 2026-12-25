@@ -4462,7 +4462,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_kills_an_outside_tool_and_its_errors_are_read() {
-        let (ok, err) = run_stoppable("sh", &["-c".into(), "echo first >&2; echo second >&2; exit 3".into()]).unwrap();
+        let (ok, err) = run_stoppable("sh", &["-c".into(), "echo first >&2; echo second >&2; exit 3".into()], None).unwrap();
         assert!(!ok);
         assert_eq!(err.lines().next(), Some("first"));
         let progress = Progress::default();
@@ -4473,7 +4473,7 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
         });
         // A grandchild (`sleep`) keeps stderr open after the shell is killed: the runner must not wait for it.
-        let result = with_progress(&progress, || run_stoppable("sh", &["-c".into(), "sleep 30 & sleep 30".into()]));
+        let result = with_progress(&progress, || run_stoppable("sh", &["-c".into(), "sleep 30 & sleep 30".into()], None));
         stopper.join().unwrap();
         assert!(result.is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
