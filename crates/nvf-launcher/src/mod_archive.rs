@@ -243,9 +243,24 @@ pub fn ci_child(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Whether Windows takes `part` as a plain file or folder name: not a reserved device name
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, any case, alone or before an
+/// extension) and not ending in a dot or space, which Windows strips [documented: Microsoft
+/// Learn, "Naming Files, Paths, and Namespaces"]. Checked on every platform [design].
+fn windows_safe_part(part: &str) -> bool {
+    if part.ends_with(['.', ' ']) {
+        return false;
+    }
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    !device
+}
+
 /// A path from an archive or an installer, as plain names under the folder it is joined to.
-/// Refused: `..`, a leading `/` or `\` (a root), and any `:` (a drive such as `C:`, or a
-/// Windows stream name), so joining it can never leave that folder on any system.
+/// Refused: `..`, a leading `/` or `\` (a root), any `:` (a drive such as `C:`, or a
+/// Windows stream name), and Windows reserved device names or trailing dots/spaces, so
+/// joining it can never leave that folder or hit a special device on any system.
 pub fn rel_path(raw: &str) -> Result<PathBuf, String> {
     const LEAVES: &str = "The installer path would leave the archive.";
     if raw.starts_with(['/', '\\']) || raw.contains(':') {
@@ -256,7 +271,7 @@ pub fn rel_path(raw: &str) -> Result<PathBuf, String> {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." {
+        if part == ".." || !windows_safe_part(part) {
             return Err(LEAVES.into());
         }
         path.push(part);
