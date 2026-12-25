@@ -29,15 +29,16 @@ always one click.
 
 - Changing the built-in themes. A custom theme is a copy; the built-ins are never edited.
 - The Android launcher (stays Classic); the game's in-game UI colour. Fonts and animated pictures are not
-  part of phases 1-4; they are planned as Phase 5 and Phase 6 (sections after Phase 4 below), not built.
+  part of phases 1-4; Phase 5 and Phase 6 (sections after Phase 4 below) are not decided yet.
 - Sharing themes (zip import or export, a gallery). Copying a theme folder by hand may be documented
   later, after this is merged.
 - Steam Deck Game Mode (no file manager or drag-and-drop there; Desktop Mode works).
 
 ## Anti-goals
 
-- Shipping pictures. NVForever ships none; pictures players add are their own files, and the docs say
-  not to use or share game art (LEGAL.md).
+- Shipping player-theme pictures. Built-in launcher styles are allowed (maintainer decision, 2026-12-25,
+  #6949); pictures players add to custom themes remain their own files, and the docs say not to use or share
+  game art (LEGAL.md).
 - An unreadable launcher by default: Simple mode can't make one, and the way back always stays readable.
 - Writing anywhere but the launcher's home (`EngineHome`, the folder of `NVForever.ini`).
 
@@ -365,9 +366,9 @@ every widget's rect unchanged.
   provenance, licence, and maintainer approval for shipping built-in contributor styles are tracked on
   `#6949` and `#9848`. No picture assets are committed in Step 1.
 
-### Phase 5: custom fonts (planned, not built)
+### Phase 5: custom fonts (not decided)
 
-All items are `[design]` (#6949, pending maintainer decision). A style may name a font file (`skin.font`). It
+All items are `[design]` (#6949, not decided by the maintainer). A style may name a font file (`skin.font`). It
 replaces only the existing heading (`TITLE`) family: the title, page headings and sidebar labels; body
 text, the editor and the Mods page stay on the system font. The file is a TTF or OTF, at most 2 MiB,
 counted in the 200 MiB disk cap, checked when the theme is saved. A file that cannot be parsed, or a
@@ -376,9 +377,9 @@ new dependency (egui already loads fonts). A font bundled with a built-in skin m
 (OFL or similar) and sit beside its licence text, and the credit names its author; a player's own skin
 carries the font's licence as the player's affair.
 
-### Phase 6: animation (planned, not built)
+### Phase 6: animation (not decided)
 
-All items are `[design]` (#6949, pending maintainer decision). Animated parts (lamps, tube glow) come
+All items are `[design]` (#6949, not decided by the maintainer). Animated parts (lamps, tube glow) come
 after Phase 5, as their own design. Skins up to Phase 5 are static. The cost to weigh then is repaint
 load on weak hardware.
 
