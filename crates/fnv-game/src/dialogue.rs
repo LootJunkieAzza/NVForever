@@ -2162,6 +2162,7 @@ impl<'a> Game<'a> {
         if let Some((speaker, topic)) = c.then.filter(|_| reason == ended::GOODBYE || reason == ended::NO_CHOICES) {
             let _ = self.force_greet(speaker, topic);
         }
+        crate::ui_loading::lower_menu_screen(self);
         true
     }
 
