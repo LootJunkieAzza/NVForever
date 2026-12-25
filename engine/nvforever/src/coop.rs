@@ -4403,7 +4403,7 @@ fn follow_npcs(
     (sfx, listener, mut sounds, mut sim, loc, second): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<Location>>, Option<Res<SecondListener>>),
     solo: Option<Res<nvf_play::save::SoloBase>>,
     mut streamed_since: Local<Option<f32>>,
-    arm: Option<Res<nvf_play::armwrestle_coop::ArmBodies>>,
+    (arm, mut phys): (Option<Res<nvf_play::armwrestle_coop::ArmBodies>>, Option<ResMut<nvf_play::phys::PhysState>>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -4462,7 +4462,12 @@ fn follow_npcs(
             coop.reactions.clear();
             coop.killed.clear();
             coop.shoved.clear();
-            coop.falls.clear();
+            // One in flight falls on by itself.
+            for (r, _) in coop.falls.drain() {
+                if let Some(p) = phys.as_deref_mut() {
+                    p.world.stop_steering(r);
+                }
+            }
             info!("co-op: this game runs its own NPCs again");
         }
         return;
