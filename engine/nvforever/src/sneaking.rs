@@ -49,8 +49,9 @@ struct SneakStats {
     no_clips: std::collections::BTreeSet<u32>,
 }
 
-// The guest's network update owns the stance of the host's NPCs.
-fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), Without<crate::coop::Remote>>, mut stats: ResMut<SneakStats>) {
+// The network owns the stance of the host's NPCs on a guest, and of another player's body: a
+// guest's own game knows no stance for either and would stand them up again every frame.
+fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), (Without<crate::coop::Remote>, Without<crate::coop::Puppet>)>, mut stats: ResMut<SneakStats>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, mut lo) in &mut actors {
         let id = FormId(rig.reference);
@@ -84,7 +85,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn guest_crouch_keeps_the_hosts_replicated_stance() {
+    fn guest_crouch_keeps_the_stance_of_the_hosts_npcs_and_of_other_players() {
         let mut app = App::new();
         app.insert_resource(ScriptState::over_plugins(&[]))
             .init_resource::<SneakStats>()
@@ -110,10 +111,13 @@ mod tests {
         };
         let remote = spawn_crouched(0x100);
         let local = spawn_crouched(0x101);
+        let player = spawn_crouched(0x102);
         app.world_mut().entity_mut(remote).insert(crate::coop::Remote);
+        app.world_mut().entity_mut(player).insert(crate::coop::Puppet);
         app.update();
 
         assert!(app.world().get::<Locomotion>(remote).unwrap().sneaking);
+        assert!(app.world().get::<Locomotion>(player).unwrap().sneaking);
         assert!(!app.world().get::<Locomotion>(local).unwrap().sneaking);
     }
 }
