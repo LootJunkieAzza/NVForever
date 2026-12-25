@@ -733,6 +733,28 @@ pub fn deletable_part(theme: &Custom, part: usize) -> Option<String> {
     deletable(theme.part_file(part), theme.part_copied(part), &part_stem(part))
 }
 
+/// Files copied by the launcher in `before` that are no longer named by any slot (background or
+/// button/icon part) in `after`. Deduplicated, preserving order.
+pub fn files_to_bin(before: &Custom, after: &Custom) -> Vec<String> {
+    let mut kept = std::collections::HashSet::new();
+    if let Some(f) = after.picture.as_ref().and_then(|p| p.file()) {
+        kept.insert(f);
+    }
+    for i in 0..PARTS {
+        if let Some(f) = after.part_file(i) {
+            kept.insert(f);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for old in deletable_picture(before).into_iter().chain((0..PARTS).filter_map(|i| deletable_part(before, i))) {
+        if !kept.contains(old.as_str()) && seen.insert(old.clone()) {
+            out.push(old);
+        }
+    }
+    out
+}
+
 /// A picture to write with the theme: its bytes and extension (from its first bytes).
 pub struct NewPicture<'a> {
     pub bytes: &'a [u8],
@@ -1035,6 +1057,37 @@ mod tests {
         assert_eq!((back.part_file(0), back.part_copied(0), back.part_file(ICON_PART)), (Some("button-play.png"), true, Some("icon.webp")));
         assert_eq!(deletable_part(&back, 0).as_deref(), Some("button-play.png"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_to_bin_skips_files_still_named_by_any_slot() {
+        // Unshared old copied picture and part are binned.
+        let mut before = Custom::new("A", "classic", builtin("classic").palette);
+        before.picture = Some(Picture::new("background.png", true));
+        before.set_part(0, "button-play.png", true);
+        let mut after = Custom::new("A", "classic", builtin("classic").palette);
+        after.picture = None;
+        after.set_part(0, "button-play-2.png", true);
+        assert_eq!(files_to_bin(&before, &after), vec!["background.png", "button-play.png"]);
+
+        // Play had copied button-play.png; Regular now also names it; Play switches to another file.
+        let mut after_shared_part = Custom::new("A", "classic", builtin("classic").palette);
+        after_shared_part.set_part(0, "button-play-2.png", true);
+        after_shared_part.set_part(3, "button-play.png", false);
+        assert_eq!(files_to_bin(&before, &after_shared_part), vec!["background.png"]);
+
+        // Background had copied background.png; a part now names it; Background is cleared.
+        let mut after_shared_bg = Custom::new("A", "classic", builtin("classic").palette);
+        after_shared_bg.picture = None;
+        after_shared_bg.set_part(0, "button-play-2.png", true);
+        after_shared_bg.set_part(3, "background.png", false);
+        assert_eq!(files_to_bin(&before, &after_shared_bg), vec!["button-play.png"]);
+
+        // Files the player placed (copied: false) are never binned.
+        let mut before_user = Custom::new("A", "classic", builtin("classic").palette);
+        before_user.set_part(0, "button-play.png", false);
+        let after_empty = Custom::new("A", "classic", builtin("classic").palette);
+        assert!(files_to_bin(&before_user, &after_empty).is_empty());
     }
 
     #[test]

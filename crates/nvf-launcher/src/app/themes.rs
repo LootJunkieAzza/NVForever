@@ -457,20 +457,15 @@ impl App {
         let id = t.id();
         self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)).map_err(|e| undo(format!("The theme was saved, but NVForever.ini could not be written: {e}")))?;
         self.ini_text = ini_set(&self.ini_text, LAUNCHER, "Theme", &id);
-        // A picture the theme had, if the launcher copied it and it is no longer named, goes
-        // to the bin (a file the player placed is never touched).
         let home = dir.join(&folder);
-        let bin = |old: Option<String>, now: Option<&str>| {
-            let Some(old) = old.filter(|o| Some(o.as_str()) != now) else { return };
-            let file = home.join(old);
-            if let Err(e) = trash::delete(&file) {
-                eprintln!("launcher: the old picture {} stays: {e}", file.display());
-            }
-        };
-        if let Some(b) = &before {
-            bin(custom::deletable_picture(b), t.picture.as_ref().and_then(|p| p.file()));
-            for i in 0..PARTS {
-                bin(custom::deletable_part(b, i), t.part_file(i));
+        // The pictures the theme had, if the launcher copied them and no slot still names them,
+        // go to the bin (a file the player placed is never touched).
+        if let Some(before) = before.as_ref() {
+            for old in custom::files_to_bin(before, &t) {
+                let file = home.join(&old);
+                if let Err(e) = trash::delete(&file) {
+                    eprintln!("launcher: the old picture {} stays: {e}", file.display());
+                }
             }
         }
         self.pictures.promote(in_folder(&home, &t).and_then(Result::ok).map(|w| w.path().to_path_buf()));

@@ -133,7 +133,7 @@ fn choose(look: &Look, state: State) -> (Pic, State) {
     match state {
         State::Normal => (look.normal, State::Normal),
         State::Hover => own(look.hover).unwrap_or((look.normal, State::Hover)),
-        State::Pressed => own(look.pressed).unwrap_or((look.hover.unwrap_or(look.normal), State::Pressed)),
+        State::Pressed => own(look.pressed).unwrap_or((look.normal, State::Pressed)),
         State::Selected => own(look.selected).unwrap_or_else(|| choose(look, State::Pressed)),
         State::Disabled => own(look.disabled).unwrap_or((look.normal, State::Disabled)),
     }
@@ -850,6 +850,16 @@ mod tests {
         assert_eq!(focus, rest + 1);
         // One without a picture shows it by egui's own stroke.
         assert_eq!(focused(button, true), focused(button, false));
+    }
+
+    #[test]
+    fn pressed_without_its_own_picture_tints_the_normal_one() {
+        let normal = Pic { id: TextureId::Managed(1), range: range(10, 20), slice: None, ink: None };
+        let hover = Pic { id: TextureId::Managed(2), range: range(30, 40), slice: None, ink: None };
+        let look = Look { hover: Some(hover), ..only(normal) };
+        let (pic, tint) = choose(&look, State::Pressed);
+        assert_eq!(pic.id, normal.id);
+        assert_eq!(tint, State::Pressed);
     }
 
     #[allow(clippy::disallowed_methods)]
