@@ -65,7 +65,7 @@ Code: `crates/fnv-game/src/crime.rs` (the rules, the script functions), the reco
 | Stealing | GMST `fKarmaModStealing` | −5 [observed] |
 | Trespass warnings | GMST `iGuardWarnings` | 2 [observed] |
 | Seconds between warnings | GMST `fAITrespassWarningTimer` | not in the plugin; 5 by the wiki [documented: Guard Package] |
-| Karma limits | GMST `iKarmaMin`, `iKarmaMax` [documented: RewardKarma] | not in the plugin: no limit applied [observed] |
+| Karma limits | GMST `iKarmaMin`, `iKarmaMax` [documented: RewardKarma] | not in the plugin [observed]; the original still has them built in, −1000 and 1000, and applies them [observed: §4, Limits] |
 | Days a crime lasts | GMST `iCoolDownTimerSetting` [documented: Category:Crime] | not in the plugin [observed: `fnvtool esm decode --edid` finds no record]; 3 by the wiki [documented: Category:Crime; Complete List of GameSettings] |
 | Messages | GMST `sKarmaMajorGained`, `sKarmaMinorGained`, `sKarmaMajorLost`, `sKarmaMinorLost` (one sentence each for a gain and a loss) and their `…Image` icons (`glow_karma_saintly`, `_good`, `_evil`, `_bad`) | [observed] |
 | Sounds | SOUN `UIKarmaUp` 0x0005B53F (`fx\ui\ui_karma_up.wav`), `UIKarmaDown` 0x0005B540 | [observed] |
@@ -289,8 +289,12 @@ pick works: in a headless run of the untie path, 17 members of the faction are p
 alive and the victim is TecLegionaryRaider5REF (ACHR 0x0011F654, base 0x00123192)
 [observed: our headless walkthrough techatticup-hostages-2926, its `assault alarm:` log
 line; the reference from fnvtool esm decode]. That run predates #7055; since then the
-victim is the first of the members within reach of the player, which is raider 5 only if
-it stands within 1,900 units of the player at the hostage (not yet rerun). The reporter's hostage turned because the
+alarm turns the 5 members near the player at the hostage, the first being
+TecLegionaryRaider4ShotREF (0x0011F65E, about 900 units off); raider 5 is about 4,600
+units away and stays calm [observed: the same walkthrough, rerun 2026-12-24]. With the
+player where check 241's distances fit (marker 0x0012319F; that `coc` put it there:
+hypothesis), it turns 9 of the 17, as many as in the original, raider 5 among them
+[observed: our headless walkthrough techatticup-alarm-reach-7055]. The reporter's hostage turned because the
 mine had been cleared first, the usual order: no member was alive and the old fallback
 picked the caller [hypothesis, fits the reporter's log]. The walkthrough
 techatticup-hostages-dead-2926 kills the faction's actors first and expects nobody to
@@ -434,9 +438,12 @@ hold that starts with a paid sip and goes on into unpaid ones counts its first u
 
 The prompt (`activate::owned_by_other`): a water source to drink from (`Action::Drink`)
 shows in the crime colour when its own owner is someone other than the player. That is
-the case seen in the original (the valve) and the one the engine judges as a crime. Not
-marked: any other activator (Activate, talk, doors that travel or open, furniture,
-terminals, bodies) and anything a cell's owner owns, since the engine treats using them
+the case seen in the original (the valve) and the one the engine judges as a crime. A bed
+(`Action::Sleep`, "Sleep" over its name) shows in it when it would refuse the player for its
+owner (`fnv_game::rest::bed_owned_by_another`): GoodspringsFaction's red, nobody's and
+PlayerFaction's amber, as in the original (below); not while the player's Sleep in Owned Beds tweak lets them sleep in it
+[design]. Not marked: any other activator (Activate, talk, doors that travel or open, other
+furniture, terminals, bodies) and anything a cell's owner owns, since the engine treats using them
 as no crime and a red prompt would claim a theft that does not happen [hypothesis that
 the original marks them or not; to be checked in the original, observer check
 5911-owned-water-valve, "Still open"].
@@ -449,8 +456,7 @@ amber; after `SetOwnership GoodspringsFaction` red; after `SetOwnership PlayerFa
 again (`o50m`, shots `queen_1`, `queen_nowowned_1`, `queen_mine_1`). Activating an owned bed
 refuses at once: the corner message "You cannot sleep in an owned bed." with the sad Vault
 Boy, the player standing, `GetSleeping` and `GetSitting` 0 and no menu over the next 36
-samples (4 frames apart). The player does not lie down first. NVForever does not mark the
-bed yet; the rule is `fnv_game::rest::bed_owned_by_another`, which the refusal uses.
+samples (4 frames apart). The player does not lie down first.
 
 ## 4. Karma
 
@@ -460,7 +466,8 @@ bed yet; the rule is `fnv_game::rest::bed_owned_by_another`, which the refusal u
   [documented: "A corner message is shown in game indicating the change"].
 - Killing [documented for evil: the setting's name]: an Evil NPC gives
   +`fKarmaModKillingEvilActor` (+100), a Very Evil NPC gives
-  +`fKarmaModKillingVeryEvilActor` (+2 in `FalloutNV.esm`), a Very Good NPC takes −100,
+  +`fKarmaModKillingVeryEvilActor` (+2, the running game's value; no master has the record
+  [observed: 2026-12-23, `fnvtool esm decode --edid` and `esm inventory`]), a Very Good NPC takes −100,
   a Good NPC takes −50 (half of `fKarmaModKillingEvilActor`, hostile or not), Evil
   creatures give 0, and a templated NPC with 0 own ACBS karma (`PrimmRubyNash`) gives 0
   [observed: §4.1 capture o6_02 and 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8p2_31_kill_karma_all_alignments`
@@ -507,8 +514,31 @@ highway patrol station; "should be good"). AI observer campaigns `functions_roun
   karma reads the placed base's own value, as the extender's base getters ignore
   levelled templates, actors.md §2.2]. The Neutral trooper's 0 is a KillActor kill
   without a crime, so the "murder −25" rule is still unobserved.
-- Limits: iKarmaMin/iKarmaMax when a plugin defines them [documented]; FalloutNV.esm does
-  not.
+- **Limits** (#9148): the player's karma stays within `iKarmaMin` and `iKarmaMax`
+  [documented: RewardKarma]. FalloutNV.esm holds neither record [observed], which this note
+  once read as "no limit". The running original has both: GetNumericGameSetting gives −1000
+  and 1000 [observed 2026-11-25: probe `w6d8p3_31b`, above; it read the settings and changed
+  no karma], and karma stops there [observed 2026-11-25: probe `w6d8_29`, last section:
+  `RewardKarma` to −1000, then `RewardKarma -500` read −1000 again; from 750,
+  `RewardKarmaAlt 500` read 1000]. So the two are built-in defaults
+  ([builtin-gmst-defaults](builtin-gmst-defaults.md) §2), and a load order's record or a
+  script's change of them wins.
+  - **What the probes reach**: RewardKarma at the lower limit and RewardKarmaAlt at the
+    upper one. Kills, thefts, picked pockets, opened locks and a co-op guest's kill credits
+    go through the same change here (`Game::change_karma`) and stop there too [hypothesis].
+  - **SetActorValue, ModActorValue, ForceActorValue** and the like on Karma are not limited
+    [hypothesis: the limits are documented for RewardKarma alone, and no probe set karma
+    another way]. The next change through `Game::change_karma` brings such a karma back
+    within the limits [hypothesis].
+  - **A change cut short** is noted as what it did: at the limit it is 0 and shows no corner
+    message [design]. Whether the original still shows one is not known. All of these are
+    asked in observer check 9148-karma-limits.
+  - **A save from before this** may hold more (a player's report: 3852.5). It comes to the
+    limit once, at the first crime tick after the load (within a quarter second of game
+    time, after the scripts ran, so a mod that widens the limits by script keeps it), with
+    a log line and no corner message [design]: `load: the save's karma 3852.5 is beyond the
+    limits (iKarmaMin, iKarmaMax): it is 1000 now (#9148)`. A save made since is marked
+    (`PlayerState::karma_limited`) and never cut at a load.
 
 ## 5. Bounties and reputation
 
@@ -519,9 +549,10 @@ highway patrol station; "should be good"). AI observer campaigns `functions_roun
   Vilified) [documented: GECK wiki Reputation]; it "has no actual impact on the combat
   reactions of actors". The reputation functions are built (`functions/reputation.rs`).
   Scripts change reputation, and a seen theft or kill adds infamy with the victim's
-  reputations: 2 and 30 points [documented: Fallout wiki "Reputation (Fallout: New
-  Vegas)"; hypothesis: that "caught" and "openly" mean seen, and that the points are
-  infamy]. A faction owner, an NPC owner's base and a killed reference each find their
+  reputations: 2 for a theft [hypothesis], 30 for a kill for each of the victim's factions
+  that names the reputation, if somebody other than the victim sees it [observed:
+  reputation.md §2]; that a theft must be seen is [hypothesis: observer check
+  9672-infamy-for-thefts-and-kills]. A faction owner, an NPC owner's base and a killed reference each find their
   reputations differently (reputation.md §3).
 
 ## 6. In play (`nvf-play` `crime.rs`)

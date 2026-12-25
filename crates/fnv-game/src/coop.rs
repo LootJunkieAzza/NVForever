@@ -695,6 +695,9 @@ pub struct Character {
     /// Notes and holotapes the character carries in its Pip-Boy.
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub notes: BTreeSet<FormId>,
+    /// `PlayerState::note_order`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub note_order: Vec<FormId>,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub power_armor: bool,
     #[serde(skip_serializing_if = "crate::caravan::CaravanState::is_empty", default)]
@@ -709,6 +712,9 @@ pub struct Character {
     /// (`crate::coop_questlines::QuestSync`): they go with it to every host.
     #[serde(skip_serializing_if = "crate::coop_questlines::QuestSync::is_empty", default)]
     pub quest_sync: crate::coop_questlines::QuestSync,
+    /// What it was paid of its hosts' awards (`crate::coop_rewards::CoopAwards`): with its XP.
+    #[serde(skip_serializing_if = "crate::coop_rewards::CoopAwards::is_empty", default)]
+    pub coop_awards: crate::coop_rewards::CoopAwards,
 }
 
 impl Character {
@@ -730,11 +736,13 @@ impl Character {
             misc_stats: p.misc_stats.clone(),
             dead_count: p.dead_count.clone(),
             notes: p.notes.clone(),
+            note_order: p.note_order.clone(),
             power_armor: p.power_armor,
             caravan: p.caravan.clone(),
             character_id: p.character_id,
             claims: p.claims.clone(),
             quest_sync: p.quest_sync.clone(),
+            coop_awards: p.coop_awards.clone(),
         }
     }
 }
@@ -759,11 +767,13 @@ impl Character {
         p.misc_stats = self.misc_stats.clone();
         p.dead_count = self.dead_count.clone();
         p.notes = self.notes.clone();
+        p.note_order = self.note_order.clone();
         p.power_armor = self.power_armor;
         p.caravan = self.caravan.clone();
         p.character_id = self.character_id;
         p.claims = self.claims.clone();
         p.quest_sync = self.quest_sync.clone();
+        p.coop_awards = self.coop_awards.clone();
     }
 }
 

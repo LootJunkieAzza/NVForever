@@ -532,6 +532,11 @@ off by default since 2026-11-16) [design]:
   0.15 s into the air lifted it 9 units ("sometimes still", the tenth playtest; trace
   `movement-inertia-trace-crouch-jump`). A drop off a ledge still eases the view down
   over it (physics' step lift, `nvf_play::phys::step_lift`), up to about 10 units behind.
+  The body drawn in first person (§1.5) keeps the crouch with the arms (#9768): its jump
+  clips stood it up while the view stayed at the crouched eye, which put the body in front
+  of the camera. In third person it still jumps with its own clips. Smoke test:
+  `first-person-body-crouch-jump`, which reads how far the body's eyes stood over the
+  view's from the exit summary.
 - The Pip-Boy with movement inertia on: its clip is played into its hold at the `Hit` key
   (0.33 s) and out of it along a cubic that keeps the clip's own speed at the far ends and
   has none at the hold (`player_body::pipboy_clip_time`), in the clip's own time. Held at
@@ -591,9 +596,8 @@ brutal ... im at agility 10", "movement speed seems lower"; `MovementInertia::eq
 `aim_seconds`, kept from the player's current Agility and Strength by `combat::perk_speed`):
 
 - Draws and holsters play at the original's Agility rate, 0.5 + 0.1 × Agility (1 at 5,
-  1.5 at 10, 0.6 at 1) [documented: Fallout Wiki, Agility (Fallout: New Vegas), the draw
-  and holster times 10 / (Agility + 5), as the reload's; special-skills-audit-2026-10-23
-  §2], times the Equip Speed perks; with Advanced Movement off too. Logged `weapon
+  1.5 at 10, 0.6 at 1) [hypothesis: as the reload's; observer check
+  9672-agility-weapon-handling-times], times the Equip Speed perks; with Advanced Movement off too. Logged `weapon
   handling: draws at x<rate>, aims in <s>s (<lb> lb, Agility <a>, Strength <s>, ...)`.
 - With Weapon Handling each point of Agility or Strength from 5 adds or takes the
   original's tenth times its share for the weapon's class (`weight_class`: light to 3 lb,

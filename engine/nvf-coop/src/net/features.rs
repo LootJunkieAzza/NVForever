@@ -11,6 +11,12 @@ pub(super) const RESTART: u32 = 5908;
 pub(super) const PARTY_GUEST_MENU: u32 = 8122;
 pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const CHAT: u32 = 8124;
+/// Early quest completion rewards (#8652): host-only [`super::Msg::RewardEarly`] on the
+/// kind-32 lane, sent in three copies so guests get quest XP/caps at once, and the award
+/// number on the reliable [`crate::progress::Progress::Reward`] that pays the rest.
+pub(super) const REWARD_EARLY: u32 = 8652;
+/// Real-time V.A.T.S. and its co-op style lock (#5257).
+const VATS_STYLE_LOCK: u32 = 5257;
 /// What an attack or a reload was (#6398, [`crate::acts`]). A peer without it plays plain ones.
 pub(super) const ACTS: u32 = 6398;
 const LIMIT: usize = 128;
@@ -47,6 +53,8 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         PARTY_GUEST_MENU => Some("Party Guest Menu"),
         CHAT => Some("Co-op Chat"),
         8167 => Some("Party Host Busy"),
+        REWARD_EARLY => Some("Early Quest Rewards"),
+        VATS_STYLE_LOCK => Some("V.A.T.S. Style Lock"),
         _ => None,
     }
 }
@@ -91,6 +99,10 @@ impl Offer {
         }
         let features = self.features.iter().copied().filter(|f| guest.features.contains(f)).collect();
         Ok(Self { cores: self.cores, features })
+    }
+
+    pub(super) fn ids(&self) -> Vec<u32> {
+        self.features.iter().map(|f| f.id).collect()
     }
 
     pub(super) fn has(&self, id: u32) -> bool {
@@ -155,6 +167,10 @@ impl Offer {
         self.features.retain(|f| f.id != ITEM_USE);
     }
 
+    pub(crate) fn without_reward_early(&mut self) {
+        self.features.retain(|f| f.id != REWARD_EARLY);
+    }
+
     pub(crate) fn without_feature(&mut self, id: u32) {
         self.features.retain(|f| f.id != id);
     }
@@ -193,6 +209,20 @@ mod tests {
         older.features.retain(|f| f.id != 6661);
         assert_eq!(current.select(&older), Err(Mismatch::Required(6661)));
         assert_eq!(older.select(&current), Err(Mismatch::Required(6661)));
+    }
+
+    #[test]
+    fn vats_style_lock_requires_both_peers() {
+        let current = Offer::default();
+        let mut older = current.clone();
+        // Pin the wire ID to the tracking issue so an old placeholder cannot pass
+        // the negotiation test merely by matching itself in the declaration and name.
+        let id = 5257;
+        assert!(current.features.iter().any(|f| f.id == id && f.revision == 1 && f.required));
+        assert_eq!(feature_name(id), Some("V.A.T.S. Style Lock"));
+        older.features.retain(|f| f.id != id);
+        assert_eq!(current.select(&older), Err(Mismatch::Required(id)));
+        assert_eq!(older.select(&current), Err(Mismatch::Required(id)));
     }
 
     #[test]

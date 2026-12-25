@@ -339,6 +339,8 @@ pub struct ScriptState {
     /// applied to every `Runtime` created or restored by `run_scripts` before
     /// `Moment::Restart`, `files_wait` (#7900), and `Moment::Load` run [design].
     separate_player_models: bool,
+    /// Which script errors the log has said (`crate::script_error_log`, #9619).
+    error_log: crate::script_error_log::ScriptErrorLog,
 }
 
 /// A save's game snapshot for the runtime to restore when it is made (`crate::save`).
@@ -422,9 +424,8 @@ impl ScriptState {
     }
 
     /// Construct a fresh [`Runtime`] inheriting the host flags recorded on `ScriptState`
-    /// (including `separate_player_models` so `restore_save`, `Moment::Restart`,
-    /// `files_wait` (#7900), and `Moment::Load` see separate 1st/3rd-person player trees
-    /// from the first frame) [design].
+    /// with opt-in Native MCM disabled (default) [design].
+    #[cfg(test)]
     pub(crate) fn init_runtime(
         &self,
         data: &'static GameData,
@@ -433,7 +434,21 @@ impl ScriptState {
         tweaks: Option<&fnv_game::tweaks::Tweaks>,
         fast_silent: bool,
     ) -> Runtime {
-        let mut rt = Runtime::new(data, sim, self.new_game, packages, tweaks);
+        self.init_runtime_with_native_mcm(data, sim, packages, tweaks, fast_silent, false)
+    }
+
+    /// Construct a fresh [`Runtime`] propagating the single authoritative opt-in
+    /// `native_mcm` gate into [`GameConfig::native_mcm`] before `Game::new` [design].
+    pub(crate) fn init_runtime_with_native_mcm(
+        &self,
+        data: &'static GameData,
+        sim: &mut SimState,
+        packages: bool,
+        tweaks: Option<&fnv_game::tweaks::Tweaks>,
+        fast_silent: bool,
+        native_mcm: bool,
+    ) -> Runtime {
+        let mut rt = Runtime::new_with_native_mcm(data, sim, self.new_game, packages, tweaks, native_mcm);
         if self.separate_player_models {
             rt.game.scene.use_separate_player_models();
         }
@@ -445,9 +460,19 @@ impl ScriptState {
     }
 }
 
+/// Monotonic runtime instance counter so UI services can detect runtime replacement
+/// across new-game and load transitions [design].
+static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_runtime_id() -> u64 {
+    NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The running game and what the engine side remembers between frames.
 pub struct Runtime {
     pub game: Game<'static>,
+    /// Monotonic identifier unique to this `Runtime` instance [design].
+    pub(crate) runtime_id: u64,
     pub(crate) codemods: Option<Box<crate::codemods::Session>>,
     /// The cell last handed to `Game::player_entered`.
     player_cell: Option<FormId>,
@@ -590,7 +615,7 @@ impl ScriptState {
         let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -1072,6 +1097,7 @@ fn inventory_sources(_data: &GameData, sim: &SimState, game: &Game<'_>) -> std::
 }
 
 impl Runtime {
+    #[allow(dead_code)]
     fn new(
         data: &'static GameData,
         sim: &mut SimState,
@@ -1079,11 +1105,22 @@ impl Runtime {
         packages: bool,
         tweaks: Option<&fnv_game::tweaks::Tweaks>,
     ) -> Runtime {
+        Self::new_with_native_mcm(data, sim, new_game, packages, tweaks, false)
+    }
+
+    fn new_with_native_mcm(
+        data: &'static GameData,
+        sim: &mut SimState,
+        new_game: bool,
+        packages: bool,
+        tweaks: Option<&fnv_game::tweaks::Tweaks>,
+        native_mcm: bool,
+    ) -> Runtime {
         // Message boxes are menus until the player closes them (the default,
         // `GameConfig::modal_message_boxes`). With actors living by their packages, the
         // packages' scripts and idles run from the first frame (the residents ask for the
         // same interval when they start).
-        let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, ..GameConfig::default() };
+        let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, native_mcm, ..GameConfig::default() };
         let mut game = fnv_extender::new_game(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
@@ -1095,6 +1132,7 @@ impl Runtime {
         let children = enable_children_index(sim.refs);
         let mut rt = Runtime {
             game,
+            runtime_id: next_runtime_id(),
             codemods: None,
             player_cell: None,
             inventory: InvView::default(),
@@ -1774,6 +1812,9 @@ impl Runtime {
                     if g.dialogue.is_some() {
                         info!("dialogue: the player talks to {}: its greeting is {}", g.data.name(actor), g.data.name(info));
                         done = Some(ByHand::Talk(serial));
+                    } else if g.party.opening.is_some() {
+                        info!("dialogue: the player talks to {}: the host is asked", g.data.name(actor));
+                        done = done.or(Some(ByHand::Greeted));
                     } else {
                         info!("dialogue: {} says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info));
                         done = done.or(Some(ByHand::Greeted));
@@ -2122,7 +2163,8 @@ pub enum ByHand {
     /// opened itself, when there was one.
     Talk(Option<u32>),
     /// The target is an actor whose greeting has the Goodbye flag: it said the line at
-    /// the player and no conversation started (`Runtime::talk_after`).
+    /// the player and no conversation started (`Runtime::talk_after`). Also a party guest's
+    /// ask, until the host answers it (`fnv_game::coop_party`, `PartyState::opening`).
     Greeted,
     /// The player's perks offer choices on the target: their list opened
     /// (`fnv_game::activate_choices`, `crate::script_hud`).
@@ -2287,7 +2329,7 @@ impl EffectCtx for PlayCtx<'_> {
     }
 
     fn setting_text(&self, name: &str) -> Option<String> {
-        match self.sim.forms.settings.get(&name.to_ascii_lowercase()) {
+        match self.sim.world.setting_value(name) {
             Some(fnv_sim::settings::Setting::Str(s)) => Some(s.clone()),
             _ => None,
         }
@@ -2627,6 +2669,8 @@ pub struct ScriptPlugin;
 
 impl Plugin for ScriptPlugin {
     fn build(&self, app: &mut App) {
+        // `errors_said_again` reads it; an app without the travel plugins has it too.
+        app.add_message::<Travel>();
         crate::save::add_save_hook(app, crate::script_trigger::SAVE_HOOK);
         let d = app.world().resource::<PlayWorld>().0;
         let refs = app.world().resource::<SimState>().refs;
@@ -2664,7 +2708,7 @@ impl Plugin for ScriptPlugin {
             )
             .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, (crate::book_menu::keys, crate::book_menu::consume_keys).chain()).chain().in_set(crate::ScriptStep::Keys))
             .add_systems(Update, (sync_player_heading_to_sim, run_scripts, apply_script_player_heading).chain().in_set(crate::ScriptStep::Run))
-            .add_systems(Update, (start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done, crate::observe_job::exit_when_done).chain().in_set(crate::ScriptStep::After))
+            .add_systems(Update, (start_world_aids, errors_said_again, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done, crate::observe_job::exit_when_done).chain().in_set(crate::ScriptStep::After))
             .add_systems(
                 Last,
                 (
@@ -2963,6 +3007,7 @@ type ScreenAndMenus<'w, 's> = (
     Option<Res<'w, crate::main_menu::MainMenuStart>>,
     Option<Res<'w, crate::voice::VoiceSettings>>,
     Option<ResMut<'w, ActiveMenu>>,
+    Option<Res<'w, crate::pause::mods_native::NativeMcmConfig>>,
 );
 
 /// Whether the runtime waits, its data ready or not: held, or with the main menu still to
@@ -3434,8 +3479,9 @@ pub(crate) fn run_scripts(
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock, code_mods, frame, assets): UsesAndLoads,
     (paused, hold, (mut seamless, staged_phys, real), (mut player, mut seat)): HoldAndPlayer,
-    (cover, mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, voice, mut active): ScreenAndMenus,
+    (cover, mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, voice, mut active, native_mcm_cfg): ScreenAndMenus,
 ) {
+    let _timed = crate::waits::SCRIPTS.enter();
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
     let st = &mut *script;
@@ -3465,7 +3511,14 @@ pub(crate) fn run_scripts(
             Some(Ok((data, secs))) => {
                 st.loader = None;
                 let tweaks = tweak_settings.as_deref().map(|settings| &settings.game);
-                let mut rt = st.init_runtime(data, &mut sim, play.0.packages, tweaks, voice.is_some_and(|settings| settings.fast_silent));
+                let mut rt = st.init_runtime_with_native_mcm(
+                    data,
+                    &mut sim,
+                    play.0.packages,
+                    tweaks,
+                    voice.is_some_and(|settings| settings.fast_silent),
+                    native_mcm_cfg.as_deref().is_some_and(|c| c.enabled),
+                );
                 // Before any script runs, so the restart's and the load's questions count.
                 if crate::mod_log::on() {
                     crate::mod_log::keep_questions(&mut rt.game);
@@ -3519,13 +3572,13 @@ pub(crate) fn run_scripts(
                             (Default::default(), ts)
                         };
                         if !rebind.is_empty() || !tombstones.is_empty() {
-                            match serde_json::to_value(&*snap).ok().and_then(|mut v| {
+                            match fnv_game::snapshot_serde::snapshot_to_value(&snap).ok().and_then(|mut v| {
                                 let rep = fnv_save::rebind_runtime_forms_json(&mut v, &rebind, &tombstones);
                                 info!(
                                     "load: runtime_forms_v1 restored: {} rebound, {} tombstoned forms, {} refs dropped, {} items dropped",
                                     rep.rebound_ids, rep.tombstoned_forms, rep.dropped_refs, rep.dropped_items
                                 );
-                                serde_json::from_value(v).ok()
+                                fnv_game::snapshot_serde::snapshot_from_value(v).ok()
                             }) {
                                 Some(rebound) => Box::new(rebound),
                                 None => snap,
@@ -4045,7 +4098,7 @@ pub(crate) fn run_scripts(
         crate::mod_log::frame(log, &mut rt.game, &events);
     }
     for e in &events {
-        log_event(rt.game.data, e);
+        log_event(rt.game.data, &mut st.error_log, e);
         crate::dialogue::log_farewell(&mut rt.game, e);
         if let EventKind::LineStarted { info, .. } = &e.kind {
             if !hud.knows_line(*info) {
@@ -4300,6 +4353,13 @@ fn sync_locks(mut script: ResMut<ScriptState>, mut locks: ResMut<ControlLocks>, 
     script.trace_note(serde_json::json!({"kind": "controls", "disabled": names}));
 }
 
+/// After a travel the script errors that repeat are said again (`crate::script_error_log`).
+fn errors_said_again(mut travel: MessageReader<Travel>, mut script: ResMut<ScriptState>) {
+    if travel.read().count() > 0 {
+        script.error_log.moved();
+    }
+}
+
 /// `walk:` test aids: the player's feet on the floor under the point (a stand-in for
 /// walking there), as `NVF_PLAY_TEST_GOTO` does.
 fn walk_player(mut script: ResMut<ScriptState>, mut phys: ResMut<PhysState>, mut player: ResMut<Player>) {
@@ -4370,7 +4430,7 @@ fn hold_player(
 }
 
 /// The trace events worth a log line.
-fn log_event(data: &GameData, e: &Event) {
+fn log_event(data: &GameData, errors: &mut crate::script_error_log::ScriptErrorLog, e: &Event) {
     let n = |f: FormId| data.name(f);
     match &e.kind {
         EventKind::StageSet { quest, stage, entries } => info!("script: {} stage {stage} set (entries {entries:?})", n(*quest)),
@@ -4399,7 +4459,12 @@ fn log_event(data: &GameData, e: &Event) {
         EventKind::ItemAdded { to, item, count, .. } => debug!("script: {count} x {} added to {}", n(*item), n(*to)),
         EventKind::ItemRemoved { from, item, count, .. } => debug!("script: {count} x {} removed from {}", n(*item), n(*from)),
         EventKind::Unhandled { name, unit, .. } => debug!("script: unhandled {name} in {unit}"),
-        EventKind::ScriptError { unit, error } => warn!("script error in {unit}: {error}"),
+        EventKind::ScriptError { unit, error } => {
+            if let Some(line) = errors.line(unit, error) {
+                warn!("{line}");
+            }
+        }
+        EventKind::MalformedExpression { unit, text } => warn!("script: {unit} stops at the expression: {text}"),
         EventKind::ScriptPrint { unit, text } => info!("script: print {text:?} ({unit})"),
         EventKind::CallFailed { name, unit, error, .. } => debug!("script: {name} failed in {unit}: {error}"),
         EventKind::ArgUnread { name, unit, param, got, wanted, .. } => {
@@ -4434,7 +4499,7 @@ fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptS
         crate::mod_log::frame(log, &mut rt.game, &events);
     }
     for e in &events {
-        log_event(rt.game.data, e);
+        log_event(rt.game.data, &mut st.error_log, e);
     }
     if let Some(log) = st.trace.as_mut() {
         let t = secs(rt.started);
@@ -4553,6 +4618,7 @@ impl ScriptState {
         let game = fnv_extender::new_game(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,
+            runtime_id: next_runtime_id(),
             codemods: None,
             player_cell: None,
             inventory: InvView::default(),
@@ -4586,7 +4652,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.

@@ -976,9 +976,16 @@ impl Trade {
         worth_with_vectors(&self.value_vectors, &self.prices, r)
     }
 
-    /// The multipliers in use, buying and selling (GetBarterPriceMult).
+    /// The multipliers in use, buying and selling.
     pub fn mults(&self) -> [f32; 2] {
         [self.mult(Side::Container), self.mult(Side::Player)]
+    }
+
+    /// The rules' multipliers without ShowBarterMenu's discount, buying and selling:
+    /// GetBarterPriceMult's, whatever the prices shown [observed: capture job
+    /// `p53f_discount_prices_7355`, 2026-12-24, #9879].
+    pub fn plain_mults(&self) -> [f32; 2] {
+        [self.prices.buying(self.skill, 0), self.prices.selling(self.skill, 0)]
     }
 
     /// What holds a side's caps, in the order they are paid from: the merchant's stock,
@@ -1582,7 +1589,7 @@ impl MenuModel {
             caps,
             discount,
             skill,
-            prices: Prices::from_settings(world.forms),
+            prices: Prices::from_settings(|n| world.setting_f32(n)),
             offered: [BTreeMap::new(), BTreeMap::new()],
             purse: [0, 0],
             balance: 0,
@@ -3270,7 +3277,7 @@ pub fn report_trade_progress_fixture(step: usize) -> MenuModel {
         caps: FormId(44),
         discount: 0,
         skill: 50.0,
-        prices: Prices::from_settings(&FormStore::default()),
+        prices: Prices::from_settings(|_| None),
         offered: Default::default(),
         purse: [100; 2],
         balance: 0,

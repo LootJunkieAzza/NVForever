@@ -565,6 +565,12 @@ pub const NPC_MIN_HEIGHT: f32 = 2.0 * crate::blocking::MIN_RADIUS;
 /// own size ([`npc_params`]) [design].
 pub const NPC_SMALL_SHARE: f32 = 0.75;
 
+/// The widest an actor's body is taken to be where [`PhysState::drawn_body_fits`] looks for
+/// room for it [design: the widest clearance its ways are planned with,
+/// `fnv_ai::carry::NAV_RADIUS_MAX`, so a place its way may lead to is not refused for a
+/// width the way itself does not keep].
+pub const DRAWN_ROOM_RADIUS_MAX: f32 = 40.0;
+
 /// The character of an actor whose drawn bounds are `height` tall (`None`: not measured
 /// yet): the player's, but for an actor under [`NPC_SMALL_SHARE`] of the player's height
 /// as tall as it is drawn
@@ -2794,6 +2800,24 @@ impl PhysState {
         })
     }
 
+    /// Whether actor `id`'s body as drawn has room at `at`, a place on the navmesh
+    /// (issue #9290; physics.md §6.8.2) [design]. False only when it is drawn larger than
+    /// its character ([`npc_params`]: taller, or with a wider BBX, taken as at most
+    /// [`DRAWN_ROOM_RADIUS_MAX`]) and what stands there leaves no room for that. True
+    /// where it cannot be told: no character, the collision not loaded, no ground at that
+    /// height. Changes nothing.
+    pub fn drawn_body_fits(&mut self, id: u32, at: [f32; 3]) -> bool {
+        let Some(b) = self.npcs.get(&id) else { return true };
+        let own = &b.ch.params;
+        let finite = |v: Option<&f32>| v.copied().filter(|v| v.is_finite());
+        let height = finite(self.actor_heights.get(&id)).unwrap_or(own.height);
+        let radius = finite(self.actor_block_radii.get(&id)).unwrap_or(own.radius).min(DRAWN_ROOM_RADIUS_MAX).max(own.radius);
+        if (height <= own.height && radius <= own.radius) || !self.ready_near(at, NPC_SPOT_MARGIN) {
+            return true;
+        }
+        self.world.body_spot(&b.ch, radius, height, at) != Err(fnv_phys::SpotRefused::NoRoom)
+    }
+
     /// Where actor `id` could stand beside `from` (whoever it is put beside), of the places
     /// `spots` on the navmesh in their order [design, #9224]: the first its body could walk
     /// to from there ([`PhysWorld::character_way`]), else the first with room for it
@@ -3122,10 +3146,13 @@ impl PhysState {
 
     /// Put the player's character (created on first use) where an actor teleported to
     /// `feet` comes to rest: `fnv_phys`'s arrival rule, the one `fnvtool sim run` applies
-    /// (physics.md §6.2).
+    /// (physics.md §6.2) [design, #9267]. Other actors are no floor: the ray leaves out every actor's
+    /// capsule and hit volume (`no_actors`), so a script's `SetPos` into a creature's
+    /// body leaves the player where it asked instead of on top of it, and a ghosted
+    /// (`SetGhost 1`) or `tcl` actor never lifts the player either (#9267).
     pub fn arrive_player(&mut self, feet: [f32; 3]) -> Arrival {
         let params = self.player.as_ref().map_or_else(CharacterParams::default, |c| c.params);
-        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores(), no_actors: true, ..Default::default() };
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }

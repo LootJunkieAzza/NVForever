@@ -310,6 +310,11 @@ GameSettings; observed: `iSpeechChallengeDifficultyVeryEasy` 10, `Easy` 40, `Ave
 
 - `Pass Chance = Disposition Value × Speech Value × Difficulty Value`, clamped to `0.0..=1.0`,
   with each factor floored at `0.0` before multiplication [design: avoids negative × negative].
+- The formula's karma is the player's, which stops at −1000 and 1000 (#9148,
+  [crime-karma](crime-karma.md) §4). At 1000 an actor of Responsibility 0 has a Karma Value
+  of −100: with Charisma 5 and the default settings, one of Disposition Base 30 or less has
+  no chance at all, whatever the Speech [computed from the formula]. Whether the original
+  shows 0% there is not known (observer check 9148-karma-limits).
 - When `SetDisposition`/`ModDisposition` overrode the actor's disposition toward the
   player, that value replaces `Actor Disposition + Charisma Value` so Charisma is not
   counted twice [design, matching `functions::actor::get_disposition`].
@@ -317,14 +322,14 @@ GameSettings; observed: `iSpeechChallengeDifficultyVeryEasy` 10, `Easy` 40, `Ave
   [documented: GECK wiki Speech Formula (Fallout 3)] and reports `1.0` (`100%`) [hypothesis].
 - Choice display: the choice carries `Challenge::chance` even when `KNAM` is absent
   (resolving `AVSpeech` 0x000004BB when present, else `"Speech"` [design]) and `nvf-play`
-  shows `[Speech NN%]` [documented: GECK wiki Category:Dialogue "Speech Challenge" and
-  Fallout Wiki "Speech (Fallout 3)"; hypothesis: nearest-percent rounding and exact
-  FNV/TTW label format not yet captured in-game, §7 item 19].
+  shows `[Speech NN%]` [documented: GECK wiki Category:Dialogue "Speech Challenge", the
+  row shows a percentage chance, for Speech only; hypothesis: the label's form and nearest-percent rounding, §7 item 19,
+  observer check 9672-fallout-3-speech-challenges].
 - On pass: counts `Speech Successes`, awards `iXPRewardSpeechChallenge<class>` XP, and
   speaks the challenge line.
 - On failure: counts `Speech Failures` (no XP), marks the challenge line said without
   speaking it or running its result scripts (so a `Say Once` challenge cannot be retried
-  [documented: Fallout Wiki "Speech (Fallout 3)"; hypothesis: via the line's said state]),
+  [hypothesis: the same check]),
   and speaks the speaker's line of `SpeechChallengeFailure` (DIAL 0x000000FD) whose Link
   From names the challenge topic, falling back to an unlinked `SpeechChallengeFailure`
   line [documented: GECK wiki Topics Tab, SpeechChallengeFailure; observed: Fallout3.esm
@@ -362,6 +367,14 @@ line, which is also one of their choices; Jeannie May's Repcon line (to GOODBYE)
 King's north bodyguard's Topic002. So a line with choices passes over its Goodbye
 follow-ups and offers its choices; other follow-ups are said first, as above [design,
 issue #964; what the original does is observer check 65].
+
+A guest's trade line in Party mode: the vendors' lines 0x000E7593 and 0x00163CA6 carry
+the Goodbye flag, and their end script only opens the barter menu [observed: FalloutNV.esm,
+the DATA flags and result scripts of INFO 0x000E7593 and 0x00163CA6, read with `fnvtool esm
+decode`, #8568]. The guest's game says such a line and runs its
+script itself. Then the talk ends by the same rule as in single player
+(`Game::ends_conversation`), the barter menu stays open, and the host is told, so the
+vendor is free for the next player [design, #8568].
 
 When the player chooses a topic from a list, the topic's own lines that carry on a
 chain inside it (a line stored under the same topic names them as its follow-up) are
@@ -1159,6 +1172,32 @@ Conversation, next speaker Target, its choice CG04AtriumConv1, begin script atri
 stage +1), and only Tom's answer from that topic (INFO 0A0574FE, Goodbye, at atrium
 stage 1) sets the stage 3 his CG04TomHoldenDeathRun needs; before, Tom never answered
 and never ran].
+
+**A self-targeted `StartConversation` is a speech in NVForever** [design, observer check
+8646-self-targeted-start-conversation]. The speaker says the topic aloud and follows its
+links and follow-ups. Line selection keeps the speaker as the conditions' target and
+uses the existing Conversation-line and HELLO rules. A disabled, dead, absent or busy
+speaker, or one with no eligible line, still refuses. The script wrapper logs non-player
+refusals at debug level. The speech holds and turns nobody, and sets no movement
+permission for a later conversation. A Dialogue package whose target is its own actor
+lasts until that speech ends [design].
+
+The package `JasonBrightRocketExodusPACKAGE` (PACK `0x0008D407`) starts
+`JasonBrightSpeech1` with Jason Bright as both speaker and target. FalloutNV.esm has
+eleven such calls [observed: `fnvtool script decompile --schema schemas/fnv <Data>
+FalloutNV.esm`, the `startconversation` lines whose first argument is the reference they
+are called on]. The PACK records are
+`0x0008D407`, `0x00129689`, `0x00127D99`, and `0x000DA4F5`. The SCPT records are
+`0x0017A848` and `0x00105960` (two calls each), plus `0x001009F2`, `0x0008D41A`, and
+`0x0008D40F`. The Festus case uses the reference `0x00104893` and topic `0x0010592B`.
+
+The exodus route and trigger are described in [packages.md §11](packages.md#11-package-places-no-walk-reaches-the-five-actors-of-issue-2405).
+Jason Bright (reference `JasonBright` `0x000834C0`, base `GhoulJasonBright`
+`0x001428ED`) has No Low Level Processing [observed: `fnvtool esm decode --schema
+schemas/fnv --formid 001428ED <Data>/FalloutNV.esm`, the ACBS flags].
+An unloaded actor with that flag does not advance its package here [hypothesis,
+packages.md §3]. The original game's behaviour when the player goes down ahead of
+Jason Bright remains open in observer check 8646-jason-bright-player-below.
 
 - **The player's talk ends the AI's conversations** [hypothesis, #9090]: a conversation
   between actors that the AI started (a Dialogue package's, `Game::start_ai_conversation`
