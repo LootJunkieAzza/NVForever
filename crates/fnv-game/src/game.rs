@@ -5634,10 +5634,10 @@ impl<'a> Game<'a> {
             Option<*const (dyn crate::nav_ask::NavAsk + 'static)>,
             Option<*const (dyn crate::phys_ask::PhysAsk + 'static)>,
         );
-        // SAFETY: the pointers are only used on the new thread while this one is blocked
-        // in its `join` (the scope below ends before `with_caster` / `with_nav` on this
-        // thread can return), so their referents are alive and nothing else uses them
-        // meanwhile; the spawn and the join order the two threads' accesses.
+        // SAFETY: `Cast`, `NavAsk`, and `PhysAsk` are all `Sync`, so sending shared
+        // references (`&T` is `Send` when `T: Sync`) to the scoped thread while this thread
+        // blocks in `join` is sound; the scope ends before `with_caster` / `with_nav` /
+        // `with_phys` on this thread can return, so the referents outlive the child thread.
         unsafe impl Send for Lent {}
         impl Lent {
             /// The pointers out (a method on the whole, so the closure below moves the
