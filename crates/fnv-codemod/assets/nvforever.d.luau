@@ -851,6 +851,7 @@ type ReplicatedEntityState = {
 }
 
 declare coop_net: {
+    get_peer_poses: () -> ({{peer_id: number, is_host: boolean, feet: Vec3, yaw_rad: number, actor_ref: number?}}?, HostError?),
     get_lobby_status: () -> LobbyStatus,
     send_to_peer: (peer_id: number, channel: string, payload: string, reliable: boolean) -> (boolean?, HostError?),
     send_to_host: (channel: string, payload: string, reliable: boolean) -> (boolean?, HostError?),
@@ -1067,6 +1068,7 @@ declare render_fx: {
     update_post_shader_uniforms: (handle: RenderFxOwnedHandle, params: { number }, enabled: boolean) -> (boolean?, HostError?),
     remove_post_shader: (handle: RenderFxOwnedHandle) -> (boolean?, HostError?),
     create_render_camera: (spec: RenderCameraSpec) -> (RenderFxOwnedHandle?, HostError?),
+    set_render_camera_orthographic: (handle: RenderFxOwnedHandle, lens: {width: number, height: number, near: number, far: number}?) -> (boolean?, HostError?),
     update_render_camera: (handle: RenderFxOwnedHandle, pos: Vec3, rot: Quat, fov_deg: number, enabled: boolean) -> (boolean?, HostError?),
     bind_render_camera_to_hud: (cam_handle: RenderFxOwnedHandle, rect: HudRttSpec) -> (RenderFxOwnedHandle?, HostError?),
     -- Prefix a node name with "viewmodel:" for first-person depth, or use the prefix alone for the whole mesh.

@@ -68,7 +68,7 @@ pub use bindings::nvforever::api0_3_0::{
 pub use pad_input::{PadAxisKind, PadStick, StickSample};
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
-    PeerInfo, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    PeerInfo, PeerPose, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
 };
 pub use events_v03::{
     EventKindV03, EventV03, InteropTopicEvent, NetMessageInfo, PeerJoinedInfo, PeerLeftInfo,
@@ -82,7 +82,7 @@ pub use world_builder::{
 };
 pub use render_fx::{
     HudRttSpec, MaterialOverrideSpec, MaterialTarget, OwnedHandle as RenderFxOwnedHandle,
-    PostShaderSpec, RenderCameraSpec, RenderFxHandleKind,
+    OrthographicLens, PostShaderSpec, RenderCameraSpec, RenderFxHandleKind,
 };
 pub use anim_ik::{
     ActiveRagdollSpec, AnimIkHandleKind, IkLimb, IkSolver, IkSubject, IkTargetSpec,

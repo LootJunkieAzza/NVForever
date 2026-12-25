@@ -411,6 +411,9 @@ struct LivePostShader {
 }
 
 struct LiveRttCamera {
+    orthographic: bool,
+    perspective_fov: f32,
+    aspect: f32,
     camera_entity: Entity,
     image: Handle<Image>,
     update_hz: f32,
@@ -576,6 +579,18 @@ fn sync_scope_surface(
     });
 }
 
+fn rtt_projection(lens: Option<fnv_codemod::phase3c::OrthographicLens>, fov: f32, aspect_ratio: f32) -> Projection {
+    match lens {
+        Some(p) => Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::Fixed { width: p.width, height: p.height },
+            near: p.near, far: p.far, ..OrthographicProjection::default_3d()
+        }),
+        None => Projection::Perspective(PerspectiveProjection {
+            fov, near: 5.0, far: crate::sky::OUTDOOR_FAR, aspect_ratio, ..default()
+        }),
+    }
+}
+
 fn world_rtt_camera(image: Handle<Image>, order: isize, fov: f32, aspect_ratio: f32, pose: Transform) -> impl Bundle {
     (
         CodemodRttCamera,
@@ -587,9 +602,7 @@ fn world_rtt_camera(image: Handle<Image>, order: isize, fov: f32, aspect_ratio: 
         bevy::core_pipeline::tonemapping::Tonemapping::Linear,
         DepthPrepass,
         crate::place_layers::SlotAware,
-        Projection::Perspective(PerspectiveProjection {
-            fov, near: 5.0, far: crate::sky::OUTDOOR_FAR, aspect_ratio, ..default()
-        }),
+        rtt_projection(None, fov, aspect_ratio),
         crate::sky::initial_fog(),
         world_rtt_layers(),
         pose,
@@ -664,6 +677,19 @@ fn sync_world_rtt_views(
         }
         msaa.set_if_neq(*samples);
         *current_fog = fog.clone();
+        if let Projection::Orthographic(p) = &*projection {
+            // Fog uses radial distance. The far plane only limits axial depth.
+            // Keep the entire visible box clear, including its far corners.
+            let radius = p.far.hypot(p.area.size().length() * 0.5);
+            *current_fog = DistanceFog {
+                color: Color::NONE,
+                falloff: bevy::pbr::FogFalloff::Linear {
+                    start: radius + 1.0,
+                    end: radius + 2.0,
+                },
+                ..default()
+            };
+        }
     }
 }
 
@@ -1057,6 +1083,9 @@ fn sync_render_fx(
                 state.rtt_cameras.insert(
                     (owner, token),
                     LiveRttCamera {
+                        orthographic: false,
+                        perspective_fov: spec.fov_deg.to_radians(),
+                        aspect,
                         camera_entity,
                         image,
                         update_hz: spec.update_hz,
@@ -1065,6 +1094,18 @@ fn sync_render_fx(
                         rendered_once: false,
                     },
                 );
+            }
+            Phase3cEngineOp::SetOrthographic { owner, token, lens } => {
+                if let Some(live) = state.rtt_cameras.get_mut(&(owner, token)) {
+                    live.orthographic = lens.is_some();
+                    let view = rtt_projection(lens, live.perspective_fov, live.aspect);
+                    // A newly spawned camera may still be in the deferred command queue.
+                    if let Ok((_, mut projection, _, _)) = rtt_cams.get_mut(live.camera_entity) {
+                        *projection = view;
+                    } else {
+                        commands.entity(live.camera_entity).insert(view);
+                    }
+                }
             }
             Phase3cEngineOp::UpdateRenderCamera {
                 owner,
@@ -1076,6 +1117,7 @@ fn sync_render_fx(
             } => {
                 if let Some(live) = state.rtt_cameras.get_mut(&(owner, token)) {
                     live.enabled = enabled;
+                    live.perspective_fov = fov_deg.to_radians();
                     if let Ok((mut cam, mut proj, mut tf, _)) = rtt_cams.get_mut(live.camera_entity) {
                         *tf = rtt_camera_transform(pos, rot);
                         if let Projection::Perspective(p) = &mut *proj {
@@ -1093,10 +1135,10 @@ fn sync_render_fx(
                 cam_token,
                 rect,
             } => {
-                let Some(cam_image) = state
+                let Some((cam_image, orthographic)) = state
                     .rtt_cameras
                     .get(&(owner.clone(), cam_token))
-                    .map(|c| c.image.clone())
+                    .map(|c| (c.image.clone(), c.orthographic))
                 else {
                     bridge.report_finished_handle(owner, hud_token);
                     continue;
@@ -1162,6 +1204,11 @@ fn sync_render_fx(
                         }
                     })
                     .id();
+                // Opt in at bind time. The ordinary Code Mod HUD root uses 200.
+                // Keep existing perspective and non-negative PiP panels at 205.
+                if orthographic && rect.z_order < 0 {
+                    commands.entity(node_entity).insert(GlobalZIndex(199));
+                }
                 state.hud_rtts.insert(
                     (owner.clone(), hud_token),
                     LiveHudRtt {

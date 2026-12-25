@@ -93,6 +93,14 @@ either case. Network event subscriptions and delivery also require `events`.
 
 - Inspect peers and deterministic SHA-256 package digests via
   `get-lobby-status()`.
+- **Experimental local poses** (`net.sync`): `coop_net.get_peer_poses()` returns
+  a dense array of `{peer_id, is_host, feet={x,y,z}, yaw_rad, actor_ref?}`.
+  Rust calls `v03::coop_net::get_peer_poses()`. This read-only snapshot uses
+  interpolated feet in game units and heading in radians. Join with the lobby
+  by peer ID for names. IDs are scoped to the session. Actor references are
+  optional local FormIDs and must not be forwarded as network IDs. The list
+  excludes self, loading or lost peers and other places. It is empty offline.
+  This hook adds no network messages. Failure returns nil plus HostError in Luau.
 - Send bounded binary payloads via `send-to-peer`, `send-to-host`, and
   `broadcast` (`<= 8192` B reliable, `<= 1200` B unreliable, per-mod rate limit
   `<= 64` msgs/s and `<= 65_536` B/s).
@@ -139,6 +147,18 @@ and the [Render FX design](../design/code-mods-0.3.md) for the budgets and
   `<= 4`/mod, `<= 6` global), `update-render-camera`,
   `bind-render-camera-to-hud`, `bind-render-camera-to-mesh`, and
   `destroy-render-camera`.
+- **Experimental orthographic cameras** (`render.rtt`): call
+  `render_fx.set_render_camera_orthographic(camera, {width=1600, height=1600, near=0, far=250})`
+  on a camera you own. The Rust equivalent takes an optional
+  `v03::OrthographicLens`. Dimensions are full game-space lengths, independent of
+  pixel resolution. Near and far are distances forward from the camera. Width,
+  height and far are finite in [1, 1000000]. Near is finite in [0, far - 1].
+  Pass nil (Rust None) to resume perspective at the most recent FOV.
+  Transform updates preserve the chosen lens. Orthographic views keep their
+  own depth interval and disable distance fog across the entire view. A negative HUD
+  z_order at bind time on an orthographic camera places it behind ordinary
+  Code Mod overlays. Existing perspective bindings retain their stacking order.
+  See [Survey View](../../examples/codemods/survey-view/) for both calls.
 - **Layered PBR material overrides (`render.material`):** `set-material-override-layer` /
   `clear-material-override-layer` (`<= 32` layers/mod) targeting `world-ref`,
   `mesh-handle`, `form`, or `global-wetness`, always folding from the unpatched
