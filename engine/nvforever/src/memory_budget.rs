@@ -1337,7 +1337,7 @@ fn watch_use(
         if shed_due(budget.over_checks, budget.shed_at, now, Load::of(peak_before.map(|p| p.max(used)), used, b)) {
             budget.shed_at = Some(now);
             // The tight travel's wording is its own; the usual one is what the smoke tests read.
-            let checks = if tight_travel { "at the first check of a tight travel's load".to_string() } else { format!("at {SHED_AFTER_CHECKS} checks in a row") };
+            let checks = if tight_travel { "at one check during a tight travel's load".to_string() } else { format!("at {SHED_AFTER_CHECKS} checks in a row") };
             commands.queue(move |world: &mut World| {
                 let Some(step) = shed_one(world) else {
                     if !std::mem::replace(&mut world.resource_mut::<MemoryBudget>().spent, true) {
