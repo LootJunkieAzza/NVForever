@@ -321,7 +321,7 @@ the actor a script set on the player, and the player is the one attacked there. 
 on the House route the Legate's camp Securitrons (VHDSecuritronFaction, PlayerFaction
 Ally; Helps Allies) are each set on one of General Oliver's guards when the player picks
 the fight, and Oliver on the player with `StartCombat player` [documented:
-issue #2794, cited records] (a fight his own guards stay out of when the player has not hit him); by this rule,
+issue #2794, cited records] (a fight his own guards stay out of until he detects the player or the player hits him); by this rule,
 once its guard is down, a Securitron goes on to Oliver and the fifth guard [design; observer
 check 217 asks the original]. Smoke:
 `house-camp-securitron-assist`.
@@ -330,19 +330,43 @@ Goodsprings' settlers share GoodspringsFaction and have Assistance 2 [observed:
 `fnvtool actor values`], so shooting one brings the others that see it; Violet's dogs
 share FiendsFactionNV with her (Assistance 2), so they now join her fights.
 
-**A fight a script gave** (#2520): an ally's fight is taken up only when the ally was
-attacked. A StartCombat on the player, who has not hit the actor and whom it would leave
-alone otherwise (no grudge, no hostility by its records), is the actor's own: no ally
-takes it up and it sends no alarm (`Game::unprovoked_scripted_fight`; log `provocation:
-…'s allies stay out of its fight against the player: a script started it …`)
-[hypothesis: Assistance answers an ally being attacked; observer-checks.md question 180].
-The case: the Silver Rush intro ends with `VFSVanGraffCustomerREF.startcombat player`
-(INFO 0012423E); the customer (Cowardly, Unaggressive, Helps Nobody) is meant to run out
-on his OnStartCombat flee package, and his script's OnHit player alone sets the Van
-Graffs against the player (SCPT 0012424C) [observed: `fnvtool esm decode`]. Before,
-Jean-Baptiste took up the fight and his own OnStartCombat failed Birds of a Feather
-(VMS29a stage 200) on every first visit. Once the player hits him, the fight counts as
-provoked (his Hurt alarm) and his allies help as before.
+**A fight a script gave** (#2520, #9901): a StartCombat on the player, who has not hit the
+actor and whom it would leave alone otherwise (no grudge, no hostility by its records), is
+taken up by its allies only once the actor has itself detected the player. Before that
+nobody joins and its alarm waits (`Game::unprovoked_scripted_fight`; log `provocation: …'s
+allies stay out of its fight against the player: a script started it …`). In the original,
+at the Silver Rush with the player standing still [observed: captures
+obs_silver_rush_intro_01_alone, p55k, p55l, p55o, p55p, p55q, p55r, 2026-12-24]:
+
+| StartCombat on the player given to | It notices the player | Its allies | VMS29a |
+|---|---|---|---|
+| the intro's customer, in the scene (6 runs, 2 with Boone, 1 with ED-E) | 0.8 to 1.3 s after his fight has ended: the package his script gives him ends it after about 0.1 s | nobody joins | 0 |
+| a thug (2 runs) | within 0.3 s | the first at 0.4 s, all within about 1 s | 200 |
+| the volunteer, made brave (2 runs) | after 7.5 to 7.7 s | nobody before; the first 0.1 to 0.3 s after | 200 |
+| the volunteer as he is, cowardly (1 run) | never in a fight of 5.7 s | nobody | not noted |
+
+That the actor's own detection is what decides is [hypothesis]. In ours:
+
+- **Detected** is a measurement after the order, not the band StartCombat writes itself so
+  that the fight starts (`Awarenesses::found_out`), and counts once the actor's
+  OnStartCombat blocks have run, since these may take it out of the fight [design].
+- **Running out**: an actor such an order alone set on the player, on a package its script
+  gave it (AddScriptPackage) with Continue During Combat, leaves the fight 0.1 s after it began, with
+  nobody drawn in, whether or not it detected the player by then; its package moves it on
+  (log `provocation: … leaves the fight a script gave it 0.1 s after it began`, then
+  `… detects the player … s after it left its fight`). A second later he notices the player,
+  so a fight that ended late would bring the Van Graffs in. The customer
+  (VFSVanGraffCustomerREF; the order is INFO 0x0012423E, the package 0x00124270, a Travel
+  package) [observed: the first row; the type and flag: FalloutNV.esm PACK PKDT, `fnvtool esm
+  decode`]. Any type counts but Ambush, Use Weapon and Guard, which fight themselves
+  [design]; an ordinary package with the flag does not: such actors fight on their way. Hit by the player, he stays in it and his allies help him; his script's
+  OnHit (SCPT 0x0012424C) sets the Van Graffs against the player besides.
+- **The player's companions** stand for the player here: the actor is after them by its
+  order alone, so its allies do not take a companion for its attacker, unless the companion
+  hit it [design].
+
+Before #2520 Jean-Baptiste took up the customer's fight and his own OnStartCombat failed
+Birds of a Feather (VMS29a stage 200) on every first visit.
 
 ### 10.3.1 An Evil faction's area (#1538, owner decision 2026-11-13)
 
@@ -394,8 +418,8 @@ among the tab's fields, AI Data Tab has none; Template Data, "Use Traits: Use th
 of the ActorBase"; #2138], else `DefaultCombatstyle` (0x3D) [hypothesis]. Used now (nvforever `npc_combat`):
 
 - **Weapon Restrictions** Melee Only: a gun held is not fired; the actor fights with
-  its fists (in the original two Melee Only creatures do shoot their body weapons
-  [observed: §19, #9851]). Ranged Only ("will always use ranged weapons as their primary weapon"
+  its fists, a creature with its own attack. A creature with a body gun and an attack of
+  its own does fire that gun from afar (§19, #9851). Ranged Only ("will always use ranged weapons as their primary weapon"
   [documented: GECK wiki Combat Style]): people take up a ranged weapon by it (§22); a
   creature takes up none of its melee body arms while one of its guns can be used, and
   so steps back from a target too near instead of striking (§19, #2351).
@@ -666,7 +690,8 @@ a way that stops short.
 
 - **Cowards**: a Cowardly fighter (confidence 0, not raised in this fight) that is not
   frenzied flees at once, hurt or not, whatever the ratios (`Game::always_flees`; log
-  `npc combat: … flees from …: its confidence is Cowardly`) [documented: Confidence,
+  `npc combat: … flees from …: its confidence is Cowardly`; one the ratios would send off
+  too says so only once it is hurt) [documented: Confidence,
   "Cowardly … I will always flee from combat"; hypothesis: from the fight's start]. A
   package that continues during combat still has it first (alert.md §5.2); the flight
   takes over where the package lets go. Before (#2520), a foe that does no damage (an
@@ -2101,6 +2126,13 @@ its blows), `crippled-torso-arms` (the player is held).
   from a power attack's clip: after the ghoul's lunge (hit at 0.67 s) its blow on the run
   had begun 232 units out by the lunge's time and missed.
 
+**A stall says why** (`npc_combat::stall_due`, #9837) [design]: a creature or melee fighter
+within 256 units beyond its strike distance that has decided nothing (no blow, hold or
+block, none due) for 5 s logs what keeps it, and again every 15 s: `… has begun no attack on
+… for 5 s: not facing it (80° off), …; at …, the target at …, moving at … units/s, stops
+within …, post …`. It changes nothing in the fight. A night stalker once stood 45 s without
+a line of log; the cause is not known.
+
 ### 18.4 Creatures' weapons (item 39, the nightkin's rebar club)
 
 Super mutants and nightkin are creatures (CREA type Super Mutant on
@@ -2200,22 +2232,85 @@ bloatfly and protectron folders also keep stance clips there.
   plasma gun beyond 600, and between the two the one in use.
 - **Its own attack first, once in reach** (#9836): a creature's own attack goes before the
   gun in use once its target is within the distance it strikes from
-  (`body_weapon::Arm::strike`, `npc_combat::creature_spacing`), and a creature with a flame
-  and an attack of its own closes in to that distance as it breathes fire
-  (`npc_combat::flame_close_in`), instead of standing at half the flame's reach
-  [observed: the original's fire gecko used its own attack only on a standing player,
-  combat-rules.md §10.2; hypothesis: that it breathes fire on its way in, and that
-  others with a flame do the same: observer check
-  9836-fire-gecko-attack-by-distance]. Before, it stood outside the 192 units and only
-  breathed fire, and a flame in use was kept wherever it suited. Guns that are no flame
-  keep their distance. A Ranged Only style (`CSFireAntSoldier` 0x0014F436:
-  the fire ant soldier stays at its flame's distance) or SetPreventWeaponSwitch leaves it
-  as it was.
+  (`body_weapon::Arm::strike`, `npc_combat::creature_spacing`). Not for:
+  - a Ranged Only style (`CSFireAntSoldier` 0x0014F436: the fire ant soldier stays at its
+    flame's distance, as the original's does, which flamed from about 430 to 200 units and
+    never changed weapon [observed: observer batch #9874, 2026-12-24]);
+  - a long flame, below: Gojira's;
+  - a creature held to its weapon by SetPreventWeaponSwitch.
+
   A creature that has put its body weapons away (`body_weapons::BodyWeaponsAway`: its own
   attack in use, or every arm's limb crippled) gets no embedded gun from `npc_combat`,
   which gives one to any other creature with nothing drawn and the gun's node in its
   skeleton. Before, the choice of its own attack was made and then undone there each
   frame, so such a creature went on firing.
+- **On the way in** (#9851, #9836; `body_weapon::restrict_melee_first`). For a creature with
+  a body gun and an attack of its own, and either
+  - a **Melee Only** style (the lakelurk's 0x0014F451, the centaur's 0x0003A37D):
+    "melee/hand-to-hand as their primary weapon" [documented: GECK wiki Combat Style], not
+    the only one. Before, a gun taken up at a distance became fists: 0 shots; or
+  - no gun but **flames whose weapon's Max Range is no more than 700 units**, and not a
+    Ranged Only style (`body_weapon::short_flame`: the fire gecko, whose `CSNVFireGecko` 0x00113247 restricts
+    nothing). Before, it breathed fire on its way in.
+
+  The rule:
+  - Within 700 units of a target it can reach it starts no shot, so a short flame gets none
+    off on the way in.
+  - It takes up its own attack at once if it has not fired, else 2.5 s after its last shot,
+    wherever it is by then.
+  - A target no way reaches (§24) is shot at from any distance its gun reaches. Whether it
+    hides from such a target is judged by that gun also while its own attack is still in
+    hand; before, it ran to a hiding place first and never fired.
+  - It closes in all the time and takes no cover, whatever its style's Take Cover Chance
+    [design: the original's centaur kept coming on open ground; cover to be had was not
+    tried].
+  - A target that moves off is shot at again beyond the limit plus 15 % [design; a player
+    backing away from the fire gecko was not flamed].
+
+  What the original did [observed: captures `p52g_melee_only_9851`,
+  `p53c_lurk_centaur_9836` (one trial a distance), `p53a_fire_gecko_9836` (two) and
+  `p53b_gecko_backing_9836` (four runs), 2026-12-24, on open ground]:
+
+  | | Lakelurk, centaur | Fire gecko |
+  |---|---|---|
+  | Player in reach, standing | Begun at 750 units or nearer: no shot; at 850: one and none; at 950 or further: 1 to 6. The nearest shots began at 738 to 788, one at 573 | No flame, from 300 to 2,000 |
+  | Change to the own attack | 2.2 to 2.7 s after the last shot, 363 to 689 units off: no fixed distance | Within 1 s from 300 and 600, on arrival (203 to 211) from 1,000 and 2,000 |
+  | Own attack | | From about 200 to 245; at a player backing away begun from up to 490 |
+  | Player on a roof | Own attack first, the ranged one again after about 5 s, then firing on | The same, the first flame at 11.6 s from 627 units; from 438 nothing for 22 s, not copied |
+
+  And others, one or two runs each [observed: capture `p53k_roboscorpions_9851`,
+  2026-12-24]:
+
+  | From 1,000 or 2,000 units | On the way in | Change to the own attack |
+  |---|---|---|
+  | Suicide roboscorpion | fires at about 1,470, 1,220, 950 and 690; from 1,000 once, begun at 713 and 739; no stop | at 139 to 215 |
+  | Melee roboscorpion | fires only when its loot list gave it cells (below); in these four runs never | none: it has another weapon in hand from the start |
+  | Evolved centaur | one shot, begun at 822 | 2.7 s after it, at 440 |
+  | Lakelurk king | two, begun at 932 and 719 | 2.2 s after the last, at 543 |
+  | Gojira | no flame before 319; stops at 317 | never: flames on for 26 s |
+
+  - **The limit** is a round number among the nearest shots seen (690 to 740 units); one of
+    a lakelurk's began at 573, nearer than it allows. That one limit serves all is a
+    [hypothesis]: they have nearly the same one with different Min and Max Ranges, and the
+    lakelurk's lies above its weapon's Max Range. No documented field or setting fits: the
+    only one near by name, `fCombatDistanceMin`, is unused and much shorter [documented:
+    GECK wiki Unused Game Settings; Complete List of GameSettings].
+  - **Gojira** carries a flame whose Max Range is far longer than the gecko's and whose
+    projectile reaches no further than the gecko's. It keeps to its flame, near its target
+    too, and stands off by its flame's reach (§16: the shorter of the two, by half). That
+    the weapon's Max Range makes the difference is a [hypothesis]; their weapon lists (CREA
+    LNAM) differ too.
+- **A Melee Only creature's gun without rounds is none** (#9851,
+  `fnv_combat::data::CombatForms::has_rounds`): with an attack of its own, it does not use a
+  body gun while it carries no ammunition the gun accepts (WEAP NAM0), looked at through the
+  fight. So do the original's two roboscorpions [observed: capture `p53n_stinger_ammo_9851`,
+  2026-12-24, two fights each, begun at 1,500 units]: the melee one without cells fired no
+  shot, with cells (50 given, or some from its loot list) it fired twice a fight, at about
+  1,100 and 900, running on, and changed to its own attack at 490 to 505; the suicide one
+  with its cells taken fired none. The cells were not used up, nor are they here. That it
+  holds for every Melee Only creature is a [hypothesis]. Other styles are left out:
+  Securitrons and holograms (Ranged Only) can never carry rounds for their guns, and do
+  fire them.
 - **A gun suits no target within its own blast** [design, #1621]: a gun whose projectile
   explodes counts its explosion radius as one more Min Range (a fresh choice wants the
   target 15 % beyond it, the arm in use keeps to the radius itself), unless the
@@ -2258,7 +2353,8 @@ bloatfly and protectron folders also keep stance clips there.
   sentry bot's missile launcher fired every 0.63 s; now every 0.967 s (`2hlattackleft.kf`
   `a:R`), still without reloads (its folder has no reload clip).
 
-**What the original does under Melee Only** [observed: capture job
+**What the original does under Melee Only** (the first runs; the rule built on these and
+the later ones: "On the way in", above) [observed: capture job
 `p52g_melee_only_9851`, 2026-12-24, save nvfairport, one creature at a time on open
 ground, the player standing in god mode, one run each; #9851]: `NVCrLakelurk` and
 `VCrTier2CentaurMed`, whose combat styles (0x0014F451, 0x0003A37D) are Melee Only, **do use
@@ -2519,7 +2615,11 @@ Combat is not a parity target; the rules are **[design]** unless tagged. Rules:
   condition kept). Ammunition is copied: one round of it is added to the fetcher's
   inventory and the source keeps its own. Then the weapon it went for is equipped. A
   fetch that has not arrived after 20 s, or whose item is gone, is dropped and the item
-  given up.
+  given up. An actor whose way has got no shorter for 2.5 s (`rearm::held_up`) while the
+  item is within its reach, 160 units horizontally and 192 up or down, takes it from where
+  it stands: what holds it up is what the item lies on [design, #9899: Violet pressed on a
+  rock 46 units from her ammunition until the 20 s were over]. It climbs to an item out of
+  reach from its way (actor-jumps.md §4).
 - **Fists** remain what an NPC fights with when nothing is usable and nothing is within
   reach.
 - **Not changed**: the weapon an actor starts with (the outfitting's rule by damage,
