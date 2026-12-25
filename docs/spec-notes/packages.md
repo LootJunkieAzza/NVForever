@@ -130,6 +130,11 @@ Enumerations and flags:
     the condition was made true again after 1.5 s, and it walked. At the start of the hour, already
     loaded, it walked with no such help [hypothesis: just enabled, it was looked at again
     before the package had really started].
+    Here (`Game::update_package`): a package whose begin script made its own conditions fail
+    goes on until its goal is met, unless another of the list is valid; a condition that
+    fails for any other reason, EvaluatePackage and a script's move drop it. It fits the
+    start of the hour; the two later cases are walked here too, unlike the original
+    [hypothesis: that it is a rule for every such package with a done state].
 - **Package lists**: NPC_ and CREA hold their packages as repeated PKID, in order (not
   sorted). An actor whose template flags include "AI Packages" takes its template's list
   (already read by `fnv-game`, `Game::package_list`).
@@ -783,7 +788,8 @@ normal package behavior"]:
   the radius is 0 [our choice]) for what the target names: a reference, references of a
   base form or of the bases of a form list, actors of a faction, or references of an
   object type. Nearest first, it goes to each and acts on it, until it has found the
-  target's count (at least 1) [hypothesis for every part of this paragraph]:
+  target's count (at least 1) [hypothesis for every part of this paragraph]. One with no
+  way to it is passed over, and the log says why (`AiEvent::FindNoWay`) [design, #9338]:
   - an item (ALCH, AMMO, ARMO, BOOK, INGR, KEYM, MISC, WEAP, NOTE, CHIP, IMOD, CCRD,
     CMNY): it picks it up (the default activation); flora: it harvests it; furniture: it
     sits (or lies) on it; an activator: it activates it (the default activation, its
@@ -1182,7 +1188,9 @@ All commands take `<data_dir> <plugins>... --schema <dir> [--functions <file>]`.
 location and target kinds by type and slot, scheduled packages, conditions, general and
 documented type-specific flags by type, object types, packages that use the actor's
 linked reference, patrol routes and their point counts, forms that do not map, extras,
-the run-time type codes) and `agrees_with_survey`: whether the package count, types,
+the run-time type codes), `starting_hour_duration_0` (the packages with a starting hour
+and a duration of 0, each with the placed actors whose list holds it, and the bases that
+are placed nowhere; #9863) and `agrees_with_survey`: whether the package count, types,
 location kinds, target kinds, scheduled packages and condition count equal the raw
 survey's (`all_agree`; true on the six masters), plus `reader_issues` (none).
 
@@ -1288,8 +1296,9 @@ packages, packages in no list, placed actors whose base lists packages).
   seen 0.4 to 25.6 real seconds after a boundary, §4), whether it runs on real or game
   time (every capture used timescale 30), and how the game treats actors in unloaded
   cells (three switched in one sample).
-- Schedules: a starting hour with duration 0 is answered (§1, #9863: valid for that hour). Open:
-  a duration without a starting hour (358 packages: since
+- Schedules: a starting hour with duration 0 is no longer open: that whole hour (§1,
+  #9863; `fnvtool ai packages` lists the packages and their actors under
+  `starting_hour_duration_0`). Open: a duration without a starting hour (358 packages: since
   2026-10-13 treated as how long the package runs from its choice [hypothesis built on
   the documented SetPackDuration "duration of the actor's current package";
   docs/design/actor-behaviour.md §3]; since 2026-10-19 only once the package's goal was
@@ -1402,9 +1411,21 @@ listed record data the engine ignored. What each piece means, and what is built:
     (§3); a creature with none of the three flags is left as it was.
   - No Combat in Water: the creature holds its shots and blows while its character swims
     (nvforever `npc_combat`, the `ready` gate).
+    Without the flag, a swimmer still strikes no blow in close combat, person or creature,
+    until it wades or stands (`fnv_combat::swim_melee`, #7535) [observed: captures
+    p55b_swim_ghoul_7535, p55b_swim_coyote_7535, p55b_swim_lakelurk_7535,
+    p55b_swim_fiend_7535, 2026-12-24, an open lake: two blows in 11 trials of about 36 s,
+    both 250 to 300 units before the attacker had reached the player; 20 to 25 a trial on
+    dry land, and about the same pace standing in shallow water]. Not watched: a person
+    with a melee weapon in hand, and indoor pools [hypothesis: the same].
   - Immobile: the AI keeps the creature where it is, as one without movement clips
     (nvforever `residents`, log `ai: <name> cannot move (no movement animations, or
     flagged Immobile)`).
+    Such an actor still chooses packages and carries none out. The clips are those of the
+    body it is drawn with; when that is not known yet and its own record names only the
+    editor's placeholder, it is free to walk, and looked up once more when its body is
+    drawn [design, #9863]. The exit line and the hourly line of `--npc-packages` say
+    `rooted: it cannot move`.
   - Immobile with a Turning Speed (CREA TNAM) of 0: the creature never turns either, not
     for a conversation, a line it says to someone, a script's Look or a combat target,
     and the engine does not draw it aimed at a target (fnv-ai `Ai::fix_heading`,
@@ -1418,7 +1439,8 @@ listed record data the engine ignored. What each piece means, and what is built:
     conversation and in a fight, issues #1543 and #2150.] Whether the original's screen
     enters combat at all is not observed (observer-checks.md).
   - The flags come through a template with "Use Model/Animation" [hypothesis: the
-    Animation tab goes with the model]; Immobile is read off the base record only.
+    Animation tab goes with the model], but Immobile is the creature's own flag, a
+    leveled list's pick standing for it (`Game::is_immobile`, actor-flags.md §11, #9900).
 - Not built: a creature that swims but neither walks nor flies keeping to water (none in
   the masters); "teleported onto" the navmesh for Walks (actors are snapped to the
   nearest triangle when a path starts, as before).
@@ -1872,8 +1894,22 @@ so no triangle was searched; both places were on the navmesh [observed: the code
   to sleep when the player comes in and the cell loads (`script_trigger`: an actor
   touching a trigger in a loaded cell fires OnTriggerEnter); Holmes goes back to his
   holding cell. A disabled door between the two still joins them, so Loyal behind the
-  B-29 hangar's disabled doors (#2566, check 160) is not moved. In the loaded area
-  nothing changed: the package is set aside as before.
+  B-29 hangar's disabled doors (#2566, check 160) is not moved.
+- **In the loaded area** such an actor stays, its package set aside, as `NoDoorInSight`
+  ("stays: no door at all joins it and the place of …"), told apart from a path failure;
+  at its first update out of the loaded area it is put there, not an hour later. Atticus,
+  who has no Low level, stays in the safehouse, as he did in the original for 2.5 game days
+  [observed: check 145, 2026-11-25].
+- **Put back** [design]: a place no door leads to has no door out either. An actor put
+  there, whose next package leads out of it, is put back out of sight where it stood before
+  (`RefExtra::put_from`, saved; `AiEvent::PutBack`), and goes on from there; not into the
+  loaded area, where it would appear before the player. Before, Malcolm Holmes, put in his
+  holding cell when the player went indoors, was sent at the player again outdoors and never
+  came [observed: player reports, build 0.9.1: 27 path failures of
+  `SSHQMalcolmHolmesTalkToPlayerPackage` on 18 installs, "no door at all joins the two
+  places"; hypothesis: this is their cause]. The original moves an actor nobody sees in a
+  straight line through the walls at a walk [observed: check 145], so its Gomez takes hours
+  where ours is there at once.
 - **A creature that cannot open doors** whose way (to its package's place, or after
   the one it follows or goes up to talk to) needs a load door stays, and the package is
   set aside as for no way, but it is told apart (`AiEvent::DoorsClosedToIt`, engine log

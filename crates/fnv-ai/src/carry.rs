@@ -114,7 +114,7 @@ const RADIATION_SEARCH: f32 = 20000.0;
 /// or worldspace [design, #2756: Jean-Baptiste's "(0, 0, 0)", logged while he was in
 /// Freeside, read as a goal looked for in his own worldspace; it is his marker's place in
 /// FreesideSilverRush, the data's own].
-fn why_unreachable(game: &Game, nav: &NavGraph, from: Place, to: Place, params: &PathParams, e: &PathError, kept_out: &[u32]) -> (String, Vec<u32>) {
+pub(crate) fn why_unreachable(game: &Game, nav: &NavGraph, from: Place, to: Place, params: &PathParams, e: &PathError, kept_out: &[u32]) -> (String, Vec<u32>) {
     let mut why = e.to_string();
     if let PathError::NoTriangle { which, .. } = e {
         let space = if *which == "start" { from.space } else { to.space };
@@ -352,6 +352,12 @@ pub enum AiEvent {
     /// Out of sight, with no door joining where it is and where its package sends it: it
     /// is put there (docs/spec-notes/packages.md §11).
     PutThere { package: FormId, from: Place, to: Place },
+    /// Out of sight, put back where it stood before a [`AiEvent::PutThere`]: `package`,
+    /// which it has now, leads out of the place no door leads out of.
+    PutBack { package: FormId, from: Place, to: Place },
+    /// In the loaded area, with no door joining where it is and where its package sends
+    /// it: it stays, the package set aside, and is put there once out of sight.
+    NoDoorInSight { package: FormId },
     /// The way there needs a load door and the creature cannot open doors (Can't Open
     /// Doors, packages.md §7.1): it stays, and the package is set aside as for no way.
     DoorsClosedToIt { package: FormId },
@@ -563,6 +569,9 @@ pub enum AiEvent {
     /// A Find package with Allow Buying: it bought one `item` from `vendor` for `price`
     /// caps (`crate::errand`).
     Bought { package: FormId, vendor: FormId, item: FormId, price: u32 },
+    /// A Find package: no way to `object`, which it looks for, and so passes over; `why` as
+    /// for [`AiEvent::Unreachable`] (#9338: only "finds nothing more" was said).
+    FindNoWay { package: FormId, object: FormId, why: String },
     /// A Find package: nothing (more) to find; `found` so far.
     NothingFound { package: FormId, found: u32 },
     /// A Use Item At package: it uses `thing` (furniture, or stands at it), or stays at
@@ -702,6 +711,11 @@ pub fn keep_step_speed(target_pace: f32, away: f32, keep: f32, walk: f32, run: f
 /// for again, and not more often than every [`REPLAN_SECONDS`] [our choice].
 const REPLAN_DISTANCE: f32 = 64.0;
 const REPLAN_SECONDS: f64 = 0.5;
+
+/// Seconds between two looks of an actor waiting for its package's furniture, which others
+/// hold ([`Ai::look_for_freed_seat`]): as long as one the engine refused waits
+/// (`fnv_actor::furniture_retry::BUSY_RETRY_SECONDS`) [design, #8204].
+const SEAT_LOOK_SECONDS: f64 = 5.0;
 
 /// A walking actor is asked by the next door of its way when that door is within this
 /// many units beyond the step it takes (`fnv_game::npc_doors`) [design].
@@ -1053,6 +1067,9 @@ pub struct Ai {
     /// wall or a closed door between ([`Game::greet_sight`]), logged once until they talk
     /// or the line clears.
     pub(crate) unseen_greets: std::collections::BTreeSet<FormId>,
+    /// Actors in the loaded area whose package's place no door leads to
+    /// ([`AiEvent::NoDoorInSight`]): put there at their first update out of sight.
+    no_door: std::collections::BTreeSet<FormId>,
     /// Actors waiting for the player to step into their Dialogue package's trigger
     /// location ([`AiEvent::AwaitsTrigger`]), logged once until they talk.
     awaiting_trigger: std::collections::BTreeSet<FormId>,
@@ -1074,6 +1091,10 @@ pub struct Ai {
     /// Disable ([`Game::lets_go_of_furniture`]), whose package begins again once they are
     /// up or enabled again (#7043).
     unseated: std::collections::BTreeSet<FormId>,
+    /// Actors at their package's place whose furniture there others held when they
+    /// settled: the package, and the `Game::time` they look again
+    /// ([`Ai::look_for_freed_seat`], #8204).
+    seat_waits: BTreeMap<FormId, (FormId, f64)>,
     /// Actors made unconscious by their own OnLoad block that were looked at once for the
     /// bed their Sleep package gives them ([`Ai::lay_unconscious`], #9541).
     laid: std::collections::BTreeSet<FormId>,
@@ -1249,7 +1270,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), laid: Default::default(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), no_door: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), seat_waits: BTreeMap::new(), laid: Default::default(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -2681,6 +2702,8 @@ impl Ai {
                     self.patrol_on(game, nav, actor);
                 } else if self.agents[&actor].sandbox.is_some() && self.awake(game, actor) && !game.woken(actor) {
                     self.sandbox_step(game, nav, actor);
+                } else {
+                    self.look_for_freed_seat(game, actor);
                 }
             }
             _ => {}
@@ -3221,6 +3244,9 @@ impl Ai {
             self.log(game, actor, AiEvent::DoorsClosedToIt { package });
             return self.set_aside(game, actor, package);
         }
+        if matches!(e, PathError::Unreachable { .. }) && self.put_back(game, nav, actor, package, from, to) {
+            return;
+        }
         let now = game.time;
         // The same reasons an unreachable report gives, the door that closes the way among
         // them (#6806: the reported line names it).
@@ -3657,6 +3683,7 @@ impl Ai {
     /// ([`goal::package_furniture`]); a Guard whose location has a radius wanders within
     /// it ([`guard_wander_radius`], [`Sandbox::guard`]).
     fn settle(&mut self, game: &mut Game, actor: FormId) {
+        self.seat_waits.remove(&actor);
         let a = &self.agents[&actor];
         let Some(package) = a.package else { return };
         let Some(def) = game.package_def(&package) else { return };
@@ -3687,12 +3714,47 @@ impl Ai {
             self.agents.get_mut(&actor).expect("listed").face_to = Some(heading);
             self.log(game, actor, AiEvent::ArrivalFacing { heading });
         }
+        let a = &self.agents[&actor];
+        if sandbox.is_none() && a.using.is_none() && a.held_seat.is_none() {
+            // Nothing to use: because others hold it all, or because there is nothing?
+            let nobody = crate::furniture::Held::default();
+            if goal::package_furniture_at_goal(game, &nobody, actor, def, at, a.goal.as_ref(), &mut self.furniture).is_some() {
+                self.seat_waits.insert(actor, (package, game.time + SEAT_LOOK_SECONDS));
+            }
+        }
         if let Some(mut sandbox) = sandbox {
             if let Some(s) = self.restored_schedule(actor, package) {
                 sandbox.set_schedule(&s);
                 self.log(game, actor, AiEvent::Resumed { package, patrol_point: None, sandbox: true });
             }
             self.agents.get_mut(&actor).expect("listed").sandbox = Some(sandbox);
+        }
+    }
+
+    /// An actor that found its package's furniture held by others when it settled looks
+    /// again every [`SEAT_LOOK_SECONDS`] and takes it once it is free, as one the engine
+    /// refused does (furniture.md §7, #1506) [design]. Since #5544 what others hold is
+    /// left out when it settles, so no refusal came any more and it stood beside the free
+    /// chair for good (#8204).
+    fn look_for_freed_seat(&mut self, game: &mut Game, actor: FormId) {
+        let Some(&(package, at)) = self.seat_waits.get(&actor) else { return };
+        let a = &self.agents[&actor];
+        if a.package != Some(package) || a.using.is_some() || a.held_seat.is_some() || a.sandbox.is_some() || a.seat.is_some() {
+            self.seat_waits.remove(&actor);
+            return;
+        }
+        if game.time < at || a.talk.is_some() || a.errand.is_some() {
+            return;
+        }
+        let feet = Place { space: a.walker.space, pos: a.walker.feet };
+        let Some(def) = game.package_def(&package) else { return };
+        let held = self.held(game, actor);
+        if let Some(f) = goal::package_furniture_at_goal(game, &held, actor, def, feet, a.goal.as_ref(), &mut self.furniture) {
+            self.seat_waits.remove(&actor);
+            self.agents.get_mut(&actor).expect("listed").face_to = None;
+            self.set_using(game, actor, Some(f));
+        } else {
+            self.seat_waits.insert(actor, (package, game.time + SEAT_LOOK_SECONDS));
         }
     }
 
@@ -4341,7 +4403,15 @@ impl Ai {
             Some(Goal::Inside { at, .. }) => *at == to,
             _ => false,
         };
-        if own_place && patrol_point.is_none() && !self.is_high(actor) && nav.joined_by_doors(from, to) == Some(false) {
+        if self.put_back(game, nav, actor, package, from, to) {
+            return;
+        }
+        if own_place && patrol_point.is_none() && nav.joined_by_doors(from, to) == Some(false) {
+            if self.is_high(actor) {
+                self.log(game, actor, AiEvent::NoDoorInSight { package });
+                self.no_door.insert(actor);
+                return self.set_aside(game, actor, package);
+            }
             return self.put_there(game, nav, actor, package, from, to);
         }
         self.unreachable_why(game, nav, actor, package, from, to, params, &e)
@@ -4407,6 +4477,41 @@ impl Ai {
         Some(again)
     }
 
+    /// Out of sight, an actor [`Ai::put_there`] in a place no door leads out of, whose
+    /// package now sends it out of there, is put back where it stood before and takes the
+    /// package up from there. Not into the loaded area, where it would appear before the
+    /// player. Returns whether it was [design, #2405: the player going indoors put Malcolm
+    /// Holmes in his holding cell, and outdoors again he never came to talk].
+    fn put_back(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, from: Place, to: Place) -> bool {
+        let Some(put) = game.extra.get(&actor).and_then(|e| e.put_from) else { return false };
+        if self.is_high(actor) || nav.joined_by_doors(from, to) != Some(false) {
+            return false;
+        }
+        let place = |(cell, pos): (FormId, [f32; 3])| Place { space: goal::space_of_cell(game.world.placed, cell), pos };
+        let (back, at) = (place(put.from), place(put.to));
+        // Still in that place, and no nearer the new one by being put back into it.
+        if at.space != from.space || nav.joined_by_doors(from, at) == Some(false) || nav.joined_by_doors(from, back) != Some(false) {
+            return false;
+        }
+        if self.loaded().is_some_and(|l| l.holds(back.space, back.pos)) {
+            return false;
+        }
+        self.log(game, actor, AiEvent::PutBack { package, from, to: back });
+        game.extra.entry(actor).or_default().put_from = None;
+        let heading = self.agents[&actor].walker.heading;
+        let _ = game.set_actor_place(actor, Some(put.from.0), back.pos, heading);
+        self.relocate(game, actor);
+        true
+    }
+
+    /// Out of sight since [`AiEvent::NoDoorInSight`]: the packages set aside may be chosen
+    /// again, and the one no door leads to puts it there ([`Ai::no_way`]).
+    pub(crate) fn no_door_out_of_sight(&mut self, game: &mut Game, actor: FormId) {
+        if self.no_door.remove(&actor) {
+            game.unblock_packages_of(actor);
+        }
+    }
+
     /// Out of sight, `actor` is put at `to`, the place of its package, and arrives there
     /// ([`Ai::no_way`]).
     fn put_there(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, from: Place, to: Place) {
@@ -4420,6 +4525,9 @@ impl Ai {
         a.trip_started = game.time;
         a.trip_from = a.walker.travelled;
         let cell = goal::cell_of_place(game.world.placed, &to);
+        if let (Some(stood), Some(put)) = (goal::cell_of_place(game.world.placed, &from), cell) {
+            game.extra.entry(actor).or_default().put_from = Some(fnv_game::game::PutFrom { from: (stood, from.pos), to: (put, to.pos) });
+        }
         let _ = game.set_actor_place(actor, cell, to.pos, heading);
         self.arrived(game, nav, actor);
     }
