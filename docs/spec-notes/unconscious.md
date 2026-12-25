@@ -436,9 +436,12 @@ rules), `engine/nvforever/src/player_knockdown.rs` (on screen), `engine/nvf-play
    (`Game::ask_idle`), so `idles.rs` plays its clip on the third-person body, without its
    fade in: that would show the body upright first [design]. Once it shows, the ragdoll
    leaves the world and the character stands on the ground under its pelvis, facing the way
-   the head lies when face down and the way the feet lie when face up, as the two clips lie
-   [observed: our log's turns onto the ragdoll, about 0° face down and 180° face up with the
-   character turned head first for both]. In that same frame, the camera still held, the
+   the head lies when face down and the way the feet lie when face up [design]. In this
+   engine the two clips lie that way: with the character turned head first for both sides, its
+   log on 2026-12-24 gave a turn onto the ragdoll of about 0° face down and about 180° face up
+   (the latter on main `ddbd3c1662`, issue #9964). The original turns the player too as the
+   get-up begins (the second run below); which way, against how the body lies, was not
+   measured. In that same frame, the camera still held, the
    character and the drawn body are turned and moved so that the clip's pelvis and pelvis →
    head line lie where the ragdoll's did (the NPCs' rule, §4); when the idle has played (or
    after 4 s of real time) the rules are told (`finish_getting_up`), and the controls and

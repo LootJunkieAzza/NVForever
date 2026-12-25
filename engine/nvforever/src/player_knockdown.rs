@@ -238,9 +238,10 @@ pub fn lay_over(feet: [f32; 3], heading: f32, got: ([f32; 3], [f32; 3]), want: (
 
 /// The heading (compass, radians) a character is to have for the get-up clip of that side to
 /// lie as the body does, from `pelvis` to `head` (game space). Face down the clip lies with
-/// its head the way the character faces, face up with its feet that way [observed: our own
-/// `laid over the ragdoll` log lines with the character turned head first for both sides:
-/// turned by about 0° face down and about 180° face up]. None for a body that points nowhere
+/// its head the way the character faces, face up with its feet that way [design: chosen from
+/// this engine's own `laid over the ragdoll` log lines of 2026-12-24, with the character turned
+/// head first for both sides: turned by about 0° face down and about 180° face up; not an
+/// observation of the original, unconscious.md §5.4]. None for a body that points nowhere
 /// along the ground.
 fn getup_heading(pelvis: [f32; 3], head: [f32; 3], face_down: bool) -> Option<f32> {
     let along = Vec2::new(head[0] - pelvis[0], head[1] - pelvis[1]);
