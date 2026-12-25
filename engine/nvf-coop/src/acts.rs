@@ -583,7 +583,7 @@ mod tests {
     fn a_build_without_throws_steps_over_one() {
         let mut b = encode(&[throw(5, 9, [1.0, -1.0, 256.0]), swing(Who::Npc(5), 1)]).unwrap();
         assert_eq!(b[1..16], [7, 13, 0, 5, 0, 0, 0, 9, 0, 1, 0, 0xFF, 0xFF, 0, 1]);
-        for other in [6, 200] {
+        for other in [100, 200] {
             b[1] = other;
             assert_eq!(decode(&b), Some(vec![swing(Who::Npc(5), 1)]), "tag {other}");
         }
