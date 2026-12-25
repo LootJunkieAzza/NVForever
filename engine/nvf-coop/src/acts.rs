@@ -114,7 +114,7 @@ impl Lie {
     }
 
     fn write(&self, b: &mut Vec<u8>) {
-        let side = |up: Option<bool>| up.map_or(0, |up| if up { 1 } else { 2 });
+        let side = |up: Option<bool>| -> u8 { up.map_or(0, |up| if up { 1 } else { 2 }) };
         b.extend(self.pelvis.at.iter().flat_map(|v| v.to_le_bytes()));
         b.extend(self.pelvis.turn.iter().chain(&self.chest.unwrap_or_default()).flat_map(|v| v.to_le_bytes()));
         b.push(u8::from(self.at_rest) | (u8::from(self.chest.is_some()) << 1) | (side(self.face_up) << Self::FACE) | (side(self.left_up) << Self::LEFT));
