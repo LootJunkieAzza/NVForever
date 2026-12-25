@@ -243,26 +243,25 @@ pub fn ci_child(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Whether Windows takes `part` as a plain file or folder name: not a reserved device name
-/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, any case, alone or before an
-/// extension) and not ending in a dot or space, which Windows strips [documented: Microsoft
-/// Learn, "Naming Files, Paths, and Namespaces"]. Checked on every platform [design].
-fn windows_safe_part(part: &str) -> bool {
-    if part.ends_with(['.', ' ']) {
-        return false;
-    }
+/// Whether `part` names a Windows reserved device (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
+/// `LPT1`-`LPT9`, any case, alone or before an extension) [documented: Microsoft Learn,
+/// "Naming Files, Paths, and Namespaces"]. Checked on every platform [design].
+fn is_windows_reserved_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-    !device
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// A path from an archive or an installer, as plain names under the folder it is joined to.
 /// Refused: `..`, a leading `/` or `\` (a root), any `:` (a drive such as `C:`, or a
-/// Windows stream name), and Windows reserved device names or trailing dots/spaces, so
-/// joining it can never leave that folder or hit a special device on any system.
+/// Windows stream name), and Windows reserved device names, so joining it can never leave
+/// that folder or hit a special device on any system. Trailing dots and spaces on a path
+/// segment are trimmed as Windows does [documented: Microsoft Learn, "Naming Files, Paths,
+/// and Namespaces"].
 pub fn rel_path(raw: &str) -> Result<PathBuf, String> {
     const LEAVES: &str = "The installer path would leave the archive.";
+    const RESERVED: &str = "The installer path uses a name Windows reserves for a device.";
+    const EMPTY_NAME: &str = "The installer path contains a name made only of dots or spaces.";
     if raw.starts_with(['/', '\\']) || raw.contains(':') {
         return Err(LEAVES.into());
     }
@@ -271,10 +270,17 @@ pub fn rel_path(raw: &str) -> Result<PathBuf, String> {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || !windows_safe_part(part) {
+        if part == ".." || part.trim_end_matches(' ') == ".." {
             return Err(LEAVES.into());
         }
-        path.push(part);
+        let trimmed = part.trim_end_matches(['.', ' ']);
+        if trimmed.is_empty() {
+            return Err(EMPTY_NAME.into());
+        }
+        if is_windows_reserved_device(trimmed) {
+            return Err(RESERVED.into());
+        }
+        path.push(trimmed);
     }
     if !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
         return Err(LEAVES.into());

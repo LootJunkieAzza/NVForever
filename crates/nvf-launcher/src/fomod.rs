@@ -2151,15 +2151,21 @@ fn unpacked_exceeds_limit(root: &Path, limit: u64) -> bool {
     false
 }
 
+/// Floor in bytes below which the external-unpacker `UNPACK_MAX_RATIO` does not reject
+/// small highly-compressible `.7z`/`.rar` archives (e.g., blank DDS textures), matching
+/// `COPY_MIN_BYTES` and `mobile/mods.rs`'s floor pattern [design].
+const EXTERNAL_UNPACK_FLOOR: u64 = 16 * 1024 * 1024;
+
 /// Unpack with an outside tool, for a format the built-in readers do not read. Each tool first
 /// lists the archive's entries, and every entry must be a file or a folder, every name go
-/// through `rel_path`, and the declared uncompressed total fit within `limit` before anything
-/// is unpacked: a link written first could carry a later entry out of the mod folder before
-/// `reject_links` looks, and an archive bomb would otherwise bypass `UNPACK_MAX_RATIO`
-/// [design]. A refused entry, an oversized total, or a listing with no names ends the install
-/// and no other tool gets the archive. A tool that is not installed, or cannot open the
-/// archive, gives way to the next.
+/// through `rel_path`, and the declared uncompressed total fit within `limit.max(EXTERNAL_UNPACK_FLOOR)`
+/// before anything is unpacked: a link written first could carry a later entry out of the mod
+/// folder before `reject_links` looks, and an archive bomb would otherwise bypass
+/// `UNPACK_MAX_RATIO` [design]. A refused entry, an oversized total, or a listing with no
+/// names ends the install and no other tool gets the archive. A tool that is not installed,
+/// or cannot open the archive, gives way to the next.
 fn extract_external(src: &Path, dest: &Path, limit: u64) -> Result<(), String> {
+    let limit = limit.max(EXTERNAL_UNPACK_FLOOR);
     let src_s = src.display().to_string();
     let dest_s = dest.display().to_string();
     /// An outside tool: the program that lists the archive, the arguments of each listing it
@@ -3136,12 +3142,44 @@ mod tests {
         assert_eq!(slsar[0].size, 100_000);
         assert!(super::check_listed_size(&slsar, 50_000).is_err());
 
-        // rel_path refuses Windows reserved device names and trailing dots/spaces.
-        for bad in ["Mod/CON", "Mod/nul.txt", "Mod/COM1.esp", "Mod/LPT9", "Mod/trail.", "Mod/space ", "Mod/.. /a.esp"] {
-            assert!(super::rel_path(bad).is_err(), "expected refusal for {bad}");
+        // rel_path trims trailing dots/spaces (matching Windows) and refuses reserved device names
+        // with a dedicated message rather than "would leave the archive".
+        assert_eq!(super::rel_path("Mod v1./Textures /a.esp").unwrap(), PathBuf::from("Mod v1/Textures/a.esp"));
+        for reserved in ["Mod/CON", "Mod/nul.txt", "Mod/COM1.esp", "Mod/LPT9", "Mod/CON."] {
+            let err = super::rel_path(reserved).unwrap_err();
+            assert!(err.contains("reserves for a device"), "expected reserved-name message for {reserved}, got {err}");
         }
+        assert!(super::rel_path("Mod/.. /a.esp").unwrap_err().contains("leave the archive"));
+        assert!(super::rel_path("Mod/.../a.esp").unwrap_err().contains("only of dots or spaces"));
         assert!(super::rel_path("Mod/Plugin.esp").is_ok());
         assert!(super::rel_path("Mod/connect.txt").is_ok());
+
+        // External unpackers apply EXTERNAL_UNPACK_FLOOR so tiny .7z/.rar archives of blank
+        // textures are not tripped by the 100x ratio below 16 MiB.
+        assert_eq!(1024u64.max(super::EXTERNAL_UNPACK_FLOOR), super::EXTERNAL_UNPACK_FLOOR);
+        assert!(super::check_listed_size(&s7z, 1024u64.max(super::EXTERNAL_UNPACK_FLOOR)).is_ok());
+    }
+
+    #[test]
+    fn size_cap_kills_an_outside_tool_that_exceeds_its_limit() {
+        let dir = super::make_temp().unwrap();
+        let out_file = dir.join("bomb.bin");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::fs::write(&out_file, b"payload").unwrap();
+        });
+        let started = std::time::Instant::now();
+        #[cfg(windows)]
+        let (bin, args) = ("ping", vec!["-n".into(), "20".into(), "127.0.0.1".into()]);
+        #[cfg(not(windows))]
+        let (bin, args) = ("sleep", vec!["20".into()]);
+        // Once `bomb.bin` appears (counting at least ENTRY_COST = 4096 bytes > cap 100),
+        // `run_stoppable` must kill the running tool promptly rather than waiting 20 s.
+        let err = super::run_stoppable(bin, &args, Some((&dir, 100))).unwrap_err();
+        writer.join().unwrap();
+        assert!(err.to_string().contains(&crate::mod_archive::too_big()), "unexpected err: {err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "tool was not killed promptly: {:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A tar written under a .7z name, so no built-in reader takes it and it goes to the
