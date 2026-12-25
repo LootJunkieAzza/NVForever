@@ -1204,6 +1204,19 @@ every mark's `x` and `visible` under `compass_window/*:k/*:m`.]
   the font (`tiles::draw::FontKit::prompt_name_height`). [hypothesis: that the original
   wraps the name at the tile's `wrapwidth` and writes that height; observer check
   6229-long-prompt-name-height]
+- [observed: Vanilla UI Plus 9.48, `menus\prefabs\vui+\hudcenteredtext.xml` and
+  `orphancontrol.xml`, which Clean Vanilla HUD's `hudtemplates.xml` includes too] A mod may
+  make the centred text template a rect whose name, and a copy of the verb's row over it,
+  are tiles of its own inside. The name's `y` is worked out from its own `height`, the
+  verb's from its row's, and the name's `wrapwidth` from the heights of two hidden copies of
+  the text at different wrap widths. [design, #8916] So a text inside a code-made copy (not
+  the copy itself) gets its measured `height` like an injected one, unless its file gives
+  one or a tile above it clips; the measures are repeated in the same frame, up to six
+  times, until nothing changes, as one text's size sets another's wrap width
+  (`FontKit::settle_copy_texts`). Without it the name stood its whole height too low, the
+  verb on top of it, and a name that fits one line was wrapped in two. The stock templates
+  have no texts inside a text, so nothing changes for them. [hypothesis] That the original
+  writes these heights is read from the file, which could not place its texts otherwise.
 - [design] `engine/nvf-play/src/tiles.rs` supplies the latest `HudView` shares and
   `CompassView` marks, current weapon/ammo, accumulated radiation actor value and
   existing activation prompt. Drawing systems are unchanged; snapshots gathered
