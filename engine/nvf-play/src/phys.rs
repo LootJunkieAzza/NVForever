@@ -1911,6 +1911,12 @@ impl PhysState {
     /// Add a reference's collision if it is in the world and has any (`shapes` builds it
     /// once it is known to be). Returns whether it now has collision.
     fn apply(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: impl FnOnce(&Placement) -> RefShapes) -> bool {
+        let mut shapes = Some(shapes);
+        self.apply_dyn(ctx, pl, &mut |pl| (shapes.take().unwrap())(pl))
+    }
+
+    #[inline(never)]
+    fn apply_dyn(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: &mut dyn FnMut(&Placement) -> RefShapes) -> bool {
         let counts = &mut self.stats.counts;
         let Some(pl) = pl else {
             *counts.entry("unreadable").or_default() += 1;
@@ -3515,6 +3521,7 @@ fn travel(
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+    mut beside: Option<ResMut<crate::player::beside::BesideHost>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
@@ -3589,7 +3596,8 @@ fn travel(
             }
         }
     }
-    let mut arrival = phys.arrive_player(t.feet);
+    // Beside the host of a co-op game: a place the host could walk to (#9549).
+    let mut arrival = crate::player::beside::arrive(&mut phys, beside.as_deref_mut(), &t);
     if arrival.support.is_none() && installed_shell_trimesh {
         if let Some(fallback_pos) = shell_default_spawn {
             if fallback_pos != t.feet {
