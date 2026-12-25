@@ -16,14 +16,10 @@
 //!   their joints.
 //! - **Lying** (the pelvis or the chest touches something): only small corrections, and a
 //!   body that lies far from the wanted turn, on its other side, is left as it lies.
-//! - **Against something**: while any body is pressed against a wall or furniture that
-//!   stands in the way, the ragdoll is pushed on no faster than when it lies, and turned no
-//!   harder: driven on at full force, its joints are pulled open there.
-//! - **End**: setting a velocity keeps a body awake, so steering ends by itself, before the
-//!   ragdoll should come to rest: once it lies still where it should, or has lain
-//!   [`SteerParams::lying_time`].
+//! - **End**: setting a velocity keeps a body awake, so steering ends by itself once the
+//!   ragdoll has lain [`SteerParams::lying_time`], before it should come to rest.
 
-use super::{loose_pose, SQUARELY};
+use super::loose_pose;
 use crate::convert::{self, vec3};
 use crate::grab::towards;
 use crate::world::PhysWorld;
@@ -39,11 +35,6 @@ const CHEST_FIRST: f32 = 1.0;
 /// steering, whatever it rests on [design: with its trunk off the ground, over a rail or on
 /// its own arms, it would be steered on and never sleep].
 const SLOW: f32 = 20.0;
-
-/// A ragdoll that lies this near to its place (game units) and its turn (radians), slower
-/// than [`SLOW`] as its place is, is there: its steering ends at once [design].
-const THERE: f32 = 3.0;
-const THERE_TURN: f32 = 0.2;
 
 /// Where a ragdoll is steered to: a moment of the fall it is to be like.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,14 +65,13 @@ pub struct SteerParams {
     pub max_spin: f32,
     /// Largest torque on each turned body, N·m.
     pub max_torque: f32,
-    /// Lying: the fastest a gap in place is closed, game units a second. Pressed against
-    /// something: the fastest it is pushed on.
+    /// Lying: the fastest a gap in place is closed, game units a second.
     pub lying_speed: f32,
-    /// Lying or pressed against something: the share of [`SteerParams::max_torque`] left.
+    /// Lying: the share of [`SteerParams::max_torque`] left.
     pub lying_torque: f32,
     /// Lying: a body farther than this from its wanted turn (radians) is not turned.
     pub lying_turn: f32,
-    /// How long it is steered once it lies, seconds, at most.
+    /// How long it is steered once it lies, seconds.
     pub lying_time: f32,
 }
 
@@ -180,14 +170,13 @@ impl PhysWorld {
                 continue;
             }
             let lies = self.touches_other(id, 0) || s.chest.is_some_and(|(i, _)| self.touches_other(id, i));
-            let blocked = self.pressed_against(id);
-            self.steer_place(id, &s, lies, &blocked);
-            self.steer_turn(id, &s, lies, !blocked.is_empty());
+            self.steer_place(id, &s, lies);
+            self.steer_turn(id, &s, lies);
             let slow = self.ragdoll_mass_center(id).is_some_and(|(_, v, _)| vec3(v).length() < SLOW);
             if lies || slow {
-                let spent = if lies && slow && self.steered_there(id, &s) { s.params.lying_time } else { self.params.dt };
+                let dt = self.params.dt;
                 if let Some(s) = self.ragdolls.get_mut(&id).and_then(|r| r.steer.as_mut()) {
-                    s.lain += spent;
+                    s.lain += dt;
                 }
             }
         }
@@ -206,47 +195,10 @@ impl PhysWorld {
         })
     }
 
-    /// Whether the ragdoll is where it is steered to, and that place moves no more.
-    fn steered_there(&self, form_id: u32, s: &Steering) -> bool {
-        let Some(pelvis) = self.bone_pose(form_id, 0) else { return false };
-        let gap = vec3(s.to.at) * self.k - pelvis.translation;
-        let turned = |i: usize, to: Rotation| self.bone_pose(form_id, i).is_some_and(|b| turn_between(b.rotation, to).length() < THERE_TURN);
-        gap.x.hypot(gap.y) < THERE * self.k && s.to.velocity[0].hypot(s.to.velocity[1]) < SLOW && turned(0, s.pelvis) && s.chest.is_none_or(|(i, to)| turned(i, to))
-    }
-
-    /// The level directions in which things other than its own bodies push the ragdoll's
-    /// bodies back, as unit vectors: out of a wall, not up from the ground or a slope.
-    fn pressed_against(&self, form_id: u32) -> Vec<Vector> {
-        let mut out: Vec<Vector> = Vec::new();
-        let Some(r) = self.ragdolls.get(&form_id) else { return out };
-        for b in r.bodies.iter().flatten().filter_map(|&h| self.w.bodies.get(h)) {
-            for &c in b.colliders() {
-                for pair in self.w.contact_pairs_with(c).filter(|p| p.has_any_active_contact()) {
-                    let (first, other) = (pair.collider1 == c, if pair.collider1 == c { pair.collider2 } else { pair.collider1 });
-                    let parent = self.w.colliders.get(other).and_then(|o| o.parent());
-                    if parent.and_then(|h| self.ragdoll_of.get(&h)).is_some_and(|&(f, _)| f == form_id) {
-                        continue;
-                    }
-                    // A manifold's normal points from the first collider to the second.
-                    for m in pair.manifolds().iter().filter(|m| !m.data.solver_contacts.is_empty()) {
-                        let n = if first { -m.data.normal } else { m.data.normal };
-                        let level = Vector::new(n.x, n.y, 0.0);
-                        // The same wall met by another body counts once.
-                        if level.length() > SQUARELY && out.iter().all(|o| o.dot(level.normalize()) < 0.99) {
-                            out.push(level.normalize());
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// One level change of velocity for every body: from the ragdoll's own (its mass
     /// centre's, which a limb swinging hardly changes) towards the wanted place's plus what
-    /// closes the first body's gap. `blocked`: [`PhysWorld::pressed_against`]; it is pushed
-    /// on against those no faster than when it lies, and not held back.
-    fn steer_place(&mut self, form_id: u32, s: &Steering, lies: bool, blocked: &[Vector]) {
+    /// closes the first body's gap.
+    fn steer_place(&mut self, form_id: u32, s: &Steering, lies: bool) {
         let (k, dt, p) = (self.k, self.params.dt, &s.params);
         let level = |v: [f32; 3]| Vector::new(v[0], v[1], 0.0) * k;
         let Some((_, velocity, mass)) = self.ragdoll_mass_center(form_id) else { return };
@@ -256,14 +208,7 @@ impl PhysWorld {
         let closing = if lies { p.lying_speed.min(p.max_speed) } else { p.max_speed };
         let want = (level(s.to.velocity) + (gap * p.stiffness).clamp_length_max(closing * k)).clamp_length_max(p.max_speed * k);
         let now = level(velocity);
-        let mut dv = towards(now, want, p.max_force / mass.max(1e-3) * dt * k) - now;
-        for &back in blocked {
-            let on = -dv.dot(back);
-            let most = (p.lying_speed * k + now.dot(back)).max(0.0);
-            if on > most {
-                dv += back * (on - most);
-            }
-        }
+        let dv = towards(now, want, p.max_force / mass.max(1e-3) * dt * k) - now;
         let Some(r) = self.ragdolls.get(&form_id) else { return };
         for &h in r.bodies.iter().flatten() {
             if let Some(body) = self.w.bodies.get_mut(h).filter(|b| b.is_dynamic()) {
@@ -273,12 +218,12 @@ impl PhysWorld {
     }
 
     /// Turn the chest and the first body towards their wanted turns.
-    fn steer_turn(&mut self, form_id: u32, s: &Steering, lies: bool, blocked: bool) {
+    fn steer_turn(&mut self, form_id: u32, s: &Steering, lies: bool) {
         let gap = |i: usize, to: Rotation| Some(turn_between(self.bone_pose(form_id, i)?.rotation, to));
         let Some(own) = gap(0, s.pelvis) else { return };
         let chest = s.chest.and_then(|(i, to)| Some((i, gap(i, to)?)));
         let pelvis = chest.map_or(own, |(_, c)| own.lerp(c, (c.length() / CHEST_FIRST).min(1.0)));
-        let torque = s.params.max_torque * if lies || blocked { s.params.lying_torque } else { 1.0 };
+        let torque = s.params.max_torque * if lies { s.params.lying_torque } else { 1.0 };
         let far = |g: Vector| lies && g.length() > s.params.lying_turn;
         // Either one too far round: both are left, not one turned against the other.
         if far(own) || chest.is_some_and(|(_, c)| far(c)) {
