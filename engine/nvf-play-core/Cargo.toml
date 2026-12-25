@@ -9,14 +9,14 @@ publish = false
 [dependencies]
 bevy.workspace = true
 nvf-assets.workspace = true
-nvf-coop.workspace = true
-fnv-codemod = { path = "../../crates/fnv-codemod" }
 fnv-esm.workspace = true
 fnv-game.workspace = true
 fnv-ui.workspace = true
 fnv-util.workspace = true
 fnv-vfs.workspace = true
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

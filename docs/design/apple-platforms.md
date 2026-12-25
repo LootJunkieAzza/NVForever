@@ -21,7 +21,7 @@ target_os = "ios")` for the objc2 Metal crates). `frame_pace.rs` keeps `target_v
 
 - macOS: the GPU and memory readings through IOKit and `kern.memorystatus_level`
   (`perf_overlay/usage.rs`, `memory_budget.rs`), the keyboard layout through Carbon
-  (`nvf-play/src/os_key_layout.rs`), desktop display modes, the launcher.
+  (`nvf-play-core/src/os_key_layout.rs`), desktop display modes, the launcher.
 - iPadOS: UIKit input and pointer lock (`apple/ios_input.*`, `nvf-play/src/player.rs`,
   which has no `build.rs` and spells `target_os = "ios"`), sysinfo left out of the reports
   (`reports/mod.rs`, tied to its Cargo target table).

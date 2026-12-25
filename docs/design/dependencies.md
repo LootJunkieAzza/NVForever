@@ -110,7 +110,7 @@ push to the same branch or pull request cancels the run still in progress. The r
 is public, so runner minutes are free. Since #3143 (2026-11-21) one Windows job,
 `windows-clippy`, lints both workspaces, so the `cfg(windows)` code is compiled and
 checked on every pull request. Since #7904 a second, `windows-play-tests`, runs the
-nvf-play library tests that reach Windows-only code, since #9646 on pushes to main and not
+nvf-play and nvf-play-core library tests that reach Windows-only code, since #9646 on pushes to main and not
 on pull requests (the rest of the tests on Windows and
 all of macOS are not run in CI: the local checks in CLAUDE.md cover them before each push). (The "one Linux job" above
 has been several parallel jobs with one `ci` result since #1956.) The parity job that needs game data

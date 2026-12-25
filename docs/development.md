@@ -61,6 +61,7 @@ cargo clippy --workspace --all-targets --release --locked -- -D warnings
 (cd engine && cargo test --release --locked -p gilrs --lib)
 (cd engine && cargo test --release --locked -p nvforever --lib)
 (cd engine && cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support)
+(cd engine && cargo test --release --locked -p nvf-play-core --lib)
 (cd engine && cargo clippy --release --locked --all-targets -- -D warnings)
 cargo deny check licenses advisories bans sources
 cargo deny --manifest-path engine/Cargo.toml check licenses advisories bans sources

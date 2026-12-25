@@ -8,7 +8,7 @@ that the docs and CI give the same commands in the same order, and the `[[check]
 the same set.
 
 CI's Windows jobs run commands of the list again on a Windows runner: `windows-clippy`
-(#3143) both clippy commands, `windows-play-tests` (#7904) nvf-play's library tests with
+(#3143) both clippy commands, `windows-play-tests` (#7904) the nvf-play and nvf-play-core library tests with
 test names after `--`, so only the tests that reach Windows-only code run. They are no
 further checks to list: the jobs are read apart, and must run only commands the list
 already has (a command narrowed to some of its tests counts as that command)."""
@@ -108,8 +108,13 @@ class CheckLists(unittest.TestCase):
             "cargo clippy --workspace --all-targets --release --locked -- -D warnings",
             "(cd engine && cargo clippy --release --locked --all-targets -- -D warnings)",
             "(cd engine && cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support)",
+            "(cd engine && cargo test --release --locked -p nvf-play-core --lib)",
         ])
-        self.assertNotEqual(windows[2], unfiltered(windows[2]), "the Windows tests run only the Windows-only paths")
+        self.assertEqual([c.removesuffix(")").partition(" -- ")[2].split() for c in windows[2:]], [
+            ["script_cursor", "script_input::mcm_page_tests", "script_switches", "cjk_font", "full_screen_key",
+             "pause::fos_import", "codemods::m3b_tests::codemod_ui_xml", "stewie_profile_controls"],
+            ["os_key_layout", "mem_status", "clipboard"],
+        ])
         for cmd in windows:
             self.assertIn(unfiltered(cmd), self.ci)
             # A plain YAML value with ": " in it (a test path ending in `::`) is read as

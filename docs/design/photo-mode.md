@@ -234,7 +234,7 @@ a path from the tab, loading one and the list of saved paths come in a later sta
 - **What a path is**: a few keys flown to in Photo Mode and played back as one camera move,
   so the same move can be filmed once per setting (a visual preset, a graphics row, a mod)
   and the takes laid side by side. The key and the pose between keys are the benchmark's
-  (`engine/nvf-play/src/camera_path.rs`; docs/design/benchmark-mode.md "Camera path schema
+  (`engine/nvf-play-core/src/camera_path.rs`; docs/design/benchmark-mode.md "Camera path schema
   1"). A path made here moves on one smooth curve through its keys, eased only at the two
   ends, unless its file asks for the benchmark's ease at every key.
 - **The file**: `<NVForever home>\Photos\Paths\<name>.toml` (inside the photos' folder:

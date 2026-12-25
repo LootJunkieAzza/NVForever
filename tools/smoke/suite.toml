@@ -134,6 +134,13 @@ paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
 cmd = ["cargo", "test", "--release", "--locked", "-p", "nvf-play", "--lib", "--features", "nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support"]
 cwd = "engine"
 
+# Check the foundation library with its own dependencies and features.
+[[check]]
+name = "engine play core library tests"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvf-play-core", "--lib"]
+cwd = "engine"
+
 [[check]]
 name = "engine clippy"
 paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
