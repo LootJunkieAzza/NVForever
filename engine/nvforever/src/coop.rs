@@ -1063,6 +1063,11 @@ impl Coop {
         self.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id))
     }
 
+    /// A lobby is open or joined: a load is then left to the hand-over (inplace_load).
+    pub(crate) fn linked(&self) -> bool {
+        self.link.is_some()
+    }
+
     pub(crate) fn is_host(&self) -> bool {
         self.link.as_ref().is_some_and(Link::is_host)
     }

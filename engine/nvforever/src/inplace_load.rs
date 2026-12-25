@@ -8,8 +8,9 @@
 //! the saved weather and hour, and a covered travel leads to the save's place.
 //!
 //! What it does not do, and leaves to the hand-over (log: `load: not done in this run`): a save made with
-//! another load order than the one running, a save that cannot be read, and any load asked from the main
-//! menu. State no system here resets stays as the run left it; that is what this first version finds out.
+//! another load order than the one running, a save that cannot be read, any load asked from the main
+//! menu, and every load while a co-op lobby is open or joined (the peers and the world they share are
+//! not reset here). State no system here resets stays as the run left it; that is what this first version finds out.
 
 use crate::sky::{self, SkyState};
 use bevy::prelude::*;
@@ -68,13 +69,15 @@ pub fn install(app: &mut App, play: PlayData, sky: &SkyState, args: &crate::Args
     .add_systems(Last, perform);
 }
 
-fn take(mut asked: MessageReader<LoadRequest>, mut inplace: ResMut<InPlace>, menu: Option<Res<nvf_play::main_menu::MainMenuStart>>) {
+fn take(mut asked: MessageReader<LoadRequest>, mut inplace: ResMut<InPlace>, menu: Option<Res<nvf_play::main_menu::MainMenuStart>>, coop: Option<Res<crate::coop::Coop>>) {
+    // With a co-op link up, the peers and the world they share are not reset here: the hand-over loads.
+    let linked = coop.is_some_and(|c| c.linked());
     for request in asked.read() {
         if inplace.fallback.as_ref() == Some(&request.path) {
             inplace.fallback = None;
             continue;
         }
-        if menu.is_some() {
+        if menu.is_some() || linked {
             continue;
         }
         inplace.queued = Some(request.path.clone());
