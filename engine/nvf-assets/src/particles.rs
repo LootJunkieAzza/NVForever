@@ -427,6 +427,72 @@ impl Collider {
     }
 }
 
+impl Collider {
+    /// Whether `p` is inside this spherical collider placed by `frame` (a snow globe's
+    /// glass about its flakes); never for a plane.
+    pub fn holds(&self, frame: &Affine3A, p: Vec3) -> bool {
+        self.sphere.is_some_and(|r| p.distance(frame.transform_point3(self.origin)) <= r * frame.transform_vector3(Vec3::X).length())
+    }
+
+    /// A particle carried with this collider as its model moved ([`Carry`]): `from` and
+    /// `was` before, `to` and `now` after. Its place kept on the side it was on: the
+    /// carry rounds to the steps of an `f32` far from the origin, which over many frames
+    /// takes a flake lying at the glass through it with no crossing for [`Collider::hit`]
+    /// to see (#9481).
+    pub fn keep_side(&self, was: &Affine3A, now: &Affine3A, from: Vec3, to: Vec3) -> Vec3 {
+        if let Some(radius) = self.sphere {
+            if !self.holds(was, from) {
+                return to;
+            }
+            let centre = now.transform_point3(self.origin);
+            let r = radius * now.transform_vector3(Vec3::X).length() - put_back(centre);
+            let out = to - centre;
+            return if out.length() > r { centre + out.normalize_or_zero() * r.max(0.0) } else { to };
+        }
+        let normal = |f: &Affine3A| f.transform_vector3(self.x_axis).cross(f.transform_vector3(self.y_axis)).normalize_or_zero();
+        let side = if (from - was.transform_point3(self.origin)).dot(normal(was)) > 0.0 { 1.0 } else { -1.0 };
+        let (origin, n) = (now.transform_point3(self.origin), normal(now));
+        let (x, y) = (now.transform_vector3(self.x_axis), now.transform_vector3(self.y_axis));
+        let off = to - origin;
+        let over = off.dot(x.normalize_or_zero()).abs() <= self.half_width * x.length() && off.dot(y.normalize_or_zero()).abs() <= self.half_height * y.length();
+        let short = put_back(origin) - off.dot(n) * side;
+        if over && short > 0.0 { to + n * (side * short) } else { to }
+    }
+}
+
+/// The move of something fixed to a frame as the frame goes from one place to another:
+/// worked out about the frame's own origin, so that it stays exact far from the world's.
+#[derive(Debug, Clone, Copy)]
+pub struct Carry {
+    pub was: Affine3A,
+    pub now: Affine3A,
+    turn: Mat3A,
+}
+
+impl Carry {
+    /// `None` when the frame did not move, or its place cannot be undone (scaled to
+    /// nothing).
+    pub fn new(was: Affine3A, now: Affine3A) -> Option<Carry> {
+        let turn = now.matrix3 * was.matrix3.inverse();
+        (was != now && turn.is_finite() && now.is_finite() && was.is_finite()).then_some(Carry { was, now, turn })
+    }
+
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        (self.now.translation + self.turn * (Vec3A::from(p) - self.was.translation)).into()
+    }
+
+    pub fn vector(&self, v: Vec3) -> Vec3 {
+        (self.turn * Vec3A::from(v)).into()
+    }
+
+    pub fn frame(&self, f: &Affine3A) -> Affine3A {
+        if *f == self.was {
+            return self.now;
+        }
+        Affine3A { matrix3: self.turn * f.matrix3, translation: self.now.translation + self.turn * (f.translation - self.was.translation) }
+    }
+}
+
 /// How far a bounced particle is put back from a collider's surface, on the side it came
 /// from: a thousandth of a unit, or four steps of an `f32` at the particle's place when
 /// those are larger. Particles move in world coordinates, and the Goodsprings snow globe
@@ -2174,6 +2240,34 @@ mod tests {
                     assert!(local.z >= 4.005 - 0.05, "through the base at {local} (turn {turn:?}, flake {k})");
                 }
             }
+        }
+    }
+
+    /// #9481: something fixed to a frame goes with it, and a particle carried with a
+    /// collider is put back on the side it was on; one outside a sphere is let be.
+    #[test]
+    fn a_carried_particle_keeps_its_side_of_a_collider() {
+        let was = Affine3A::from_translation(Vec3::new(-62552.0, 13706.0, 10267.0));
+        let now = Affine3A::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(-62500.0, 13706.0, 10267.0));
+        let c = Carry::new(was, now).unwrap();
+        assert!(Carry::new(was, was).is_none());
+        assert!(c.point(Vec3::new(-62550.0, 13706.0, 10268.0)).distance(Vec3::new(-62500.0, 13708.0, 10268.0)) < 0.01);
+        assert!(c.vector(Vec3::X).distance(Vec3::Y) < 1e-5);
+        assert_eq!(c.frame(&was), now);
+        let glass = Collider { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: Vec3::Y, half_width: 0.0, half_height: 0.0, sphere: Some(8.0), bounce: 1.0, die: false };
+        let at = |f: &Affine3A, p: Vec3| f.transform_point3(p);
+        let (inside, outside) = (at(&was, Vec3::X * 7.9), at(&was, Vec3::X * 9.0));
+        assert!(glass.holds(&was, inside) && !glass.holds(&was, outside));
+        let kept = glass.keep_side(&was, &now, inside, at(&now, Vec3::Y * 8.1));
+        assert!(glass.holds(&now, kept) && kept.distance(at(&now, Vec3::Y * 8.0)) < 0.1);
+        assert_eq!(glass.keep_side(&was, &now, outside, at(&now, Vec3::Y * 7.0)), at(&now, Vec3::Y * 7.0));
+        let base = Collider { sphere: None, half_width: 12.0, half_height: 12.0, ..glass.clone() };
+        assert!(!base.holds(&was, inside));
+        for side in [1.0, -1.0] {
+            let kept = base.keep_side(&was, &now, at(&was, Vec3::Z * side), at(&now, Vec3::Z * -0.01 * side));
+            assert!((kept.z - now.translation.z) * side > 0.0, "side {side}: {kept}");
+            let far = at(&now, Vec3::new(20.0, 0.0, -side));
+            assert_eq!(base.keep_side(&was, &now, at(&was, Vec3::Z * side), far), far, "past the plane's edge");
         }
     }
 
