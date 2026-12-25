@@ -487,7 +487,38 @@ run (saves are not built yet). A corpse whose reference a script disables or del
 (ravens do) leaves the world and is forgotten.
 
 **Guard.** A corpse more than 150 units under the terrain is put back 20 above it, at
-most three times.
+most three times. Each body is measured against the terrain at its own x, y, and the lift is
+the most any one body needs to be 20 over what stands there (`fallen_parts`, `rise_over` in
+`engine/nvf-play/src/phys/sinking.rs`) [design, #9270]:
+- Only the trunk's bodies make the corpse fallen: those the joints dismemberment did not cut
+  still hold to the heaviest body (`fnv_phys::ragdoll::cut_parts`). A severed head is still a
+  body of the ragdoll, and it can roll far down a slope.
+- A severed part that itself went more than 150 under its terrain is put back alone, 20 over
+  its ground and stopped (`PhysWorld::raise_ragdoll_bodies`; `ragdoll: actor … a severed part
+  of it under the ground at …`), at most three times a corpse. The corpse is not built again,
+  no lift of it is counted and its time limit runs on: a part that still falls after that is
+  left alone, and the limit holds it with the rest. Not while the player holds the corpse.
+- A severed part under the ground of a corpse at rest stays there.
+- What stands on the terrain is the ground for every body, also one over the terrain but
+  under that surface: the pose a corpse is put back in may be one stuck in a road deck
+  (#6651), and it comes out on top.
+- A fixed floor under a body deep under the terrain (a tunnel) does not stop the guard, though
+  it stops the lift at the start (physics.md §4.3). The check there
+  (`PhysState::supported_below`) finds any fixed collision within 100 units below, and the
+  buried part of a rock or a foundation is one: a corpse that did fall and came down on it
+  would stay under the ground, and this guard is the last to catch it.
+- The set-down of a falling pose (below) and the lift of a pose that would start under the
+  terrain (physics.md §4.3) work the same way, part by part. An uncut corpse is one part.
+- Without terrain (indoors) there is no guard.
+
+Before, the lowest body of all was compared with the terrain under the first one. Barton
+Thorn (0x00157C8F), beheaded on a ridge south of Goodsprings, was read as fallen four
+times in 2.1 s at the same place, `fell through at (-68547, -20138, 8072), terrain z 8223`,
+and left in his death pose in the air [observed: player log, issue #9270]. The land falls
+there by about 0.4 units a unit south-east: it is 8,225 high at that x, y and first as low as
+the logged 8,072 about 460 units further down [observed: `fnvtool phys cell --ray`]. No corpse
+is that long, so the lowest body was most likely his head lying down the slope [hypothesis:
+the log does not name the body].
 
 **Flung, torn, left in the sky** (#6140, 2026-12-07). A player's report: a Giant
 Radscorpion killed by a grenade on a steep slope, started 75 units inside it with four
@@ -500,8 +531,8 @@ log]. What changed, from reading the code [hypothesis for the cause of the jumps
   and its limbs lying apart were pulled back onto it until dismemberment cut them again a
   frame later. A plain removal (a cell reset, a revival, getting up) forgets them.
 - A pose a ragdoll was taken out of while still moving (`Ragdolls::falling`) starts
-  awake, not held at rest. With its lowest bone more than 100 units over what stands
-  under it, it is first set down to 20 over it.
+  awake, not held at rest. With every bone more than 100 units over what stands at its
+  own x, y, it is first set down until the nearest is 20 over it.
 - A falling pose, a lifted one or a death pose with a joint not cut whose two pivots are
   more than 100 units (times its scale) apart is torn: shown dead without its ragdoll as
   a fresh death is (its death pose, or on its back, where its actor stands), never in the
@@ -509,9 +540,16 @@ log]. What changed, from reading the code [hypothesis for the cause of the jumps
   apart).
 - For 1 s after it starts again lifted or set down, its bodies move at most 1,200
   units/s and turn at most 20 rad/s.
-Tests: fnv-phys `a_ragdoll_set_aside_is_built_again_with_its_cuts`,
+Tests: fnv-phys `a_severed_part_is_told_from_the_trunk`,
+`a_severed_part_is_raised_without_the_corpse`,
+`a_ragdoll_set_aside_is_built_again_with_its_cuts`,
 `a_torn_pose_shows_in_its_widest_joint_gap`, `a_ragdolls_speed_is_capped`; nvforever
-`a_falling_pose_high_over_the_ground_is_set_down_onto_it`.
+`a_falling_pose_high_over_the_ground_is_set_down_onto_it`,
+`a_head_or_limb_down_the_slope_does_not_lift_the_corpse`,
+`a_trunk_under_its_own_ground_is_lifted_and_its_severed_head_left`,
+`a_corpse_put_back_where_it_lay_stuck_in_a_deck_comes_out_on_top`,
+`a_severed_head_that_keeps_falling_is_given_up_and_the_corpse_comes_to_rest`,
+`a_severed_head_is_not_raised_while_the_corpse_is_held_or_at_rest`.
 
 **Without its ragdoll** (#2347). A corpse whose ragdoll will not be built (bad data that
 breaks the build or makes no body) or that falls through the terrain a fourth time is never

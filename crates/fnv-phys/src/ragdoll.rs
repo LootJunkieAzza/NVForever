@@ -383,6 +383,40 @@ pub fn widest_joint_gap(data: &Ragdoll, scale: f32, cut: &[usize], nodes: &[Opti
         .max_by(|x, y| x.1.total_cmp(&y.1))
 }
 
+/// Which part of a dismembered ragdoll each body belongs to, in body order: 0 for the trunk
+/// (the bodies still joined to the heaviest one, [`PhysWorld::ragdoll_center`]'s), and a
+/// number from 1 up for each piece the joints in `cut` parted from it (a severed head, a leg
+/// with its foot). A body the stored joints never held, cut or not, counts with the trunk:
+/// an uncut ragdoll is one part. A severed part is still a body of its corpse's ragdoll, but
+/// where it lies says nothing about where the corpse lies (#9270).
+pub fn cut_parts(data: &Ragdoll, cut: &[usize]) -> Vec<usize> {
+    let n = data.bodies.len();
+    // Each body's piece, named by the lowest body in it.
+    let mut piece: Vec<usize> = (0..n).collect();
+    let joints = || data.joints.iter().enumerate().filter(|(_, j)| j.a < n && j.b < n);
+    for (_, j) in joints().filter(|(ji, _)| !cut.contains(ji)) {
+        let (low, high) = (piece[j.a].min(piece[j.b]), piece[j.a].max(piece[j.b]));
+        piece.iter_mut().filter(|p| **p == high).for_each(|p| *p = low);
+    }
+    // The first of equals, as `PhysWorld::heaviest` picks it.
+    let mut heaviest = 0;
+    for (i, b) in data.bodies.iter().enumerate() {
+        if b.object.mass > data.bodies[heaviest].object.mass {
+            heaviest = i;
+        }
+    }
+    let trunk = piece.get(heaviest).copied();
+    let mut severed = Vec::new();
+    for (_, j) in joints().filter(|(ji, _)| cut.contains(ji)) {
+        for p in [piece[j.a], piece[j.b]] {
+            if piece[j.a] != piece[j.b] && Some(p) != trunk && !severed.contains(&p) {
+                severed.push(p);
+            }
+        }
+    }
+    piece.iter().map(|p| severed.iter().position(|s| s == p).map_or(0, |i| i + 1)).collect()
+}
+
 /// Whether a stored constraint's pivots (and a spring's length or prismatic limits) are
 /// finite once scaled by `s`: a NaN pivot or limit in a joint would poison every body of
 /// the ragdoll.
@@ -1241,6 +1275,35 @@ impl PhysWorld {
             }
         }
         slowed
+    }
+
+    /// Raise the bodies `bodies` (by index) of actor `form_id`'s ragdoll by `up` game units,
+    /// as a placement (a teleport, as [`PhysWorld::lift_ref`]'s), and stop them: a severed
+    /// part put back over the ground it fell through, the rest of the corpse left where it
+    /// is (#9270). Returns how many moved (0 without a ragdoll, or one held at rest).
+    pub fn raise_ragdoll_bodies(&mut self, form_id: u32, bodies: &[usize], up: f32) -> usize {
+        let Some(r) = self.ragdolls.get(&form_id).filter(|r| !r.at_rest) else { return 0 };
+        let handles: Vec<RigidBodyHandle> = bodies.iter().filter_map(|&i| r.bodies.get(i).copied().flatten()).collect();
+        let by = vec3([0.0, 0.0, up]) * self.k;
+        let mut moved = 0;
+        for h in handles {
+            let Some(body) = self.w.bodies.get_mut(h) else { continue };
+            let mut to = *body.position();
+            to.translation += by;
+            body.set_position(to, true);
+            body.set_linvel(Vector::ZERO, true);
+            body.set_angvel(Vector::ZERO, true);
+            for &c in body.colliders() {
+                if let Some(co) = self.w.colliders.get_mut(c) {
+                    let mut at = *co.position();
+                    at.translation += by;
+                    co.set_position(at);
+                }
+            }
+            self.body_placed(h);
+            moved += 1;
+        }
+        moved
     }
 
     /// Step with the ragdolls' contact filter.
