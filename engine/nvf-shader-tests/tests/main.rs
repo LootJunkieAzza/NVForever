@@ -1,7 +1,7 @@
 //! nvf-shader-tests's integration tests, built as one test binary (`autotests = false` in Cargo.toml).
 //! One binary instead of one per file: `tests/support`, `naga`, `wesl`, and `bevy_shader`
 //! are compiled and linked once, not once per file. Each file stays a module of its own; run one with
-//! `cargo test -p nvf-shader-tests --test integration <file>::`.
+//! `cargo test -p nvf-shader-tests --test main <file>::`.
 //!
 //! `build.rs` auto-discovers every `tests/*.rs` not listed as its own `[[test]]` binary in
 //! `Cargo.toml` so adding a new test file requires zero edits here (zero merge conflicts!).

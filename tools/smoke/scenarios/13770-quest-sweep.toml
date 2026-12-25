@@ -3,7 +3,7 @@ name = "quest-sweep"
 kind = "tool"
 source = "docs/design/quest-sweep.md (issue #2365 item 5): the static soft-lock sweep over the ten masters (fnvtool quest sweep): conversations with no way out, controls taken by one script and given back by another, stages only hard-to-reach things set, keyless doors only scripts open; the known cases Ramos (#2453), Hardin (#2309) and REPCONN's door are among the hits"
 areas = ["quests", "scripts", "dialogue"]
-paths = ["crates/fnvtool/src/quest_sweep.rs", "crates/fnv-game/build.rs", "crates/fnv-game/src/data.rs", "crates/fnv-game/src/quest.rs", "crates/fnv-game/src/package.rs", "crates/fnv-script/src/decode.rs", "crates/fnv-script/src/unit.rs"]
+paths = ["crates/fnvtool/src/quest_sweep.rs", "crates/fnv-game/src/data.rs", "crates/fnv-game/src/quest.rs", "crates/fnv-game/src/package.rs", "crates/fnv-script/src/decode.rs", "crates/fnv-script/src/unit.rs"]
 commands = [["quest", "sweep", "{data}", "{masters}", "--schema", "schemas/fnv"]]
 expect = [
   # The counts on main 2026-11-14 (docs/handoff/quest-sweep-2026-11-14.md): a change says why.

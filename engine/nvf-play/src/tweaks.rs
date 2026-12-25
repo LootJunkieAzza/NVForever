@@ -1112,27 +1112,55 @@ pub fn tweaks(world: &World) -> TweakSettings {
     world.get_resource::<TweakSettings>().cloned().unwrap_or_default()
 }
 
+struct TweakSwitch {
+    key: &'static str,
+    label: &'static str,
+    note: &'static str,
+    get: fn(&World) -> bool,
+    set: fn(&mut World, bool),
+}
+
+#[inline(never)]
+fn get_tweak_bool(w: &World, read: fn(&TweakSettings) -> bool) -> bool {
+    w.get_resource::<TweakSettings>().is_some_and(read)
+}
+
+#[inline(never)]
+fn set_tweak_bool(w: &mut World, on: bool, write: fn(&mut TweakSettings, bool)) {
+    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+        write(&mut t, on);
+    }
+}
+
+#[inline(never)]
+fn add_tweak_switch(app: &mut App, s: &'static TweakSwitch) {
+    add_setting(
+        app,
+        Setting {
+            key: s.key,
+            group: GROUP,
+            label: s.label,
+            note: s.note,
+            switches: "",
+            get: s.get,
+            set: s.set,
+            slider: None,
+        },
+    );
+}
+
 /// An on/off row of the Tweaks tab for the field `$($f).+` of [`TweakSettings`].
 macro_rules! switch {
-    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {
-        add_setting(
-            $app,
-            Setting {
-                key: concat!("tweak-", $key),
-                group: GROUP,
-                label: $label,
-                note: $note,
-                switches: "",
-                get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.$($f).+),
-                set: |w, on| {
-                    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                        t.$($f).+ = on;
-                    }
-                },
-                slider: None,
-            },
-        )
-    };
+    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {{
+        const DEF: TweakSwitch = TweakSwitch {
+            key: concat!("tweak-", $key),
+            label: $label,
+            note: $note,
+            get: |w| get_tweak_bool(w, |t| t.$($f).+),
+            set: |w, on| set_tweak_bool(w, on, |t, v| t.$($f).+ = v),
+        };
+        add_tweak_switch($app, &DEF)
+    }};
 }
 
 /// The S.P.E.C.I.A.L. total of choice `i`, and back.
@@ -3107,7 +3135,7 @@ fn keys(
             let tab = tab.unwrap_or(pip.tabs[page.index()]);
             pip.open_at = Some((page, tab));
             inventory.write(crate::menu::OpenInventory);
-            info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.title(), page.tabs()[tab]);
+            info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.log_title(), page.log_tab(tab));
         }
     }
     if input.just_pressed(Control::SmoothCamera) {

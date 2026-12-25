@@ -1,7 +1,7 @@
 //! Auto-discovers integration test modules in `tests/*.rs` for `tests/main.rs` so
 //! contributors can drop a new `tests/<feature>.rs` file with zero merge conflicts in
 //! `tests/main.rs`, while Cargo links all shader checks (and `tests/support/mod.rs`)
-//! into ONE `integration` binary (`autotests = false`).
+//! into one `main` binary (`autotests = false`).
 
 use std::collections::BTreeSet;
 use std::env;

@@ -8,7 +8,7 @@ publish = false
 autotests = false
 
 [[test]]
-name = "integration"
+name = "main"
 path = "tests/main.rs"
 
 # Direct compiler/asset APIs keep focused shader tests independent of Bevy's
