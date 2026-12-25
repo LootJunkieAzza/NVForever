@@ -2647,6 +2647,16 @@ already talking takes over at once, same topic or another; nothing is queued or 
      player, what stage is VMS29a afterwards (`GetStage VMS29a`), and does the customer
      (00124121) run out without swinging? Then again, hitting the customer once as he
      runs: do the Van Graffs turn on the player then?
+     **Answered 2026-12-24** (#9901; captures obs_silver_rush_intro_01_alone, p55k, p55l,
+     p55o, p55p, p55q, p55r; the player stood still) [observed]: they do, once the actor has
+     detected the player, and not before. The customer does only 0.8 to 1.3 s after his
+     fight, which the package his script gives him ends after about 0.1 s: nobody draws, VMS29a stays at 0
+     and he is gone 3 to 5 s later (6 runs, 3 of them with a companion). A thug given
+     the same order notices the player within 0.3 s and the others join from 0.4 s on, VMS29a
+     200 (2 runs); the volunteer made brave after 7.5 to 7.7 s, and they join 0.1 to 0.3 s
+     later (2 runs); the volunteer as he is, cowardly, not in 5.7 s, and nobody joins (1 run).
+     Ours does the same now (combat-ai.md §10.3). Hitting the customer as he runs was not
+     tried.
 
 ## Added 2026-11-14 (Mr. House's screens after his death, #2431)
 
@@ -2869,7 +2879,7 @@ already talking takes over at once, same topic or another; nothing is queued or 
      favour of the setting's description: fSneakCombatMod applies to a detector in
      Combat against actors outside its combat target list, giving 0.8 at defaults;
      its own targets retain 1 + fSneakAlertMod = 1.2. The wiki formula's IsCombatTarget
-     reading and the Fallout Wiki's 0.8 / 1.2 table are reversed (§2.1).
+     reading is reversed (§2.1).
 
      [observed: captures run15b_t1 and run15b_t2, 2026-11-15] `SetRestrained 1` on a
      combatant ended combat (IsInCombat 0 from the next sample), as `tcai` did.
@@ -3441,8 +3451,8 @@ already talking takes over at once, same topic or another; nothing is queued or 
        and more joined. None had been in combat before the call. Ours turned the first member
        in FormID order (0x0011F654) and let the combat-group alarm spread it; since #7055 it
        turns every member present, alive, loaded and not ignoring crime within 1,900 units
-       of the player (crime-karma.md §3.5): whether that gives the same 9 is to be checked
-       in a headless run.
+       of the player (crime-karma.md §3.5): 9 in a headless run from the marker whose
+       distances fit (smoke `techatticup-alarm-reach`).
      Not covered: crime gold (the job's `player.GetCrimeGold` did not compile), the
      guards at the entrance outside the cell.
 
@@ -3532,28 +3542,6 @@ already talking takes over at once, same topic or another; nothing is queued or 
      [hypothesis]. In the Divide, hold the trigger on one of the laser targets for 5 s with
      and without Microfusion Breeder rounds carried: count the beams (a video at 30 fps
      does it), watch for a reload, and read the ammo count before and after.
-
-## Added 2026-11-21 (what GetDestructionStage counts, #3053)
-
-247. **Does GetDestructionStage give the stage counted from 1 (DSTD index + 1) or the
-     stage's DSTD damage-stage field?** (P2; #3053, scripts.md.) The wiki says it returns
-     "the current Damage Stage" [documented: GECK wiki GetDestructionStage]. Counting from
-     0 cannot be it: Zeta's generator core tests 8 with eight stages, the Brain waits for 7
-     with seven [observed: their scripts and DEST]. Ours: index + 1 [hypothesis]; the
-     damage-stage field fits every case found too. They differ on Point Lookout's
-     DLC04DarMuckBubble (0x0A012C5E: index 1, damage stage 3, at 40 %): damage one to under
-     40 % with the console (`DamageObject`) and print `GetDestructionStage` (2 or 3).
-     A second case, in the base game and needing no console (#3298): the mantis egg in the
-     Goodsprings schoolhouse (0x0010AC54, V22MantisOotheca: health 1; stages index 0 at
-     100 %, index 1 at 99 % with Cap Damage and Destroy and 50 points a second of its own
-     damage, index 2 at 0 %; damage-stage fields 0, 1, 2 [observed: fnvtool esm decode]).
-     Its script places 12 nymphs (four `PlaceAtMe … 3`) on each OnDestructionStageChange
-     where `GetDestructionStage` is 1 or 2 [observed: fnvtool script decompile, SCPT
-     0x000EF406]. Shoot the egg once and count the nymphs. 12 says index + 1 (our two
-     stage changes, to index 1 and then 2, read 2 and 3). 24 does not settle it: the
-     damage-stage field gives it (the changes read 1 and 2), and so does index + 1 if
-     the original also runs the block for index 0 (reading 1, 2, 3). Ours: 12 since
-     #3053; the smoke scenario `mantis-egg-spawn` expected at least 20 before it.
 
 ## Added 2026-11-21 (greetings of two quests at equal priority, #3199, #3061)
 

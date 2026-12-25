@@ -116,7 +116,9 @@ the bullet and note the ruling in the spec it links to.
    - A fighter in cover hides from whoever shoots at it but fires at its own target.
    - Combat barks: only the 5–30 s timer, no group cooldown (a pack of dogs all yelp).
 4. **Melee with a crippled arm.** Uses the game formula's numbers: 40 % less damage
-   with a fully crippled arm, 20 % at half. Your notes said −10 % / −5 %. Which one?
+   with a fully crippled arm, 20 % at half. Your notes said −10 % / −5 %; those came from
+   a fan wiki, which is no longer a source (#9672), so the formula stays unless the original
+   shows otherwise (observer check 9672-crippled-limbs-beyond-the-help). Agreed?
    ([crippled-limbs](spec-notes/crippled-limbs.md))
 5. **Crippled arms and head, the player's side.** Aim sways in a figure-eight: 1.5° with
    one crippled arm, 3° with both, every 2.5 s. A crippled head adds 0.2 spread on top of
@@ -178,7 +180,8 @@ the bullet and note the ruling in the spec it links to.
     at once, unhurt, whatever the odds; before, it fled only once hurt and its threat
     ratios said so, and it still fought whoever attacked it. The GECK wiki says a coward
     "will always flee from combat"; from the very start is our reading, not seen in the
-    original (observer check 180 asks about the Silver Rush customer this was found on).
+    original (observer check 180: the Silver Rush customer this was found on leaves his
+    fight by the package his script gives him, which does not settle it).
     It changes every Cowardly actor in every fight. Should cowards still fight back when
     cornered, or wait until hurt? ([combat-ai §12](design/combat-ai.md))
 85. **Faction allies of the player take up fights against the player (#2794).** An actor
@@ -1144,6 +1147,15 @@ the bullet and note the ruling in the spec it links to.
   obstacle no script ever takes away, where today it arrives late. Not known: whether a
   script takes this vertibird away while he would wait. Recommended: check that before
   ruling. [navmesh](design/navmesh.md) §3.
+
+- **A quest target on another map: its marker stands at the door out (#9772).** [design,
+  #9772] With a Mojave quest looked at from Zion, the original's World Map puts the marker
+  at the target's own coordinates as if they lay in Zion [observed: a capture of
+  2026-12-24]: a spot where nothing is. Chosen: the marker stands at the door that starts
+  the way there, where the compass points. The dotted way is drawn as the original draws it,
+  jumps through doors included. *Rule otherwise* to match the original exactly: the marker
+  goes to the target's own coordinates by setting `MARK_THE_DOOR_OUT` to false in
+  `engine/nvf-play/src/pipboy/data.rs`, one line ([pipboy.md §5.3](spec-notes/pipboy.md)).
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
