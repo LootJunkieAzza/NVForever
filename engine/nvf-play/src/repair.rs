@@ -39,6 +39,7 @@
 //! stay, [`draw`] spawns only a sheet that keeps the pointer from what is under the menu, and
 //! what the tiles are asked comes in as [`RepairServicesInput`].
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, bc_supported, plain_font, u, Pictures};
 use crate::pause::AidTime;
 use crate::menu::readability::Typeface as Face;
@@ -342,7 +343,7 @@ impl View {
 /// What `open` lists now (with the world in the runtime).
 fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, combat: Option<&crate::combat::Combat>, open: &Open) -> View {
     let forms = sim.forms;
-    let mut settings = RepairSettings::from_settings(|n| forms.setting_f32(n));
+    let mut settings = RepairSettings::from_settings(|n| sim.world.setting_f32(n));
     crate::script::with_world(rt, sim, |rt| {
         let skill = fnv_game::functions::actor_value_capped(&mut rt.game, open.vendor, fnv_game::actor_values::REPAIR) as f32;
         // The player's tweak: the player's Barter takes off part of the price [design: docs/design/tweaks.md].
@@ -389,7 +390,7 @@ fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, combat: Option<&cra
             let name = crate::menu::model::display_name(&rt.game.world, item);
             let label = if count > 1 { format!("{name} ({count})") } else { name.clone() };
             let ysi = ysi_on.then(|| rt.game.ysi_item_display(item)).flatten();
-            rows.push(RowView { item, extra, count, name, label, condition, quote, ready, icon: it.icon.clone(), stat, ysi });
+            rows.push(RowView { item, extra, count, name, label, condition, quote, ready, icon: rt.game.world.item_icon(item), stat, ysi });
         }
         // Those that can be repaired first [observed], by name within each part [design].
         rows.sort_by(|a, b| b.ready.cmp(&a.ready).then_with(|| a.label.cmp(&b.label)).then(a.condition.total_cmp(&b.condition)));

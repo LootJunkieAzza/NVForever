@@ -15,6 +15,12 @@ use fnv_world::WorldIndex;
 // The resource and what reads it are in `nvf-base` (#9334), under their old names here.
 pub use nvf_base::sim::{actor_ref, creature_ref, SimState, MIN_DRAWN_SCALE};
 
+/// Run condition: a game setting changed at run time (or a load put other changes in place)
+/// since the system last looked, for what is read from the settings into a resource.
+pub(crate) fn settings_changed(sim: Option<Res<SimState>>, mut seen: Local<u64>) -> bool {
+    sim.is_some_and(|s| std::mem::replace(&mut *seen, s.world.settings_generation()) != *seen)
+}
+
 /// The name a placed reference goes by, with the names this crate gives itself.
 pub trait RefNames {
     /// [`SimState::ref_name_with`], naming NVForever's poker tables (blackjack tables in
@@ -27,9 +33,6 @@ impl RefNames for SimState {
         self.ref_name_with(game, form_id, |sim| crate::poker_tables::is_poker_table(sim, FormId(form_id)).then(crate::poker_tables::name))
     }
 }
-
-
-
 
 /// A placed reference of nothing in particular, for [`SimState::over_placed`].
 #[cfg(test)]
@@ -104,11 +107,29 @@ fn advance_clock(time: Res<Time>, mut sim: ResMut<SimState>) {
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is read into a resource is read again after a script changed a setting, once
+    /// for each change (#9723).
+    #[test]
+    fn settings_changed_runs_a_system_once_for_each_change() {
+        #[derive(Resource, Default)]
+        struct Runs(u32);
+        let mut app = App::new();
+        app.init_resource::<Runs>().insert_resource(test_world::sim(Vec::new(), Vec::new()));
+        app.add_systems(Update, (|mut runs: ResMut<Runs>| runs.0 += 1).run_if(settings_changed));
+        let mut runs = |change: Option<f32>| {
+            if let Some(v) = change {
+                let mut sim = app.world_mut().resource_mut::<SimState>();
+                sim.world.change_setting("fRepairMax", fnv_sim::settings::Setting::Float(v)).unwrap();
+            }
+            app.update();
+            app.world().resource::<Runs>().0
+        };
+        assert_eq!([runs(None), runs(None), runs(Some(3.0)), runs(None), runs(Some(4.0))], [0, 0, 1, 1, 2]);
+    }
 
     /// #3124: a created creature (PlaceAtMe of a CREA, PlaceLeveledActorAtMe of an LVLC) is a
     /// creature as a placed ACRE is; a created NPC, a placed ACHR and an item are not.

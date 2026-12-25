@@ -3,6 +3,7 @@
 //! whose OnActivate block sets a stage and shows a message, an actor with two AI
 //! packages, the runner contract, menus and loading screens, and snapshots. Bytecode is written by hand in the format of docs/spec-notes/scripts.md §2.
 
+use fnv_extender::traits::*;
 use fnv_esm::raw::{write_subrecords, Subrecord};
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::functions::Ctx;
@@ -501,7 +502,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "Test.esm".into()).unwrap()];
+    fixture_from_bytes(&plugin_bytes())
+}
+
+fn fixture_from_bytes(bytes: &[u8]) -> Fixture {
+    let plugins = vec![Plugin::parse(bytes, "Test.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = schema();
     let (table, j) = catalogue();
@@ -513,7 +518,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 fn q() -> FormId {
@@ -921,7 +926,7 @@ fn snapshots_round_trip() {
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.locks, g.locks);
     assert!(text.contains("\"locks\""), "{text}");
     assert_eq!(h.terminals.access, g.terminals.access);
@@ -979,7 +984,7 @@ fn coop_players_round_trip_apart_from_the_player() {
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.coop, g.coop);
     assert_eq!(h.coop_player(2), Some(&p2));
     assert!(h.coop_player(3).is_none());
@@ -996,7 +1001,7 @@ fn coop_players_round_trip_apart_from_the_player() {
     let mut twice = back.clone();
     twice.coop.push(twice.coop[0].clone());
     let world = World::restore(&f.forms, &f.refs, &twice.sim).unwrap();
-    assert!(Game::restore(&f.data, world, g.cfg, &twice).is_err());
+    assert!(fnv_extender::restore(&f.data, world, g.cfg, &twice).is_err());
 }
 
 /// Network co-op's parts of a save (docs/design/coop-save.md §5) are optional: a solo game
@@ -1014,7 +1019,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     let text = serde_json::to_string(&solo).unwrap();
     assert!(fields.iter().all(|f| !text.contains(f)), "a solo save");
     let world = World::restore(&f.forms, &f.refs, &solo.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &solo).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &solo).unwrap();
     let again = serde_json::to_string(&h.snapshot()).unwrap();
     assert!(fields.iter().all(|f| !again.contains(f)), "a solo save after a load");
     // Set: a guest's character, and what a host keeps.
@@ -1031,7 +1036,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.player.character_id, id);
     assert_eq!(h.player.claims, g.player.claims);
     assert!(h.coop_presence.was_there(FormId(QUEST), 10, id));
@@ -1074,7 +1079,7 @@ fn a_guests_save_keeps_its_own_place_and_world_with_the_character_now() {
     assert_ne!(merged.quests, now.quests);
     // It loads.
     let world = World::restore(&f.forms, &f.refs, &merged.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &merged).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &merged).unwrap();
     assert_eq!(h.world.peek(p).unwrap().pos, at_home.pos);
     assert_eq!(h.player.xp, 750.0);
 }
@@ -1094,7 +1099,7 @@ fn a_snapshot_says_whether_the_restores_take_it() {
     g.world.get(FormId::PLAYER_REF).unwrap();
     let p2 = CoopPlayer::copy_of_player(&g, 2).unwrap();
     let good = g.snapshot();
-    let restores = |s: &GameSnapshot| World::restore(&f.forms, &f.refs, &s.sim).and_then(|w| Game::restore(&f.data, w, g.cfg, s).map(|_| ()));
+    let restores = |s: &GameSnapshot| World::restore(&f.forms, &f.refs, &s.sim).and_then(|w| fnv_extender::restore(&f.data, w, g.cfg, s).map(|_| ()));
     assert_eq!(good.check(), Ok(()));
     assert_eq!(restores(&good), Ok(()));
     let bad: [(&str, SnapshotChange<'_>); 6] = [
@@ -1158,7 +1163,7 @@ fn a_save_made_with_another_load_order_drops_the_missing_plugins_forms() {
     assert_eq!(back.form_lists.remove(&FormId(0x100)), Some(vec![FormId(0x300)]));
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     g.frames(30);
     h.frames(30);
     assert_eq!(g.quests, h.quests);
@@ -1503,6 +1508,37 @@ fn a_disabled_reference_runs_on_load_when_its_cell_loads() {
     assert_eq!(loads(&g), 2.0);
 }
 
+/// #9164: a limb taken by a reference's OnLoad block dresses the place while it loads. The
+/// same block of a reference a script enables during play runs in front of the player, and
+/// the limb it takes goes as any other's.
+#[test]
+fn a_limb_an_onload_block_takes_dresses_the_place_only_as_it_loads() {
+    use fnv_game::combat::CombatRequest;
+    let mut f = fixture();
+    // The activator's script, all of it an OnLoad block that kills the NPC and takes a limb.
+    let mut unit = game(&f).compile_statements("TestNpcREF.KillActor TestNpcREF 3\n", "test", "TEST").unwrap().0.clone();
+    let body = std::mem::take(&mut unit.program.top);
+    unit.program.blocks = vec![fnv_script::ir::Block { event: 0x15, params: None, body }];
+    let id = f.data.scripts[&FormId(ACT_SCRIPT)];
+    f.data.units[id] = unit;
+    let mut g = game(&f);
+    g.new_game();
+    let asked = |g: &mut Game| {
+        let all = std::mem::take(&mut g.combat_requests);
+        all.iter().filter_map(|r| if let CombatRequest::Dismember { location: 3, dressing, .. } = r { Some(*dressing) } else { None }).collect::<Vec<_>>()
+    };
+    g.set_loaded([FormId(CELL)].into_iter().collect());
+    assert_eq!(asked(&mut g), [true], "the cell's load");
+    g.world.set_enabled(FormId(ACT_REF), false).unwrap();
+    g.world.set_enabled(FormId(ACT_REF), true).unwrap();
+    g.note_enabled(FormId(ACT_REF));
+    g.tick();
+    assert_eq!(asked(&mut g), [false], "enabled during play");
+    // Outside any OnLoad block.
+    g.run_source("TestNpcREF.KillActor TestNpcREF 3\n", Default::default()).unwrap();
+    assert_eq!(asked(&mut g), [false]);
+}
+
 /// #6018: a disabled actor runs no `OnLoad` when its cell loads; an enabled one does, and
 /// enabling the disabled one runs its `OnLoad` then. The cell load is `Game::set_loaded`,
 /// so the enabled NPC's `nOnLoad` is already 1 here and the initially-disabled one's is 0.
@@ -1553,6 +1589,23 @@ fn load_only(g: &mut Game, cell: u32) {
     g.set_loaded([FormId(cell)].into_iter().collect());
 }
 
+/// #9615: a script's move of the player is kept with its unit and function for the engine's
+/// log; a move of another reference is not.
+#[test]
+fn a_scripted_move_of_the_player_names_its_script() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.run_source("TestNpcREF.SetPos Z 100", Default::default()).unwrap();
+    assert!(g.player_moved_by.is_none());
+    g.run_source("player.SetPos Z -26000", Default::default()).unwrap();
+    let (unit, function) = g.player_moved_by.take().expect("the move's script");
+    assert_eq!(function, "SetPos");
+    assert!(!unit.is_empty());
+    g.run_source("player.MoveTo TestNpcREF", Default::default()).unwrap();
+    assert_eq!(g.player_moved_by.take().map(|m| m.1), Some("MoveTo"));
+}
+
 /// [design: game.rs scripted_refs_in] A scripted door move registers an NPC for
 /// destination GameMode and OnLoad selection, including after a save is restored.
 #[test]
@@ -1591,7 +1644,7 @@ fn a_scripted_npc_sent_through_a_door_runs_in_its_destination() {
 
     let saved: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &saved.sim).unwrap();
-    let mut restored = Game::restore(&f.data, world, g.cfg, &saved).unwrap();
+    let mut restored = fnv_extender::restore(&f.data, world, g.cfg, &saved).unwrap();
     assert_eq!(restored.cell_of(npc), Some(FormId(OTHER_CELL)));
     assert!(restored.moved.contains(&npc));
     restored.tick();
@@ -1782,7 +1835,7 @@ fn a_reference_moved_during_the_load_runs_on_load_once() {
 fn an_ai_that_runs_packages_runs_their_begin_end_and_change_scripts() {
     let f = fixture();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, package_interval: Some(10.0), ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, package_interval: Some(10.0), ..GameConfig::default() });
     let npc = FormId(NPC_REF);
     let global = |g: &Game| g.world.global(FormId(GLOBAL)).unwrap();
     assert_eq!(g.evaluate_package(npc), Some(FormId(PACK_IDLE)));
@@ -2818,7 +2871,7 @@ fn only_the_hit_that_killed_is_the_killing_blow() {
     let snap = serde_json::to_value(g.snapshot()).unwrap();
     let back: fnv_game::game::GameSnapshot = serde_json::from_value(snap.clone()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!((call(&mut h, KILLING_BLOW_LIMB, &[]), call(&mut h, CAUSE, &[])), (1.0, 4.0));
 
     // A save from before the record: what killed is unknown, not taken from the last hit.
@@ -2828,7 +2881,7 @@ fn only_the_hit_that_killed_is_the_killing_blow() {
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let mut o = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let mut o = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     assert!(o.is_dead(npc));
     assert_eq!((call(&mut o, KILLING_BLOW_LIMB, &[]), call(&mut o, CAUSE, &[])), (-1.0, -1.0));
     // The last hit is the one on the corpse (#7374: a corpse's hit is remembered).
@@ -2937,7 +2990,7 @@ fn dismembered_parts_are_kept_and_read_by_scripts() {
     call(&mut g, KILL_ACTOR, &[]);
     assert!(g.combat_requests.is_empty());
     call(&mut g, KILL_ACTOR, &[ArgValue::Value(Value::Ref(FormId::PLAYER_REF.0)), ArgValue::Value(Value::Num(3.0))]);
-    assert_eq!(g.combat_requests, vec![CombatRequest::Dismember { actor: npc, location: 3, by: Some(FormId::PLAYER_REF), explode: None }]);
+    assert_eq!(g.combat_requests, vec![CombatRequest::Dismember { actor: npc, location: 3, by: Some(FormId::PLAYER_REF), explode: None, dressing: false }]);
     // #1846: ResurrectActor 1 does not update the body; ResurrectActor 0 brings it back whole.
     g.resurrect(npc, true);
     assert_eq!(g.limbs_gone(npc), vec![(1, true), (13, false)], "animate 1 keeps them gone");
@@ -3274,10 +3327,18 @@ fn a_teammate_brought_along_leaves_the_foes_of_the_other_cell_behind() {
     g.awareness.actors.insert(npc, searching.clone());
     g.leave_foes_behind(npc);
     assert_eq!(g.awareness.state(npc), State::Alert);
-    // Left behind in the other cell: forgotten, and the search is over.
+    // Left behind in the other cell: forgotten, with what was measured of it, and the
+    // search is over (#8204: a reading kept here brought the foe back).
+    assert!(!g.apart(npc, foe));
     put(&mut g, foe, CELL);
+    assert!(g.apart(npc, foe) && g.apart(foe, npc) && !g.apart(npc, near));
+    let seen = fnv_game::detection::Detection { value: 50.0, band: Band::Detected, ..Default::default() };
+    for o in [foe, near] {
+        g.detection.record(npc, o, seen, g.time);
+    }
     g.leave_foes_behind(npc);
     assert_eq!(g.awareness.state(npc), State::Normal);
+    assert!(g.detection.get(npc, foe).is_none() && g.detection.get(npc, near).is_some());
     // One left behind, one in the new cell: only the first is forgotten.
     searching.targets.insert(near, target);
     g.awareness.actors.insert(npc, searching);
@@ -3577,7 +3638,7 @@ fn set_actor_full_name_renames_the_base_and_is_saved() {
     let s = g.snapshot();
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.script_name(FormId(NPC)), Some("Renamed One"));
 }
 
@@ -3936,7 +3997,7 @@ fn a_function_makes_the_same_lambda_every_call() {
     // After a save and a load the lambdas are made again under their saved names.
     let snap = g.snapshot();
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut r = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+    let mut r = fnv_extender::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
     r.run_source(src, Default::default()).expect("compiles");
     assert_eq!(r.world.global(FormId(0x0000_0800)).unwrap(), 4_105_010.0);
     assert_eq!(r.snapshot().lambdas, snap.lambdas);
@@ -3971,7 +4032,7 @@ endif";
     };
     let load_and_run = |snap: &fnv_game::game::GameSnapshot| {
         let world = World::new(&f.forms, &f.refs, SimConfig::default());
-        let mut r = Game::restore(&f.data, world, GameConfig::default(), snap).unwrap();
+        let mut r = fnv_extender::restore(&f.data, world, GameConfig::default(), snap).unwrap();
         r.run_source(src, Default::default()).expect("compiles");
         (r.world.global(FormId(0x0000_0800)).unwrap(), r.snapshot().lambdas.len())
     };
@@ -4014,7 +4075,7 @@ fn the_extenders_strings_arrays_and_lambdas_are_in_the_save() {
     assert_eq!(back, snap);
     assert_eq!(snap.lambdas.len(), 1);
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let r = Game::restore(&f.data, world, GameConfig::default(), &back).unwrap();
+    let r = fnv_extender::restore(&f.data, world, GameConfig::default(), &back).unwrap();
     assert_eq!(r.ext.text(id), Some("kept"));
     assert_eq!(r.snapshot().lambdas, snap.lambdas);
 }
@@ -4461,7 +4522,7 @@ SetFunctionValue (Ar_Size aA) * 100 + aA[\"MyMod:Age\"]"), Ok(XVal::Num(230.0)))
     // A save keeps them.
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = fnv_game::Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(q(&mut h, "SetFunctionValue (PlayerREF.NX_GetEVFl \"MyMod:Age\")"), Ok(XVal::Num(30.0)));
     // Match 2 clears every key with the prefix; the string of the same key stays.
     q(&mut h, "PlayerREF.NX_ClrEVFl \"MYMOD\" 2").unwrap();
@@ -4503,7 +4564,7 @@ PlayerREF.NX_SetEVFl \"Count\" 2").unwrap();
     let mut back: fnv_game::game::GameSnapshot = serde_json::from_value(v).unwrap();
     assert_eq!(back.drop_gone(|id| fnv_save::is_gone(id.0)), 1, "the form variable of Extra.esm");
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = fnv_game::Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(q(&mut h, "SetFunctionValue (PlayerREF.NX_GetEVFo \"MyMod:Pet\")"), Ok(XVal::Ref(0)));
     assert_eq!(q(&mut h, "SetFunctionValue (PlayerREF.NX_GetEVFo \"mine\")"), Ok(XVal::Ref(FormId::PLAYER_REF.0)));
     assert_eq!(q(&mut h, "SetFunctionValue (PlayerREF.NX_GetEVFl \"Count\")"), Ok(XVal::Num(2.0)));
@@ -4562,7 +4623,7 @@ fn refresh_items_list_sets_one_shot_transient_request() {
 
     // The request is transient (not carried across snapshot/restore).
     let snap = g.snapshot();
-    let restored = Game::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), g.cfg, &snap).unwrap();
+    let restored = fnv_extender::restore(&f.data, World::restore(&f.forms, &f.refs, &snap.sim).unwrap(), g.cfg, &snap).unwrap();
     assert!(!restored.refresh_items_list_pending());
 
     // Engine consumption is one-shot.
@@ -4791,7 +4852,7 @@ fn each_queued_box_keeps_its_own_button_count() {
     let text = serde_json::to_string(&g.snapshot()).unwrap();
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut g = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut g = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!((g.boxes.len(), buttons(&g)), (4, Some(2)));
     assert_eq!(g.queued.iter().map(|q| q.serial).collect::<Vec<_>>(), serials);
     // A scenario's box put in front: its count not known; the rest keep theirs.
@@ -4972,7 +5033,7 @@ fn an_older_snapshots_boxes_restore_as_showings_of_unknown_count() {
     assert!(!text.contains("\"queued\""));
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut g = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut g = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     // In step, each box its own showing, its buttons not known (left open by
     // --no-messages, never counted 0).
     assert_eq!(g.queued.len(), 2);
@@ -5089,7 +5150,7 @@ fn only_a_story_scripts_lock_is_a_story_lock() {
     assert_eq!(g.story_locks(), [false; 7]);
     assert_eq!(g.controls_locked(), [false; 7]);
     // An NVForever mini-game's own lock (the drinking contest's) holds this game only.
-    g.other.alt_locks.insert(format!("{}drink_contest", fnv_game::nvse_other::ENGINE_GAME_LOCK_PREFIX), [true; 7]);
+    g.other.alt_locks.insert(format!("{}drink_contest", fnv_extender::nvse_other::ENGINE_GAME_LOCK_PREFIX), [true; 7]);
     assert_eq!(g.controls_locked(), [true; 7], "the player at the table is held");
     assert_eq!(g.story_locks(), [false; 7], "a mini-game's lock is no scene for the guests");
     assert_eq!(g.scene_locks(), [false; 7], "nor a scene that hides the other players here");
@@ -5437,7 +5498,7 @@ fn script_console_classic_set_accepts_single_token_expressions() {
     let f = udf_fixture();
     let mut g = game(&f);
     for (line, expected) in [("set TestGlobal to (5)", 5.0), ("set TestGlobal to 3*2", 6.0), ("set TestGlobal to -7", -7.0)] {
-        fnv_game::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str(line.into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str(line.into())]).unwrap().unwrap();
         assert_eq!(g.world.global(FormId(0x800)).unwrap(), expected);
     }
     assert!(g.console_out.is_empty(), "{:?}", g.console_out);
@@ -5449,7 +5510,7 @@ fn script_console_cache_limits_distinct_sources_but_reuses_existing_entries() {
     let f = udf_fixture();
     let mut g = game(&f);
     let run = |g: &mut fnv_game::Game, line: String| {
-        fnv_game::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
+        fnv_extender::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
     };
     for i in 0..256 { run(&mut g, format!("TestGlobal = {i}")); }
     assert!(g.console_out.is_empty());
@@ -5468,7 +5529,7 @@ fn script_console_source_length_boundary_does_not_disable_shorter_lines() {
     let f = udf_fixture();
     let mut g = game(&f);
     let run = |g: &mut fnv_game::Game, line: String| {
-        fnv_game::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
+        fnv_extender::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
     };
     let mut exact = "TestGlobal = 7".to_string();
     exact.extend(std::iter::repeat_n(' ', 16 * 1024 - exact.len()));
@@ -5502,7 +5563,7 @@ fn script_console_repeated_expressions_reuse_their_compilation_and_read_live_sta
     let mut g = game(&f);
     g.world.set_global(FormId(0x800), 0.0).unwrap();
     for _ in 0..300 {
-        fnv_game::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str("TestGlobal += 1".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str("TestGlobal += 1".into())]).unwrap().unwrap();
     }
     assert_eq!(g.world.global(FormId(0x800)).unwrap(), 300.0);
     assert!(g.console_out.is_empty(), "the repeated expression must not exhaust its cache: {:?}", g.console_out);
@@ -5526,7 +5587,7 @@ fn script_console_changing_signed_number_words_preserve_word_dispatch() {
     let f = udf_fixture();
     let mut g = game(&f);
     let run = |g: &mut fnv_game::Game, line: String| {
-        fnv_game::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
+        fnv_extender::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
     };
     for i in 1..=300 {
         run(&mut g, format!("player.SetPos z -{i}"));
@@ -5544,7 +5605,7 @@ fn script_console_numeric_words_leave_the_expression_budget_and_post_budget_disp
     let f = udf_fixture();
     let mut g = game(&f);
     let run = |g: &mut fnv_game::Game, line: String| {
-        fnv_game::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
+        fnv_extender::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
     };
     for i in 1..=300 {
         run(&mut g, format!("player.SetPos z -{i}"));
@@ -5569,7 +5630,7 @@ fn script_console_compact_decimal_assignments_still_use_the_expression_compiler(
     let mut g = game(&f);
     g.world.set_global(FormId(0x800), 0.0).unwrap();
     for _ in 0..300 {
-        fnv_game::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str("TestGlobal+=0.5".into())]).unwrap().unwrap();
+        fnv_extender::nvse::call(&mut g, &Default::default(), "console", None, &[XVal::Str("TestGlobal+=0.5".into())]).unwrap().unwrap();
     }
     assert_eq!(g.world.global(FormId(0x800)).unwrap(), 150.0);
     assert!(g.console_out.is_empty(), "{:?}", g.console_out);
@@ -5581,7 +5642,7 @@ fn script_console_unquoted_string_paths_reach_the_word_handler_without_compilati
     let f = udf_fixture();
     let mut g = game(&f);
     let run = |g: &mut fnv_game::Game, line: String| {
-        fnv_game::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
+        fnv_extender::nvse::call(g, &Default::default(), "console", None, &[XVal::Str(line)]).unwrap().unwrap();
     };
     for i in 0..256 { run(&mut g, format!("TestGlobal = {i}")); }
     assert!(g.console_out.is_empty());
@@ -6112,7 +6173,7 @@ fn the_tutorial_stack_and_next_frame_work_survive_a_save() {
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, s);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!((h.menu, h.menu_under, h.tutorial.clone()), (Some(menus::TUTORIAL), Some(menus::STATS), vec![FormId(MESSAGE)]));
     assert_eq!(h.say_to_unsaid, g.say_to_unsaid);
     assert_eq!(h.queued_ref_events, g.queued_ref_events);
@@ -6124,7 +6185,7 @@ fn the_tutorial_stack_and_next_frame_work_survive_a_save() {
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     assert!(h.tutorial.is_empty() && h.menu_under.is_none());
 }
 
@@ -6314,6 +6375,240 @@ fn console_plm_clm_s1st_setvel_and_the_small_ones() {
     assert_eq!(g.race_menu, fnv_game::game::RaceMenu::Creator);
 }
 
+// #8804. Each quest pays on every GameMode run and counts runs independently.
+fn replay_fixture() -> Fixture {
+    const REWARD_XP: u16 = 0x1177; // schemas/script/functions.json
+    let body = [set(var(b's', 1), ex(&[var(b's', 1), a("1"), a("+")])), call(REWARD_XP, &[n(7)])].concat();
+    let mut subs = vec![sub(b"EDID", z("ReplayScript"))];
+    subs.extend(unit(1, &script(&[(0, None, body)]), &[(1, "runs", 1)], &[]));
+    let scpt = record(b"SCPT", 0, QUEST_SCRIPT, &subs);
+    let quest = |id, name: &str, delay: f32| {
+        let mut fields = vec![
+            sub(b"EDID", z(name)),
+            sub(b"SCRI", QUEST_SCRIPT.to_le_bytes().to_vec()),
+            sub(b"DATA", [vec![0; 4], delay.to_le_bytes().to_vec()].concat()),
+            sub(b"INDX", 10i16.to_le_bytes().to_vec()),
+            sub(b"QSDT", vec![0]),
+            sub(b"INDX", 20i16.to_le_bytes().to_vec()),
+            sub(b"QSDT", vec![fnv_game::quest::STAGE_COMPLETE]),
+        ];
+        if id == QUEST {
+            fields.push(sub(b"INDX", 30i16.to_le_bytes().to_vec()));
+            fields.push(sub(b"QSDT", vec![0]));
+            fields.extend(unit(0, &call(SET_STAGE, &[r(1), n(10)]), &[], &[QUEST + 2]));
+        }
+        record(b"QUST", 0, id, &fields)
+    };
+    let quests = [quest(QUEST, "Slow", 0.5), quest(QUEST + 2, "Fast", 0.25), quest(QUEST + 3, "Live", 0.25)].concat();
+    // One quest completed finishes this challenge (DATA type 11 = a statistic, value1 0 =
+    // Quests Completed); its reward script pays 100 XP.
+    let mut reward = vec![sub(b"EDID", z("ReplayChallengeScript"))];
+    let pay = script(&[(fnv_game::game::event::SCRIPT_EFFECT_START, None, call(REWARD_XP, &[n(100)]))]);
+    reward.extend(unit(0x100, &pay, &[], &[]));
+    let challenge_script = record(b"SCPT", 0, QUEST + 4, &reward);
+    let challenge = record(
+        b"CHAL",
+        0,
+        QUEST + 5,
+        &[sub(b"EDID", z("ReplayChallenge")), sub(b"SCRI", (QUEST + 4).to_le_bytes().to_vec()), sub(b"DATA", [[11u32, 1, 0, 0].map(u32::to_le_bytes).concat(), vec![0; 8]].concat())],
+    );
+    let scripts = [scpt, challenge_script].concat();
+    fixture_from_bytes(&[tes4(), top(b"SCPT", &scripts), top(b"QUST", &quests), top(b"CHAL", &challenge)].concat())
+}
+
+fn replay_stage(g: &mut Game, quest: FormId, stage: i32) {
+    g.player.claims.stages.entry(quest).or_default().push(fnv_game::coop_joint::ClaimedStage { stage, line: None });
+    g.replay_claims();
+}
+
+#[test]
+fn replay_waits_for_each_quest_after_loading_and_menu_mode() {
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.cfg.frame_seconds = 0.25;
+    let fast = FormId(QUEST + 2);
+    let live = FormId(QUEST + 3);
+    g.start_quest(fast);
+    g.start_quest(live);
+    let xp = g.player.xp;
+    replay_stage(&mut g, q(), 10);
+    replay_stage(&mut g, fast, 10);
+    g.loading = true;
+    g.frames(2);
+    g.loading = false;
+    g.menu = Some(fnv_game::game::menus::INVENTORY);
+    g.frames(2);
+    g.menu = None;
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: fast }, 1), Value::Num(1.0));
+    assert_eq!(g.player.xp, xp + 7.0, "only the unrelated quest pays");
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: q() }, 1), Value::Num(1.0));
+    assert_eq!(g.player.xp, xp + 21.0, "fast pays again while slow runs muted");
+    g.frames(2);
+    assert_eq!(g.player.xp, xp + 56.0, "all later runs pay");
+    assert!(!g.coop_replaying);
+}
+
+#[test]
+fn replay_does_not_mute_live_rewards_or_a_restarted_quest() {
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.cfg.frame_seconds = 0.5;
+    let xp = g.player.xp;
+    g.start_quest(q());
+    assert!(g.replay_claims().is_empty());
+    assert!(!serde_json::to_string(&g.snapshot()).unwrap().contains("coop_replay_hold"));
+    g.tick();
+    assert_eq!(g.player.xp, xp + 7.0);
+    replay_stage(&mut g, q(), 99);
+    g.tick();
+    assert_eq!(g.player.xp, xp + 14.0, "undefined stage");
+    replay_stage(&mut g, q(), 10);
+    g.start_quest(FormId(QUEST + 2));
+    g.tick();
+    assert_eq!(g.player.xp, xp + 21.0, "same frame, different quest");
+    let mut restarted = game(&f);
+    restarted.new_game();
+    replay_stage(&mut restarted, q(), 10);
+    restarted.stop_quest(q());
+    restarted.start_quest(q());
+    let before = restarted.player.xp;
+    restarted.frames(30);
+    assert_eq!(restarted.player.xp, before + 7.0);
+
+    let mut reset = game(&f);
+    reset.new_game();
+    replay_stage(&mut reset, q(), 10);
+    let ctx = Ctx { unit: "test".into(), opcode: 0x11DB, on: None, self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+    reset.call_function(&ctx, &[ArgValue::Value(Value::Ref(QUEST))]); // ResetQuest
+    reset.start_quest(q());
+    let before = reset.player.xp;
+    reset.frames(30);
+    assert_eq!(reset.player.xp, before + 7.0);
+}
+
+#[test]
+fn replay_includes_claims_set_by_an_earlier_result_and_skips_guest_story_ticks() {
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.cfg.frame_seconds = 0.25;
+    let fast = FormId(QUEST + 2);
+    for (quest, stage) in [(q(), 30), (fast, 10)] {
+        g.player.claims.stages.entry(quest).or_default().push(fnv_game::coop_joint::ClaimedStage { stage, line: None });
+        g.player.claims.order.push(quest);
+    }
+    let xp = g.player.xp;
+    assert_eq!(g.replay_claims().len(), 1, "the first result already set the second stage");
+    g.world_logic_off = true;
+    g.story_plugins = vec![0];
+    g.frames(2);
+    g.world_logic_off = false;
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: fast }, 1), Value::Num(1.0));
+    assert_eq!(g.player.xp, xp);
+    g.tick();
+    assert_eq!(g.player.xp, xp + 7.0);
+}
+
+#[test]
+fn replay_holds_a_quest_a_result_moves_though_no_claim_names_it() {
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.cfg.frame_seconds = 0.25;
+    let fast = FormId(QUEST + 2);
+    let xp = g.player.xp;
+    replay_stage(&mut g, q(), 30);
+    assert!(g.quest_state(fast).stages_done.contains(&10), "the first quest's result set it");
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: fast }, 1), Value::Num(1.0));
+    assert_eq!(g.player.xp, xp, "its first run is part of the replay");
+    // Slow's own first run, muted too, comes on the same frame as this one.
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: fast }, 1), Value::Num(2.0));
+    assert_eq!(g.player.xp, xp + 7.0);
+}
+
+#[test]
+fn replay_restarts_a_helper_on_a_repeated_stage_without_paying_again() {
+    let mut f = replay_fixture();
+    let fast = FormId(QUEST + 2);
+    f.data.quests.get_mut(&fast).unwrap().flags |= fnv_game::quest::ALLOW_REPEATED_STAGES;
+    let mut g = game(&f);
+    g.new_game();
+    g.cfg.frame_seconds = 0.25;
+    assert!(g.set_stage(fast, 10));
+    assert!(g.stop_quest(fast));
+    let xp = g.player.xp;
+    replay_stage(&mut g, q(), 30);
+    g.tick();
+    assert_eq!(g.var(InstKey::Quest { quest: fast }, 1), Value::Num(1.0));
+    assert_eq!(g.player.xp, xp);
+    g.tick();
+    assert_eq!(g.player.xp, xp + 7.0);
+}
+
+#[test]
+fn replay_pays_no_xp_for_a_challenge_its_completed_quest_finishes() {
+    let f = replay_fixture();
+    let mut live = game(&f);
+    live.new_game();
+    let xp = live.player.xp;
+    live.set_stage(q(), 20);
+    live.tick();
+    assert_eq!(live.player.xp, xp + 100.0, "a quest completed in play pays the challenge");
+
+    let mut g = game(&f);
+    g.new_game();
+    let xp = g.player.xp;
+    replay_stage(&mut g, q(), 20);
+    assert!(g.player.challenges[&FormId(QUEST + 5)].completed);
+    g.loading = true;
+    g.frames(2);
+    g.loading = false;
+    g.tick();
+    assert_eq!(g.player.xp, xp);
+    assert!(!g.coop_replaying);
+}
+
+#[test]
+fn replay_completion_does_not_claim_a_hosts_live_script_xp() {
+    use fnv_game::coop_rewards::SCRIPT_XP;
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    g.coop_rewards.on = true;
+    replay_stage(&mut g, q(), 20);
+    assert_eq!(g.coop_rewards.ended, [(q(), false)]);
+    g.start_quest(FormId(QUEST + 3));
+    g.cfg.frame_seconds = 0.25;
+    g.tick();
+    let due: Vec<_> = g.coop_rewards.due(u64::MAX).iter().map(|r| (r.quest, r.xp, r.caps)).collect();
+    assert_eq!(due, [(SCRIPT_XP, 7.0, 0)]);
+}
+
+#[test]
+fn replay_survives_a_save_before_a_waited_hour() {
+    let f = replay_fixture();
+    let mut g = game(&f);
+    g.new_game();
+    replay_stage(&mut g, q(), 10);
+    let snap: fnv_game::game::GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+    let mut back = fnv_extender::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+    let xp = back.player.xp;
+    back.begin_rest(false, 2);
+    back.run_quests_for_waited_hour(120.0);
+    assert_eq!(back.var(InstKey::Quest { quest: q() }, 1), Value::Num(1.0));
+    assert_eq!(back.player.xp, xp);
+    back.run_quests_for_waited_hour(120.0);
+    assert_eq!(back.player.xp, xp + 7.0);
+}
+
 /// A co-op guest takes a quest's reward the host completed: the XP as
 /// RewardXP gives it. On a host, caps that reach the player count towards the reward of
 /// a quest completed around then (`coop_rewards`). (The fixture has no caps form, so the
@@ -6337,7 +6632,7 @@ fn a_guest_takes_the_hosts_quest_reward() {
     let frame = g.frame;
     g.coop_rewards.completed(frame, FormId(QUEST));
     let due = g.coop_rewards.due(frame + fnv_game::coop_rewards::AFTER);
-    assert_eq!(due, [fnv_game::coop_rewards::QuestReward { quest: FormId(QUEST), xp: 0.0, caps: 40 }]);
+    assert_eq!(due, [fnv_game::coop_rewards::QuestReward { quest: FormId(QUEST), award: 1, xp: 0.0, caps: 40 }]);
 }
 
 // ---- TTW's extender functions (issue #1408, crate::nvse_ttw) -------------------------
@@ -6585,7 +6880,7 @@ fn planted_forms_remap_and_missing_dependencies_are_dropped() {
     let back: GameSnapshot = serde_json::from_value(value).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.pickpocket.planted, snap.planted);
     assert!(h.pickpocket.blast_witnesses.is_empty());
 
@@ -6596,7 +6891,7 @@ fn planted_forms_remap_and_missing_dependencies_are_dropped() {
     assert_eq!(back.planted, vec![Planted { seen_by: vec![victim], ..plant }]);
     assert!(!back.sim.refs.contains_key(&base_gone) && !back.sim.refs.contains_key(&cell_gone));
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.pickpocket.planted, back.planted);
     // Cleanup also handles a gone witness supplied directly in a record field.
     back.planted[0].seen_by.push(extra);

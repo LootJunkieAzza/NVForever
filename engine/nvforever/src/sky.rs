@@ -36,15 +36,16 @@
 //! (far not beyond near) takes the other one, and a weather with neither has no fog
 //! [hypothesis, world.md §6].
 
+use fnv_extender::traits::*;
 use crate::fly::FlyCam;
 use crate::world::{game_to_bevy, WorldData};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver};
 use bevy::math::Affine2;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension};
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
@@ -320,21 +321,28 @@ fn fade_length_words(length: f32, time_scale: f32) -> String {
 /// by view-space z plus depth bias, ascending, and that value grows towards the camera
 /// [documented: bevy_core_pipeline 0.19 Transparent3d], so a large negative bias draws the
 /// sky (centred on the camera) first; blended world meshes write no depth and would
-/// otherwise be painted over. Within the sky, lower biases are drawn first.
+/// otherwise be painted over. Within the sky, lower biases are drawn first. Sort only: the
+/// pipeline's depth bias, which `StandardMaterial` sets from the same number, is taken out
+/// again (`SkyDisplay::specialize`, #8371).
 pub(crate) const SKY_SORT_BIAS: f32 = -1.0e6;
 /// The cloud shapes' size against the atmosphere dome's. The dome is opaque and writes
-/// depth, and the blended sky parts carry [`SKY_SORT_BIAS`], which Bevy also applies as the
-/// pipeline's depth bias: with reversed depth that moves a part about 14 % farther off
-/// (10^6 steps of a 2^-23 mantissa, a factor 0.88 on its depth) [hypothesis from the
-/// figures below]. `clouds.nif`'s low shape (100 to 320 units from the centre) and its
-/// horizon shapes (411 to 445) are well inside the dome (250 to 490) and passed; its first
-/// shape, `CloudDome`, is 0 to 6 % *outside* the dome (461 to 446 units at 10 degrees up,
-/// 300 to 284 at 50, 250 to 250 at the top) [observed: `fnvtool nif decode`] and was never
-/// drawn, at 0.97 and 0.9 of its size either. So the urban weathers' clouds (NVUrbanClear,
-/// NVTheStripWeather: cloud layer 0, `NV_WastelandUpperSky2.dds`) were missing, while the
-/// same texture on layer 3 (NVWastelandHazy) showed [observed 2026-11-16/17 against the
-/// original in Freeside]. At 0.75 every cloud shape is under 0.8 of the dome's distance.
-/// The sky is centred on the camera, so the size changes nothing else.
+/// depth, and the clouds pass the depth test in front of it by their place alone: they have
+/// no depth bias (`SkyDisplay::specialize`). `clouds.nif`'s low shape (100 to 320 units from
+/// the centre) and its horizon shapes (411 to 445) are well inside the dome (250 to 490); its
+/// first shape, `CloudDome`, is 0 to 6 % *outside* the dome (461 to 446 units at 10 degrees
+/// up, 300 to 284 at 50, 250 to 250 at the top) [observed: `fnvtool nif decode`], so at its
+/// own size it would be behind it. At 0.75 every cloud shape is under 0.8 of the dome's
+/// distance. The sky is centred on the camera, so the size changes nothing else on the sky.
+///
+/// The figure was chosen while [`SKY_SORT_BIAS`] was also the pipeline's depth bias: with
+/// reversed depth that moved a part 6 to 14 % farther off where its triangles' corners are
+/// about equally deep (10^6 steps of a 2^-23 mantissa), and `CloudDome` was not drawn at 0.97
+/// or 0.9 either, so the urban weathers' clouds (NVUrbanClear, NVTheStripWeather: cloud layer
+/// 0, `NV_WastelandUpperSky2.dds`) were missing [observed 2026-11-16/17 against the original
+/// in Freeside]. The step's size comes from the largest depth in the triangle [documented:
+/// Vulkan specification, Depth Bias], so no size was enough for the triangles that reach from
+/// overhead, almost beside the camera's plane, to far in front of it: they went behind the
+/// dome at a high field of view (#8371) [hypothesis: from the models and the bias rule].
 const CLOUD_INSET: f32 = 0.75;
 
 /// Whether a transparent item's sort key (view distance plus depth bias, as Bevy sorts
@@ -852,6 +860,24 @@ impl MaterialExtension for SkyDisplay {
     fn fragment_shader() -> ShaderRef {
         "embedded://nvforever/sky.wesl".into()
     }
+
+    /// [`SKY_SORT_BIAS`] orders the draws only: `StandardMaterial`, whose `specialize` runs
+    /// first, has made the material's depth bias the rasteriser's too, and that is taken out
+    /// here (as `nif_material::raster_bias` does for the terrain layers). Every sky part stands
+    /// in front of the dome without it: the clouds by [`CLOUD_INSET`], the stars at 0.9 and the
+    /// moon at 0.8 ([`SUN_DISTANCE`]) of [`SKY_INNER`], the dome's height overhead, where it is
+    /// nearest. The dome itself has no bias.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+            depth_stencil.bias.constant = 0;
+        }
+        Ok(())
+    }
 }
 
 /// Daylight (`SkyLight`) applies to every part but the additive ones; `sun` is the
@@ -1131,6 +1157,11 @@ pub struct SkyState {
     /// The picture is graded by the image space (`--no-grade` and the settings page turn
     /// it off).
     pub grade: bool,
+    /// The settings page's No sun shadows indoors row ([`NO_INTERIOR_SUN_SHADOWS_KEY`],
+    /// #5246): in an interior with lighting of its own the sun (the cell's directional
+    /// light) casts no shadow maps. Off by default, the look before #5246 [design:
+    /// maintainer 2026-12-13, until observer check #101 says what the original does].
+    pub no_interior_sun_shadows: bool,
     /// Test aid: game hours per real second (0: time stands still).
     pub time_scale: f32,
     /// The time-lapse clock runs (set once the cells around the start are loaded).
@@ -1238,7 +1269,7 @@ pub struct SkyState {
     /// A lightning flash's light now (linear RGB, added to the ambient light and the
     /// sky's glow; `crate::weather_fx`).
     pub(crate) flash: [f32; 3],
-    /// The scripts' wind (SetWindDirection, `fnv_game::nvse_jip12`): degrees from the
+    /// The scripts' wind (SetWindDirection, `fnv_extender::nvse_jip12`): degrees from the
     /// game's +x toward +y; `None` leaves `crate::tree`'s fixed direction.
     pub script_wind: Option<f32>,
     /// The scripts' moon textures by phase (SetMoonTexture), under `textures\`; `None`
@@ -1475,6 +1506,7 @@ impl SkyState {
             shadow_distance: DEFAULT_SHADOW_DISTANCE,
             shadow_reach: 1.0,
             shadow_layout: CascadeLayout::Quality,
+            no_interior_sun_shadows: false,
             grade: true,
             time_scale: 0.0,
             clock_running: false,
@@ -2390,7 +2422,7 @@ impl SkyState {
     }
 
     /// Every colour type now as stored (0..255), for GetCurrentSkyColor
-    /// (`fnv_game::nvse_jg9`).
+    /// (`fnv_extender::nvse_jg9`).
     pub fn all_color_bytes(&self) -> [[f32; 3]; 10] {
         use fnv_world::sky::ColorType::*;
         [SkyUpper, Fog, Unused, Ambient, Sunlight, Sun, Stars, SkyLower, Horizon, EffectLighting].map(|t| self.color_bytes(t))
@@ -3577,12 +3609,16 @@ pub fn setup_sky(
             NotShadowReceiver,
         ));
     }
+    // Spawned indoors with the No sun shadows indoors row on (a load into an interior), the
+    // sun starts without maps or cascades rather than waiting for graphics.rs
+    // `sun_shadow_quality` to take them off (#5246).
+    let casts = sky.shadows && !interior_sun_unshadowed(&sky);
     let mut sun = commands.spawn((
         Name::new("Sun"),
         Sun,
         DirectionalLight {
             illuminance: PI * light_unit(),
-            shadow_maps_enabled: sky.shadows,
+            shadow_maps_enabled: casts,
             shadow_depth_bias: SUN_DEPTH_BIAS,
             ..default()
         },
@@ -3593,7 +3629,7 @@ pub fn setup_sky(
         // On the current seamless doors place's slot (place_layers.rs).
         crate::place_layers::SlotAware,
     ));
-    if sky.shadows {
+    if casts {
         sun.insert(shadow_cascades(sky.shadow_distance, sky.shadow_reach, sky.shadow_layout, map_side(map.as_deref())));
     }
 }
@@ -3913,6 +3949,18 @@ pub(crate) fn casts_sun_shadows(on: bool, distance: f32) -> bool {
     on && distance > 0.0
 }
 
+/// The settings page's No sun shadows indoors row (#5246; [`SkyState::no_interior_sun_shadows`]).
+pub const NO_INTERIOR_SUN_SHADOWS_KEY: &str = "no-interior-sun-shadows";
+
+/// Whether the sun (here the cell's directional light) casts no shadow maps because this is
+/// an interior with lighting of its own and the No sun shadows indoors row is on (#5246).
+/// With the row off (the default) the sun casts the day's shadows indoors, as before. The
+/// one test for [`set_shadows`], the sun spawned in [`setup_sky`] and graphics.rs
+/// `shadow_key_of`.
+pub(crate) fn interior_sun_unshadowed(sky: &SkyState) -> bool {
+    sky.no_interior_sun_shadows && sky.interior.is_some()
+}
+
 /// The sun's shadow cascades, in game units ([`shadow_cascade_layout`]), for shadow maps
 /// `map` texels on a side.
 pub(crate) fn shadow_cascades(distance: f32, reach: f32, layout: CascadeLayout, map: usize) -> CascadeShadowConfig {
@@ -4086,14 +4134,16 @@ pub fn set_shadows(world: &mut World, on: bool) {
     if let Some(mut work) = world.get_resource_mut::<crate::quality_probe::Work>() {
         work.shadow_updates += 1;
     }
-    let distance = {
+    let (distance, indoors) = {
         let mut sky = world.resource_mut::<SkyState>();
         sky.shadows = on;
-        (sky.shadow_distance, sky.shadow_reach, sky.shadow_layout)
+        ((sky.shadow_distance, sky.shadow_reach, sky.shadow_layout), interior_sun_unshadowed(&sky))
     };
     let map = map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
-    // A shadow distance of 0% (the menu overhaul) casts none.
-    let on = casts_sun_shadows(on, distance.0);
+    // A shadow distance of 0% (the menu overhaul) casts none, and indoors with the No sun
+    // shadows indoors row on the sun (the cell's directional light) casts none either
+    // (#5246, graphics.rs `SunShadows::at`): the row's change waits for the way out.
+    let on = casts_sun_shadows(on, distance.0) && !indoors;
     let mut suns = world.query_filtered::<(Entity, &mut DirectionalLight), With<Sun>>();
     let lit: Vec<Entity> = suns
         .iter_mut(world)
@@ -4370,7 +4420,7 @@ pub fn tell_grade_sources(world: Option<Res<WorldData>>, sky: Option<Res<SkyStat
     info!("sky: sources: {}", fnv_world::imagespace::grade_sources(world.lo, world.schema, climate, now.1, now.2));
 }
 
-/// The sky's colours now, for GetCurrentSkyColor (`fnv_game::nvse_jg9`); populated in
+/// The sky's colours now, for GetCurrentSkyColor (`fnv_extender::nvse_jg9`); populated in
 /// interiors as well as exteriors [observed: `w6_t1_09_jg_sky_color_interior`,
 /// `docs/spec-notes/ext-jg9.md` §6].
 pub fn tell_sky_colors(sky: Res<SkyState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
@@ -4983,6 +5033,71 @@ mod tests {
         assert!(ring.positions.iter().all(|p| Vec3::from_array(*p).abs().cmple(Vec3::from(aabb.half_extents) + 1e-3).all()));
     }
 
+    /// Issue #8371: the sky's sort bias orders the draws and stays out of the depth buffer. The
+    /// pipelines are the ones the renderer builds (the mesh pipeline, then the whole sky
+    /// material's `specialize`), on wgpu's no-op device.
+    #[test]
+    fn the_sky_sort_bias_is_not_a_depth_bias() {
+        use bevy::mesh::MeshVertexBufferLayouts;
+        use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, MeshLayouts, MeshPipeline, MeshPipelineKey, MeshPipelineViewLayouts};
+        use bevy::render::render_resource::{BufferBindingType, CompareFunction, SpecializedMeshPipeline};
+        use bevy::render::renderer::{RenderAdapter, RenderDevice};
+        use bevy::tasks::block_on;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions { noop: wgpu::NoopBackendOptions { enable: true, ..default() }, ..default() },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter");
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..default() })).expect("the no-op device");
+        let mut world = World::new();
+        world.insert_resource(RenderDevice::from(device));
+        world.insert_resource(RenderAdapter::new(adapter));
+        world.run_system_cached(bevy::pbr::init_mesh_pipeline_view_layouts).expect("the layouts");
+        let mesh_pipeline = MeshPipeline {
+            view_layouts: world.resource::<MeshPipelineViewLayouts>().clone(),
+            clustered_forward_buffer_binding_type: BufferBindingType::Storage { read_only: true },
+            mesh_layouts: MeshLayouts::new(world.resource::<RenderDevice>(), world.resource::<RenderAdapter>()),
+            shader: Handle::default(),
+            per_object_buffer_batch_size: None,
+            binding_arrays_are_usable: false,
+            clustered_decals_are_usable: false,
+            skins_use_uniform_buffers: false,
+            metadata_use_uniform_buffers: false,
+        };
+        let quad = Mesh::from(Rectangle::new(1.0, 1.0));
+        let layout = quad.get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
+        let mesh_key = MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::from_primitive_topology_and_strip_index(PrimitiveTopology::TriangleList, None);
+        let pipeline = MaterialPipeline { mesh_pipeline };
+        let new = || pipeline.mesh_pipeline.specialize(mesh_key, &layout).expect("the mesh pipeline");
+
+        let part = |alpha_mode, bias: f32| sky_material(StandardMaterial { alpha_mode, depth_bias: SKY_SORT_BIAS + bias, ..default() }, 0.0);
+        // The stars, the moon, then the cloud layers in both sets.
+        let mut parts = vec![(part(AlphaMode::Add, -30.0), -30.0), (moon_material(), -20.0)];
+        parts.extend((0..8).map(|i| (part(AlphaMode::Blend, i as f32), i as f32)));
+        for (m, bias) in parts {
+            // What the plain material would give: the sort bias as the depth bias.
+            let mut plain = new();
+            let key = MaterialPipelineKey { mesh_key, bind_group_data: m.base.bind_group_data() };
+            <StandardMaterial as Material>::specialize(&pipeline, &mut plain, &layout, key).expect("the plain material");
+            assert_eq!(plain.depth_stencil.expect("a depth state").bias.constant, (SKY_SORT_BIAS + bias) as i32);
+
+            let mut sky = new();
+            let key = MaterialPipelineKey { mesh_key, bind_group_data: m.bind_group_data() };
+            <SkyMaterial as Material>::specialize(&pipeline, &mut sky, &layout, key).expect("the sky material");
+            let depth = sky.depth_stencil.expect("a depth state");
+            assert_eq!(depth.bias, default(), "sky part at {bias}");
+            assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual), "nearer than the dome still passes");
+            assert_eq!(depth.depth_write_enabled, Some(false));
+
+            // The sort key keeps it, and with it the sky's place before the world.
+            assert_eq!(Material::depth_bias(&m), SKY_SORT_BIAS + bias);
+            assert!(sorts_with_sky(Material::depth_bias(&m)));
+        }
+    }
+
     /// Issue #2408: the base game's and its add-ons' weathers may name a cloud texture
     /// no archive has without a warning; a mod's weather, or one of no known file, may not.
     #[test]
@@ -5081,6 +5196,7 @@ mod tests {
             shadow_distance: DEFAULT_SHADOW_DISTANCE,
             shadow_reach: 1.0,
             shadow_layout: CascadeLayout::Quality,
+            no_interior_sun_shadows: false,
             grade: true,
             time_scale: 0.0,
             clock_running: false,
@@ -5165,6 +5281,7 @@ mod tests {
             shadow_distance: DEFAULT_SHADOW_DISTANCE,
             shadow_reach: 1.0,
             shadow_layout: CascadeLayout::Quality,
+            no_interior_sun_shadows: false,
             grade: true,
             time_scale: 0.0,
             clock_running: false,
@@ -7515,7 +7632,8 @@ mod tests {
     /// and every spot call site passes `true`, every cascade call site `false`.
     #[test]
     fn the_temporal_filter_takes_the_light_kind_from_its_caller() {
-        let sampling = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl");
+        // A Windows checkout may have CRLF line endings.
+        let sampling = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl").replace("\r\n", "\n");
         let start = sampling.find("fn calculate_uv_offset_scale_jimenez_fourteen(").expect("the function");
         let body = &sampling[start..];
         let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
@@ -7523,9 +7641,9 @@ mod tests {
         assert!(body.contains("&& !is_spot;"), "{body}");
         assert!(!body.contains("abs(texel_size - SPOT_SHADOW_TEXEL_SIZE)"), "{body}");
 
-        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl");
-        let fog = include_str!("../../vendor/bevy_pbr/src/volumetric_fog/volumetric_fog.wesl");
-        let nif = include_str!("../../nvf-assets/src/nif_material.wesl");
+        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl").replace("\r\n", "\n");
+        let fog = include_str!("../../vendor/bevy_pbr/src/volumetric_fog/volumetric_fog.wesl").replace("\r\n", "\n");
+        let nif = include_str!("../../nvf-assets/src/nif_material.wesl").replace("\r\n", "\n");
         // Spot lights: both of `shadows.wesl`'s spot calls and the volumetric fog's.
         assert_eq!(shadows.matches("SPOT_SHADOW_TEXEL_SIZE,\n            (*light).soft_shadow_size,\n            true,").count(), 1);
         assert_eq!(shadows.matches("SPOT_SHADOW_TEXEL_SIZE,\n        true,\n    );").count(), 1);

@@ -56,6 +56,8 @@ pub struct Loading {
     /// The next screen is the plain one (set for one [`spawn_screen`]).
     pub plain_once: bool,
     pub waiting_click: bool,
+    /// That screen was a travel's, not the start's ([`Loading::moves_player`]).
+    pub clicked_after_travel: bool,
     pub trip: Option<Trip>,
     /// The start of the run, held until the world can be played ([`StartCover`]).
     pub start: Option<StartHold>,
@@ -286,8 +288,15 @@ impl Loading {
         self.trip.is_some()
     }
 
+    /// Whether the screen that is up only takes the player to another place, in the game
+    /// that goes on: a travel's, its wait for a press too ([`Loading::click_to_exit`]); not
+    /// the start's, nor a [`CoverRequest`]'s, which end the game being played or begin one.
+    /// The Pip-Boy radio plays on behind it (`nvf_play::radio`).
+    pub fn moves_player(&self) -> bool {
+        !self.cover && self.start.is_none() && (self.trip.is_some() || (self.waiting_click && self.clicked_after_travel))
+    }
+
     /// Whether a travel is up whose [`Travel`] has not gone out yet (the tests).
-    /// The travel has not gone out yet (tests).
     pub fn travel_pending(&self) -> bool {
         self.trip.is_some_and(|t| !t.sent)
     }

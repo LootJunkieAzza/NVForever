@@ -15,6 +15,8 @@ import bevy_pbr::{
     render::mesh_view_bindings::{view, globals},
     render::mesh_functions::get_world_from_local,
 };
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_bindings::fog;
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_types::FOG_MODE_LINEAR;
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
 
@@ -384,6 +386,21 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
     return 1.0;
 }
 
+// The sky seen from under water (#2916) [hypothesis, world.md §6 "Under-water colour"]: the
+// camera's under-water fog takes the sky as it takes any surface at that distance, before the
+// water's own surface is drawn over it. Only that fog is linear (underwater.rs; a weather's
+// and a cell's are packed as atmospheric, fog.rs `falloff`), so above water this returns
+// `colour` itself. `added`: the part adds its colour to what is behind it, so it only fades.
+fn under_water(colour: vec4<f32>, world_position: vec3<f32>, added: bool) -> vec4<f32> {
+    @if(DISTANCE_FOG) if fog.mode == FOG_MODE_LINEAR {
+        let away = distance(world_position, view.world_position.xyz);
+        let share = clamp((away - fog.be.x) / max(fog.be.y - fog.be.x, 1.0), 0.0, 1.0) * fog.base_color.a;
+        let veil = select(fog.base_color.rgb, vec3<f32>(0.0), added);
+        return vec4<f32>(mix(colour.rgb, veil, share), colour.a);
+    }
+    return colour;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -479,6 +496,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else {
             out.color = c;
         }
+        out.color = under_water(out.color, in.world_position.xyz, alpha_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
         @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
         return out;
     }
@@ -517,6 +535,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else {
         out.color = vec4(to_tonemap_input(c.rgb, sky.glow.w), c.a);
     }
+    out.color = under_water(out.color, in.world_position.xyz, alpha_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
     @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
     return out;
 }

@@ -12,7 +12,8 @@
 //!
 //! The English masters define none of these settings [observed: FalloutNV.esm and the
 //! add-ons, 2026-11-08], so an English install shows NVForever's own words, the ones
-//! written beside each name at its use. A localized install's language plugin defines
+//! written beside each name at its use, in the language chosen for them ([`word`], `lang/`;
+//! #6511). A localized install's language plugin defines
 //! them, and its words are drawn [design].
 //!
 //! The settings are read once, when the simulation's tables are built ([`set`]): the load
@@ -41,18 +42,20 @@ fn strings(settings: &HashMap<String, Setting>) -> HashMap<String, String> {
         .collect()
 }
 
-/// The setting `name`'s text when the load order defines it, else `ours`, NVForever's own
-/// word for that place.
+/// The setting `name`'s text when the load order defines it, else `ours` as it is given:
+/// NVForever's own word for that place, for the few with no line of their own in the language
+/// files (a word another meaning's line has, `sLevelAbbrev`'s "Level"). Others: [`word`].
 pub fn label(name: &str, ours: &'static str) -> &'static str {
     label_in(DEFINED.get(), name, ours)
 }
 
 /// The setting `name`'s text when the load order defines it, else NVForever's own label
 /// for it in the game strings table (`fnv_ui::strings::BUILT_IN`, written from the setting's
-/// name and its menu's use; LEGAL.md): for the hints the hand-built pages had no word of
+/// name and its menu's use; LEGAL.md), in the language NVForever's own words are shown in
+/// (#6511): for the hints the hand-built pages had no word of
 /// their own for (#1896, #1897) [design].
 pub fn built_in_label(name: &str) -> &'static str {
-    label(name, fnv_ui::strings::built_in(name).unwrap_or_default())
+    label(name, fnv_ui::strings::shown(name).unwrap_or_default())
 }
 
 /// The setting `name`'s text when the load order defines it, else `ours` in the language
@@ -61,6 +64,21 @@ pub fn built_in_label(name: &str) -> &'static str {
 /// (#5956) [design].
 pub fn word(name: &str, ours: &'static str) -> &'static str {
     label(name, fnv_util::words::tr(ours))
+}
+
+/// An armour's class as the item cards write it: the setting `sArmorWeightLight`,
+/// `sArmorWeightMedium` or `sArmorWeightHeavy` when the load order defines it [documented: the
+/// names, GECK wiki "Settings"; hypothesis: that the original's card reads them, from their
+/// names], else NVForever's own word in the chosen language, on a line of its own: "Light" is
+/// a lamp's and "Medium" a size elsewhere in the language files (#3399) [design].
+pub fn armour_class(class: fnv_sim::forms::ArmorClass) -> &'static str {
+    use fnv_sim::forms::ArmorClass;
+    use fnv_util::words::tr_for;
+    match class {
+        ArmorClass::Light => label("sArmorWeightLight", tr_for("Light", "Light (armour class)")),
+        ArmorClass::Medium => label("sArmorWeightMedium", tr_for("Medium", "Medium (armour class)")),
+        ArmorClass::Heavy => label("sArmorWeightHeavy", tr_for("Heavy", "Heavy (armour class)")),
+    }
 }
 
 /// A prompt's verb as [`word`], without the `:` a localized install's setting ends with
