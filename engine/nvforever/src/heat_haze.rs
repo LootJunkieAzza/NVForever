@@ -595,6 +595,7 @@ static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::render::render_resource::ShaderType;
 
     /// A clear weather as the base game's records have it (weather-facts: NVWastelandClear's
     /// classification, day fog, wind and sunlight luma).
