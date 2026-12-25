@@ -1762,6 +1762,15 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   offscreen rather than moving `Info` itself, `hud_info_hide` also treats child
   positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
   `y >= 1960` at the 960-unit reference height) as suppressed.
+- [design, #9003, #9933] **What the log says of it.** `prompt: hidden: <tile> has <trait>` and
+  `crosshair: hidden: … <tile> has <trait>` name the tile and the trait that took the
+  prompt or the crosshair away. Each tile a mod puts into the HUD has a line when its state
+  changes, looked at every two seconds while the HUD shows and at most six times a tile:
+  `tiles: HUD mod tile <path>: drawn`, or `…: not drawn:` with the first of these that
+  holds: `visible` 0 on it or a tile above it, nothing shown inside it, `alpha` 0, no size,
+  off the screen (`nvf-play` `tiles::hud_mod_states`). [observed: JIP Companions Command &
+  Control, `menus\prefabs\jazzisparis\ccchud.xml`] A mod's tile may be hidden by its own
+  file until it has something to show, so a count of 0 drawn is not a fault by itself.
 - [design] **Why `HardcoreMode` is the model to follow**: on `main`,
   `crates/fnv-game/src/ui_hud.rs` already writes the `HardcoreMode` need-word `string`
   traits (`Dehydration`, `Hunger`, `Sleep`, `Rads`, `LMBs`) only on change via
