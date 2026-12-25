@@ -561,6 +561,22 @@ fn catch_up(from: [f32; 3], to: [f32; 3], run: f32, dt: f32) -> [f32; 3] {
     [from[0] + d[0] * k, from[1] + d[1] * k, from[2] + d[2] * k]
 }
 
+/// The heading a guest's copy is drawn with while it gets up: from the one it lay with
+/// (`laid`) to the host's (`host`), with `left` of the way to go. `turn` keeps how far the
+/// host's is turned from `laid` from frame to frame, so that the copy goes on turning the same
+/// way when the host's heading passes the opposite of `laid`; the short way round, taken anew
+/// each frame, would change sides there and turn it nearly half round in one frame.
+fn rise_heading(turn: &mut Option<f32>, laid: f32, host: f32, left: f32) -> f32 {
+    if left >= 1.0 {
+        *turn = None;
+        return laid;
+    }
+    let previous = turn.unwrap_or(0.0);
+    let delta = previous + heading_delta(laid + previous, host);
+    *turn = Some(delta);
+    laid + delta * (1.0 - left)
+}
+
 /// The farthest from the host's place a guest's copy gets up from where it lies here, game
 /// units [design: twice [`CATCH_UP_MAX`]; its rise would slide it faster than a run]. Farther,
 /// it is at the host's place once it rises.
@@ -568,12 +584,13 @@ const RISE_MAX: f32 = 2.0 * CATCH_UP_MAX;
 
 /// Where a guest draws the host's actor while it gets up: from where it lay here (`laid`) to
 /// where the host has it (`host`), with `left` of the way to go
-/// ([`crate::knockouts::KnockedOut::rising`]). `None` when that is further than [`RISE_MAX`].
+/// ([`crate::knockouts::KnockedOut::rising`]). `None` when that is further than [`RISE_MAX`] or
+/// on another level, where the way there would go through a floor.
 /// Not judged while all of the way is left, the first 40 % of the clip: the host's place is
 /// where the NPC stood before it was thrown until the host has laid it over its body there and
 /// told so, which takes the trip, a pose's interval and the 0.1 s poses are drawn behind.
 fn rises_at(laid: [f32; 3], host: [f32; 3], left: f32) -> Option<[f32; 3]> {
-    let near = (laid[0] - host[0]).hypot(laid[1] - host[1]) <= RISE_MAX;
+    let near = (laid[0] - host[0]).hypot(laid[1] - host[1]) <= RISE_MAX && !crate::knockouts::got_up_elsewhere(laid[2], host[2]);
     (left >= 1.0 || near).then(|| std::array::from_fn(|i| host[i] + (laid[i] - host[i]) * left))
 }
 
@@ -1426,6 +1443,9 @@ struct Resident {
     /// The heading it is drawn with while an idle holds it in place (`Core::posed`): the
     /// one it had when the idle began.
     posed_heading: Option<f32>,
+    /// On a co-op guest, getting up: how far the host's heading is turned from the one it lay
+    /// with ([`rise_heading`]).
+    rise_turn: Option<f32>,
     /// It has been drawn in the loaded area. Going from there through a door into an
     /// interior takes the interior into the cell buffer (`carries_cell`); an actor a
     /// script keeps in a holding cell (Malcolm Holmes in RandomEncounterNPCs) never was,
@@ -2894,6 +2914,7 @@ impl Core {
             aim_heading: None,
             lock_held: None,
             posed_heading: None,
+            rise_turn: None,
             been_loaded: false,
             absent: false,
             first_steps: None,
@@ -5520,6 +5541,10 @@ pub fn drive(
         let rise = host_pose.and_then(|_| rising.get(&r.actor.0)).and_then(|&(laid, heading, left)| Some((rises_at(laid, w.feet, left)?, heading, left)));
         let feet = if let Some((feet, ..)) = rise {
             feet
+        } else if host_pose.is_some() && rising.contains_key(&r.actor.0) {
+            // Too far off, or on another level ([`rises_at`]): there at once. A short level
+            // distance would else be caught up through the floor.
+            w.feet
         } else if host_pose.is_some() {
             let top = if core.ai.agents.contains_key(&r.actor) { core.ai.alert_speeds(r.actor).run.max(core.ai.calm_speeds(r.actor).run) } else { CATCH_UP_SPEED };
             if r.spawned && visible && !on {
@@ -5606,7 +5631,12 @@ pub fn drive(
             carried_off: core.carried_off.contains(&r.actor.0),
             instant: core.instant_speaker == Some(r.actor),
         }, dt);
-        let heading = rise.map_or(heading, |(_, lay, left)| heading + heading_delta(heading, lay) * left);
+        let heading = if let Some((_, lay, left)) = rise {
+            rise_heading(&mut r.rise_turn, lay, heading, left)
+        } else {
+            r.rise_turn = None;
+            heading
+        };
         let strafe = r.aim_heading.is_some();
         // How a fighter facing its target moves (the fight summary): forward, sideways or
         // back, by the angle between its step and its heading.
@@ -7596,6 +7626,18 @@ mod moved_seat_tests;
 mod rising_tests {
     use super::*;
 
+    #[test]
+    fn a_rising_copy_keeps_turning_across_the_opposite_heading() {
+        let mut turn = None;
+        let a = rise_heading(&mut turn, 0., 179_f32.to_radians(), 0.5);
+        let b = rise_heading(&mut turn, 0., (-179_f32).to_radians(), 0.49);
+        assert!(heading_delta(a, b).abs() < 4_f32.to_radians());
+        let end = rise_heading(&mut turn, 0., (-179_f32).to_radians(), 0.);
+        assert!(heading_delta(end, (-179_f32).to_radians()).abs() < 1e-5);
+        assert_eq!(rise_heading(&mut turn, 0., 0., 1.), 0.);
+        assert!(turn.is_none());
+    }
+
     /// A guest's copy gets up from where it lies here and ends at the host's place; from too
     /// far off, it is there as it rises.
     #[test]
@@ -7608,5 +7650,10 @@ mod rising_tests {
         let far = [host[0] + RISE_MAX + 1.0, host[1], host[2]];
         assert_eq!(rises_at(far, host, 1.0), Some(far));
         assert_eq!(rises_at(far, host, 0.99), None);
+        // It lies upstairs here and downstairs on the host, or the other way round.
+        let upstairs = [150.0, 30.0, 620.0];
+        assert_eq!(rises_at(upstairs, host, 1.0), Some(upstairs));
+        assert_eq!(rises_at(upstairs, host, 0.5), None);
+        assert_eq!(rises_at(host, upstairs, 0.5), None);
     }
 }
