@@ -187,6 +187,7 @@ pub(crate) mod checks;
 mod codemod_sync;
 mod far_combat;
 pub(crate) mod leave;
+mod lies;
 mod places;
 mod progress;
 mod rejoin;
@@ -504,6 +505,10 @@ pub(crate) struct Coop {
     killed: HashMap<u32, acts::Killed>,
     /// A guest's: the lying bodies this game's own shots shoved, and when (seconds of `Time`).
     shoved: HashMap<u32, f32>,
+    /// A guest's: the falls of the host's knocked-down NPCs here ([`lies`]).
+    falls: HashMap<u32, lies::Fall>,
+    /// A host's: its knocked-down NPCs as the guests were told where they lie ([`lies`]).
+    lying: HashMap<u32, lies::Told>,
     /// A host's: the kills told once, and when, to be told again ([`acts::kills_out`]).
     kills_again: Vec<(nvf_coop::acts::Act, f32)>,
     /// A host's: what its NPCs were asked to play last frame, told this frame ([`acts`]).
@@ -684,6 +689,8 @@ impl Coop {
             reactions: Vec::new(),
             killed: HashMap::new(),
             shoved: HashMap::new(),
+            falls: HashMap::new(),
+            lying: HashMap::new(),
             kills_again: Vec::new(),
             npc_begun: Vec::new(),
             npc_turns: Vec::new(),
@@ -891,6 +898,8 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::shots_out.before(replication::replicate), replication::shots_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::impacts_out.before(replication::replicate), replication::impacts_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)).run_if(coop_runs))
+            // After what the host told of the fall, its throw and its whole pose.
+            .add_systems(Update, (lies::lies_out.after(share_npcs).before(replication::replicate), lies::lies_in.after(replication::corpses_in).after(late_throws)).run_if(coop_runs))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate).run_if(coop_runs))
             // On the slide marker before the camera is placed, so the frame shows its view.
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera).run_if(coop_runs))
@@ -4188,7 +4197,8 @@ fn share_npcs(
                 feet,
                 heading,
                 pitch: 0.0,
-                flags: if dead { npc_flag::DEAD } else if furniture.is_some() { npc_flag::SEATED } else { 0 },
+                // One lying is not told as up: the guests' copies would get up.
+                flags: if dead { npc_flag::DEAD } else if knocked(r) { npc_flag::KNOCKED } else if furniture.is_some() { npc_flag::SEATED } else { 0 },
                 weapon: 0,
                 attacks: coop.npc_attacks.get(&r).map_or(0, |n| n.attacks as u8),
                 blocks: 0,
@@ -4452,6 +4462,7 @@ fn follow_npcs(
             coop.reactions.clear();
             coop.killed.clear();
             coop.shoved.clear();
+            coop.falls.clear();
             info!("co-op: this game runs its own NPCs again");
         }
         return;
@@ -4759,6 +4770,10 @@ fn late_throws(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMu
         }
     });
     for (id, v, whole) in thrown {
+        // It falls anew: steered again once the host tells where to ([`lies`]).
+        if let Some(p) = phys.as_deref_mut() {
+            p.world.stop_steering(id.0);
+        }
         let how = if whole { "thrown" } else { "pushed again" };
         info!("knockout: {:08X} {how} at ({:.0}, {:.0}, {:.0}) units/s (told after the fall)", id.0, v[0], v[1], v[2]);
     }
