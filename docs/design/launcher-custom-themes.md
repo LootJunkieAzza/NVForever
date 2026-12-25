@@ -211,7 +211,7 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 - An egui window inside the launcher, opened by **Customise…** (a new theme, made from the theme in use;
   from a custom theme it keeps the same built-in as base) or **Edit <name>…** (shown while a custom theme is
   in use). The suggested name is "<Built-in> custom", then "… 2".
-- While it is open, the dropdown's theme entries, Customise…, Edit… and Back to <built-in> are greyed (Scanlines stays
+- While it is open, the dropdown's theme entries, Customise…, Edit… and Reset are greyed (Scanlines stays
   live), and every file dropped on the launcher goes to the editor, never to the mod installer. In phase 1
   a dropped picture gets "Pictures come in a later version", anything else "Close the theme editor to
   install mods."
@@ -227,7 +227,7 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 - A standing line: "Launcher updates can change how custom themes look."
 - The editor draws in the base built-in's colours: a guard (`theme::scoped`) puts that palette in a layer
   of its own above the others and swaps egui's global style around its `show` call, and restores them,
-  also on a panic; a theme switched inside it stays switched. The dropdown uses the colours
+  also on a panic; a theme switched inside it stays switched. The dropdown and its Reset use the colours
   on screen, and the base's whenever those fail the table (a saved theme or the Show preview).
 - Opening the dropdown reads the themes folder again and applies the theme in use from it, so a
   theme.json edited by hand shows without a restart. Test: a theme with 1:1 text still
@@ -235,8 +235,9 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 
 ### Revert
 
-- **Back to <built-in>** at the end of the theme dropdown, after Edit…, while a custom theme is in use. It
-  switches the launcher and writes the INI, like picking the built-in in the list above.
+- A small **Reset** button beside the theme dropdown while a custom theme is in use: "Back to <built-in>".
+  (A word, not an arrow: the launcher's fonts have no arrow glyph on every system.) It switches the
+  launcher and writes the INI, like picking the built-in in the dropdown.
 - In the editor: Revert to <built-in>, and a Reset per colour.
 - Deleting the theme in use switches to its built-in and writes the INI first, then frees its pictures
   and closes the editor.

@@ -844,8 +844,8 @@ pub fn style_for(base: &egui::Style, p: &Palette) -> egui::Style {
         (TextStyle::Monospace, FontId::monospace(13.0)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
     // egui opens a list at 400 points at most and hides the rest behind a scroll bar.
     style.spacing.default_area_size.y = LIST_HEIGHT;
     // Text is not selectable: a drag over a list (the Mods page) painted rows of gold

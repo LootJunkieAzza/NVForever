@@ -257,7 +257,7 @@ mod tests {
         }
     }
 
-    /// The list opens as tall as what is in it: Edit and the way back at its end show without scrolling.
+    /// The list opens as tall as what is in it: Edit at its end shows without scrolling.
     #[test]
     fn the_opened_dropdown_shows_its_last_line() {
         let customs: Vec<(String, String, String)> = (0..5).map(|i| (format!("custom:{i}"), format!("Theme {i}"), String::new())).collect();
@@ -278,8 +278,8 @@ mod tests {
                 frame(&ctx, Vec::new(), draw);
                 frame(&ctx, Vec::new(), draw).1
             });
-            let back = format!("Back to {}", t.name);
-            assert!(drawn.words.iter().any(|(w, _)| *w == back), "{}: no {back:?} in {:?}", t.id, drawn.words);
+            let edit = "Edit Theme 1…";
+            assert!(drawn.words.iter().any(|(w, _)| *w == edit), "{}: no {edit:?} in {:?}", t.id, drawn.words);
         }
     }
 }

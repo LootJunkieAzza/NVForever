@@ -344,21 +344,13 @@ Graphics, the launcher on High performance [design].
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
 
-## Spacing
+## Style spacing
 
-[design] The launcher keeps little empty space, so that more of a page shows at once and all ten
-entries of the side bar fit in the smallest window (900x560).
-
-- Rows are 6 points apart; a card has 12 points at its sides and 10 above and below.
-- Without a style the top bar is one row, the side bar is 180 points wide and the page's margin is
-  12 by 8. A style says its own sizes (its `metrics`), kept close to those: a top bar of 64, a side
-  bar of 190 and a page margin of 16 to 20, the least that its frames need.
-- A label on a style's button stays 3 points off the frame, or 1 in a row that sets its buttons close
-  together (`button_look::room`).
-- Controls that belong together share one row, which wraps when the window is too narrow
-  (`app::control_row`).
-- The Code Mods page has "Refresh" beside its search box and keeps room there for "Checking…", so that
-  nothing below moves while it shows.
+[design] Without a style the launcher keeps its existing layout and spacing (two-line top bar,
+210-point side bar, 42-point nav buttons). A built-in style sets its own sizes (its `metrics`): a
+top bar of 64, a side bar of 190 and a page margin of 16 to 20, the least that its frames need. A
+label on a style's button stays 3 points off the frame, or 1 in a row that sets its buttons close
+together (`button_look::room`).
 
 ## Fonts
 

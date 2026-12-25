@@ -191,8 +191,9 @@ impl App {
     }
 
     /// The theme dropdown under the title: the built-ins, the player's themes, the styles,
-    /// the scanlines switch, then Customise…, Edit… and the way back while a custom theme is in use. Drawn in the built-in's colours whenever the colours on screen fail the table: a
-    /// saved theme or the editor's Show preview.
+    /// the scanlines switch, Customise… and Edit…, with the way back beside it while a custom
+    /// theme is in use. Drawn in the built-in's colours whenever the colours on screen fail the
+    /// table: a saved theme or the editor's Show preview.
     pub(super) fn theme_picker(&mut self, ui: &mut egui::Ui) {
         let fallback = readable::fails(&theme::shown()).then(|| match &self.themes.editor {
             Some(ed) => *ed.draft.base(),
@@ -244,8 +245,19 @@ impl App {
         let combo = theme_box(&shown, width).show_ui(ui, |ui| dropdown(ui, &view, &mut lines));
         let open = combo.inner.is_some();
         let picked = combo.inner.unwrap_or_default();
-        let pick = picked.theme;
+        let mut pick = picked.theme;
         combo.response.on_hover_text(hover);
+        if let Some((_, based_on)) = &current {
+            let back = builtin(based_on);
+            if ui
+                .add_enabled(!editing, theme::button(theme::Kind::Own, RichText::new("Reset").small()).small())
+                .on_hover_text(format!("Back to {}", back.name))
+                .on_disabled_hover_text(CLOSE_EDITOR)
+                .clicked()
+            {
+                pick = Some(back.id.to_string());
+            }
+        }
         // Opening the dropdown reads the themes folder again, and the theme in use from it, so a
         // theme.json edited by hand shows without a restart.
         if open && !self.themes.was_open {
@@ -696,12 +708,9 @@ pub(super) fn dropdown(ui: &mut egui::Ui, v: &Dropdown, lines: &mut theme::Scanl
         if ui.add(theme::selectable(theme::Kind::Regular, false, "Customise…")).on_hover_text("Make your own theme from this one: your colours, kept across updates.").on_disabled_hover_text("The theme editor is open.").clicked() {
             picked.customise = true;
         }
-        if let Some((name, back)) = v.editable {
+        if let Some((name, _)) = v.editable {
             if ui.add(theme::selectable(theme::Kind::Regular, false, format!("Edit {name}…"))).on_disabled_hover_text("The theme editor is open.").clicked() {
                 picked.edit = true;
-            }
-            if ui.add(theme::selectable(theme::Kind::Regular, false, format!("Back to {}", back.name))).on_hover_text("The theme yours was made from. Yours is kept.").on_disabled_hover_text(CLOSE_EDITOR).clicked() {
-                picked.theme = Some(back.id.to_string());
             }
         }
     });
