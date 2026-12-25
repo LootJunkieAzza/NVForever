@@ -268,8 +268,9 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     mod projects on `pipboyscreen:0`), and else `pipboyscreen:0` is hidden under it. They
     lie in one place, so with both drawn they fight for the same pixels: dark squares on the
     worn screen (#8726) [design; which of the two the original shows on the lowered arm is
-    not known]. In "Pip-Boy 3000 - High Poly Remake" they are at most 0.005 units apart, with
-    the same triangles, and neither has an alpha or decal flag [observed: that mod's NIF].
+    not known]. In "Pip-Boy 3000 - High Poly Remake" 1.5 (nexusmods.com/newvegas/mods/99548)
+    they are 0.002 units apart, with the same triangles, and neither has an alpha or decal
+    flag [observed: that mod's `meshes\PipBoy3000\pipboyarm.nif`, `fnvtool nif decode`].
     One that a script hides (`SetNifBlockFlag`) leaves its place to the other. `screen.dds` is black, `Screen_n.dds` is flat and its
     specular colour black [observed: the files; `fnvtool nif decode`], so it carries no
     falloff. Both shapes used are unlit, so nothing here is lit by the world [design]; the
