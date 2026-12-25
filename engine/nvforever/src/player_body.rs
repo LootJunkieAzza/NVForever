@@ -7802,6 +7802,7 @@ mod tests {
     #[test]
     fn the_third_person_rig_keeps_the_pipboy_light_glow() {
         let use_of = |hidden: &[&str]| PartUse {
+            shaped: Vec::new(),
             part: Arc::new(nvf_assets::actor::PreparedPart::default()),
             materials: vec![],
             layers: vec![],
@@ -8172,6 +8173,7 @@ mod tests {
         let mut shape = nvf_assets::actor::PartShape::skinned_cpu(Some("Arms06".into()), Arc::new(mesh), Vec::new(), Vec::new());
         shape.partitions = Arc::new(partitions.to_vec());
         let mut uses = PartUse {
+            shaped: Vec::new(),
             materials: vec![shape.material.clone()],
             part: Arc::new(PreparedPart { shapes: vec![shape], ..default() }),
             layers: Vec::new(),
@@ -8235,6 +8237,7 @@ mod tests {
             Some("Armor:0".into()), mesh, Vec::new(), partitions.to_vec(),
         );
         let mut body = PartUse {
+            shaped: Vec::new(),
             materials: vec![cuff.material.clone(), armour.material.clone()],
             part: Arc::new(PreparedPart { shapes: vec![cuff, armour], ..default() }),
             layers: Vec::new(),
@@ -8282,6 +8285,7 @@ mod tests {
             .collect::<Vec<_>>();
         let n = shapes.len();
         PartUse {
+            shaped: Vec::new(),
             part: Arc::new(nvf_assets::actor::PreparedPart { shapes, ..Default::default() }),
             materials: vec![Handle::default(); n],
             layers: vec![],
@@ -9781,6 +9785,7 @@ mod tests {
         // First-person rig: extracts arm triangles by weights.
         let mut meshes = Assets::<Mesh>::default();
         let mut fp_use = PartUse {
+            shaped: Vec::new(),
             part: part.clone(),
             materials: Vec::new(),
             layers: Vec::new(),
@@ -9801,6 +9806,7 @@ mod tests {
 
         // Third-person rig with `--first-person-body` OFF: no mesh split and no extra draws.
         let mut tp_default_uses = vec![PartUse {
+            shaped: Vec::new(),
             part: part.clone(),
             materials: Vec::new(),
             layers: Vec::new(),
@@ -9822,6 +9828,7 @@ mod tests {
 
         // Third-person rig with `--first-person-body` ON: splits torso (`arm: false`) from arms (`arm: true`).
         let mut tp_uses = vec![PartUse {
+            shaped: Vec::new(),
             part,
             materials: Vec::new(),
             layers: Vec::new(),
@@ -9873,6 +9880,7 @@ mod tests {
             Partition { body_part: 0, cap: false, indices: vec![3, 4, 5] },
         ]);
         let part = PartUse {
+            shaped: Vec::new(),
             part: Arc::new(PreparedPart { shapes: vec![shape], ..Default::default() }),
             materials: Vec::new(),
             layers: Vec::new(),
@@ -9913,6 +9921,7 @@ mod tests {
         let skel = PreparedSkeleton::default();
         let mut meshes = Assets::<Mesh>::default();
         let mut fp_use = PartUse {
+            shaped: Vec::new(),
             part,
             materials: Vec::new(),
             layers: Vec::new(),
