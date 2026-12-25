@@ -1764,8 +1764,8 @@ fn nif_fragment(
                 mask = env_mask_alpha(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
             }
             var reflection = env_cube_texel(in.instance_index, dir) * surface.env.x * mask * env_fade;
-            // × the scene light (env_how.y 2, the default for shapes without the window
-            // flag; env_scene_light above).
+            // × the scene light (env_how.y 2, the default for every shape, window shapes
+            // too since #6255 and #8583; env_scene_light above).
             if surface.env_how.y > 1.5 {
                 reflection *= env_scene_light();
             }
@@ -1781,7 +1781,8 @@ fn nif_fragment(
             // modulate by received fragment lighting (unless NVF_PLAY_DEBUG_ENV_LIGHT already
             // applied it above) and a Schlick-shaped Fresnel weight so dark satin/gunmetal
             // surfaces stay natural head-on and in shade instead of turning into bright chrome
-            // in linear HDR space, while keeping window panes (env_how.z >= 0.5) bright [design].
+            // in linear HDR space. Window shapes (env_how.z >= 0.5) skip this weight: a pane's
+            // reflection shows from its unlit side, dimmed only by the scene light [design].
             if surface.env_how.z < 0.5 {
                 let ndotv = max(dot(pbr_input.N, pbr_input.V), 0.0001);
                 let fresnel_w = select(0.18 + 0.82 * pow(1.0 - ndotv, 3.0), 0.08 + 0.92 * pow(1.0 - ndotv, 4.0), surface.env.y < 0.5);

@@ -71,6 +71,8 @@ mod combat_style_session_tests;
 #[path = "../tests/common/mod.rs"]
 mod common;
 #[cfg(test)]
+mod w6d9_getcurrentobjective_tests;
+#[cfg(test)]
 mod faction_modifier_tests;
 #[cfg(test)]
 mod settings_change_tests;
@@ -95,6 +97,7 @@ pub mod coop_terminal;
 pub mod coop_rewards;
 pub mod coop_kills;
 pub mod coop_services;
+pub mod coop_sneak;
 pub mod coop_standing;
 pub mod cond;
 pub mod drivables;
@@ -133,7 +136,6 @@ pub mod difficulty;
 pub mod experience;
 pub mod ext_save;
 pub mod observe_job;
-pub mod fos_convert;
 pub mod functions;
 pub mod hacking;
 pub mod holotapes;

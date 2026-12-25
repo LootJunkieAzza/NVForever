@@ -938,7 +938,8 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     weather uses layer 3 (`LowerLayer`). The original shows scattered clouds over Freeside
     at noon; ours showed none, in the 3 November build as well. `CloudDome` is 0 to 6 %
     farther from the centre than `atmosphere.nif`'s dome, and the renderer's sort bias on
-    the blended sky parts also acts as a depth bias of about 14 % of the distance, so the
+    the blended sky parts then also acted as a depth bias of about 14 % of the distance
+    (taken out since, #8371: it now orders the draws only), so the
     shape failed the depth test against the dome at its own size, at 0.97 and at 0.9 of
     it; at 0.75 it is drawn. The same texture on layer 3 (`NVWastelandHazy`) always showed
     [observed: own renders; the bias mechanism is a hypothesis that fits these figures].
@@ -980,7 +981,11 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     noon and x 0.54 at 16:00 would match). Its 07:00 sky is (213, 199, 147) against (246,
     235, 170). Colours past the display range lose their excess before the grade here
     (the base game `WastelandClear` sky's blue is 104-123 against 138-149): the
-    original's grade evidently works on values over 1. The original's noon sky near the
+    original's grade evidently works on values over 1. Two trials of 2026-11-17 did not
+    settle it (#2915): with the sky let through to the grade unclipped no frame changed, as
+    nothing in ours was over 1, and the level applied to the display value fits dawn and
+    night but not noon. It needs one place by the hour (observer check
+    2915-sky-level-by-hour). The original's noon sky near the
     sun is brighter than the model (glare, not measured).
 - **Sky colours** (its fitted horizon curve, twilight factor and daytime dimming are superseded by the 2026-11-16 item above) [observed 2026-10-09: the four reference frames (tools/capture README
   section 7) and 30 diagnostic screenshots of the original game at Goodsprings
@@ -1630,8 +1635,17 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
   towards the original (its bed shows further out, as in the original's frame
   `lake_mead`, cell 13,9 looking east). The trough is still bluer and lighter than the
   original's dim grey-olive body (with a pale haze along its inside walls); what makes
-  it dimmer is open (the body's lighting, or ANAM opacity 84, are candidates
-  [hypothesis]).
+  it dimmer is open (the body's lighting is a candidate [hypothesis]).
+  What the original's trough frames show [observed 2026-12-25: captures `gs_source`,
+  `o35_trough`, `o35_trough2`, noon, display colours of small patches]: the middle is dark
+  olive, (61, 62, 46), (56, 58, 45) and from steeper above (64, 64, 49), with the floor
+  faintly visible in it; along the walls lies a paler, greyer band, (77, 75, 70) to (99, 93,
+  77); the dry rim is (156, 139, 90) and the wall inside above the water (56, 54, 45). So the
+  water darkens the floor and does not add the type's blue shallow colour to it as ours does.
+  ANAM read as an opacity is out: the opaque fountain stores the lower value of the two.
+  Trials: the opacity equal to the fog's amount made the trough bluer; a filter over the
+  floor with no lit body fits the trough and breaks the fountain [observed: own renders].
+  Next: observer check 1787-trough-water-against-its-floor.
 - **Ripples** [hypothesis, the renderer's model]: DNAM's "rain" and "displacement"
   groups (starting size, force, velocity, falloff, dampner; NVCleanWater: rain 0.05 /
   0.1 / 0.6 / 0.985 / 2.0, displacement 0.01 / 0.4 / 0.6 / 0.985 / 10.0) are read as two
@@ -1844,10 +1858,16 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
 - **Before**: the deep colour times the light on a sunlit surface, which in the Pitt's
   dim weather came out nearly black ((15, 20, 10) against the original's (46, 53, 33)):
   #2916's "The Pitt's bridge is black". The sweep's camera there was under the river.
-- **Left**: (a) looking up from just below the surface the original shows the sky and
-  clouds faintly, near the water's colour ((67, 70, 47) at the top of the Pitt frame);
-  ours shows the sky brightly ((128, 133, 116)): the sky is not fogged by the camera's
-  fog. (b) Settled below ("Night key beyond sunrise and sunset"). (c) Whether 1,000 is
+- **The sky from under water** (2026-12-25, `sky.wesl` `under_water`): looking up from just
+  below the surface the original shows the sky and clouds faintly, near the water's colour
+  ((67, 70, 47) at the top of the Pitt frame) [observed]; ours showed the sky brightly
+  ((128, 133, 116)), because the sky's parts took no fog at all. They now take the camera's
+  under-water fog at their own distance, as any surface does; that is past the fog's far
+  plane, so the sky is the fog's colour, and the additive parts (the stars) fade out
+  [hypothesis: it fits the level and 45° up frames at Lake Mead being one colour, above].
+  Nothing changes above water. Not compared in a frame yet.
+- **Left**: (a) the faint clouds in the original's Pitt frame: a sky wholly in the fog shows
+  none (observer check 2916-sky-from-under-water). (b) Settled below ("Night key beyond sunrise and sunset"). (c) Whether 1,000 is
   the water's under fog near or a constant: both waters measured store −1,000.
 
 ### Night key beyond sunrise and sunset (#2916, 2026-11-27)

@@ -1150,6 +1150,13 @@ impl SipPace {
         drink
     }
 
+    /// A script refused the drink (`ShowOff:OnPreActivate`): nothing was drunk, so there is
+    /// no sip to wait out and the hold does not ask again each second [design, #9280: a
+    /// mod that fills a bottle instead does so once a press].
+    pub fn refused(&mut self) {
+        self.last = None;
+    }
+
     /// Activate let go or the crosshair off the water: a hold no longer goes on drinking.
     pub fn release(&mut self) {
         if let Some((_, at)) = self.last {
@@ -1694,6 +1701,9 @@ pub(crate) fn activate(
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
+            if t.action == Action::Drink {
+                sips.refused();
+            }
             log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
             return;
         }

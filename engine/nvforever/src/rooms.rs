@@ -48,7 +48,8 @@
 //!   tests multibounds, not single objects [documented: level-design.md §3.2]; which
 //!   references are multibounds in New Vegas is open (§13).
 //!
-//! A culled mesh is moved to render layer [`CULL_LAYER`], which no camera or light sees;
+//! A culled mesh is moved to render layer [`CULL_LAYER`], which no light and no camera but
+//! the Modern Minimap's (`minimap_render.rs`, from above, not from the eye) sees;
 //! the meshes this module hides are marked [`RoomHidden`] with the layers they had and get
 //! them back when their room is in view again: none for a placed object's mesh (it has no
 //! layers of its own), its place's twin layers in a seamless doors place of slot B or C
@@ -84,7 +85,8 @@ use fnv_world::transform::ref_rotation;
 use nvf_play::RefVisual;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// The render layer culled meshes are moved to: seen by no camera or light.
+/// The render layer culled meshes are moved to: seen by no light and no camera but the
+/// Modern Minimap's (`minimap_render.rs`).
 pub const CULL_LAYER: usize = 29;
 /// Room boxes are grown by this much for membership, game units [engineering choice: a
 /// wall's thickness, so the walls and floors on a room's edge count on both sides].

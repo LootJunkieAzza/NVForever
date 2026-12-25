@@ -2834,7 +2834,8 @@ Rules (`nvf_play::player::safe`) [hypothesis unless tagged otherwise]:
   nothing, the start moves to that spot, with a warning naming both positions (the far
   above ray stays for exterior starts under the terrain; indoors it would land on a roof).
 - **Door destination** with nothing under it (checked once after each `Travel` into an
-  interior): moved the same way.
+  interior): moved the same way. A co-op guest put beside the host goes to the host's spot
+  first, when that has a floor (`player::beside`, #9549) [design].
 - **Fall** (`interior_net`): feet more than **800 units** below the lowest bound of the
   cell's static collision (`PhysWorld::fixed_bounds`) [engineering choice, like the
   exterior's 1,000] → back to where the character last stood (if it can still stand

@@ -272,6 +272,24 @@ mod tests {
         assert_eq!(depth_fog_range(above, under, 10000.0, true), (-1000.0, 2200.0));
     }
 
+    /// #2916: the sky is fogged at its own distance (sky.wesl `under_water`), which lies past
+    /// the far plane of every under-water fog, so none of the dome shows through it. The fog
+    /// has to stay the linear one: the shader knows the under-water fog by that.
+    #[test]
+    fn the_sky_lies_beyond_the_under_water_fog() {
+        for under in [[-2500.0, 5500.0, 1.0], [0.0, 100.0, 1.0]] {
+            for (depth, enhanced) in [(0.0, false), (60.0, true), (5000.0, true)] {
+                let (near, far) = depth_fog_range([-80.0, 850.0, 0.75], under, depth, enhanced);
+                assert_eq!(crate::fog::share(near, far, 1.0, crate::sky::SKY_DEPTH_FROM), 1.0, "{under:?} {depth}");
+            }
+        }
+        let weather = crate::fog::falloff(-1000.0, 15000.0, 0.4, true, 1.0);
+        if crate::fog::installed() {
+            assert!(!matches!(weather, bevy::pbr::FogFalloff::Linear { .. }));
+        }
+        assert!(include_str!("sky.wesl").contains("fog.mode == FOG_MODE_LINEAR"));
+    }
+
     #[test]
     fn malformed_reference_keeps_existing_fog() {
         for above in [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 0.001, 1.0], [0.0, f32::NAN, 1.0], [f32::NAN, 100.0, 1.0]] {
