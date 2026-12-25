@@ -295,29 +295,33 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
 
 ### Phase 4: full stylized launcher skins
 
-All items in this section are `[design]` (#6949). A theme without a `skin` draws pixel-for-pixel as
-before, and a skin without `metrics` leaves every widget's rect unchanged.
+All items in this section are `[design]` (#6949). Built-in styles (code name `skin`, since egui has a
+`Style` type) are worn over the active theme without changing the theme's own file or setting. Without
+a style selected, the launcher draws pixel-for-pixel as before, and a skin without `metrics` leaves
+every widget's rect unchanged.
 
-- **Schema (`skin` in `theme.json`, `src/skin_geometry.rs`):** `skin` is a JSON map preserving unknown
-  keys and values on round-trip, stamped with `skin.format` (starting at `1`; a `skin.format` above the
-  launcher's own shows the plain look, keeps `skin` untouched, and shows a read-only editor note) and
-  optional `skin.author` (one line, up to 60 characters — matching `theme.json`'s `author`, shown alongside
-  selectable skins so a skin's artist is credited separately from the palette's author).
-  - Single parts (`skin.<part>`): `top_bar`, `side_bar`, `bottom_bar`, `top_bar_centre`,
-    `bottom_bar_strip`, `message_frame`, `content_frame`, `content_decoration`, `card_frame`,
-    `text_box_frame`, `selected_marker`, `heading_ornament`, `warning_plate`.
+- **Built-in styles and schema (`crates/nvf-launcher/skins/<id>/skin.json`, `src/skin_geometry.rs`):**
+  players cannot add custom styles; `theme.json` has no `skin` key. Each built-in style lives in its
+  own directory (`crates/nvf-launcher/skins/<id>/`) with a `skin.json` manifest, WebP pictures, and a
+  `CREDITS` file. The manifest is a JSON map preserving unknown keys and values on round-trip, stamped
+  with `format` (starting at `1`; a `format` above the launcher's own refuses the style and falls back
+  to the plain look) and optional `author` (one line, up to 60 characters, shown alongside selectable
+  styles so a style's artist is credited separately from the palette's author).
+  - Single parts: `top_bar`, `side_bar`, `bottom_bar`, `top_bar_centre`, `bottom_bar_strip`,
+    `message_frame`, `content_frame`, `content_decoration`, `card_frame`, `text_box_frame`,
+    `selected_marker`, `heading_ornament`, `warning_plate`.
   - Three Phase-3-aligned button kinds with nested states (`normal`, `hovered`, `pressed`, `disabled`,
     `selected`): `main_button`, `button`, `page_button`.
-  - Navigation icons (`skin.icons.<key>`): `home`, `settings`, `mods`, `code_mods`, `game`, `coop`,
+  - Navigation icons (`icons.<key>`): `home`, `settings`, `mods`, `code_mods`, `game`, `coop`,
     `benchmark`, `website`, `github`.
   - Each part object holds `{ file, insets, edge, fit, density, anchor, copied }` (`insets`: `[l, t, r, b]`
     whole numbers `>= 0`; `edge`: `"stretch"` default or `"tile"`; `fit`: `"cover"`, `"stretch"`,
     `"contain"` or `"tile"`; `density`: `1` or `2`, unknown values read as `1` while kept raw; `anchor`:
     `"top_left"`, `"top_right"`, `"bottom_left"`, or `"bottom_right"` default). Unknown keys stay intact,
-    and `referenced_files()` scans the entire `skin` tree (including unknown parts) for `"file"` entries.
+    and `referenced_files()` scans the entire manifest tree (including unknown parts) for `"file"` entries.
   - Red (danger) buttons, `gold_button`, combo boxes, menus, tooltips, egui windows/dialogs, popups,
     scrollbars, Mods rows, and the editor are never skinned.
-- **Metrics clamps and scale-back (`skin.metrics`):** optional, in points, clamped per field:
+- **Metrics clamps and scale-back (`metrics`):** optional, in points, clamped per field:
   `top_bar_height` `60..=120`, `top_bar_padding` `4..=24`, `content_margin` `8..=48`, `card_margin`
   `8..=32`, `side_bar_margin` `8..=32`, `bottom_bar_height` `48..=160` (default height only; drag keeps
   its `48..=160` range), `bottom_bar_padding` `4..=24`, `warning_padding` `4..=16` (`0` when no
@@ -345,31 +349,25 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
   outside `theme::backed`, while text readability reuses Phase 2's per-part `Range` and
   `min_panel_alpha_over` generalised to each part's palette surface (`panel`, `card`, `bg`, `button*`,
   `selected`, `gold`).
-- **`Skin=0` switch and crash safety:** `[Launcher] Skin=0` in `NVForever.ini` disables skins while
-  keeping custom colours, paired with a **Skin** toggle in the theme dropdown. A panic while skin drawing
-  is active (or a startup crash before the first skinned frame finishes) writes `Skin=0` and a
-  `<home>/themes/skin-off-after-crash` marker so the next start opens safely and tells the player how to
-  turn the skin back on.
+- **Setting and crash safety:** `[Launcher] Style=<id>` in `NVForever.ini` selects a built-in style
+  (missing, empty, or unknown means none, the default; there is no `Skin=0` key). The theme dropdown
+  lists the built-in styles with a tick box each; clicking the ticked one turns it off. While a style's
+  pictures decode on startup, a `style-loading` marker stands in the launcher's home; if left over from
+  a crash, the next start keeps that style off until the player picks it again.
 - **Sequencing:** Step 1 (`src/skin_geometry.rs` pure geometry, schema, metrics, and budget planner +
   this design section) lands independently without touching `app.rs`, `custom_theme.rs`, or
-  `theme_picture.rs`. Steps 2–5 (drawing wrappers, plates, `Skin=0` toggle/crash switch, editor section,
-  and screenshots) wait for Phase 3 (`#7210` / `#7134`) to merge first so they build on Phase 3's button
-  wrappers and keyed picture coordinator without conflicts.
-- **Built-in skins from the mockups:** The Phase 4 skin parts and looks are designed around three mockups
-  by **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. The artist
-  agreed on Discord (2026-12-09) to the styles being added and credited in the selection menu. The goal
-  is to ship these three as built-in skins, matching the mockups as closely as the schema allows, once
-  Phase 4 is wired. The art lives in its own folder (`skins/<name>/`) with a `CREDITS` file beside it
-  (artist, "used with the artist's permission, 2026-12-09", and any font's licence); the project's
-  GPL licence does not cover the art, and the `CREDITS` file says so. `skin.author` shows
-  "Certified Unlucky" in the selection menu. The art arrives in its own pull request after Phase 4 is
-  wired; the artist exports the slices from a spec sheet generated from this schema (each part's size,
-  insets and states). No game art is used (the mockup that used game assets was left out). No picture
-  assets are committed in Step 1.
+  `theme_picture.rs`. Later steps (built-in style loading, drawing wrappers, plates, dropdown toggle,
+  and `style-loading` crash marker) build on Phase 3 (`#7210` / `#7134`) in follow-up pull requests.
+- **Built-in styles from the mockups:** three built-in styles are designed around mockups by
+  **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. The art
+  lives in `crates/nvf-launcher/skins/<id>/` with a `CREDITS` file beside it naming Certified Unlucky
+  and Nano Banana 3, contributed under `GPL-3.0-or-later` (matching the project licence). Art
+  provenance, licence, and maintainer approval for shipping built-in contributor styles are tracked on
+  `#6949` and `#9848`. No picture assets are committed in Step 1.
 
 ### Phase 5: custom fonts (planned, not built)
 
-All items are `[design]` (#6949). A skin may name a font file (`skin.font`) in the theme folder. It
+All items are `[design]` (#6949, pending maintainer decision). A style may name a font file (`skin.font`). It
 replaces only the existing heading (`TITLE`) family: the title, page headings and sidebar labels; body
 text, the editor and the Mods page stay on the system font. The file is a TTF or OTF, at most 2 MiB,
 counted in the 200 MiB disk cap, checked when the theme is saved. A file that cannot be parsed, or a
@@ -380,8 +378,9 @@ carries the font's licence as the player's affair.
 
 ### Phase 6: animation (planned, not built)
 
-Animated parts (lamps, tube glow) come after Phase 5, as their own design. Skins up to Phase 5 are static.
-The cost to weigh then is repaint load on weak hardware.
+All items are `[design]` (#6949, pending maintainer decision). Animated parts (lamps, tube glow) come
+after Phase 5, as their own design. Skins up to Phase 5 are static. The cost to weigh then is repaint
+load on weak hardware.
 
 ### Tests
 
