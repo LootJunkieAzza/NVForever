@@ -49,9 +49,12 @@ struct SneakStats {
     no_clips: std::collections::BTreeSet<u32>,
 }
 
-// The network owns the stance of the host's NPCs on a guest, and of another player's body: a
-// guest's own game knows no stance for either and would stand them up again every frame.
-fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), (Without<crate::coop::Remote>, Without<crate::coop::Puppet>)>, mut stats: ResMut<SneakStats>) {
+/// Actors whose stance this game decides. The network owns the stance of the host's NPCs on
+/// a guest, and of another player's body: a guest's own game knows no stance for either and
+/// would stand them up again every frame.
+type OwnStance = (Without<crate::coop::Remote>, Without<crate::coop::Puppet>);
+
+fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), OwnStance>, mut stats: ResMut<SneakStats>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, mut lo) in &mut actors {
         let id = FormId(rig.reference);
