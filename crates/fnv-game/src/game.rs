@@ -5279,6 +5279,7 @@ impl<'a> Game<'a> {
         if will_complete {
             (crate::ext_calls::EXTENDER.showoff_on_complete_objective)(self, q, index);
         }
+        let first_touch = !self.quests.get(&q).is_some_and(|s| s.objectives.contains_key(&index));
         let o = self.quest(q).objectives.entry(index).or_default();
         let (d0, c0) = (o.displayed, o.completed);
         if let Some(d) = displayed {
@@ -5291,11 +5292,12 @@ impl<'a> Game<'a> {
             o.completed = c;
         }
         let (d1, c1) = (o.displayed, o.completed);
+        if first_touch {
+            // the objective first touched most recently [hypothesis: #9930]
+            self.other.last_current_objective = index;
+        }
         if displayed.is_some() && d0 != d1 {
             self.emit(EventKind::ObjectiveDisplayed { quest: q, index, on: d1 });
-            if d1 {
-                self.other.last_current_objective = index;
-            }
         }
         if c0 != c1 {
             // The message shows only for an objective on display of a quest not yet
@@ -5311,8 +5313,8 @@ impl<'a> Game<'a> {
     /// Sets `other.last_current_objective` from the active quest's open displayed objective
     /// with the lowest index, for state that is set up rather than played (an imported save,
     /// a test's `Given`) [hypothesis: nothing was captured for it]. Played changes do not use
-    /// it: `GetCurrentObjective` answers the objective shown most recently (the match arm in
-    /// `fnv-extender`'s `nvse_other.rs`).
+    /// it: `GetCurrentObjective` answers the objective touched first most recently (the match
+    /// arm in `fnv-extender`'s `nvse_other.rs`).
     pub fn refresh_current_objective(&mut self) {
         if let Some(q) = self.ui.active_quest {
             if let Some((&i, _)) = self.quest_state(q).objectives.iter().find(|(_, o)| o.displayed && !o.completed) {

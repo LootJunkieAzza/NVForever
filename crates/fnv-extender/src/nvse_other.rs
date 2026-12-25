@@ -374,10 +374,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // one run, quoted in the pull request of #9868] the answer is the objective shown most
         // recently: showing 21, 10, 50 and then 20 gave 21, 10, 50 and 20. Completing or
         // hiding an objective, even with none left open, did not change it, nor did making
-        // another quest the active one until that quest showed an objective. [hypothesis]
-        // showing an objective that is already shown does not count (it fits the first probe,
-        // where the answer stayed at the last of a reset). 0 before any objective was shown
-        // [observed: 2026-11-25, w6d9p2_05_getcurrentobjective_details].
+        // another quest the active one until that quest showed an objective. [hypothesis: #9930]
+        // it is the objective first touched most recently, and touching one again, showing it
+        // again included, does not count (it fits the first probe, where the answer stayed at
+        // the last of a reset that had touched every objective). 0 before any objective was
+        // touched [observed: 2026-11-25, w6d9p2_05_getcurrentobjective_details].
         "getcurrentobjective" => XVal::Num(f64::from(g.other.last_current_objective)),        // [documented: GetDefaultForms; GetNthDefaultForm; SetNthDefaultForm] the DOBJ
         // list [hypothesis: the game's own systems keep reading the record's].
         "getdefaultforms" => {
