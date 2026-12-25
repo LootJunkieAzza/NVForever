@@ -14,6 +14,10 @@ pub(super) const CHAT: u32 = 8124;
 /// Listen to Conversation (#5218). A peer without it is told nothing of it: it is no
 /// listener and nobody listens to it.
 pub(super) const LISTEN: u32 = 5218;
+/// Early quest completion rewards (#8652): host-only [`super::Msg::RewardEarly`] on the
+/// kind-32 lane, sent in three copies so guests get quest XP/caps at once, and the award
+/// number on the reliable [`crate::progress::Progress::Reward`] that pays the rest.
+pub(super) const REWARD_EARLY: u32 = 8652;
 /// Real-time V.A.T.S. and its co-op style lock (#5257).
 const VATS_STYLE_LOCK: u32 = 5257;
 /// What an attack or a reload was (#6398, [`crate::acts`]). A peer without it plays plain ones.
@@ -53,6 +57,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         PARTY_GUEST_MENU => Some("Party Guest Menu"),
         CHAT => Some("Co-op Chat"),
         8167 => Some("Party Host Busy"),
+        REWARD_EARLY => Some("Early Quest Rewards"),
         VATS_STYLE_LOCK => Some("V.A.T.S. Style Lock"),
         _ => None,
     }
@@ -98,6 +103,10 @@ impl Offer {
         }
         let features = self.features.iter().copied().filter(|f| guest.features.contains(f)).collect();
         Ok(Self { cores: self.cores, features })
+    }
+
+    pub(super) fn ids(&self) -> Vec<u32> {
+        self.features.iter().map(|f| f.id).collect()
     }
 
     pub(super) fn has(&self, id: u32) -> bool {
@@ -160,6 +169,10 @@ impl Offer {
 
     pub(crate) fn without_item_use(&mut self) {
         self.features.retain(|f| f.id != ITEM_USE);
+    }
+
+    pub(crate) fn without_reward_early(&mut self) {
+        self.features.retain(|f| f.id != REWARD_EARLY);
     }
 
     pub(crate) fn without_feature(&mut self, id: u32) {
