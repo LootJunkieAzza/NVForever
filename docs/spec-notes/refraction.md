@@ -166,6 +166,24 @@ transmission texture), no depth written, nothing in the shadow maps; particles a
 blended shapes are drawn later and are not bent; a refracting shape behind another
 refracting shape is not seen through it (Bevy's single transmission step).
 
+**After the water** [engineering choice, #8959]: the water is drawn from the same copy
+(nvforever `water.rs`), and the copy was taken once, before any of them drew. A refracting
+shape that sorted after a water surface (back to front, by the meshes' centres) repainted
+the pixels in front of it with the frame *without* the water, and as the camera moved the
+order of the tiles and the shapes changed, so the water vanished tile by tile [observed in
+the code; the report: Vault 92's reactor room, TTW, `trapgasfire01.nif`'s four 245-unit gas
+blobs 97 units over the flooded corridor, "as you move forward, it loads in, but the
+previous section disappears"; gone once the traps blew up and were disabled]. Now the
+refracting shapes are drawn last, from a second copy taken after the water and the other
+readers (vendored bevy_pbr "transmission after readers", engine/vendor/README.md;
+`nif_material::refracts_after_water`), so they bend the water with the rest. The second
+copy (or MSAA resolve) is made only while a refracting shape and water (or another reader
+that draws) are in view together: the always-visible transmission anchor draws nothing and
+is marked so (`transmission_reader_draws_nothing`), so heat haze or an explosion without
+water keeps the one copy [engineering choice; its frame time not measured]. A refracting shape behind a water surface is still hidden by it (the water writes
+depth). What the original draws there is not checked: observer check
+8959-gas-trap-over-water.
+
 Log lines (`nvforever/src/refraction.rs`): `refraction: drawn: <n> refracting meshes in
 view (<m> with a moving bend)` when refracting meshes come into view after none were
 (counted ten times a second), and at exit `refraction summary: …`. Smoke:

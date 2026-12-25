@@ -938,7 +938,8 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     weather uses layer 3 (`LowerLayer`). The original shows scattered clouds over Freeside
     at noon; ours showed none, in the 3 November build as well. `CloudDome` is 0 to 6 %
     farther from the centre than `atmosphere.nif`'s dome, and the renderer's sort bias on
-    the blended sky parts also acts as a depth bias of about 14 % of the distance, so the
+    the blended sky parts then also acted as a depth bias of about 14 % of the distance
+    (taken out since, #8371: it now orders the draws only), so the
     shape failed the depth test against the dome at its own size, at 0.97 and at 0.9 of
     it; at 0.75 it is drawn. The same texture on layer 3 (`NVWastelandHazy`) always showed
     [observed: own renders; the bias mechanism is a hypothesis that fits these figures].
@@ -1604,6 +1605,10 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
   original at noon shows no reflection either, not of the sky nor of the pipe above it,
   only a dim grey-olive body (about sRGB 70,69,54) [observed: capture `gs_source`,
   2026-11-06], which fits the rule. Since the change both are drawn without reflection.
+  A placeable water that a script enables is drawn the same way (#9483) [design: nothing in
+  its record tells the two apart]. Until then it was its model's untextured shape: the
+  water of the X-17 Meteorological Station (REFR 0x0301581E), which the station's script
+  enables [observed: the player's log on #9483].
   Still different, and not this rule's: the body colour. The fountain is darker in ours
   (about 17,40,21, the deep colour lit, against the original's 61,77,39, about the
   shallow colour lit) and the trough bluer (about 70,82,83, NVCleanWaterGS's shallow

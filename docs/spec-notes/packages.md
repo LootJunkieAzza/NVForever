@@ -274,6 +274,14 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
 - A script package (`AddScriptPackage`) takes precedence over all other packages until
   it is done; an actor has one at a time; without Must Complete / Must Reach Location it
   is removed at the next evaluation; it is saved with the game.
+- Whether AddScriptPackage asks the package's conditions: two packages given while a
+  condition of theirs probably failed never became the actor's package [observed:
+  GSSettlerAmbushPackage, §4; PACK 0x00124270 given before StartCombat, 6 runs of captures
+  p55v_rule_*_9901, #9952; given after it, it did, 6 runs]. That the conditions are what
+  kept them out is [hypothesis]. Ours makes any script package the current one at once and
+  asks its conditions only for whether it ends or holds a fight (combat-ai.md §10.3,
+  `Game::weigh_script_package`) [design: 2,015 packages are in no list, and what a failing
+  one does out of combat is not known well enough to change them all].
 - A script package that is a Dialogue package talking to another actor goes at once when its
   talk (its conversation, or its Say To line and what that leads on to) is over, and the
   actor chooses again: the 14.4 s a finished script package otherwise stays (§4) and
@@ -1289,7 +1297,7 @@ packages, packages in no list, placed actors whose base lists packages).
   a stool; what Hide While Ambushing does (not sneaking); whether a Flee package runs from
   a target that is an enemy (a neutral one was captured, #7392) and how far; what an Escort's
   target count / distance means; whether AddScriptPackage checks a package's
-  conditions. Captures to make: a Find package for an item in plain sight, watched for
+  conditions (two packages point to yes, §3). Captures to make: a Find package for an item in plain sight, watched for
   longer; an Ambush package given to a creature the player is an enemy of; a Flee
   package whose target is hostile.
 - The re-evaluation interval (the wiki's "seem to be every 10 seconds"; switches were
