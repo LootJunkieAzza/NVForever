@@ -1589,9 +1589,9 @@ pub(crate) fn validate_mod_package_transactional(folder: &Path) -> Result<(), St
     host.check(&package)
         .map_err(|e| format!("component/script preflight failed: {e}"))?;
     let assets_dir = folder.join("assets");
-    if is_link_or_reparse(&assets_dir) {
+    if is_link_or_junction(&assets_dir) {
         return Err(format!(
-            "refusing symbolic link or reparse point in assets: {}",
+            "refusing symbolic link or junction in assets: {}",
             assets_dir.display()
         ));
     }
@@ -1601,20 +1601,12 @@ pub(crate) fn validate_mod_package_transactional(folder: &Path) -> Result<(), St
     Ok(())
 }
 
-/// Whether `path` is a symbolic link or Windows reparse point (`NotFound` is false) [design].
-fn is_link_or_reparse(path: &Path) -> bool {
+/// Whether `path` is a symbolic link or Windows NTFS junction (`is_symlink()` covers both
+/// on Windows without flagging OneDrive cloud-sync reparse points; `NotFound` is false)
+/// [design].
+fn is_link_or_junction(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return true;
-                }
-            }
-            meta.file_type().is_symlink()
-        }
+        Ok(meta) => meta.file_type().is_symlink(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
@@ -1628,9 +1620,9 @@ fn validate_assets_dir_recursive(dir: &Path, depth: usize) -> Result<(), String>
         .map_err(|e| format!("failed to scan assets dir {}: {e}", dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if is_link_or_reparse(&path) {
+        if is_link_or_junction(&path) {
             return Err(format!(
-                "refusing symbolic link or reparse point in assets: {}",
+                "refusing symbolic link or junction in assets: {}",
                 path.display()
             ));
         }

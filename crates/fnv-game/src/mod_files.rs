@@ -366,7 +366,7 @@ pub(crate) fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
 /// so that the name means another file [documented: Microsoft Learn, "Naming Files,
 /// Paths, and Namespaces"]. Checked on every system, so a script's path means the same
 /// file everywhere.
-fn windows_safe_part(part: &str) -> bool {
+pub fn windows_safe_part(part: &str) -> bool {
     if part.ends_with(['.', ' ']) {
         return false;
     }
@@ -608,28 +608,19 @@ fn may_write(path: &Path) -> bool {
     !game.is_some_and(|g| path.starts_with(g))
 }
 
-/// Whether `path` is a symbolic link or Windows reparse point (junction/mount point),
-/// failing closed on metadata errors other than `NotFound` [design].
-fn is_link_or_reparse(path: &Path) -> bool {
+/// Whether `path` is a symbolic link or Windows NTFS junction (`is_symlink()` covers both
+/// on Windows without flagging OneDrive cloud-sync reparse points), failing closed on
+/// metadata errors other than `NotFound` [design].
+fn is_link_or_junction(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return true;
-                }
-            }
-            meta.file_type().is_symlink()
-        }
+        Ok(meta) => meta.file_type().is_symlink(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
 }
 
 /// True when `target` is outside `base` or any component below `base` (including `target`)
-/// is a symbolic link or Windows reparse point [design].
+/// is a symbolic link or Windows NTFS junction [design].
 fn has_link_under(base: &Path, target: &Path) -> bool {
     let Ok(rel) = target.strip_prefix(base) else {
         return true;
@@ -640,7 +631,7 @@ fn has_link_under(base: &Path, target: &Path) -> bool {
             return true;
         };
         cur.push(name);
-        if is_link_or_reparse(&cur) {
+        if is_link_or_junction(&cur) {
             return true;
         }
     }
@@ -648,18 +639,25 @@ fn has_link_under(base: &Path, target: &Path) -> bool {
 }
 
 /// Write `bytes` at `path` under `base` (its folders made), when [`may_write`] allows and
-/// no component under `base` is a symlink or reparse point; whether it did.
+/// no component under `base` is a symlink or junction; logs a warning when refused and
+/// returns whether it wrote.
 fn write_disk_bytes(base: &Path, path: &Path, bytes: &[u8]) -> bool {
     if !may_write(path) || has_link_under(base, path) {
+        tracing::warn!("mod_files: refusing write to {} (outside write root or through a link)", path.display());
         return false;
     }
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     if has_link_under(base, path) {
+        tracing::warn!("mod_files: refusing write to {} (through a link)", path.display());
         return false;
     }
-    std::fs::write(path, bytes).is_ok()
+    if let Err(e) = std::fs::write(path, bytes) {
+        tracing::warn!("mod_files: failed to write {}: {e}", path.display());
+        return false;
+    }
+    true
 }
 
 /// Bytes as the one-byte-a-character text the readers give a disk file as.
@@ -832,6 +830,7 @@ impl ModFiles {
             let base = w.join(GAME_ROOT);
             let Some(p) = on_disk(&base, rel) else { return false };
             if !may_write(&p) || has_link_under(&w, &p) {
+                tracing::warn!("mod_files: refusing folder creation at {} (outside write root or through a link)", p.display());
                 return false;
             }
             let made = std::fs::create_dir_all(&p).is_ok();
@@ -974,7 +973,9 @@ impl ModFiles {
         let mut gone = self.written.remove(&key).is_some();
         gone |= self.written_bytes.remove(&key).is_some();
         if let Some((w, p)) = roots().write.as_ref().and_then(|w| Some((w.clone(), find_file(w, rel)?))) {
-            if !has_link_under(&w, &p) && may_write(&p) && std::fs::remove_file(&p).is_ok() {
+            if has_link_under(&w, &p) || !may_write(&p) {
+                tracing::warn!("mod_files: refusing delete of {} (outside write root or through a link)", p.display());
+            } else if std::fs::remove_file(&p).is_ok() {
                 gone = true;
                 forget_write_root();
             }

@@ -201,19 +201,6 @@ fn outputs(g: &mut Game, ret: f64, vals: &[f64]) -> XVal {
     list(g, std::iter::once(ret).chain(vals.iter().copied()).map(XVal::Num).collect())
 }
 
-/// Whether a single path component is safe on Windows (no trailing dot/space, no reserved
-/// device name `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`) [documented:
-/// Microsoft Learn, "Naming Files, Paths, and Namespaces"]. Checked on every platform [design].
-fn windows_safe_part(part: &str) -> bool {
-    if part.ends_with(['.', ' ']) {
-        return false;
-    }
-    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-    !device
-}
-
 /// A path that stays inside the game's folder: no drive, no leading slash, no `.`/`..`,
 /// no control characters, and Windows-safe components [design].
 fn safe(path: &str) -> bool {
@@ -222,7 +209,7 @@ fn safe(path: &str) -> bool {
     }
     let mut any = false;
     for part in path.split(['\\', '/']).filter(|s| !s.is_empty()) {
-        if part == "." || part == ".." || !windows_safe_part(part) {
+        if part == "." || part == ".." || !fnv_game::mod_files::windows_safe_part(part) {
             return false;
         }
         let mut comps = std::path::Path::new(part).components();
@@ -234,20 +221,12 @@ fn safe(path: &str) -> bool {
     any
 }
 
-/// Whether `path` is a symbolic link or Windows reparse point, failing closed on errors [design].
-fn is_link_or_reparse(path: &std::path::Path) -> bool {
+/// Whether `path` is a symbolic link or Windows NTFS junction (`is_symlink()` covers both
+/// on Windows without flagging OneDrive cloud-sync reparse points), failing closed on
+/// metadata errors [design].
+fn is_link_or_junction(path: &std::path::Path) -> bool {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return true;
-                }
-            }
-            meta.file_type().is_symlink()
-        }
+        Ok(meta) => meta.file_type().is_symlink(),
         Err(_) => true,
     }
 }
@@ -260,7 +239,7 @@ fn read_no_follow(base: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
     let mut cur = base.to_path_buf();
     for part in rel.split(['\\', '/']).filter(|s| !s.is_empty()) {
         cur.push(part);
-        if is_link_or_reparse(&cur) {
+        if is_link_or_junction(&cur) {
             return None;
         }
     }
