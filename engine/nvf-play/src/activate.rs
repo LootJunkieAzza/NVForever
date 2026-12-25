@@ -1150,6 +1150,13 @@ impl SipPace {
         drink
     }
 
+    /// A script refused the drink (`ShowOff:OnPreActivate`): nothing was drunk, so there is
+    /// no sip to wait out and the hold does not ask again each second [design, #9280: a
+    /// mod that fills a bottle instead does so once a press].
+    pub fn refused(&mut self) {
+        self.last = None;
+    }
+
     /// Activate let go or the crosshair off the water: a hold no longer goes on drinking.
     pub fn release(&mut self) {
         if let Some((_, at)) = self.last {
@@ -1440,7 +1447,10 @@ pub(crate) fn activate(
         }
     }
     // Code Mods 0.2 Phase 2C: custom `[E]` activator prompts & programmatic dialogue roots.
-    if let Some(ref bridge2c) = p2c {
+    // A teammate keeps its companion wheel instead: E opens the wheel (its authored
+    // commands stay) and the wheel's Talk opens the dialogue root (#9728).
+    let wheel_first = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.has_companion_wheel(FormId(t.form_id)));
+    if let Some(bridge2c) = p2c.as_deref().filter(|_| !wheel_first) {
         let base_id = sim.base_of(t.form_id).map(|f| f.0);
         let guest_ref_id = bridge2c.resolve_bridge_ref(t.form_id);
         if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
@@ -1691,6 +1701,9 @@ pub(crate) fn activate(
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
+            if t.action == Action::Drink {
+                sips.refused();
+            }
             log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
             return;
         }

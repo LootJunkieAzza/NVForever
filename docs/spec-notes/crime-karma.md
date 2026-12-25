@@ -466,7 +466,8 @@ samples (4 frames apart). The player does not lie down first.
   [documented: "A corner message is shown in game indicating the change"].
 - Killing [documented for evil: the setting's name]: an Evil NPC gives
   +`fKarmaModKillingEvilActor` (+100), a Very Evil NPC gives
-  +`fKarmaModKillingVeryEvilActor` (+2 in `FalloutNV.esm`), a Very Good NPC takes −100,
+  +`fKarmaModKillingVeryEvilActor` (+2, the running game's value; no master has the record
+  [observed: 2026-12-23, `fnvtool esm decode --edid` and `esm inventory`]), a Very Good NPC takes −100,
   a Good NPC takes −50 (half of `fKarmaModKillingEvilActor`, hostile or not), Evil
   creatures give 0, and a templated NPC with 0 own ACBS karma (`PrimmRubyNash`) gives 0
   [observed: §4.1 capture o6_02 and 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8p2_31_kill_karma_all_alignments`
