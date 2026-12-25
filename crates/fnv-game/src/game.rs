@@ -286,6 +286,13 @@ fn one_script_package<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<F
     })
 }
 
+/// `RefExtra::put_from`: two places, each a cell and a position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PutFrom {
+    pub from: (FormId, [f32; 3]),
+    pub to: (FormId, [f32; 3]),
+}
+
 /// Per-reference state the Layer 4 world does not keep.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefExtra {
@@ -397,6 +404,11 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// Where the actor stood when it was put at the place of a package no door leads to,
+    /// and where that was (cell, position): from there it goes back the same way, as no
+    /// door leads back either (`fnv_ai`, packages.md §11, issue #2405).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub put_from: Option<PutFrom>,
     /// The actor reached the location of a current package whose type has no done state
     /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
     /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
@@ -1493,6 +1505,10 @@ pub struct PlayerState {
     /// a script clears them [design].
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub enemy_of_script: BTreeSet<FormId>,
+    /// The karma was held to its limits when this was saved. Absent in saves from before
+    /// #9148, whose karma may lie beyond them (`Game::limit_saved_karma`).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub karma_limited: bool,
     /// Factions the player has been expelled from (SetPCExpelled / GetPCExpelled)
     /// [documented: GECK wiki SetPCExpelled, GetPCExpelled].
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
@@ -1531,6 +1547,9 @@ pub struct PlayerState {
     /// sits out (`crate::coop_questlines::QuestSync`; docs/design/coop-quest-sync.md).
     #[serde(skip_serializing_if = "crate::coop_questlines::QuestSync::is_empty", default)]
     pub quest_sync: crate::coop_questlines::QuestSync,
+    /// What this character was paid of its hosts' awards (`crate::coop_rewards::CoopAwards`).
+    #[serde(skip_serializing_if = "crate::coop_rewards::CoopAwards::is_empty", default)]
+    pub coop_awards: crate::coop_rewards::CoopAwards,
     /// SetPCCanUsePowerArmor.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub power_armor: bool,
@@ -2792,6 +2811,8 @@ pub struct Game<'a> {
     pub coop_trigger_spent: BTreeSet<(FormId, FormId)>,
     /// The perk trigger run now and the player it runs for (`Game::ref_blocks`).
     pub(crate) coop_trigger_run: Option<(FormId, FormId)>,
+    /// While a guest runs a periodic quest script and its synchronous stage results.
+    pub guest_quest_pass: bool,
     /// This game is a co-op guest's (`crate::coop`): the host runs the world and its
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
@@ -2910,6 +2931,11 @@ pub struct Game<'a> {
     /// Claimed stages are being replayed (`Game::replay_claims`): rewards to the player
     /// are muted.
     pub coop_replaying: bool,
+    /// [design] Replayed quests awaiting their first GameMode run (#8804).
+    /// All coop_replaying gates apply throughout that call, including nested scripts:
+    /// player AddItem, ShowMessage and StartConversation are suppressed, SayTo diverted.
+    /// Saved with the world in case the player saves before a quest's delay expires.
+    pub coop_replay_hold: BTreeSet<FormId>,
     /// How many SayTo lines deep the replay is (`Game::coop_replay_say_to`). Not saved.
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
@@ -3611,6 +3637,8 @@ pub struct GameSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_sequence_floor: Option<u32>,
     pub quests: BTreeMap<FormId, QuestState>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub coop_replay_hold: BTreeSet<FormId>,
     pub instances: Vec<(InstKey, Instance)>,
     pub extra: BTreeMap<FormId, RefExtra>,
     pub player: PlayerState,
@@ -4780,6 +4808,7 @@ impl<'a> Game<'a> {
             coop_player_vars: BTreeMap::new(),
             coop_trigger_spent: BTreeSet::new(),
             coop_trigger_run: None,
+            guest_quest_pass: false,
             coop_guest: false,
             coop_skip_weapon_checks: false,
             coop_no_friendly_fire: false,
@@ -4819,6 +4848,7 @@ impl<'a> Game<'a> {
             coop_line: None,
             coop_source: None,
             coop_replaying: false,
+            coop_replay_hold: BTreeSet::new(),
             coop_replay_depth: 0,
             coop_presence: Default::default(),
             coop_places: Default::default(),
@@ -5154,6 +5184,8 @@ impl<'a> Game<'a> {
         self.clear_console_locals();
         // IsNewGame (`crate::nvse_unlisted2`): until a save is loaded.
         self.other.unlisted2.new_game = true;
+        // Its karma starts within the limits (`crate::crime`, #9148).
+        self.player.karma_limited = true;
         // Placed corpses (Base Health 0) lie dead from the start.
         self.lay_out_corpses();
         let start: Vec<FormId> = self.data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
@@ -5236,6 +5268,7 @@ impl<'a> Game<'a> {
         let s = self.quest(q);
         if s.running {
             s.running = false;
+            self.coop_replay_hold.remove(&q);
             self.emit(EventKind::QuestStopped { quest: q });
             (crate::ext_calls::EXTENDER.quest_event)(self, q, false);
         }
@@ -5294,13 +5327,20 @@ impl<'a> Game<'a> {
             self.start_quest(q);
         }
         let qst = self.quest(q);
-        qst.stages_done.insert(stage);
+        let repeated = !qst.stages_done.insert(stage);
+        let running = qst.running;
         if let Some(cur) = qst.current_stage {
             if stage >= qst.stages_done.iter().next_back().copied().unwrap_or(stage) {
                 qst.current_stage = None;
             } else if stage > cur {
                 qst.current_stage = Some(stage);
             }
+        }
+        // Replaying a repeatable stage can restart a helper without changing stages_done.
+        if repeated && running && self.coop_replaying
+            && def.script.and_then(|s| data.enabled_script(s)).is_some_and(|u| u.has_block(event::GAME_MODE))
+        {
+            self.coop_replay_hold.insert(q);
         }
         // Joint progression: the guests here claim it (`crate::coop_joint`).
         self.coop_joint_stage(q, stage);
@@ -7518,7 +7558,19 @@ impl<'a> Game<'a> {
         // A quest's script, or an object's that names a quest, hands out to co-op guests
         // (`crate::coop_rewards::RewardLedger::open_script`).
         let opened = self.coop_rewards.on && self.open_coop_script(key, script);
+        // Normal ticks and waited hours both dispatch here. A blocked or waiting
+        // script has not yet seen the stage, even when its delay has elapsed.
+        let held = match key {
+            InstKey::Quest { quest } if event == event::GAME_MODE && self.coop_replay_hold.contains(&quest) => Some(quest),
+            _ => None,
+        };
+        let outer = self.coop_replaying;
+        self.coop_replaying |= held.is_some();
         let ran = self.run_blocks(key, script, event, subject, ctx, false);
+        self.coop_replaying = outer;
+        if let Some(q) = held.filter(|_| ran) {
+            self.coop_replay_hold.remove(&q);
+        }
         if opened {
             self.coop_rewards.close_script();
         }
@@ -7554,11 +7606,13 @@ impl<'a> Game<'a> {
         if self.script_blocked(key, script, event) {
             return false;
         }
+        let outer_quest_pass = self.guest_quest_pass;
+        let quest = matches!(key, InstKey::Quest { .. });
+        self.guest_quest_pass |= self.coop_guest && quest && matches!(event, event::GAME_MODE | event::MENU_MODE);
         let mut ran = false;
         let message_mode = event == event::MENU_MODE
             && matches!(subject, Some(Value::Num(code)) if code == f64::from(menus::MESSAGE));
-        let defer_self_cast = matches!(key, InstKey::Quest { .. })
-            && (event == event::GAME_MODE || message_mode);
+        let defer_self_cast = quest && (event == event::GAME_MODE || message_mode);
         let queued_casts = self.quest_self_casts.len();
         let coded = |b: &&Block| !coded_only || b.params.as_ref().is_some_and(|p| !p.is_empty());
         for (i, b) in unit.program.blocks.iter().enumerate().filter(|(_, b)| b.event == event && coded(b)) {
@@ -7611,6 +7665,7 @@ impl<'a> Game<'a> {
                 self.cast_on_self(FormId::PLAYER_REF, spell);
             }
         }
+        self.guest_quest_pass = outer_quest_pass;
         ran
     }
 
@@ -10300,6 +10355,14 @@ impl<'a> Game<'a> {
     /// `actor` activates `target`. A destroyed door or activator
     /// ([`Game::activation_refused`]) does nothing: no default action, no OnActivate.
     pub fn activate(&mut self, actor: FormId, target: FormId, mode: ActMode) -> Result<serde_json::Value, String> {
+        // Activation callbacks and the reference block run as part of the activation.
+        let outer = std::mem::take(&mut self.guest_quest_pass);
+        let result = self.run_activation(actor, target, mode);
+        self.guest_quest_pass = outer;
+        result
+    }
+
+    fn run_activation(&mut self, actor: FormId, target: FormId, mode: ActMode) -> Result<serde_json::Value, String> {
         // A door's block letting the NPC that walks through it go on (`crate::npc_doors`):
         // the extender heard that attempt before the block ran, so this `Activate` is the
         // same activation and is not heard twice [design, #2123].
@@ -12011,6 +12074,7 @@ impl<'a> Game<'a> {
             persistent_overrides: BTreeMap::new(),
             sim,
             quests: self.quests.clone(),
+            coop_replay_hold: self.coop_replay_hold.clone(),
             instances: self.instances.iter()
                 .filter(|(key, _)| match **key {
                     InstKey::Ref { reference } | InstKey::Item { holder: reference, .. } => !self.world.is_transient_reference(reference),
@@ -12143,6 +12207,7 @@ impl<'a> Game<'a> {
         // An older save's `persistent_overrides` is not applied: a load reads the authored
         // persistence again, as the original's does [observed: o46e2_setpersistent_reload_7902].
         g.quests = s.quests.clone();
+        g.coop_replay_hold = s.coop_replay_hold.clone();
         g.instances = s.instances.iter().cloned().collect();
         // A start-game-enabled quest the save has no entry for came with a plugin added
         // since the game was saved (every game starts them all, `Game::new_game`, and an
@@ -13567,10 +13632,8 @@ impl Host for Exec<'_, '_> {
         // Engine-default UI string GMSTs (e.g. `sInventoryWeight`, `sInventoryCaps`) may not
         // appear as GMST records in ESMs; fall back to `fnv_ui::strings::BUILT_IN` so
         // `GetStringSetting` agrees with the menu writers (`ui_loading::game_string`) [design, #6704].
-        fnv_ui::strings::BUILT_IN
-            .iter()
-            .find(|(k, _, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v, _)| XVal::Str((*v).to_string()))
+        // In the language chosen, as those writers show them (#6511).
+        fnv_ui::strings::shown(name).map(|v| XVal::Str(v.to_string()))
     }
 
     fn objective_text(&mut self, quest: u32, index: i32) -> Option<String> {
