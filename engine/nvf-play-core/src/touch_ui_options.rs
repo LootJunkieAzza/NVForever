@@ -28,7 +28,7 @@ impl Retirements {
     pub fn take(&mut self) -> Self { std::mem::take(self) }
 }
 
-pub(crate) fn install(app: &mut App) {
+pub fn install(app: &mut App) {
     if !app.is_plugin_added::<RetirementPlugin>() { app.add_plugins(RetirementPlugin); }
 }
 struct RetirementPlugin;
@@ -45,7 +45,7 @@ fn bit(feature: Feature) -> u8 {
     match feature { Feature::Terminal => 1, Feature::Companion => 2, Feature::Lockpick => 4, Feature::Dialogue => 8 }
 }
 
-pub(crate) fn retire(world: &mut World, feature: Feature, window: Option<Entity>, ids: &[u64]) {
+pub fn retire(world: &mut World, feature: Feature, window: Option<Entity>, ids: &[u64]) {
     let mut pending = world.resource_mut::<Retirements>();
     pending.changed |= bit(feature);
     pending.barrier |= bit(feature);

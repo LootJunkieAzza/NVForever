@@ -19,6 +19,7 @@ test = false
 [dependencies]
 bevy.workspace = true
 nvf-assets.workspace = true
+nvf-play-core.workspace = true
 fnv-nif.workspace = true
 fnv-esm.workspace = true
 fnv-world.workspace = true
@@ -91,11 +92,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # winit and wgpu-hal's Metal backend already build. MIT.
 [target.'cfg(target_os = "macos")'.dependencies]
 rfd = { version = "0.15", default-features = false }
-
-# Linux: the same crate Bevy's clipboard builds (X11, and Wayland through its data-control
-# feature), no second copy (docs/design/dependencies.md). Text only: no image-data.
-[target.'cfg(target_os = "linux")'.dependencies]
-arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 
 [features]
 # nvforever's `dev-aids`: the developer aids kept out of release builds

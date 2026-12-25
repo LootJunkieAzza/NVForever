@@ -4,7 +4,7 @@ source = "issue #1631: the second half of the UI scale round trip: the next star
 areas = ["hud", "settings"]
 paths = [
   "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/settings.rs", "engine/nvforever/src/settings.rs",
-  "engine/nvf-play/src/hud*.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/reticle.rs",
+  "engine/nvf-play/src/hud*.rs", "engine/nvf-play-core/src/hud_probe.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/reticle.rs",
   "engine/nvf-play/src/xp_meter.rs", "engine/nvf-play/src/radiation.rs", "engine/nvf-play/src/compass.rs",
   "engine/nvf-play/src/tiles/draw.rs", "crates/fnv-game/src/ui_hud.rs", "crates/fnv-game/src/ui_hud/**",
 ]

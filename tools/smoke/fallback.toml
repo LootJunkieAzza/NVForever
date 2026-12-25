@@ -242,6 +242,10 @@ dir = "engine/nvf-play"
 baseline = ["load-phases-goodsprings", "tiles-hud-hardcore", "tiles-container", "save-write", "save-load", "pause-mods-page"]
 
 [[crate]]
+dir = "engine/nvf-play-core"
+baseline = ["load-phases-goodsprings", "tiles-hud-hardcore", "save-load"]
+
+[[crate]]
 dir = "engine/nvf-rtgi"
 baseline = ["rtgi-entry-start", "rtgi-window-goodsprings"]
 
