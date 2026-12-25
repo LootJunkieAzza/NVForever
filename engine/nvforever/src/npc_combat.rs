@@ -134,6 +134,14 @@
 //!   creature's key, combo window and clip end are divided by its blow's attack speed (1
 //!   today), in the manner of the guns' `a:` key (#2739) [design, #2535 review].
 //!
+//! - **Swimming** (#7535): a melee fighter whose character swims strikes no blow, power
+//!   attacks and lunges included, and blocks none, until it wades or stands again
+//!   ([`fnv_combat::swim_melee`]) [observed: captures p55b_swim_*_7535]. It closes in and
+//!   stays in the fight. It reads the same swimming as the No Combat in Water hold
+//!   (`Motion::swimming`, its physics character's), so a fighter without a character this
+//!   frame fights as on land [hypothesis: rare in deep water, as a swimmer keeps its
+//!   character while it moves].
+//!
 //! - **Its combat style** (CSTY, `fnv_game::combat_style`; docs/design/combat-ai.md
 //!   §10.4) [documented: GECK wiki Combat Style]: Weapon Restrictions "Melee Only" has
 //!   it fight a gun-holder with its fists; the Ranged Weapon Max Range Mult scales the
@@ -590,6 +598,8 @@ struct Fighter {
     ranged: Option<RangedAttack>,
     /// Seconds to its next blow.
     strike_in: f32,
+    /// That it holds its blows while it swims was logged (`fnv_combat::swim_melee`).
+    swim_noted: bool,
     /// The trigger was pulled last frame (a semi-automatic weapon is let go between
     /// shots).
     pulled: bool,
@@ -648,6 +658,9 @@ struct Fighter {
     reach_hide: Option<ReachHide>,
     /// How long a gunman has had no line of fire on its target, seconds ([`GunShot`]).
     gun_blind_for: f32,
+    /// How long a melee fighter near its target has decided nothing, seconds
+    /// ([`stall_due`], #9837).
+    no_blow_for: f32,
     /// Its last melee blow's swing, for a combo (module notes).
     swing: Option<NpcSwing>,
     /// Its feet last frame and its horizontal velocity (units/s, game space), for a power
@@ -1317,6 +1330,26 @@ pub fn closing_speed(own: [f32; 2], target: [f32; 2], to: [f32; 2], cap: f32) ->
 /// A gunman that has not seen its target for this long says why in the log [engineering
 /// choice].
 const UNSEEN_LOG_SECONDS: f32 = 2.0;
+
+/// A melee fighter this near its target, units beyond its strike distance, that decides
+/// nothing (no blow, no hold, no block) for [`STALL_LOG_SECONDS`] says what keeps it, and
+/// again every [`STALL_LOG_AGAIN`] [design, #9837: a night stalker stood 45 s in a fight
+/// without a line of log].
+const STALL_LOG_NEAR: f32 = 256.0;
+const STALL_LOG_SECONDS: f32 = 5.0;
+const STALL_LOG_AGAIN: f32 = 15.0;
+
+/// Whether a stall that has lasted `now` seconds, `before` a frame ago, is logged.
+fn stall_due(before: f32, now: f32) -> bool {
+    let lines = |t: f32| if t < STALL_LOG_SECONDS { 0 } else { 1 + ((t - STALL_LOG_SECONDS) / STALL_LOG_AGAIN) as u32 };
+    lines(now) > lines(before)
+}
+
+/// What keeps a fighter from a blow, for the log: the texts of the `checks` that hold.
+fn stall_reasons(checks: &[(bool, String)]) -> String {
+    let held: Vec<&str> = checks.iter().filter(|c| c.0).map(|c| c.1.as_str()).collect();
+    if held.is_empty() { "nothing found".into() } else { held.join(", ") }
+}
 
 /// Why a gunman does not see its target (`Game::fighter_sees`), for the log: from the
 /// latest measurement `d` of the pair, and whether the target is `cloaked`.
@@ -2318,6 +2351,7 @@ pub(crate) fn fight(
                         firing_for: 0.0,
                         ranged,
                         strike_in: 0.0,
+                        swim_noted: false,
                         pulled: false,
                         blows: Vec::new(),
                         sights: false,
@@ -2350,6 +2384,7 @@ pub(crate) fn fight(
                         hide_moves: 0,
                         reach_hide: None,
                         gun_blind_for: 0.0,
+                        no_blow_for: 0.0,
                         range_held: None,
                         opened_fire: false,
                         maneuver_until: 0.0,
@@ -2465,9 +2500,10 @@ pub(crate) fn fight(
                             f.stats.flees += 1;
                             let side = battle.side_of(g, id);
                             battle.sides[side].flights += 1;
-                            // A coward the ratios alone would not send off says so.
+                            // A coward the ratios alone would not send off says so: they
+                            // send off only the hurt, so an unhurt one always does.
                             let by_ratio = check.personal || check.group_ratio.is_some_and(|r| fnv_game::combat_style::flees(r, check.threshold, fighter.confidence_mod));
-                            if check.rating <= 0 && !by_ratio {
+                            if check.rating <= 0 && (!by_ratio || health >= full) {
                                 info!("npc combat: {me_name} flees from {target_name}: its confidence is Cowardly (health {health:.0} of {full:.0})");
                             } else {
                                 let (kind, ratio) = if check.personal { ("personal survival", check.personal_ratio) } else { ("group", check.group_ratio) };
@@ -3369,8 +3405,15 @@ pub(crate) fn fight(
             }
             // It holds its fire while it uses a stimpak (`npc_stimpaks.rs`), and a creature
             // flagged No Combat in Water while it swims ("will not perform attacks in
-            // water" [documented: GECK wiki Animation Tab]).
-            let in_water_hold = g.no_combat_in_water(me) && g.motion(me).swimming;
+            // water" [documented: GECK wiki Animation Tab]); so does every melee fighter
+            // that swims (`fnv_combat::swim_melee`, #7535).
+            let swims = g.motion(me).swimming;
+            let melee_hold = fnv_combat::swim_melee::holds_blows(swims, !matches!(arm, Arm::Gun(_)));
+            let in_water_hold = melee_hold || (swims && g.no_combat_in_water(me));
+            if melee_hold && !fighter.swim_noted {
+                fighter.swim_noted = true;
+                info!("npc combat: {me_name} swims: it strikes no blow at {target_name} until it stands again (noted once a fight)");
+            }
             // Off its feet in a code mod's physical rig (`codemod_rig.rs`): no attack
             // until it stands again (code-mods-0.4-animation.md §6.5) [design].
             let rig_stunned = motion.as_deref().is_some_and(|m| m.stunned.contains(&id));
@@ -3864,6 +3907,36 @@ pub(crate) fn fight(
                         }
                     }
                     let decide = ready && (near || early.is_some()) && (feet[2] - tfeet[2]).abs() < 128.0 && fighter.strike_in <= 0.0;
+                    // Near its target and nothing decided for a while: what keeps it (#9837).
+                    // Not one that flees, hides or waits for its next blow.
+                    let (stall_before, strike_at) = (fighter.no_blow_for, f.own_strike.get(&id).copied().unwrap_or(want.1));
+                    let waits = decide || fleeing || fighter.strike_in > 0.0 || fighter.reach_hide.is_some() || away > strike_at + STALL_LOG_NEAR;
+                    fighter.no_blow_for = if waits { 0.0 } else { stall_before + dt };
+                    if stall_due(stall_before, fighter.no_blow_for) {
+                        let up = (feet[2] - tfeet[2]).abs();
+                        let cloaked = g.detection_pair(me, target).target_invisible;
+                        let why = stall_reasons(&[
+                            (!near, format!("out of its strike distance ({away:.0} units away, strikes within {strike_at:.0})")),
+                            (up >= 128.0, format!("{up:.0} units above or below it")),
+                            (!sees, format!("the target {}", unseen_reason(g.detection.get(me, target), cloaked))),
+                            (sees && fighter.seen_for < REACTION_SECONDS, "the target only just seen".into()),
+                            (!facing, format!("not facing it ({:.0}° off)", off.to_degrees())),
+                            (hold.is_some_and(|h| h.anim.stage != Stage::Drawn), "its weapon not drawn".into()),
+                            (staggering.is_some(), "staggering".into()),
+                            (idle_holds.is_some(), "an idle plays".into()),
+                            (hold_fire, "it holds its attacks".into()),
+                            (in_water_hold, "in water".into()),
+                            (rig_stunned, "off its feet".into()),
+                            (fighter.block.is_some() || clock < fighter.recoil_until, "blocking or recoiling".into()),
+                        ]);
+                        info!(
+                            "npc combat: {me_name} has begun no attack on {target_name} for {:.0} s: {why}; at ({:.0}, {:.0}, {:.0}), the target at ({:.0}, {:.0}, {:.0}), moving at {:.0} units/s, stops within {:.0}, post {}",
+                            fighter.no_blow_for, feet[0], feet[1], feet[2], tfeet[0], tfeet[1], tfeet[2],
+                            fighter.velocity[0].hypot(fighter.velocity[1]),
+                            want.0,
+                            g.awareness.tactics.posts.get(&me).map_or("none".to_string(), |p| format!("{:?}", p.kind)),
+                        );
+                    }
                     let mut blocks = false;
                     if decide && can_block && !rushing {
                         let chance = style.map_or(0.0, |s| melee_block_chance(s, under_attack));
@@ -5012,6 +5085,17 @@ mod tests {
     /// Out of reach (§24, #5260 review): a melee fighter or a creature hides; a gunman
     /// only when its gun cannot reach the target from where it stands.
     #[test]
+    fn a_stalled_fighter_says_what_keeps_it_after_a_while_and_now_and_then() {
+        let lines = |until: f32| (0..(until * 10.0) as usize).filter(|i| stall_due(*i as f32 * 0.1, (i + 1) as f32 * 0.1)).count();
+        assert_eq!([4.5, 6.0, 19.0, 21.0, 45.0].map(lines), [0, 1, 1, 2, 3]);
+        assert!(!stall_due(6.0, 0.0));
+        let checks = |a, b| stall_reasons(&[(a, "far".into()), (false, "in water".into()), (b, "turned".into())]);
+        assert_eq!(checks(true, true), "far, turned");
+        assert_eq!(checks(false, true), "turned");
+        assert_eq!(checks(false, false), "nothing found");
+    }
+
+    #[test]
     fn a_gunman_hides_from_a_target_out_of_reach_only_when_its_gun_cannot_reach_it() {
         // Not marked out of reach: nobody hides.
         assert!(!hides_out_of_reach(false, None));
@@ -5370,6 +5454,7 @@ mod tests {
             firing_for: 1.0,
             ranged: None,
             strike_in: 0.0,
+            swim_noted: false,
             pulled: false,
             blows: Vec::new(),
             sights: false,
@@ -5402,6 +5487,7 @@ mod tests {
             hide_moves: 0,
             reach_hide: None,
             gun_blind_for: 0.0,
+            no_blow_for: 0.0,
             range_held: None,
             opened_fire: true,
             maneuver_until: 0.0,

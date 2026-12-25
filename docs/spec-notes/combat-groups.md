@@ -108,8 +108,13 @@ town's side.
   awareness settlement. The reported NVForever reproduction is
   [issue #5181](https://github.com/LootJunkieAzza/NVForever/issues/5181).
 
-- **Scripted fights in co-op** [design, #8571]. Assistance and combat alarms ignore a
-  fight a script started against a player whom the actor would otherwise leave alone.
+- **Scripted fights in co-op** [design, #8571]. Assistance and combat alarms leave alone a
+  fight a script started against a player whom the actor would otherwise leave alone, until
+  the actor detects that player (combat-ai.md, "A fight a script gave", #9901). A guest's
+  stand-in counts as a player here and is detected by itself: allies join against the guest
+  the actor has detected, not yet against the host's player or another guest it has not. An
+  alarm held back about the host's player goes out about the guest it detected first.
+  An actor its script sends out of the fight leaves it for a guest too.
   An order on the host's player can account for a fight against a guest's stand-in, and
   an order can also name the stand-in directly. Grudges and Hurt alarms about the host
   or target guest count when checking for provocation. With shared faction standing
