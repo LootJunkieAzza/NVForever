@@ -54,6 +54,8 @@ const DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT: u32           = 1u <<
 const DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT: u32                  = 1u << 4u;
 // NVForever primary key light (#6217, light.rs `NvfPrimaryKeyLight`): outdoor sun/moon or interior key light.
 const DIRECTIONAL_LIGHT_FLAGS_NVF_PRIMARY_KEY_BIT: u32                  = 1u << 5u;
+// NVForever first-person arms shade light (#5883, light.rs `NvfArmsShade`): read only by SHADE_LIGHT arms.
+const DIRECTIONAL_LIGHT_FLAGS_NVF_ARMS_SHADE_BIT: u32                   = 1u << 6u;
 
 struct RectLight {
     color: vec4<f32>,
