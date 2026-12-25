@@ -1787,6 +1787,11 @@ and back again they rise by 2.8 within a step, which matches the band shift but 
 timing in game is not observed. Open: what places an arrival inside the band (−0.18 …
 +0.35), and the in-game rest band of a standing player over time.
 
+
+Other actors are no floor for a script's arrival: `PhysState::arrive_player` leaves out
+every actor's capsule and hit volume (`no_actors`), so a `SetPos` into a creature's body
+leaves the player at the asked place instead of on top of it, and a ghosted (`SetGhost 1`)
+or `tcl` actor never lifts the player either [design, #9267].
 ### 6.3 The player measured in game (`mv_trial`, unattended)
 
 Capture `tools/capture/jobs/mv_trial.steps.json` (2026-10-08, save `nvfdoc`: a level-1
