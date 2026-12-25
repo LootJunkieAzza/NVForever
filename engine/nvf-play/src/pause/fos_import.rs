@@ -203,8 +203,8 @@ fn convert(source: &Path, dir: &Path, context: Context) -> Result<Imported, Box<
         ..Default::default()
     };
     let converted = convert_fos(&fos, context.data, context.forms, context.refs, &options)?;
-    let body = serde_json::to_vec(&converted.body)?;
-    let verified: fnv_save::SaveBody<fnv_game::game::GameSnapshot> = serde_json::from_slice(&body)?;
+    let body = fnv_game::snapshot_serde::save_body_to_vec(&converted.body)?;
+    let verified = fnv_game::snapshot_serde::save_body_from_slice(&body)?;
     verified.game.check()?;
 
     let report = converted.report;
@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), bytes);
         assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), changed);
         assert_eq!(fs::read(source.with_extension("nvse")).unwrap(), b"authored cosave");
-        let (_, _, body) = fnv_save::read_body::<fnv_save::SaveBody<fnv_game::game::GameSnapshot>>(path).unwrap();
+        let (_, _, body) = fnv_game::snapshot_serde::read_save_body(path).unwrap();
         body.game.check().unwrap();
         assert!(matches!(
             list.import.status,
