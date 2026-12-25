@@ -321,7 +321,7 @@ the actor a script set on the player, and the player is the one attacked there. 
 on the House route the Legate's camp Securitrons (VHDSecuritronFaction, PlayerFaction
 Ally; Helps Allies) are each set on one of General Oliver's guards when the player picks
 the fight, and Oliver on the player with `StartCombat player` [documented:
-issue #2794, cited records] (a fight his own guards stay out of when the player has not hit him); by this rule,
+issue #2794, cited records] (a fight his own guards stay out of until he detects the player or the player hits him); by this rule,
 once its guard is down, a Securitron goes on to Oliver and the fifth guard [design; observer
 check 217 asks the original]. Smoke:
 `house-camp-securitron-assist`.
@@ -330,19 +330,43 @@ Goodsprings' settlers share GoodspringsFaction and have Assistance 2 [observed:
 `fnvtool actor values`], so shooting one brings the others that see it; Violet's dogs
 share FiendsFactionNV with her (Assistance 2), so they now join her fights.
 
-**A fight a script gave** (#2520): an ally's fight is taken up only when the ally was
-attacked. A StartCombat on the player, who has not hit the actor and whom it would leave
-alone otherwise (no grudge, no hostility by its records), is the actor's own: no ally
-takes it up and it sends no alarm (`Game::unprovoked_scripted_fight`; log `provocation:
-…'s allies stay out of its fight against the player: a script started it …`)
-[hypothesis: Assistance answers an ally being attacked; observer-checks.md question 180].
-The case: the Silver Rush intro ends with `VFSVanGraffCustomerREF.startcombat player`
-(INFO 0012423E); the customer (Cowardly, Unaggressive, Helps Nobody) is meant to run out
-on his OnStartCombat flee package, and his script's OnHit player alone sets the Van
-Graffs against the player (SCPT 0012424C) [observed: `fnvtool esm decode`]. Before,
-Jean-Baptiste took up the fight and his own OnStartCombat failed Birds of a Feather
-(VMS29a stage 200) on every first visit. Once the player hits him, the fight counts as
-provoked (his Hurt alarm) and his allies help as before.
+**A fight a script gave** (#2520, #9901): a StartCombat on the player, who has not hit the
+actor and whom it would leave alone otherwise (no grudge, no hostility by its records), is
+taken up by its allies only once the actor has itself detected the player. Before that
+nobody joins and its alarm waits (`Game::unprovoked_scripted_fight`; log `provocation: …'s
+allies stay out of its fight against the player: a script started it …`). In the original,
+at the Silver Rush with the player standing still [observed: captures
+obs_silver_rush_intro_01_alone, p55k, p55l, p55o, p55p, p55q, p55r, 2026-12-24]:
+
+| StartCombat on the player given to | It notices the player | Its allies | VMS29a |
+|---|---|---|---|
+| the intro's customer, in the scene (6 runs, 2 with Boone, 1 with ED-E) | 0.8 to 1.3 s after his fight has ended: the package his script gives him ends it after about 0.1 s | nobody joins | 0 |
+| a thug (2 runs) | within 0.3 s | the first at 0.4 s, all within about 1 s | 200 |
+| the volunteer, made brave (2 runs) | after 7.5 to 7.7 s | nobody before; the first 0.1 to 0.3 s after | 200 |
+| the volunteer as he is, cowardly (1 run) | never in a fight of 5.7 s | nobody | not noted |
+
+That the actor's own detection is what decides is [hypothesis]. In ours:
+
+- **Detected** is a measurement after the order, not the band StartCombat writes itself so
+  that the fight starts (`Awarenesses::found_out`), and counts once the actor's
+  OnStartCombat blocks have run, since these may take it out of the fight [design].
+- **Running out**: an actor such an order alone set on the player, on a package its script
+  gave it (AddScriptPackage) with Continue During Combat, leaves the fight 0.1 s after it began, with
+  nobody drawn in, whether or not it detected the player by then; its package moves it on
+  (log `provocation: … leaves the fight a script gave it 0.1 s after it began`, then
+  `… detects the player … s after it left its fight`). A second later he notices the player,
+  so a fight that ended late would bring the Van Graffs in. The customer
+  (VFSVanGraffCustomerREF; the order is INFO 0x0012423E, the package 0x00124270, a Travel
+  package) [observed: the first row; the type and flag: FalloutNV.esm PACK PKDT, `fnvtool esm
+  decode`]. Any type counts but Ambush, Use Weapon and Guard, which fight themselves
+  [design]; an ordinary package with the flag does not: such actors fight on their way. Hit by the player, he stays in it and his allies help him; his script's
+  OnHit (SCPT 0x0012424C) sets the Van Graffs against the player besides.
+- **The player's companions** stand for the player here: the actor is after them by its
+  order alone, so its allies do not take a companion for its attacker, unless the companion
+  hit it [design].
+
+Before #2520 Jean-Baptiste took up the customer's fight and his own OnStartCombat failed
+Birds of a Feather (VMS29a stage 200) on every first visit.
 
 ### 10.3.1 An Evil faction's area (#1538, owner decision 2026-11-13)
 
@@ -666,7 +690,8 @@ a way that stops short.
 
 - **Cowards**: a Cowardly fighter (confidence 0, not raised in this fight) that is not
   frenzied flees at once, hurt or not, whatever the ratios (`Game::always_flees`; log
-  `npc combat: … flees from …: its confidence is Cowardly`) [documented: Confidence,
+  `npc combat: … flees from …: its confidence is Cowardly`; one the ratios would send off
+  too says so only once it is hurt) [documented: Confidence,
   "Cowardly … I will always flee from combat"; hypothesis: from the fight's start]. A
   package that continues during combat still has it first (alert.md §5.2); the flight
   takes over where the package lets go. Before (#2520), a foe that does no damage (an
@@ -2101,6 +2126,13 @@ its blows), `crippled-torso-arms` (the player is held).
   from a power attack's clip: after the ghoul's lunge (hit at 0.67 s) its blow on the run
   had begun 232 units out by the lunge's time and missed.
 
+**A stall says why** (`npc_combat::stall_due`, #9837) [design]: a creature or melee fighter
+within 256 units beyond its strike distance that has decided nothing (no blow, hold or
+block, none due) for 5 s logs what keeps it, and again every 15 s: `… has begun no attack on
+… for 5 s: not facing it (80° off), …; at …, the target at …, moving at … units/s, stops
+within …, post …`. It changes nothing in the fight. A night stalker once stood 45 s without
+a line of log; the cause is not known.
+
 ### 18.4 Creatures' weapons (item 39, the nightkin's rebar club)
 
 Super mutants and nightkin are creatures (CREA type Super Mutant on
@@ -2583,7 +2615,11 @@ Combat is not a parity target; the rules are **[design]** unless tagged. Rules:
   condition kept). Ammunition is copied: one round of it is added to the fetcher's
   inventory and the source keeps its own. Then the weapon it went for is equipped. A
   fetch that has not arrived after 20 s, or whose item is gone, is dropped and the item
-  given up.
+  given up. An actor whose way has got no shorter for 2.5 s (`rearm::held_up`) while the
+  item is within its reach, 160 units horizontally and 192 up or down, takes it from where
+  it stands: what holds it up is what the item lies on [design, #9899: Violet pressed on a
+  rock 46 units from her ammunition until the 20 s were over]. It climbs to an item out of
+  reach from its way (actor-jumps.md §4).
 - **Fists** remain what an NPC fights with when nothing is usable and nothing is within
   reach.
 - **Not changed**: the weapon an actor starts with (the outfitting's rule by damage,
