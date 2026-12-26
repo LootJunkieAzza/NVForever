@@ -1550,6 +1550,20 @@ the hand-built HUD (the default) keeps:
   refreshes it when clipping resumes if its inputs changed. Each engine-owned
   dimension follows its last trait write serial. An explicit write takes ownership
   even when the numeric value stays the same.
+- [design, #9868] A runtime template's text under no clip at all (a script's AddTileFromTemplate,
+  as the distance text of the mod Just Visual Objectives, read from the mod's own shipped
+  prefab and from the script text inside its plugin; those files state no version: the latest
+  release on 2026-12-24, by the word of whoever ran it) also reads its measured height, and follows its string, as injected text does. The place of that text is computed from its own height (it
+  stands over the icon by it); without a height the text stood on the icon [observed:
+  2026-12-24, our own run: the text's width read 103 and its height was absent, the text and the
+  icon stood at the same y; with the height the text stands over the icon]. [hypothesis: the
+  original gives every text tile its height, as the HUD's own texts above show; a mod written for
+  it relies on that.] A row first measured under a clip keeps its height when the clipping stops
+  (the rule above), so such a row is not measured again as unclipped text. A text measured
+  unclipped loses its height when an ancestor starts to clip, as injected text does, and is
+  measured again when the clipping stops. Tests:
+  `tiles::hud_text_measure_tests::{unclipped_runtime_text_reads_its_height_and_follows_its_string,
+  unclipped_runtime_text_loses_its_height_when_an_ancestor_starts_to_clip}`.
 - Tests: `hud::{the_last_action_point_tick_stands_clear_of_the_upright,
   the_compass_keeps_the_heading_at_the_triangle, the_pieces_stand_inside_their_brackets}`,
   `compass_strip::{the_window_fades_out_at_its_right_end,
