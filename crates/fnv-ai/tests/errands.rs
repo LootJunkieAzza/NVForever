@@ -349,12 +349,15 @@ fn nav_split(gap: Option<usize>) -> NavGraph {
             triangles.push(Triangle { v: [a, c, d], edges: [tri(ii, jj, 0), tri(ii, jj + 1, 0), tri(ii - 1, jj, 0)], flags: 0, cover: 0 });
         }
     }
-    // A square of the gap keeps its triangles (their numbers count) but shrunk to nothing
-    // beside the floor: no neighbour leads there and no actor stands on it.
+    // A square of the gap keeps its triangles (their numbers count) but small and far below
+    // the floor: no neighbour leads there and no actor stands on it. (Not shrunk to one
+    // point: such a triangle counts as under every point of its bucket.)
+    let away = vertices.len() as u16;
+    vertices.extend([[-9000.0, -9000.0, -9000.0], [-8990.0, -9000.0, -9000.0], [-9000.0, -8990.0, -9000.0]]);
     for j in 0..gap.map_or(0, |_| n) {
         let t = (j * n + gap.unwrap()) * 2;
         for h in 0..2 {
-            triangles[t + h] = Triangle { v: [0, 0, 0], edges: [-1; 3], flags: 0, cover: 0 };
+            triangles[t + h] = Triangle { v: [away, away + 1, away + 2], edges: [-1; 3], flags: 0, cover: 0 };
         }
     }
     let m = NavMeshRecord { form_id: 1, vertices, triangles, ..Default::default() };
@@ -482,6 +485,62 @@ fn escorting_the_player(f: &Fixture, at: [f32; 3]) -> Sim<'_> {
     s.game.extra.entry(leader).or_default().script_package = Some(FormId(P_ESCORT_PLAYER));
     s.game.evaluate_package(leader);
     s
+}
+
+/// The place of an escort with no complete way (a gap in the navmesh, as a bridge not
+/// extended): it keeps the package, goes as far as the gap, stands there and looks for the
+/// rest now and then, not at every update; once there is a way it goes on (#10114).
+#[test]
+fn an_escort_without_a_complete_way_goes_as_far_as_there_is_one() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LEADER]);
+    s.nav = nav_split(Some(10));
+    let keep_up = |s: &mut Sim<'_>, seconds: usize| {
+        for _ in 0..seconds {
+            let at = s.feet(R_LEADER);
+            s.put(R_GUEST, [at[0] - 60.0, at[1], 0.0]);
+            s.run(1.0);
+        }
+    };
+    let leader = FormId(R_LEADER);
+    keep_up(&mut s, 30);
+    let stood = s.feet(R_LEADER);
+    assert!((900.0..1000.0).contains(&stood[0]) && stood[1] < 300.0, "by the gap, nearest the marker: {stood:?}");
+    let ev = s.events(R_LEADER);
+    assert_eq!(ev.iter().filter(|e| matches!(e, AiEvent::EscortNoWay { end: Some(_), .. })).count(), 1, "told once: {ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, AiEvent::Unreachable { .. } | AiEvent::Arrived { .. })), "{ev:?}");
+    // Two minutes of standing: 240 updates, a search every 16 seconds at most.
+    let looks = |s: &Sim<'_>| s.ai.agents[&leader].escort_no_way.unwrap().looks;
+    let before = looks(&s);
+    keep_up(&mut s, 120);
+    let looked = looks(&s) - before;
+    assert!((6..=10).contains(&looked), "{looked} searches");
+    assert_eq!(s.feet(R_LEADER), stood);
+    assert_eq!(s.game.current_package(leader), Some(FormId(P_ESCORT)));
+    assert!(!s.goal_met(R_LEADER));
+    // The gap closes.
+    s.nav = nav();
+    keep_up(&mut s, 40);
+    assert!(dist(s.feet(R_LEADER), [1850.0, 150.0, 0.0]) < 40.0, "{:?}", s.feet(R_LEADER));
+    assert!(s.goal_met(R_LEADER));
+    assert_eq!(s.ai.agents[&leader].escort_no_way, None);
+}
+
+/// The one it leads left behind on the way to the gap is waited for as on any escort, and
+/// the walk to the gap goes on when it comes up (#10114).
+#[test]
+fn an_escort_without_a_complete_way_still_waits_for_the_one_it_leads() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LEADER]);
+    s.nav = nav_split(Some(10));
+    s.run(15.0);
+    let ev = s.events(R_LEADER);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::EscortWaits { .. })), "{ev:?}");
+    let at = s.feet(R_LEADER);
+    assert!(at[0] < 500.0, "{at:?}");
+    s.put(R_GUEST, [at[0] - 60.0, at[1], 0.0]);
+    s.run(2.0);
+    assert!(s.feet(R_LEADER)[0] > at[0] + 50.0, "{:?}", s.feet(R_LEADER));
 }
 
 /// The player it leads is already near the destination, far more than the escort

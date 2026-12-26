@@ -787,6 +787,19 @@ not work" on Escort]:
   player standing still 352 units away, not on which side. A rerun with the player
   placed between the settler and the Atrium would settle it.
   The target's own count / distance (256, 800) is not used [hypothesis: unknown meaning].
+- **No complete way to its place yet** (#10114): the package is chosen and walked all the
+  same. Tale of Two Wastelands in the original, a fresh game with Rivet City's bridge never
+  extended, MQ05 set to stage 10 by script: Dad had his escort package 0x0CA77B at once,
+  walked it, stood 804 units ahead of a player left behind for some two minutes with the
+  package still his, and walked on with the player beside him [observed:
+  p82a_dad_leaves_the_pod_10114, the AI observer, 2026-12-26]. Not seen: him leaving the
+  vault, or whether the bridge's navmeshes were off. So how far he goes, and that he waits
+  there for the way, is [hypothesis]. Ours keeps the package, goes to the front of the first closed
+  door on the way, or else to the dry ground it can reach nearest the place (nearest a
+  load door that leads on to the place, for a place in another space;
+  `NavGraph::towards`), stands there, and looks for the rest after 2 seconds, doubled at
+  each failure up to 16 [design]. Travel, Sandbox, Sleep, chair and the other packages
+  are set aside as before (§11).
 - **Joining the target's fights** (since 2026-10-20 for Escort, since 2026-11-16 for
   Follow and Accompany too, #2793; `Game::escorts_assist` in `fnv_game::provocation`,
   called with `Game::call_allies`) [documented: Category:Packages, Defensive Combat, "The

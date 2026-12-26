@@ -4701,6 +4701,7 @@ impl Core {
                         | AiEvent::WeaponUseOver
                         | AiEvent::EscortWaits { .. }
                         | AiEvent::EscortOn { .. }
+                        | AiEvent::EscortNoWay { .. }
                         | AiEvent::FindGoes { .. }
                         | AiEvent::Found { .. }
                         | AiEvent::Bought { .. }
@@ -5230,6 +5231,11 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             n(package)
         ),
         AiEvent::EscortOn { target, .. } => format!("escorts {}: goes on", n(target)),
+        AiEvent::EscortNoWay { package, why, end } => format!(
+            "keeps its escort {} with no complete way yet ({why}); {}",
+            n(package),
+            end.map_or("stands and looks again".to_string(), |e| format!("goes as far as ({:.0}, {:.0}, {:.0}) and looks again", e.pos[0], e.pos[1], e.pos[2]))
+        ),
         AiEvent::FindGoes { package, object, length } => format!("finds {}: goes to it, {length:.0} units ({})", n(object), n(package)),
         AiEvent::Found { package, object, act } => format!("found {}: {} ({})", n(object), serde_json::to_value(act).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), n(package)),
         AiEvent::Bought { package, vendor, item, price } => format!("buys {} from {} for {price} caps ({})", n(item), n(vendor), n(package)),

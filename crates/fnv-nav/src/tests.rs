@@ -2457,3 +2457,46 @@ fn a_walker_a_rounding_outside_its_goal_radius_has_arrived() {
     f.next = 1;
     assert!(matches!(f.steer([goal[0] - 9.0, goal[1], 0.0]), Steer::Walk { .. }));
 }
+
+/// How far towards a place with no complete way ([`NavGraph::towards`], #10114).
+#[test]
+fn as_far_towards_a_place_as_there_is_a_way() {
+    let inside = Space::Interior(9);
+    // A bank, an island 400 units off, a small pond's worth of water at the bank's end,
+    // and a room a door of the island leads into.
+    let mut bank = grid(1, [0.0, 0.0], 6, 2, 100.0, &[], flat);
+    let wet: Vec<usize> = (0..bank.triangles.len()).filter(|&t| bank.triangles[t].v.iter().all(|&v| bank.vertices[v as usize][0] >= 500.0)).collect();
+    for t in wet {
+        bank.triangles[t].flags |= tri_flags::WATER;
+    }
+    let mut g = graph(&[(bank, W), (grid(2, [1000.0, 0.0], 3, 2, 100.0, &[], flat), W), (grid(3, [0.0, 0.0], 3, 3, 100.0, &[], flat), inside)]);
+    let p = PathParams::default();
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let island = Place { space: W, pos: [1250.0, 50.0, 0.0] };
+    let room = Place { space: inside, pos: [250.0, 250.0, 0.0] };
+    // In its own space: the dry ground nearest the place.
+    let end = g.towards(from, island, &p).unwrap();
+    assert!(end.space == W && (400.0..500.0).contains(&end.pos[0]), "{end:?}");
+    // The room: no door leads to it yet.
+    assert_eq!(g.towards(from, room, &p), None);
+    // A door on the island does: the ground nearest that door.
+    let (out, _) = g.nearest(W, [1050.0, 150.0, 0.0], 64.0).unwrap();
+    let (into, at) = g.nearest(inside, [50.0, 50.0, 0.0], 64.0).unwrap();
+    g.doors.insert(out, vec![crate::graph::DoorEdge { door: 7, to_door: 8, arrival: at, arrival_heading: 0.0, to: into, door_at: None }]);
+    g.doors_into.insert(into, vec![(out, 0)]);
+    g.compute_areas();
+    assert!(g.find_path(from, room, &p).is_err());
+    let end = g.towards(from, room, &p).unwrap();
+    assert!(end.space == W && (400.0..500.0).contains(&end.pos[0]), "{end:?}");
+    assert!(g.find_path(from, end, &p).is_ok());
+    // The island switched off as well: the door still says where the way would go on.
+    assert!(g.set_enabled(2, false));
+    g.compute_areas();
+    assert_eq!(g.towards(from, room, &p).unwrap().space, W);
+    // On the island with the door locked: in front of the door.
+    assert!(g.set_enabled(2, true));
+    g.compute_areas();
+    g.set_door_lock(7, Some(crate::graph::DoorLock { level: 255, key: None }));
+    let end = g.towards(island, room, &p).unwrap();
+    assert!(end.space == W && (end.pos[0] - 1050.0).hypot(end.pos[1] - 150.0) < 100.0, "{end:?}");
+}
