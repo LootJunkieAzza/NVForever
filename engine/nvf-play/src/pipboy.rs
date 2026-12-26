@@ -996,6 +996,9 @@ fn sync_pipboy_lowering_before_scripts(
 #[cfg(test)]
 mod mode_transition_tests;
 
+#[cfg(test)]
+mod objective_after_load_tests;
+
 pub mod script_toggle;
 
 /// ResetPipboyManager (`fnv_game::functions::ui::reset_pipboy_manager`): the Pip-Boy's

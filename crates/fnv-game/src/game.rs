@@ -5378,7 +5378,6 @@ impl<'a> Game<'a> {
                     tracing::info!("quest: {q} stage {stage} completes it; its Next Quest {next} becomes the active quest");
                     self.ui.active_quest = Some(next);
                     self.ui.active_quest_count += 1;
-                    self.refresh_current_objective();
                 }
             }
             if e.flags & STAGE_FAIL != 0 && was_completed {
@@ -5465,6 +5464,7 @@ impl<'a> Game<'a> {
         if will_complete {
             (crate::ext_calls::EXTENDER.showoff_on_complete_objective)(self, q, index);
         }
+        let first_touch = !self.quests.get(&q).is_some_and(|s| s.objectives.contains_key(&index));
         let o = self.quest(q).objectives.entry(index).or_default();
         let (d0, c0) = (o.displayed, o.completed);
         if let Some(d) = displayed {
@@ -5477,6 +5477,10 @@ impl<'a> Game<'a> {
             o.completed = c;
         }
         let (d1, c1) = (o.displayed, o.completed);
+        if first_touch {
+            // the objective first touched most recently [hypothesis: #9930]
+            self.other.last_current_objective = index;
+        }
         if displayed.is_some() && d0 != d1 {
             self.emit(EventKind::ObjectiveDisplayed { quest: q, index, on: d1 });
         }
@@ -5488,16 +5492,14 @@ impl<'a> Game<'a> {
             let silent = !d1 || self.quest(q).completed;
             self.emit(EventKind::ObjectiveCompleted { quest: q, index, on: c1, silent });
         }
-        self.refresh_current_objective();
         true
     }
 
-    /// Update `other.last_current_objective` from the active quest's open displayed
-    /// objective whenever quest or objective state changes, retaining the last value
-    /// when no open objective remains [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN
-    /// 57.30, w6d9p2_05_getcurrentobjective_details; hypothesis: lowest-index tie-break
-    /// when multiple objectives are displayed, since `w6d9p2_05` displayed `30` then `10`
-    /// where `10` is both lowest and most-recently-displayed].
+    /// Sets `other.last_current_objective` from the active quest's open displayed objective
+    /// with the lowest index, for state that is set up rather than played (an imported save,
+    /// a test's `Given`) [hypothesis: nothing was captured for it]. Played changes do not use
+    /// it: `GetCurrentObjective` answers the objective touched first most recently (the match
+    /// arm in `fnv-extender`'s `nvse_other.rs`).
     pub fn refresh_current_objective(&mut self) {
         if let Some(q) = self.ui.active_quest {
             if let Some((&i, _)) = self.quest_state(q).objectives.iter().find(|(_, o)| o.displayed && !o.completed) {
