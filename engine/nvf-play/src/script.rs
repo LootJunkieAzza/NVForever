@@ -850,6 +850,8 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
                 }
                 // The LAND default followed by any profile INIs and tweaks.
                 data.ini_texts = ini_texts();
+                // The co-op perks (fnv_game::coop_perks): NVForever's own records.
+                fnv_game::coop_perks::add(&mut data);
                 data
             }));
             info!("script build: the whole thread: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);

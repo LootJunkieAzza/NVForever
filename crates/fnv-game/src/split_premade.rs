@@ -5,11 +5,13 @@
 //! one trait and no other perk, its name, and what a new character carries on leaving Doc
 //! Mitchell's house ([`start_kit`]).
 //!
-//! The premades are data a code mod hands over ([`Premade`], by editor ID for the trait;
-//! Code Mods 0.4 `split-premades-v04`, #9735): the engine has none of its own, and with
-//! no mod registering any, player 2 has only player 1's current character to pick.
-//! [`well_formed`] is what a premade must be to be taken. What a premade starts with,
-//! and where, is the engine's, as it follows the game's own opening (below).
+//! The premades are data ([`Premade`], by editor ID for the trait): the engine's four
+//! ([`premades`]; the names and builds are [design]) and the ones code mods register
+//! beside them (Code Mods 0.4 `split-premades-v04`, #9735). [`offered`] is both together,
+//! as player 2 picks from them; a registered premade with the name of one of the four
+//! stands in its place, so a mod that registers the four offers none twice.
+//! [`well_formed`] is what a registered one must be to be taken. What a premade starts
+//! with, and where, follows the game's own opening (below).
 //!
 //! What is replaced is what [`GameSnapshot::with_character_of`] carries as the character:
 //! the player's actor (its inventory and S.P.E.C.I.A.L.), its extra state (actor value
@@ -33,7 +35,7 @@
 //! - it is out of character creation, and holds no control locks, menu or conversation
 //!   from player 1's game.
 
-use crate::actor_values::{self as av, ENERGY_WEAPONS, EXPLOSIVES, GUNS, LOCKPICK, MELEE_WEAPONS, UNARMED};
+use crate::actor_values::{self as av, ENERGY_WEAPONS, EXPLOSIVES, GUNS, LOCKPICK, MELEE_WEAPONS, REPAIR, SCIENCE, SNEAK, SPEECH, SURVIVAL, UNARMED};
 use crate::coop::Character;
 use crate::game::{GameSnapshot, RefExtra};
 use crate::quest::{ObjectiveState, STAGE_COMPLETE};
@@ -56,7 +58,34 @@ pub struct Premade {
     pub trait_edid: Option<String>,
 }
 
-/// The most premades taken, and the longest name (bytes).
+/// The engine's four, in the picker's order [design]. The traits' editor IDs
+/// [observed: FalloutNV.esm PERK records TriggerDiscipline, HeavyHanded,
+/// GoodNatured and SmallFrame, named "Trigger Discipline", "Heavy Handed", "Good Natured", "Small Frame"].
+pub fn premades() -> [Premade; 4] {
+    let p = |name: &str, special, tags, edid: &str| Premade { name: name.into(), special, tags, trait_edid: Some(edid.into()) };
+    [
+        p("Ranger", [5, 7, 5, 4, 5, 8, 6], [GUNS, SNEAK, SURVIVAL], "TriggerDiscipline"),
+        p("Bruiser", [8, 5, 8, 3, 4, 6, 6], [MELEE_WEAPONS, UNARMED, REPAIR], "HeavyHanded"),
+        p("Talker", [4, 5, 5, 8, 8, 5, 5], [SPEECH, SCIENCE, ENERGY_WEAPONS], "GoodNatured"),
+        p("Scout", [4, 6, 5, 4, 6, 7, 8], [SNEAK, EXPLOSIVES, LOCKPICK], "SmallFrame"),
+    ]
+}
+
+/// What player 2 picks from: the engine's four ([`premades`]), each replaced by a
+/// registered one of the same name (any case), then the other registered ones in the
+/// order they came. No two have the same name, as each names a save's file.
+pub fn offered(registered: &[Premade]) -> Vec<Premade> {
+    let mut all = premades().to_vec();
+    for r in registered {
+        match all.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&r.name)) {
+            Some(same) => *same = r.clone(),
+            None => all.push(r.clone()),
+        }
+    }
+    all
+}
+
+/// The most premades mods may register, and the longest name (bytes).
 pub const MAX_PREMADES: usize = 8;
 pub const MAX_NAME_BYTES: usize = 24;
 
@@ -301,7 +330,6 @@ pub fn well_formed(p: &Premade) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actor_values::{REPAIR, SCIENCE, SNEAK, SPEECH, SURVIVAL};
     use crate::common::*;
     use crate::{game::GameConfig, Game, GameData};
     use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -310,17 +338,26 @@ mod tests {
     use fnv_sim::{RefTable, SimConfig, World};
     use std::collections::HashMap;
 
-    /// Four premades as a mod would hand them over, for these tests: one tagged for
-    /// guns, one for melee and unarmed, one for energy weapons, one for explosives and
-    /// lockpicking.
-    fn premades() -> [Premade; 4] {
-        let p = |name: &str, special: [i32; 7], tags: [u16; 3], t: Option<&str>| Premade { name: name.into(), special, tags, trait_edid: t.map(str::to_owned) };
-        [
-            p("Test One", [5, 7, 5, 4, 5, 8, 6], [GUNS, SNEAK, SURVIVAL], Some("TriggerDiscipline")),
-            p("Test Two", [8, 5, 8, 3, 4, 6, 6], [MELEE_WEAPONS, UNARMED, REPAIR], Some("HeavyHanded")),
-            p("Test Three", [4, 5, 5, 8, 8, 5, 5], [SPEECH, SCIENCE, ENERGY_WEAPONS], None),
-            p("Test-4", [4, 6, 5, 4, 6, 7, 8], [SNEAK, EXPLOSIVES, LOCKPICK], Some("SmallFrame")),
-        ]
+    /// One as a mod would register it.
+    fn registered(name: &str) -> Premade {
+        Premade { name: name.into(), special: [5, 5, 5, 5, 5, 5, 10], tags: [GUNS, SPEECH, REPAIR], trait_edid: None }
+    }
+
+    #[test]
+    fn the_four_premades_are_well_formed_and_named_apart() {
+        assert!(premades().iter().all(well_formed));
+        let names: BTreeSet<_> = premades().iter().map(|p| p.name.to_lowercase()).collect();
+        assert_eq!(names.len(), 4);
+    }
+
+    /// Registered premades come beside the engine's four; the same name stands in place.
+    #[test]
+    fn registered_premades_are_offered_beside_the_engines_four() {
+        let names = |v: &[Premade]| v.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(offered(&[]), premades(), "no mod: the four as they are");
+        let all = offered(&[registered("Medic"), registered("talker")]);
+        assert_eq!(names(&all), ["Ranger", "Bruiser", "talker", "Scout", "Medic"]);
+        assert_eq!(all[2], registered("talker"), "the mod's build, once");
     }
 
     #[test]
@@ -471,7 +508,7 @@ mod tests {
         assert!(x.av_damage.is_empty() && x.spells.is_empty() && !x.abilities_given);
         assert_eq!(x.factions.get(&FormId(0x55)), Some(&1), "the world's faction ranks stay");
         let pl = &out.player;
-        assert_eq!(pl.name.as_deref(), Some("Test One"));
+        assert_eq!(pl.name.as_deref(), Some("Ranger"));
         assert_eq!((pl.level, pl.xp), (Some(1), 0.0));
         assert_eq!(pl.perks, BTreeMap::from([(FormId(1), 1)]));
         assert_eq!(pl.tag_skills, BTreeSet::from([GUNS, SNEAK, SURVIVAL]));

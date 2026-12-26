@@ -386,6 +386,7 @@ lapses whenever `allow_hosts` changes.*
 
 Owner ruling 2026-12-23: the co-op perks Healing Hands and Quack Surgeon leave the
 engine for the one code mod in the official source, and co-op does not rely on them.
+The engine keeps its two perk records until that mod can be installed (#9750).
 The engine's revive is a plain Stimpak revive. This section is what that mod needs
 from the engine to do what the two perks say. Built as designed below (#9740); the
 mod itself is not written yet.
@@ -456,7 +457,7 @@ engine as it is on main.
   picked: with no mod using it, the revive, the messages between games and frame time
   are as they are now.
 - The `perks` byte of the revive message stays on the wire, always 0, so the co-op
-  version does not change. `revive_perk::CURE_RADS` goes.
+  version does not change.
 - Bridges beside the subsystem: `engine/nvforever/src/coop/` for the events,
   `engine/nvf-play/src/coop_mates.rs` for the claim; the claim is cleared on save
   load, restart and when the session ends.
@@ -554,7 +555,7 @@ row on) it keeps the prompt and the press, so the two never show at once.
 ## 11d. `lang-v04`: a mod's own words in the chosen language (#6540) [design]
 
 - **Why:** the perks and the campfire words NVForever moved into a mod were shown in the
-  chosen language while they were the engine's (`fnv_util::words::tr`, `lang/*.toml`).
+  chosen language as the engine's own (`fnv_util::words::tr`, `lang/*.toml`).
   A mod had no such thing, so moving them would have made them English only.
 - **Files:** `assets/lang/<id>.toml` in the package, in the form of NVForever's own
   `lang/` files (`[words]`, `"English" = "translation"`). Under `assets/` because that
@@ -573,8 +574,11 @@ row on) it keeps the prompt and the press, so the two never show at once.
 ## 11e. `split-premades-v04`: split screen's premade characters as data (#9735) [design]
 
 - **What was content:** the four characters (names, S.P.E.C.I.A.L., tags, trait) in
-  `crates/fnv-game/src/split_premade.rs`. They are a mod's now (owner rulings
-  2026-12-22 and 2026-12-23); the engine has no premade of its own.
+  `crates/fnv-game/src/split_premade.rs`. They are to become a mod's (owner rulings
+  2026-12-22 and 2026-12-23). Until that mod can be installed the engine keeps its four
+  and offers the registered ones beside them (`split_premade::offered`): one with the
+  name of one of the four stands in its place, so the mod that registers the four
+  offers none twice.
 - **What stays the engine's:** building player 2's saves from player 1's newest save
   (`engine/nvforever/src/split.rs`), the start kit and Doc Mitchell's opening done. These
   follow the game's own opening and its data, and no code-mod API writes a save.
@@ -584,9 +588,8 @@ row on) it keeps the prompt and the press, so the two never show at once.
 - **Path:** `Phase2cCommand::RegisterPremade` → the registry bridge (at most 8, the same
   name again replaces the first, retired with its mod) → `Game::split_premades` on the
   next sync → `split.rs` `premade_saves`.
-- **With no mod registering any:** player 2's load list holds only "Current character"
-  (a copy of player 1's). Decided in the session without the owner; rule otherwise and
-  the engine would need a default of its own, which is what was moved out.
+- **With no mod registering any:** player 2's load list is as it was, the four and
+  "Current character" (a copy of player 1's).
 
 ## 11f. `actor-control-v04`: knocking an actor down and holding it (#7405) [design]
 

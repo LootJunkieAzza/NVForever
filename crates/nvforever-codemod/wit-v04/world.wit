@@ -1223,7 +1223,7 @@ interface lang-v04 {
 }
 
 // Gated by `content.define` (api = "0.4"). Gameplay tier (Wasm & Luau). Split
-// screen's premade characters as data (#9735): the engine has none of its own.
+// screen's premade characters as data (#9735), offered beside the engine's four.
 interface split-premades-v04 {
     use nvforever:api/types@0.1.0.{error};
 
@@ -1241,7 +1241,8 @@ interface split-premades-v04 {
     }
 
     // Offer `spec` to player 2 of a split-screen game. At most 8 a session; a
-    // second one of the same name replaces the first. They go with their mod.
+    // second one of the same name replaces the first, and one named as one of the
+    // engine's four stands in its place. They go with their mod.
     register-premade: func(spec: premade-def) -> result<_, error>;
 }
 

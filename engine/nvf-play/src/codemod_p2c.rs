@@ -3386,7 +3386,7 @@ mod tests {
             let script = world.resource::<crate::script::ScriptState>();
             script.rt.as_ref().unwrap().game.split_premades.iter().map(|p| (p.name.clone(), p.special[6])).collect()
         };
-        assert!(in_game(&mut world).is_empty(), "the engine has none of its own");
+        assert!(in_game(&mut world).is_empty(), "no mod registered any");
         register(&a, premade("One", 10));
         register(&b, premade("Two", 10));
         register(&a, premade("one", 9));

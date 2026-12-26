@@ -309,10 +309,25 @@ fn cell_events_follow_the_player() {
     assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*exit\""), f64::from(ROOM));
 }
 
+/// The co-op perks are offered at a level-up only in a co-op game: a single player game
+/// lists what the original does (`fnv_game::coop_perks`).
+#[test]
+fn the_co_op_perks_are_offered_only_in_a_co_op_game() {
+    let mut f = fixture();
+    fnv_game::coop_perks::add(&mut f.data);
+    let mut g = game(&f);
+    let coop = [fnv_game::coop_perks::HEALING_HANDS, fnv_game::coop_perks::QUACK_SURGEON];
+    let sheet = fnv_game::levelup::PerkSheet::of_player(&mut g, 10);
+    assert!(sheet.perks.contains(&FormId(PERK)), "the plugin's perk is offered");
+    assert!(coop.iter().all(|p| !sheet.perks.contains(p)), "no co-op perk out of a session");
+    g.coop_session = true;
+    let sheet = fnv_game::levelup::PerkSheet::of_player(&mut g, 10);
+    assert!(coop.iter().all(|p| sheet.perks.contains(p)), "both in a session");
+}
+
 /// A perk a code mod registered as "only in co-op" (`GameData::set_runtime_perk_coop_only`,
 /// Code Mods 0.4 `define-perk-v04`) is offered at a level-up only in a co-op game: a
-/// single player game lists what the original does. The engine has no such perk of its
-/// own (#6540).
+/// single player game lists what the original does.
 #[test]
 fn a_co_op_only_perk_is_offered_only_in_a_co_op_game() {
     let f = fixture();

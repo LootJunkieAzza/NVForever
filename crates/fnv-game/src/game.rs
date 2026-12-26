@@ -2578,9 +2578,9 @@ pub struct Game<'a> {
     /// The settings row "Light campfires" (`crate::campfire`): while it is off,
     /// [`Game::light_campfire`] does nothing. Off by default; the engine sets it.
     pub light_campfires: bool,
-    /// Split screen's premade characters, as code mods registered them
-    /// (`crate::split_premade`, Code Mods 0.4 `split-premades-v04`); the engine has none
-    /// of its own. Not part of a save: the mods register them again each session.
+    /// The premade characters code mods registered for split screen, beside the engine's
+    /// four (`crate::split_premade::offered`, Code Mods 0.4 `split-premades-v04`). Not
+    /// part of a save: the mods register them again each session.
     pub split_premades: Vec<crate::split_premade::Premade>,
     /// What scripts asked of the engine's combat (`crate::combat::CombatRequest`), for
     /// the engine to take.

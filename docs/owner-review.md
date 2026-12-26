@@ -1350,7 +1350,7 @@ NVForever's own compiler. Hooks for ESP scripts are a third option.
 
 ## Code mods: what moving NVForever's own content needs from you (2026-12-23)
 
-Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is built.
+Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668).
 
 - **Ruled 2026-12-23 (owner, in session): the co-op perks leave the engine like the
   minigames and extras.** Healing Hands and Quack Surgeon become a code mod in the
@@ -1367,8 +1367,11 @@ Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is bu
   - *The mod's licence is GPL-3.0-or-later*, as NVForever's, because its rules, words
     and translations came out of the engine (it had been MIT OR Apache-2.0, copied from
     the `hello` example).
-  - *With no mod registering premades, split screen's player 2 has only "Current
-    character"* (#9755): the engine keeps no default of its own.
+  - *The engine keeps its two co-op perks and its four premade characters for now*
+    (#9750, #9755): they go when the mod can be installed
+    (LootJunkieAzza/NVForever-Codemods#8). Until then what a mod registers comes beside
+    them; a premade with the name of one of the four stands in its place. Once they go,
+    split screen's player 2 has only "Current character" with no mod registering any.
   - *The engine's own campfire code is not taken out yet* (#9732): the mod's part has
     not been run in a game, and the smoke scenario `campfire-light-vanilla` also checks
     created lights and flames, so it has to be reworked with game data first.

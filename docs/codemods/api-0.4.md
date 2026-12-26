@@ -389,8 +389,8 @@ with no mod at all. A mod can do two things around it.
 
 ### 18. Premade characters for split screen (`split-premades-v04`, `content.define`)
 - `register-premade(spec)`: offer a ready-made character to player 2 of a split-screen
-  game. The engine has none of its own: with no mod registering any, player 2 picks
-  player 1's current character.
+  game, beside the engine's four and player 1's current character. One with the name of
+  one of the four (`Ranger`, `Bruiser`, `Talker`, `Scout`, in any case) stands in its place.
 - `spec`: `name` (letters, digits, spaces and hyphens, at most 24 bytes: it is part of a
   save's file name), `special` (seven values of 1 to 10 that add up to 40, Strength to
   Luck), `tags` (three different skills by actor value code, not Big Guns),
@@ -399,7 +399,7 @@ with no mod at all. A mod can do two things around it.
 - What a premade starts with and where is the engine's and follows the game's own
   opening: level 1, the kit a new character leaves Doc Mitchell's house with for its
   tags, outside that house with the opening done.
-- Luau: `nvf.split_premades_v04.register({ name = "Ranger", special = { 5, 7, 5, 4, 5,
+- Luau: `nvf.split_premades_v04.register({ name = "Medic", special = { 5, 7, 5, 4, 5,
   8, 6 }, tags = { 41, 43, 45 }, trait = "TriggerDiscipline" })`.
 
 ### 19. Laying an actor down (`actor-control-v04`, `game.write`)

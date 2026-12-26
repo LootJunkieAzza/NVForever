@@ -33,8 +33,9 @@
 //!   not start it and says why ([`split_refused`]). Whether a game is still running is read
 //!   from `/proc` ([`process_alive`]). Owning, stacking, the focus hand-back and the black
 //!   backdrop are Windows' only so far: on Linux the halves are two placed borderless windows.
-//! - **Characters**: player 2 plays one of the premades code mods registered (`fnv_game::split_premade`; the engine has none of its own) or a
-//!   copy of player 1's current character. Player 1's game writes those five saves into
+//! - **Characters**: player 2 plays one of the premades (`fnv_game::split_premade`: four, and
+//!   the ones code mods register beside them) or a copy of player 1's current character.
+//!   Player 1's game writes those saves into
 //!   player 2's home ([`premade_saves`], fresh each session, under the reserved names
 //!   `Premade - <Name>` and `Premade - Current character`) and starts player 2's on its
 //!   main menu, black, with the Load Game page up: its list of saves is the picker. Player
@@ -1484,8 +1485,8 @@ fn p1_session(
                         (Some(data), Some(sim), Some(play)) => {
                             let opening = fnv_game::split_premade::Opening::find(data, sim.refs);
                             let location = opening.outside.map(|o| nvf_play::console::place_name(&play.0, o.cell.0));
-                            // The premade characters are what code mods registered (#9735).
-                            let premades = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.split_premades.clone()).unwrap_or_default();
+                            // The four premades, and what code mods registered beside them (#9735).
+                            let premades = fnv_game::split_premade::offered(script.as_deref().and_then(|s| s.rt.as_ref()).map_or(&[], |rt| &rt.game.split_premades));
                             Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), opening, location, premades })
                         }
                         _ => None,
@@ -1656,13 +1657,12 @@ struct PremadeData {
     opening: fnv_game::split_premade::Opening,
     /// The name of the place outside Doc Mitchell's house, for the load list.
     location: Option<String>,
-    /// The premade characters code mods registered (`fnv_game::split_premade`,
-    /// Code Mods 0.4 `split-premades-v04`); the engine has none of its own.
+    /// The premade characters player 2 picks from (`fnv_game::split_premade::offered`).
     premades: Vec<fnv_game::split_premade::Premade>,
 }
 
 /// Starts player 2's game: this program again, joining this game's lobby for this PC
-/// ([`p2_join`]), in its own home on player 2's half. Its saves are the registered premades
+/// ([`p2_join`]), in its own home on player 2's half. Its saves are the premades
 /// ([`premade_saves`]), and it starts on its main menu, black, with the Load Game page up
 /// ([`p2_picker`]), so player 2 picks one there.
 fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) -> Result<std::process::Child, NotStarted> {
@@ -3520,8 +3520,9 @@ four
 
     #[test]
     fn generated_names_cannot_be_the_names_player_2s_game_gives_its_saves() {
-        // Names a mod may register (`fnv_game::split_premade::valid_name`).
-        let names = ["Test One", "Test-2", "x"];
+        // The four premades and names a mod may register (`split_premade::valid_name`).
+        let mut names: Vec<String> = fnv_game::split_premade::premades().map(|p| p.name).to_vec();
+        names.extend(["Test One", "Test-2", "x"].map(String::from));
         assert!(names.iter().all(|n| fnv_game::split_premade::valid_name(n)));
         let mut stems: Vec<String> = names.iter().map(|n| premade_stem(n)).collect();
         stems.push(continue_stem());
