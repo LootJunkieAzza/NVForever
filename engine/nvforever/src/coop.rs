@@ -2219,6 +2219,12 @@ impl Peer {
     /// Its state number `seq` heard at `now`, stamped by its own clock rather than when it
     /// came (`player_clock`, #6391). `speed`: how fast this game's clock runs (0: stopped).
     fn heard(&mut self, now: f32, speed: f32, seq: u32, state: PlayerState) {
+        // A loading pose is not a step towards the arrival point, even in one worldspace.
+        if self.newest().is_some_and(|s| s.loading() != state.loading() || s.place != state.place) {
+            self.samples.clear();
+            self.clock = Default::default();
+            self.was_moving = false;
+        }
         let at = self.clock.stamp(now, speed, seq, self.samples.back().map(|&(last, _)| last), self.way_to(&state));
         self.samples.push_back((at, state));
         while self.samples.len() > 16 {
@@ -6733,6 +6739,22 @@ mod tests {
             p.heard(at, 1.0, seq, s);
         }
         p
+    }
+
+    #[test]
+    fn arrival_does_not_continue_the_step_from_a_loading_pose() {
+        let mut p = Peer::default();
+        let place = Place::Exterior(7);
+        let mut loading = PlayerState::at(place, [0.0; 3], 0.0);
+        loading.more |= net::more_flag::LOADING;
+        p.heard(0.0, 1.0, 1, loading);
+        let arrival = PlayerState::at(place, [15.0, 0.0, 0.0], 0.0);
+        p.heard(0.05, 1.0, 2, arrival);
+        assert_eq!(p.drawn_at(0.15).unwrap().1, arrival.feet);
+        assert_eq!(p.hit_feet(0.15, place), Some(arrival.feet));
+        assert!(p.motion(0.15).is_none());
+        p.heard(0.1, 1.0, 3, PlayerState::at(place, [30.0, 0.0, 0.0], 0.0));
+        assert!(p.drawn_at(0.15).unwrap().1[0] > 30.0);
     }
 
     /// What is drawn of a player whose states come as `states` says (when, number, state),
