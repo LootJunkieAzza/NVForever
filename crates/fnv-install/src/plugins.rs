@@ -556,7 +556,7 @@ pub fn plugin_path_in(data: &Path, roots: &[PathBuf], name: &str) -> PathBuf {
 }
 
 /// The top entries of an MO2 profile's mod roots, read once instead of once per plugin
-/// (from forever-sunset e31025169).
+/// [design: speed-up with the same result as [`plugin_path_in`]].
 pub struct PluginRoots {
     data: PathBuf,
     roots: Vec<PathBuf>,
