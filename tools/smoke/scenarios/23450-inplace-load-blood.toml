@@ -1,6 +1,6 @@
 [[scenario]]
 name = "inplace-load-blood"
-source = "owner 2026-12-24: blood on the screen stayed after dying and loading (inplace_load.rs); loading a save in the same run must not keep the run before's screen blood"
+source = "found in our own play 2026-12-24 (not a maintainer report): blood on the screen stayed after dying and loading (inplace_load.rs); loading a save in the same run must not keep the run before's screen blood"
 note = "Splats are put on the screen, the game saved, the save loaded in the same run: the splats of the run before are cleared by the load"
 areas = ["save"]
 paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvf-play/src/screen_splatter.rs"]

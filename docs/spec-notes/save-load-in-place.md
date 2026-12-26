@@ -23,8 +23,7 @@ The run logs `load: not done in this run (<why>); starting NVForever again for <
 - a save made with another load order than the one running (the default builds that world);
 - a save that cannot be read (the default opens the main menu with its message);
 - a load asked from the main menu;
-- any load while a co-op lobby is open or joined ([design], the maintainer's request on the pull request: the peers and the world they share are not reset in place; this is not logged as 
-ot done in this run, the load simply goes to the hand-over);
+- any load while a co-op lobby is open or joined ([design], the maintainer's request on the pull request: the peers and the world they share are not reset in place; this is not logged as `not done in this run`, the load simply goes to the hand-over);
 - a failed restore.
 
 With the variable unset, nothing changes: the module installs nothing.
@@ -44,7 +43,7 @@ Smoke `inplace-load-memory` loads one save ten times in one run and prints one `
 
 - State that no system listed in section 1 resets stays as the run before left it. The scenarios below look for the cases found so far; others may exist [hypothesis].
 - With a creature placed on the player's spot before the save, the player ends 50 to 130 units from the saved spot after the load (smoke `inplace-load-creature`, positions -68319 to -68439 from -68375). The cause is not proven [hypothesis: the creature placed on the player's spot pushes it out when the world is built].
-- Blood on the screen stayed after dying and loading in place (owner report, 2026-12-24); section 1, step 6 clears it (smoke `inplace-load-blood`).
+- Blood on the screen stayed after dying and loading in place (found in our own play, 2026-12-24; not a report from the maintainer); section 1, step 6 clears it (smoke `inplace-load-blood`).
 - Co-op with an in-place load was not tried; it is not done (above).
 
 ## 5. Smoke scenarios
