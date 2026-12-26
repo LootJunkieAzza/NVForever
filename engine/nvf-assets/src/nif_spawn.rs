@@ -1919,8 +1919,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     }
     material.extension.add_whole = if adds_whole(props) { 1.0 } else { 0.0 };
     if let Some((e, cube, mask, mode)) = env {
-        // Light by the final alpha mode: only a blended window shape (glass) keeps #2462's
-        // unscaled term (`EnvAids::light_for`, #6255).
+        // Light by the final alpha mode: a blended window shape (glass) takes its own switch,
+        // the scene light by default like the rest (`EnvAids::light_for`, #6255, #8583).
         let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
@@ -2297,7 +2297,7 @@ pub(crate) fn build_mesh(data: &Struct) -> Result<Option<(Mesh, usize, StoredArr
 }
 
 /// Per-vertex joint indices and normalised weights (four influences per vertex).
-type SkinWeights = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+pub(crate) type SkinWeights = (Vec<[u16; 4]>, Vec<[f32; 4]>);
 
 /// Joint indices and weights per vertex from NiSkinData (top four influences) — desktop path.
 #[cfg(not(target_os = "android"))]
@@ -2402,6 +2402,11 @@ pub(crate) struct Skin {
 }
 
 impl Skin {
+    /// Per vertex, the joint indices (into `bones`) and their weights.
+    pub(crate) fn weights(&self) -> &SkinWeights {
+        &self.weights
+    }
+
     /// Add the joint attributes to `mesh`.
     pub(crate) fn insert_into(self, mesh: &mut Mesh) -> Vec<Mat4> {
         let (ji, jw) = self.weights;
@@ -2738,7 +2743,7 @@ mod tests {
         }
         assert!(added(display_to_linear(0.0044)) > 0.025, "the transfer before");
         // The shader does the same, and not where the colour is added in linear light.
-        let shader = include_str!("nif_material.wesl");
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
         assert!(shader.contains("@if(!ADD_LINEAR) if surface.emissive_rule.z > 1.5 {\n            vertex_light = pow(max(in.color.rgb, vec3(0.0)), vec3(2.2));"));
     }
 

@@ -4,7 +4,9 @@
 //!
 //! Shapes whose object or ancestors are hidden (flag bit 0), editor markers and helper
 //! geometry (see `Props::is_helper`) are dropped. Skinned shapes are drawn in their bind
-//! pose: their vertices are stored in the shape's own space (docs/spec-notes/nif.md §6).
+//! pose: their vertices are stored in the shape's own space (docs/spec-notes/nif.md §6). A
+//! reference posed from its `XRGD` draws them from its posed bones instead ([`ShapeSkin`],
+//! issue #8961).
 //!
 //! Models with an embedded `Idle` (or, failing that, `SpecialIdle`) sequence also get a
 //! [`Rig`]: their node hierarchy, spawned per reference so the sequence can move nodes
@@ -37,6 +39,8 @@ use std::sync::Arc;
 pub use fnv_world::alt_textures::AltTexture;
 mod attachment;
 pub mod geometry;
+mod posed_skin;
+pub use posed_skin::ShapeSkin;
 pub use attachment::ModelObject;
 
 #[derive(Debug, Clone)]
@@ -75,6 +79,10 @@ pub struct PreparedShape {
     /// The number of its block in the file, the same in every variant of the model
     /// ([`geometry`]).
     pub block: u32,
+    /// A skinned shape's skin and bind-pose mesh, for a reference that poses its bones
+    /// ([`ShapeSkin::posed`], issue #8961); `None` for unskinned shapes and skins whose
+    /// bones are not all nodes of the model.
+    pub skin: Option<Arc<ShapeSkin>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2351,6 +2359,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     out.nodes = nodes;
     out.particles = file.blocks.iter().any(|b| matches!(b.type_name.as_str(), "NiParticleSystem" | "BSStripParticleSystem"));
     let root = objects.iter().find(|o| o.parent.is_none()).map(|r| r.block);
+    // Only a model with Havok bodies can be posed from a reference's `XRGD`
+    // (nvf-play `clutter_pose`): the others keep no CPU copy of their skins (#8961).
+    let has_bodies = file.blocks.iter().any(|b| b.type_name.starts_with("bhkRigidBody"));
     if let Some(r) = root.and_then(|r| by_block.get(&r)) {
         out.root = affine(&r.transform);
     }
@@ -2565,16 +2576,21 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     let mut swap_of: HashMap<usize, &[Option<String>; 6]> = HashMap::new();
     if !swaps.is_empty() {
         let order = fnv_nif::scene::geometry_order(&objects);
-        let shapes: Vec<(usize, Option<&str>, usize)> =
-            objects.iter().filter(|o| !o.is_node).filter_map(|o| Some((o.block, o.name.as_deref(), *order.get(&o.block)?))).collect();
-        let named: Vec<(Option<&str>, usize)> = shapes.iter().map(|s| (s.1, s.2)).collect();
-        for e in swaps {
-            let to = fnv_world::alt_textures::targets(e, &named);
+        let (blocks, shapes): (Vec<usize>, Vec<fnv_world::alt_textures::ModelShape>) = objects
+            .iter()
+            .filter(|o| !o.is_node)
+            .filter_map(|o| {
+                let props = shape_props(&file, &dec, o, &by_block);
+                let diffuse = props.textures.first().map(String::as_str);
+                Some((o.block, fnv_world::alt_textures::ModelShape::new(o.name.as_deref(), *order.get(&o.block)?, props.skin, diffuse)))
+            })
+            .unzip();
+        for (e, to) in swaps.iter().zip(fnv_world::alt_textures::list_targets(swaps, &shapes)) {
             if to.is_empty() {
                 info!("{path}: texture swap: no shape {:?} (index {}) for texture set {:08X}", e.shape, e.index, e.texture_set);
             }
             for i in to {
-                swap_of.insert(shapes[i].0, &e.textures);
+                swap_of.insert(blocks[i], &e.textures);
             }
         }
     }
@@ -2711,8 +2727,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         if material.extension.env.x > 0.0 && material.extension.env_how.z > 0.5 {
             let over = if matches!(material.base.alpha_mode, AlphaMode::Premultiplied) { "over the blend" } else { "added" };
-            // Glass (blended) is unscaled by default, #2462's line; a window shape drawn
-            // opaque is scaled by the scene light (env_map.rs `EnvAids::light_for`, #6255).
+            // Every window shape is scaled by the scene light by default, glass (#8583) and
+            // opaque ones (#6255); `NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=off` leaves glass
+            // unscaled, #2462's line (env_map.rs `EnvAids::light_for`).
             let light = match material.extension.env_how.y {
                 y if y > 1.5 => ", by scene light",
                 y if y > 0.5 => ", by received light",
@@ -2740,6 +2757,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         let material = sink.material(material);
         let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
+        let posable_skin = skin.as_ref().filter(|_| has_bodies).and_then(|k| ShapeSkin::of(&mesh, &k.bones, &k.inverse_binds, k.weights(), root, &node_index)).map(Arc::new);
         // Ranges into the mesh's triangles: only when `build_mesh` kept every one.
         let drawn = mesh.indices().map_or(0, |i| i.len() / 3);
         let segments = segment_triangles(shape, tris).filter(|_| drawn == tris).unwrap_or_default();
@@ -2803,6 +2821,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             },
             missing_diffuse,
             block: o.block as u32,
+            skin: posable_skin,
         });
         out.triangles += tris;
     }
@@ -3242,6 +3261,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            skin: None,
         };
         let mut cache = ModelCache::default();
         cache.map.insert("a.nif".into(), Some(Arc::new(PreparedModel { shapes: vec![shape.clone()], ..default() })));
@@ -3279,6 +3299,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block,
+            skin: None,
         }
     }
 

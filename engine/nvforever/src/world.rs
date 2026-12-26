@@ -3573,8 +3573,11 @@ pub fn spawn_model(
         None
     };
     let mut boards = nvf_assets::model::BakedBillboards::default();
+    let mut skins_posed = 0;
     for (index, s) in model.shapes.iter().enumerate() {
-        let shape = nvf_play::clutter_pose::shape_transform(posed.as_ref(), s);
+        // A skinned shape of a posed reference: baked in its pose, a mesh of its own (#8961).
+        let (mesh, shape) = nvf_play::clutter_pose::shape_mesh(posed.as_ref(), s, &mut models.meshes);
+        skins_posed += usize::from(mesh != s.mesh);
         // Under the ajar holder the billboard's above-holder is relative to it:
         // `rt` becomes the identity, the holder carrying `rt` itself.
         let (board_parent, board_rt) = ajar_holder.map_or((parent, rt), |h| (h, Affine3A::IDENTITY));
@@ -3615,9 +3618,9 @@ pub fn spawn_model(
                 if scenery {
                     commands.entity(holder).insert(nvf_play::DrawOnly);
                 }
-                commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), Transform::from_matrix(m), Visibility::Hidden, crate::destroyed::StagedShape::new(r, st), ChildOf(holder))).id()
+                commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), Visibility::Hidden, crate::destroyed::StagedShape::new(r, st), ChildOf(holder))).id()
             }
-            None => commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), Transform::from_matrix(m), RefVisual(r), ChildOf(parent))).id(),
+            None => commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), RefVisual(r), ChildOf(parent))).id(),
         };
         // In the same command as the spawn: no system sees the entity without its mark.
         if scenery {
@@ -3651,6 +3654,9 @@ pub fn spawn_model(
             commands.entity(e).insert(crate::light_shadows::LightFixture);
         }
         stats.shapes += 1;
+    }
+    if skins_posed > 0 {
+        info!("clutter pose: 0x{r:08X} {path}: {skins_posed} skinned shape(s) drawn from the posed bones");
     }
     stats.billboards += boards.len();
     stats.refs_billboards += usize::from(!boards.is_empty());
@@ -4696,6 +4702,7 @@ pub(crate) mod tests {
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            skin: None,
         };
         let glow = shape(Some(1), Affine3A::from_translation(glow_at) * own);
         let stick = shape(Some(0), Affine3A::IDENTITY);

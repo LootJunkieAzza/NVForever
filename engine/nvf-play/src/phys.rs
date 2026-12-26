@@ -3544,6 +3544,7 @@ fn travel(
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+    mut beside: Option<ResMut<crate::player::beside::BesideHost>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
@@ -3618,7 +3619,8 @@ fn travel(
             }
         }
     }
-    let mut arrival = phys.arrive_player(t.feet);
+    // Beside the host of a co-op game: a place the host could walk to (#9549).
+    let mut arrival = crate::player::beside::arrive(&mut phys, beside.as_deref_mut(), &t);
     if arrival.support.is_none() && installed_shell_trimesh {
         if let Some(fallback_pos) = shell_default_spawn {
             if fallback_pos != t.feet {
