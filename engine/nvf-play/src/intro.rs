@@ -283,9 +283,10 @@ pub const REVEAL_CAP_SECS: f64 = 5.0;
 /// [engineering choice].
 pub const REVEAL_HIDDEN_FRAMES: u32 = 2;
 
-/// The black's layer once the game runs under it: over the HUD, under every menu (the main
-/// and pause menus are at 100 and 110), where a held game's black is at 250 with the film.
-pub const REVEAL_Z: i32 = 95;
+/// The black's layer once the game runs under it: over the HUD, under every menu (the
+/// dialogue menu and the Pip-Boy's shade are at 90, the main and pause menus at 100 and
+/// 110), where a held game's black is at 250 with the film.
+pub const REVEAL_Z: i32 = 89;
 
 /// Why the black came down after the opening began.
 #[derive(Debug, Clone, PartialEq)]
