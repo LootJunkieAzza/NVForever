@@ -36,6 +36,29 @@ fn the_obstacle_a_long_way_round_goes_round_is_named() {
     assert_eq!(g.find_path(from, to, &p).unwrap(), long);
 }
 
+/// #9535: an obstacle cuts by what is solid of its model: drawn wider than that, it leaves
+/// the ground its drawn part hangs over open. Never wider than its bounds, and one whose
+/// model says nothing keeps them.
+#[test]
+fn an_obstacle_cuts_by_what_is_solid_of_it() {
+    let block = |solid: Option<([f32; 3], [f32; 3])>| {
+        let mut g = graph(&[(grid(1, [0.0, 0.0], 9, 9, 100.0, &[], flat), W)]);
+        let block = Obstacle { reference: BLOCK, space: W, position: [450.0, 450.0, 0.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0, bounds: ([-440.0, -40.0, 0.0], [440.0, 40.0, 90.0]), initially_enabled: false };
+        g.set_obstacles(vec![block], |_| true);
+        let stamp = g.obstacles_stamp();
+        let fitted = g.fit_obstacles(|r| (r == BLOCK).then_some(0xBA5E), |base| solid.filter(|_| base == 0xBA5E));
+        assert_eq!(g.obstacles_stamp() != stamp, fitted > 0);
+        (fitted, g.obstacles[&BLOCK].tris.len(), g.cut_triangles(), g.can_reach(Place { space: W, pos: [450.0, 50.0, 0.0] }, Place { space: W, pos: [450.0, 850.0, 0.0] }, &PathParams::default()))
+    };
+    let (fitted, whole, cut, open) = block(None);
+    assert_eq!((fitted, cut, open), (0, whole, false), "a row of the grid from side to side");
+    let (fitted, less, cut, open) = block(Some(([-140.0, -40.0, 0.0], [140.0, 40.0, 90.0])));
+    assert_eq!((fitted, cut, open), (1, less, true));
+    assert!(less < whole / 2, "{less} of {whole}");
+    // Solid past its bounds: the bounds hold.
+    assert_eq!(block(Some(([-900.0; 3], [900.0; 3]))), (0, whole, whole, false));
+}
+
 #[test]
 fn ground_an_actor_keeps_off_is_named_too() {
     let (mut g, from, to) = two_joins();

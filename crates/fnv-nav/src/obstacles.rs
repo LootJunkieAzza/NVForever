@@ -43,6 +43,14 @@
 //! [`TOP_CLEAR`] under the top [engine choice: a triangle near the top is on the object,
 //! not under it] (docs/spec-notes/navmesh.md §7).
 //!
+//! Seen from above, those bounds are drawn in to what is solid of the model
+//! ([`NavGraph::fit_obstacles`]) [documented: GECK wiki Activator, Flags: the flag "only
+//! works with NIFs that have the correct collision layer set"; hypothesis: so the cut is
+//! the collision's, not the drawn object's]: the parked vertibird of Fallout 3's MQ11
+//! (0x000AC3AE) is bounded by its rotor tips, 626 units to each side, its collision ends
+//! at 408 [observed: fnvtool nif decode, 2026-12-26], and by its bounds
+//! `MQ11PartyBusEndBridgeREF` cut the lane past it that Liberty Prime takes (#9535).
+//!
 //! An obstacle whose placed bounds are wider than an exterior cell ([`MAX_SIDE`]) cuts
 //! nothing [engine choice; observed 2026-11-17: of the 197 come-and-go obstacles of
 //! FalloutNV.esm and its add-ons and the 393 of Tale of Two Wastelands' load order only
@@ -280,6 +288,7 @@ impl NavGraph {
     pub fn set_obstacles(&mut self, list: Vec<Obstacle>, enabled: impl Fn(&Obstacle) -> bool) {
         self.obstacles_stamp = next_obstacles_stamp();
         self.obstacles.clear();
+        self.obstacles_placed.clear();
         for o in list {
             let (lo, hi) = o.bounds;
             let reach = o.scale.max(0.0) * (0..3).map(|k| lo[k].abs().max(hi[k].abs())).fold(0.0, f32::max) * 1.5;
@@ -290,9 +299,56 @@ impl NavGraph {
                 let cover = o.cover(&live);
                 let spread = live.iter().map(|t| 0.5 * ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs()).sum::<f32>() / o.footprint_area().max(1.0);
                 self.obstacles.insert(o.reference, ObstacleCut { tris, enabled: on, placed_enabled: o.initially_enabled, cover, spread });
+                self.obstacles_placed.insert(o.reference, o);
             }
         }
         self.recut();
+    }
+
+    /// Cut by what is solid of each obstacle instead of its whole bounds (module notes,
+    /// #9535): `solid` gives the bounds of a base's collision in the model's frame, `None`
+    /// to keep the object bounds. Only x and y are narrowed, never widened; heights stay
+    /// the object bounds'. Whether an obstacle ever cuts is still judged by its object
+    /// bounds ([`ObstacleCut::ever_cuts`]), and only those that do are asked about, each
+    /// base once. Returns how many obstacles cut fewer triangles.
+    pub fn fit_obstacles(&mut self, base_of: impl Fn(u32) -> Option<u32>, solid: impl Fn(u32) -> Option<Bounds> + Sync) -> usize {
+        use rayon::prelude::*;
+        let mut on_base: Vec<(u32, u32)> = self.obstacles.iter().filter(|(_, c)| c.ever_cuts()).filter_map(|(&r, _)| Some((base_of(r)?, r))).collect();
+        on_base.sort_unstable();
+        let mut bases: Vec<u32> = on_base.iter().map(|b| b.0).collect();
+        bases.dedup();
+        let found: HashMap<u32, Bounds> = bases.into_par_iter().filter_map(|b| Some((b, solid(b)?))).collect();
+        let mut fitted = 0;
+        for (base, r) in on_base {
+            let (Some(&(lo, hi)), Some(placed)) = (found.get(&base), self.obstacles_placed.get(&r)) else { continue };
+            let mut o = placed.clone();
+            for k in 0..2 {
+                let (a, b) = (o.bounds.0[k].max(lo[k]), o.bounds.1[k].min(hi[k]));
+                if b > a {
+                    (o.bounds.0[k], o.bounds.1[k]) = (a, b);
+                }
+            }
+            let before = &self.obstacles[&r].tris;
+            let tris: Vec<u32> = before.iter().copied().filter(|&t| o.cuts(self.corners(t))).collect();
+            if tris.len() < before.len() {
+                self.obstacles.get_mut(&r).expect("listed").tris = tris;
+                fitted += 1;
+            }
+        }
+        if fitted > 0 {
+            self.obstacles_stamp = next_obstacles_stamp();
+            self.recut();
+        }
+        fitted
+    }
+
+    /// [`NavGraph::fit_obstacles`] for a load order: `read` gives the solid bounds of the
+    /// model at an archive path (`fnv_collide::nif::still_bounds`).
+    pub fn fit_obstacles_to_models(&mut self, lo: &LoadOrder, schema: &Schema, read: impl Fn(&str) -> Option<Bounds> + Sync) -> usize {
+        self.fit_obstacles(
+            |r| fnv_world::placed::placement(lo, schema, r)?.base,
+            |base| read(&fnv_world::placed::base_object(lo, schema, base)?.world_model_path()?),
+        )
     }
 
     /// [`NavGraph::set_obstacles`] with the load order's obstacles, each enabled as at the
