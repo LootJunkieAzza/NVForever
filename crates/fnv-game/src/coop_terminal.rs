@@ -9,7 +9,7 @@
 //! state then took the change back.
 //!
 //! - **The guest runs the item as it always did** (its notes, items, messages, the menu) and
-//!   also tells the host which item it chose ([`Request::Terminal`]), with the items and the
+//!   also tells the host which item it chose ([`Request::TerminalChoice`]), with the items and the
 //!   character it had before the script ran.
 //! - **The host runs that item's result script in its own world** ([`Game::coop_terminal_choose`])
 //!   after its own checks: the script named is always one the terminal lists. What it changes
@@ -29,8 +29,11 @@
 //!   (`crate::coop_rewards::ChoicePay`). A guest whose game had done the stage was paid nothing by
 //!   its own run and takes the host's reward whole.
 //!
-//! Not tied to Party mode: it holds for every guest. **Known gaps**: an actor told to attack
-//! "the player" attacks the host's; a guest's own quest variables can list an item the host's
+//! Not tied to Party mode: it holds for every guest. With Party mode on, an item that changes a
+//! story quest is not run by the guest at all but by the host in its place
+//! (`crate::coop_party_menu`, [`Request::Terminal`]): that one is not told here.
+//!
+//! **Known gaps**: an actor told to attack "the player" attacks the host's; a guest's own quest variables can list an item the host's
 //! world does not, which the host then refuses (logged).
 
 use crate::actor_values::KARMA;
@@ -94,7 +97,7 @@ impl Game<'_> {
         items.sort_by_key(|(i, _)| i.0);
         let told = self.party_my_traits();
         let password = crate::functions::base_of(self, reference).is_some_and(|b| terminal::has_password(self, b));
-        self.party.out.push(Request::Terminal { pick: TerminalPick { reference, menu, item, password }, items, told });
+        self.party.out.push(Request::TerminalChoice { pick: TerminalPick { reference, menu, item, password }, items, told });
     }
 
     // ---- the host ------------------------------------------------------------------

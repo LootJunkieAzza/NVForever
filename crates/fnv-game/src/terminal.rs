@@ -301,6 +301,10 @@ pub fn items(g: &mut Game, reference: FormId, base: FormId) -> Vec<usize> {
     if !g.data.terminals.contains_key(&base) {
         return Vec::new();
     }
+    // In Party mode a guest's list is the host's quests' (`crate::coop_party_menu`).
+    if g.coop_guest && g.party.remote && !g.reads_host {
+        return g.with_host_reads(|g| items(g, reference, base));
+    }
     (0..item_count(g, base)).filter(|&i| listed(g, reference, base, i, false)).collect()
 }
 
@@ -398,8 +402,10 @@ pub fn choose(g: &mut Game, reference: FormId, base: FormId, item: usize) -> Opt
     let data = g.data;
     let it = self::item(g, base, item)?;
     g.terminals.back = false;
-    if let Some(u) = it.unit {
-        // A co-op guest's choice changes the host's world too (`crate::coop_terminal`).
+    let asked = it.unit.and_then(|u| g.party_ask_terminal(reference, base, item, u));
+    if let Some(u) = it.unit.filter(|_| asked.is_none()) {
+        // A co-op guest's choice that runs here changes the host's world too
+        // (`crate::coop_terminal`).
         if g.coop_guest {
             g.coop_ask_terminal(reference, base, item);
             if g.party.terminals_shared {
@@ -415,7 +421,7 @@ pub fn choose(g: &mut Game, reference: FormId, base: FormId, item: usize) -> Opt
             g.file_note(n);
         }
     }
-    let back = std::mem::take(&mut g.terminals.back);
+    let back = std::mem::take(&mut g.terminals.back) || asked == Some(true);
     Some(Chosen { result: it.result, submenu: it.submenu, note: it.note, back })
 }
 

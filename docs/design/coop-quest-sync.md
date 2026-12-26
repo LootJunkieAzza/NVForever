@@ -274,6 +274,47 @@ Off, everything above and the guest's limits are as they were.
    own save keeps of it follows that guest's Quest sync choice, as today (a guest with it off talks
    to anyone and moves the host's quests, and its own save takes none of the stages).
 
+**Quest panels and terminals** [design, #10012] (`fnv_game::coop_party_menu`). With Party mode on:
+
+- An object whose OnActivate block changes a story quest (a Set of its variable, SetStage,
+  StartQuest, an objective) runs on the host as the message-box objects above do, the using guest in
+  the player's place: its corner message or box goes to that guest, the items it takes are that
+  guest's. HELIOS One's Reflector Control Panel (REFR `0x000E07DF`) is one of about 20 kinds in
+  FalloutNV.esm [observed]. Doors, and objects whose block does what only the user's own game can
+  (Activate, a conversation, the controls, a menu on the screen), stay the guest's own.
+- A terminal's list is asked of the host's quests, and is asked again twice a second while it is
+  open. A picked item whose result script changes a story quest is run by the host (`Terminal`,
+  `T_TERMINAL = 9`), which checks the reach, that the terminal has that menu and that it lists the
+  item; the guest's screen shows the item's text, note and sub menu.
+
+Off, an object is as it was: a guest's use changes only its own game. A terminal's item, and with
+Party mode on every item the host does not run in the guest's place, is §9's.
+
+Before, the panel ran in the guest's game on the guest's quests: it said that the console is
+unresponsive while the host's satellites were configured [observed: two games on one build].
+
+**Quest weapons and what a quest supplies** [design, #10012] (`fnv_game::coop_quest_tools`), Party
+mode or not, found in the scripts and never by name; in FalloutNV.esm Euclid's C-Finder is the only
+one of each [observed]:
+
+- A weapon whose OnFire block starts a quest: that quest and the objects its scripts place run in the
+  game of the player who fired, reading the other story quests as the host has them. The explosion
+  goes off in the host's world (`Blast`, `T_BLAST = 10`: only one such a weapon makes, near the guest,
+  at most one every 2 s), so it hits the host's world's actors. With the host's player in another
+  space the host sends it back and the guest sees it alone: it hurts nobody.
+- A quest whose GameMode gives the player an item once the player has none: each guest asks that of
+  its own items and the host's quest variables, and the host's supply is no longer handed out to
+  everyone. **One charge a day, and none while one is held, is the original's own rule** [observed:
+  SCPT `0x000E282C`, single player too]: the day of a strike is each player's own.
+
+Known limits of the strike [observed: two games on one build]: it has no attacker, as any explosion a
+script places, so it hurts the host's player whatever Friendly fire is set to; and it does not hurt the
+guest who called it, who stands in its range in single player at their own risk.
+
+Both parts' messages are the required wire feature 10012
+(`engine/nvf-coop/features/guest-quest-tools.wire`). Not covered: weapons whose OnFire block itself
+changes the world or a quest (the detonators, SCPT `0x0014F50C` and `0x00130042`).
+
 **Where the player is, in a guest's talk** [design, #8918]: a line's condition on the player's
 place (GetInCell, GetInSameCell, GetDistance, GetInWorldspace, IsInInterior, GetInZone, with the
 player as the reference run on or as the parameter) reads the guest's actor in the host's world
@@ -348,10 +389,12 @@ FalloutNV.esm and the add-on masters, TERM result scripts, read with `fnvtool sc
 SetStage]. A guest's game ran the script in its own copy of the world only, so the host's door
 stayed locked and the host's state then locked the guest's again.
 
-[design] With or without Party mode:
+[design] With or without Party mode, for each item the guest's own game runs. One that the host runs
+in the guest's place (§8, "Quest panels and terminals": Party mode on, a script that changes a story
+quest) is not told a second time:
 
 1. **The guest runs the item as before** (its items, notes, messages, the menu) and tells the host
-   its choice (`Msg::Terminal`, `T_TERMINAL = 9`, action game 41): the terminal, the menu (its own
+   its choice (`Msg::TerminalChoice`, `T_TERMINAL_CHOICE = 14`, action game 41): the terminal, the menu (its own
    form or a sub menu), the item's index and whether it holds the terminal's password note. Its
    character and items as they were before the script ran go first (`Msg::Stats`, `Msg::Items`).
    Nothing is answered.

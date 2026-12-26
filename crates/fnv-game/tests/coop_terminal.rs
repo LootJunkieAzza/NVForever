@@ -290,7 +290,7 @@ fn a_guest_tells_the_host_what_it_carried_before_the_script_ran() {
     terminal::choose(&mut g, FormId(R_TERM), FormId(TERM), 0).unwrap();
     assert_eq!(g.world.item_count(FormId::PLAYER_REF, FormId(PASS)).unwrap(), 0, "its own run took the pass");
     assert!(g.player.notes.contains(&FormId(NOTE)));
-    let [Request::Terminal { pick: p, items, .. }] = g.party.out.as_slice() else { panic!("{:?}", g.party.out) };
+    let [Request::TerminalChoice { pick: p, items, .. }] = g.party.out.as_slice() else { panic!("{:?}", g.party.out) };
     assert_eq!(*p, pick(TERM, 0));
     assert!(items.contains(&(FormId(PASS), 1)), "{items:?}");
     // An item without a script tells nothing.

@@ -214,10 +214,16 @@ pub enum Request {
     Activate { reference: FormId },
     /// The button picked on the box the host sent (`crate::coop_party_menu`).
     Button { index: usize },
+    /// Item `item` of terminal `base` picked, `base` the terminal `reference` is or one of its
+    /// sub menus (`crate::coop_party_menu`).
+    Terminal { reference: FormId, base: FormId, item: usize },
+    /// This player's quest weapon sets off `explosion` at `at` in the host's world, Party mode
+    /// or not (`crate::coop_quest_tools`).
+    Blast { explosion: FormId, at: [f32; 3] },
     /// An item chosen in a terminal, whose script the host runs in its world too
     /// (`crate::coop_terminal`): told, not asked, with Party mode on or off. `items` and
     /// `told`: what the guest carried and was before the script ran.
-    Terminal { pick: crate::coop_terminal::TerminalPick, items: Vec<(FormId, i32)>, told: Told },
+    TerminalChoice { pick: crate::coop_terminal::TerminalPick, items: Vec<(FormId, i32)>, told: Told },
 }
 
 /// The host's record of one guest's conversation.
