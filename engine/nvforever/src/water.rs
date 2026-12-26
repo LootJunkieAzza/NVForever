@@ -94,7 +94,8 @@ impl Plugin for WaterPlugin {
             .init_resource::<DistantWater>()
             .init_resource::<WaterRemaps>()
             .add_plugins(crate::underwater::UnderwaterFogPlugin)
-            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>));
+            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>))
+            .add_systems(PostUpdate, script_drawn_water.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate).before(bevy::asset::AssetEventSystems));
         add_update_systems(app);
     }
 }
@@ -608,6 +609,37 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
     let m = water.materials.add(WaterMaterial { params, wind_layers, current_layers, noise, reflection, ripples, seen });
     water.cache.materials.insert(key, m.clone());
     Some(m)
+}
+
+/// The material of placed water `r`: the water type of its base `pwat` (PWAT), with or without
+/// its reflections; `None` when it names no water type that can be read.
+pub(crate) fn placed_water_material(world: &WorldData, r: u32, pwat: u32, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
+    let wid = fnv_world::sky::placeable_water_type(world.lo, world.schema, pwat)?;
+    let reflects = fnv_world::sky::placeable_water_reflects(world.lo, world.schema, pwat);
+    let mat = water_material(world, wid, reflects, true, exterior_position, models, water)?;
+    if !reflects {
+        info!("placed water {r:08X}: its PWAT {pwat:08X} does not set Reflects, drawn without reflection");
+    }
+    Some(mat)
+}
+
+/// A placeable water a script enabled, drawn by nvf-play (`script_draw`): its shapes take
+/// the water material, layer and tag `world::spawn_placed_water` gives one enabled from the
+/// start (#9483). In `PostUpdate`, before the frame is extracted, so its model's own
+/// untextured material is never drawn. Without a water type it stays its model.
+fn script_drawn_water(mut commands: Commands, world: Option<Res<WorldData>>, mut models: ModelCtx, mut water: WaterCtx, shapes: Query<(Entity, &nvf_play::script_draw::WantsWater)>) {
+    let Some(world) = world else { return };
+    for (e, w) in &shapes {
+        let mut shape = commands.entity(e);
+        shape.remove::<nvf_play::script_draw::WantsWater>();
+        let Some(mat) = placed_water_material(&world, w.reference, w.base, w.exterior, &mut models, &mut water) else { continue };
+        shape.remove::<MeshMaterial3d<nvf_assets::NifMaterial>>().insert((
+            MeshMaterial3d(mat),
+            bevy::mesh::MeshTag::new(w.reference),
+            RenderLayers::layer(WATER_LAYER),
+        ));
+        info!("placed water {:08X}: enabled by a script, drawn as water", w.reference);
+    }
 }
 
 /// Water planes beyond the loaded cells, over the cells of the distant terrain chunks
@@ -1326,6 +1358,32 @@ mod lamp_tests {
         }
         let mut defs: Vec<ShaderDefVal> = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_OUTPUT_INSTANCE_INDEX", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3", "VIEW_TRANSMISSION_TEXTURE", "DEPTH_PREPASS"].map(ShaderDefVal::from).to_vec();
         defs.extend([("MATERIAL_BIND_GROUP", 3), ("MAX_DIRECTIONAL_LIGHTS", 10), ("MAX_CASCADES_PER_LIGHT", 4), ("MAX_RECT_LIGHTS", 1)].map(|(d, n)| ShaderDefVal::UInt(d.into(), n)));
+        // Enhanced SSR is a uniform. Cross the sun, lighting and counter defs
+        // with the three depth layouts used by scene_point and hidden_by_scene.
+        for sun in [false, true] {
+            for physical in [false, true] {
+                for seen in [false, true] {
+                    let mut variant = defs.clone();
+                    for (enabled, name) in [(sun, "NVF_SUN_VISIBILITY"), (physical, WATER_PHYSICAL_DEF), (seen, WATER_SEEN_BUFFER_DEF)] {
+                        if enabled {
+                            variant.push(name.into());
+                        }
+                    }
+                    for layout in 0..3 {
+                        let mut row = variant.clone();
+                        if layout == 0 {
+                            row.retain(|d| !matches!(d, ShaderDefVal::Bool(name, _) if name == "DEPTH_PREPASS"));
+                        } else if layout == 2 {
+                            row.push("MULTISAMPLED".into());
+                        }
+                        let shader = compose(&modules, "embedded://nvforever/water.wesl", &row);
+                        assert!(shader.contains("reflection_variance") && shader.contains("shore_noise") && shader.contains("sample_world_reflection"));
+                        assert_eq!(shader.contains("water_seen"), seen);
+                        assert_eq!(shader.contains("lamps_through_water"), !physical);
+                    }
+                }
+            }
+        }
         // Android Early-Z variant (no NVF_WATER_SEEN_BUFFER): zero fragment read_write SSBO and zero discard.
         let android_wgsl = compose(&modules, "embedded://nvforever/water.wesl", &defs);
         assert!(android_wgsl.contains("lamps_through_water"), "the lamps' loss is drawn");
