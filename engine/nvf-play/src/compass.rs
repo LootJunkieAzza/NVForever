@@ -9,7 +9,9 @@
 //!   C:\fnv-private\Creature Markers, a red tick over a gecko, an amber one over an NCR
 //!   trooper; the pictures are the HUD file's `compass_npc_icon`, `glow_hud_tick_mark.dds`].
 //!   An actor that sneaks (as IsSneaking reads it) gets none (`fnv_game::Game::compass_shows`)
-//!   [observed: the owner, 2026-10-23].
+//!   [observed: the owner, 2026-10-23]. On a co-op guest, neither does one of the host's
+//!   actors that the host's compass gives none ([`CoopOffCompass`], #9276): the host runs
+//!   the scripts and packages that decide it [design].
 //! - **Map markers**: every map marker of the worldspace within the game setting
 //!   `iMapMarkerVisibleDistance` ([`marker_range`]; 10000 without it, the executable's
 //!   default [documented: GECK wiki "Complete List of GameSettings"]), found or not and
@@ -35,7 +37,7 @@
 //!   locked ones unless the target ignores locks (`fnv_game::quest_targets::DoorGraph`)
 //!   [hypothesis: the shortest way; the GECK wiki says the marker "will attempt to avoid
 //!   locked doors if possible"] (docs/spec-notes/hud.md §11), on the door as it is drawn
-//!   and not on its reference's origin ([`door_mark`], #9314). The original's compass
+//!   where its reference's origin lies off the doorway ([`door_stand`], #9314). The original's compass
 //!   shows no distance: its icon file sets `_Distance` and nothing reads it [documented:
 //!   `menus/prefabs/compassicon.xml`].
 //! - **The player's marker**: the custom map marker (Place Marker, SetCustomMapMarker;
@@ -57,6 +59,7 @@
 //!   and in whole units, they stepped while the player turned or the actors walked,
 //!   where the original's glide, the owner's play of 2026-10-29].
 
+use fnv_extender::traits::*;
 use crate::hud::{CompassMarks, CompassTicks, COMPASS_HEADING, STRIP};
 use fnv_game::quest_targets::{DoorGraph, Place as QuestPlace};
 use crate::interface::{amber, at, bc_supported, texture, u};
@@ -164,7 +167,7 @@ pub fn offset(heading: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
 
 /// One of eight directions (0 front, 1 front right … 4 back … 7 front left) for a mark
 /// `x` compass units right of the heading point (GetNearestCompassHostileDirection,
-/// `fnv_game::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
+/// `fnv_extender::nvse_jg9`) [hypothesis: eight equal sectors about the heading].
 pub fn direction_of(x: f32) -> u8 {
     let degrees = x * 360.0 / STRIP.x;
     ((degrees / 45.0).round() as i32).rem_euclid(8) as u8
@@ -229,6 +232,12 @@ pub struct CompassRise(pub Vec<i8>);
 /// The marks in range at the last look, whatever their bearing.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct CompassNear(pub Vec<Near>);
+
+/// A co-op guest's: the host's actors that the host's compass gives no mark (set unconscious
+/// by a script, sneaking under a package the guest does not run), from the host's newest
+/// snapshot (`coop::out_cold`, #9276). Empty everywhere else: the game's own rule alone.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct CoopOffCompass(pub std::collections::HashSet<u32>);
 
 /// The marks of `near` on the compass for a player at `here` facing `heading`
 /// (degrees), each actor at its body's feet in `bodies` when it has one, sorted by kind
@@ -318,6 +327,7 @@ impl Plugin for CompassPlugin {
         // The marks are placed after the player and the camera move and before the tile
         // HUD's writes (`crate::tiles`), so both drawings put them with this frame's strip.
         app.init_resource::<CompassView>()
+            .init_resource::<CoopOffCompass>()
             .init_resource::<CompassAlpha>()
             .init_resource::<CompassRise>()
             .init_resource::<CompassNear>()
@@ -383,7 +393,7 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
         rt.game.player.claims.markers.extend(found.iter().map(|(f, _)| FormId(*f)));
     }
     let mut messages = messages;
-    let xp = sim.forms.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
+    let xp = sim.world.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
     for (form, name) in found {
         let gained = fnv_game::experience::award(&mut rt.game, fnv_game::experience::Source::Discovery, xp);
         // Discovery challenges and Locations Discovered ones (`fnv_game::challenges`), and
@@ -443,11 +453,11 @@ pub(crate) fn actor_range(g: &mut fnv_game::Game) -> f32 {
 /// The most a SPECIAL reaches [documented: GECK wiki Actor Value Indices, 1 to 10].
 const MAX_PERCEPTION: f32 = 10.0;
 
-/// How far the compass shows map markers: the load order's `iMapMarkerVisibleDistance`,
+/// How far the compass shows map markers: `iMapMarkerVisibleDistance` (`setting` reads one),
 /// else [`MARKER_RANGE`]; the player's Perception plays no part (see the module notes;
 /// [hypothesis: that this setting is the cut-off], #2348).
-pub(crate) fn marker_range(forms: &fnv_sim::FormStore) -> f32 {
-    forms.setting_f32("iMapMarkerVisibleDistance").unwrap_or(MARKER_RANGE)
+pub(crate) fn marker_range(setting: impl Fn(&str) -> Option<f32>) -> f32 {
+    setting("iMapMarkerVisibleDistance").unwrap_or(MARKER_RANGE)
 }
 
 /// The map markers of `markers` (form, place, found) within `range` of a player at
@@ -479,7 +489,7 @@ fn gather(
     mut graph: Local<Option<DoorGraph>>,
     mut logged_quest: Local<Option<(usize, usize)>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>),
+    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c, coop_off): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<CoopOffCompass>>),
 ) {
     // The player's tweak leaves hostile actors off the compass [design: docs/design/tweaks.md].
     let hide_foes = tweaks.as_ref().is_some_and(|t| t.hide_enemy_markers);
@@ -541,7 +551,7 @@ fn gather(
                     continue;
                 }
                 let shown = on_compass(offset(heading, here, [at[0], at[1]]));
-                if !g.compass_shows(r) {
+                if !g.compass_shows(r) || coop_off.as_ref().is_some_and(|o| o.0.contains(&r.0)) {
                     sneakers += usize::from(shown);
                     continue;
                 }
@@ -586,7 +596,7 @@ fn gather(
     }
     if let (Some(loc), Some(st)) = (location.as_deref(), markers.as_deref()) {
         if loc.interior.is_none() {
-            let range = marker_range(sim.forms);
+            let range = marker_range(|n| sim.world.setting_f32(n));
             PLACE_RANGE.store(range.to_bits(), std::sync::atomic::Ordering::Relaxed);
             // The player's tweak: a place not found yet shows only when the map shows it
             // [design: docs/design/tweaks.md].
@@ -784,7 +794,7 @@ pub(crate) fn place(
     let fade = tweaks.as_ref().is_some_and(|t| t.compass_pips_fade);
     let range = if fade {
         let d = fnv_game::detection::Settings::default();
-        let setting = |name: &str, or: f64| sim.as_deref().and_then(|s| s.forms.setting_f32(name)).unwrap_or(or as f32);
+        let setting = |name: &str, or: f64| sim.as_deref().and_then(|s| s.world.setting_f32(name)).unwrap_or(or as f32);
         let outdoors = phys.as_deref().is_some_and(|p| p.space == crate::phys::cells::Space::Exterior);
         setting("fSneakMaxDistance", d.max_distance) * if outdoors { setting("fSneakExteriorDistanceMult", d.exterior_distance_mult) } else { 1.0 }
     } else {
@@ -846,7 +856,7 @@ fn destroyed_stamp(destroyed: &std::collections::HashSet<FormId>) -> u64 {
 /// notes): the target itself in the player's cell or worldspace, else the door of the
 /// player's place that starts the way to it (`fnv_game::quest_targets::DoorGraph`);
 /// `None` when no way through doors is known. With the door, or `None` for the target
-/// itself. The door's mark stands on the door as it is drawn ([`door_mark`]).
+/// itself. The door's mark stands where [`door_stand`] says.
 #[allow(clippy::too_many_arguments)]
 fn quest_mark_at(
     sim: &SimState,
@@ -875,17 +885,37 @@ fn quest_mark_at(
     let door = (*routes
         .entry((here, there, ignores_locks))
         .or_insert_with(|| graph.first_door(&sim.world, destroyed, here, there, ignores_locks)))?;
-    let (now, placed) = (sim.world.peek(door), refs.get(door));
-    let (base, pos, rot) = now.map(|s| (s.base, s.pos, s.rot)).or_else(|| placed.map(|d| (d.base, d.pos, d.rot)))?;
-    let scale = now.and_then(|s| s.scale).or_else(|| placed.and_then(|d| d.scale)).unwrap_or(1.0);
-    Some((door_mark(pos, rot, scale, bounds.and_then(|b| b.get(&base))), Some(door)))
+    Some((door_stand(sim, bounds, door)?, Some(door)))
 }
 
-/// Where a quest mark through a door stands: across the ground on the middle of the door's
+/// Where door `door` is marked now, moved, turned and scaled as the world has it: the
+/// compass's and the Pip-Boy maps' quest marks alike. On the middle of its bounds
+/// ([`door_mark`]) when that is nearer the spot the way back through it sets the player
+/// down on than its reference's origin is, else at the origin, also when no door leads back
+/// [design; hypothesis: that this spot tells best which of the two is the doorway]. The
+/// origin of some doors lies far off the door drawn (#9314), and the middle of others'
+/// bounds as far off the doorway: one leaf of a double gate, an opening animation's reach,
+/// an invisible door. Judged as the door was placed, which the spot belongs to, so a door
+/// a script moves keeps the answer.
+pub(crate) fn door_stand(sim: &SimState, bounds: Option<&std::collections::HashMap<FormId, [i16; 6]>>, door: FormId) -> Option<[f32; 3]> {
+    let (now, placed) = (sim.world.peek(door), sim.refs.get(door));
+    let (base, pos, rot) = now.map(|s| (s.base, s.pos, s.rot)).or_else(|| placed.map(|d| (d.base, d.pos, d.rot)))?;
+    let scale = now.and_then(|s| s.scale).or_else(|| placed.and_then(|d| d.scale)).unwrap_or(1.0);
+    let b = bounds.and_then(|b| b.get(&base));
+    let on_bounds = placed.is_some_and(|d| {
+        let back = d.teleport.and_then(|t| sim.refs.get(t.door)).and_then(|p| p.teleport).filter(|t| t.door == door);
+        back.is_some_and(|spot| {
+            let off = |at: [f32; 3]| (at[0] - spot.pos[0]).hypot(at[1] - spot.pos[1]);
+            off(door_mark(d.pos, d.rot, d.scale.unwrap_or(1.0), b)) < off(d.pos)
+        })
+    });
+    Some(if on_bounds { door_mark(pos, rot, scale, b) } else { pos })
+}
+
+/// A quest mark on a door's bounds ([`door_stand`]): across the ground on the middle of the
 /// bounds (OBND) as placed, turned and scaled, at the height of their lowest point; at the
-/// reference's own place without bounds. A door whose model lies away from its reference's
-/// origin was marked out on the floor before it (#9314) [design; hypothesis: that the
-/// original marks the door that is seen and not its origin]. The lowest point is where an
+/// reference's own place without bounds [design; hypothesis: that the original marks the
+/// door that is seen and not its origin]. The lowest point is where an
 /// upright door's origin is, so the height tweak sees what it saw.
 fn door_mark(pos: [f32; 3], rot: [f32; 3], scale: f32, bounds: Option<&[i16; 6]>) -> [f32; 3] {
     let Some(b) = bounds.filter(|b| (0..3).all(|i| b[i] <= b[i + 3]) && **b != [0; 6]) else { return pos };
@@ -1117,7 +1147,7 @@ fn draw(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// #3467: an actor with a moving body is looked at whatever its cell; one without a
     /// body only when its cell is loaded.
     #[test]
@@ -1194,7 +1224,7 @@ mod tests {
         assert!(marks(&behind, 0.0, [0.0, 0.0], &none).is_empty());
         assert_eq!(c[1].1, a[1].1);
         // The quest target behind the player is held at the band's left end (T12e).
-        assert!(c.iter().any(|m| *m == (Mark::Quest, -COMPASS_VISIBLE)));
+        assert!(c.contains(&(Mark::Quest, -COMPASS_VISIBLE)));
         // A mark's node keeps the fraction.
         assert_eq!(mark_left(Mark::Place, 0.25, false, false), COMPASS_HEADING + 0.25 - 2.0);
     }
@@ -1221,23 +1251,23 @@ mod tests {
     fn map_markers_show_within_the_game_setting_whatever_the_perception() {
         use fnv_sim::settings::Setting;
         let mut forms = fnv_sim::FormStore::default();
-        assert_eq!(marker_range(&forms), MARKER_RANGE);
+        assert_eq!(marker_range(|n| forms.setting_f32(n)), MARKER_RANGE);
         assert_eq!(MARKER_RANGE, 10000.0);
         // Unfound 9,000 units north of the player, found 11,000 south, and a disabled one
         // 500 east: only the first is in range.
         let markers = [(1, [0.0, 9000.0, 50.0], false), (2, [0.0, -11000.0, 0.0], true), (3, [500.0, 0.0, 0.0], true)];
         let present = |f: u32| f != 3;
-        let near = markers_near(&markers, [0.0, 0.0], marker_range(&forms), &present);
+        let near = markers_near(&markers, [0.0, 0.0], marker_range(|n| forms.setting_f32(n)), &present);
         assert_eq!(near, [Near { mark: Mark::Place, at: [0.0, 9000.0], body: None, rise: 0 }]);
         // A found marker in range is filled.
         let found = [(4, [6000.0, 7900.0, 0.0], true)];
         assert_eq!(markers_near(&found, [0.0, 0.0], MARKER_RANGE, &|_| true), [Near { mark: Mark::Found, at: [6000.0, 7900.0], body: None, rise: 0 }]);
         // A plugin's setting wins over the default, farther or nearer.
         forms.settings.insert("imapmarkervisibledistance".into(), Setting::Int(12000));
-        assert_eq!(marker_range(&forms), 12000.0);
-        assert_eq!(markers_near(&markers, [0.0, 0.0], marker_range(&forms), &present).len(), 2);
+        assert_eq!(marker_range(|n| forms.setting_f32(n)), 12000.0);
+        assert_eq!(markers_near(&markers, [0.0, 0.0], marker_range(|n| forms.setting_f32(n)), &present).len(), 2);
         forms.settings.insert("imapmarkervisibledistance".into(), Setting::Int(3000));
-        assert!(markers_near(&markers, [0.0, 0.0], marker_range(&forms), &present).is_empty());
+        assert!(markers_near(&markers, [0.0, 0.0], marker_range(|n| forms.setting_f32(n)), &present).is_empty());
     }
 
     #[test]
@@ -1334,7 +1364,7 @@ mod tests {
 
     /// A simulation of one worldspace and an interior behind load door 0x10 of it, placed at
     /// `pos`, turned `rot` and scaled `scale`; the target 0x30 stands in the interior.
-    fn sim_with_a_door(pos: [f32; 3], rot: [f32; 3], scale: Option<f32>) -> SimState {
+    pub(crate) fn sim_with_a_door(pos: [f32; 3], rot: [f32; 3], scale: Option<f32>, landing: [f32; 3]) -> SimState {
         use fnv_sim::refs::Teleport;
         use fnv_sim::{refs::PlacedRef, FormStore, RefTable, SimConfig, World};
         let (outside, inside) = (FormId(0x20), FormId(0x21));
@@ -1349,7 +1379,7 @@ mod tests {
         };
         let mut table = RefTable::default();
         table.cell_world.insert(outside, FormId(0x40));
-        for r in [PlacedRef { pos, rot, scale, ..placed(0x10, outside, Some(0x11)) }, placed(0x11, inside, Some(0x10)), placed(0x30, inside, None)] {
+        for r in [PlacedRef { pos, rot, scale, ..placed(0x10, outside, Some(0x11)) }, PlacedRef { teleport: Some(Teleport { door: FormId(0x10), pos: landing, rot: [0.0; 3], no_alarm: false }), ..placed(0x11, inside, None) }, placed(0x30, inside, None)] {
             table.refs.insert(r.id, r);
         }
         let forms: &'static FormStore = Box::leak(Box::default());
@@ -1377,14 +1407,15 @@ mod tests {
         use std::f32::consts::FRAC_PI_2;
         // The model's middle is 800 units along its own +y.
         let offset = Some([-100, 780, 0, 100, 820, 250]);
-        let at = [3000.0, -6000.0, 256.0];
-        let mark = |rot, scale| mark_through_the_door(&sim_with_a_door(at, rot, scale), offset);
-        assert!(close(mark([0.0; 3], None), [3000.0, -5200.0, 256.0]));
+        let at = [1000.0, 4000.0, 64.0];
+        // The way back sets the player down before the door drawn.
+        let mark = |rot, scale, landing| mark_through_the_door(&sim_with_a_door(at, rot, scale, landing), offset);
+        assert!(close(mark([0.0; 3], None, [1000.0, 4700.0, 64.0]), [1000.0, 4800.0, 64.0]));
         // A placement's turn is clockwise seen from above: +y goes to +x.
-        assert!(close(mark([0.0, 0.0, FRAC_PI_2], None), [3800.0, -6000.0, 256.0]));
-        assert!(close(mark([0.0, 0.0, FRAC_PI_2], Some(0.5)), [3400.0, -6000.0, 256.0]));
+        assert!(close(mark([0.0, 0.0, FRAC_PI_2], None, [1700.0, 4000.0, 64.0]), [1800.0, 4000.0, 64.0]));
+        assert!(close(mark([0.0, 0.0, FRAC_PI_2], Some(0.5), [1300.0, 4000.0, 64.0]), [1400.0, 4000.0, 64.0]));
         // Moved and scaled by a script.
-        let mut sim = sim_with_a_door(at, [0.0; 3], Some(0.5));
+        let mut sim = sim_with_a_door(at, [0.0; 3], Some(0.5), [1000.0, 4300.0, 64.0]);
         {
             let s = sim.world.get(FormId(0x10)).unwrap();
             (s.pos, s.scale) = ([0.0, 0.0, 10.0], Some(2.0));
@@ -1392,12 +1423,30 @@ mod tests {
         assert!(close(mark_through_the_door(&sim, offset), [0.0, 1600.0, 10.0]));
     }
 
+    /// #9314: a door whose bounds' middle is further from where the way back sets the player
+    /// down than its origin is (a gate's opening reach) keeps its mark at the origin, as does
+    /// one no door leads back to.
+    #[test]
+    fn a_door_whose_bounds_reach_away_from_the_doorway_is_marked_at_its_origin() {
+        let (at, reach) = ([1000.0, 4000.0, 64.0], Some([-100, 780, 0, 100, 820, 250]));
+        let landing = [1000.0, 3850.0, 64.0];
+        assert_eq!(mark_through_the_door(&sim_with_a_door(at, [0.0; 3], None, landing), reach), at);
+        // Moved by a script to beside the spot: still judged as it was placed.
+        let mut sim = sim_with_a_door(at, [0.0; 3], None, landing);
+        sim.world.get(FormId(0x10)).unwrap().pos = [1000.0, 3050.0, 64.0];
+        assert_eq!(mark_through_the_door(&sim, reach), [1000.0, 3050.0, 64.0]);
+        // No way back: 0x30 leads nowhere.
+        let bounds: std::collections::HashMap<_, _> = reach.map(|b| (FormId(0x100), b)).into_iter().collect();
+        assert_eq!(door_stand(&sim, Some(&bounds), FormId(0x30)), Some([0.0; 3]));
+    }
+
     /// An ordinary door's mark moves by half its width at most and keeps its height, and a
     /// door without bounds (none, or all zero) is marked at its reference as before.
     #[test]
     fn an_ordinary_doors_mark_barely_moves() {
-        let at = [3000.0, -6000.0, 256.0];
-        let sim = sim_with_a_door(at, [0.0, 0.0, 1.0], None);
+        let at = [1000.0, 4000.0, 64.0];
+        let spot = crate::moved::ref_affine(at, [0.0, 0.0, 1.0], 1.0).transform_point3(Vec3::new(48.0, 80.0, 0.0)).to_array();
+        let sim = sim_with_a_door(at, [0.0, 0.0, 1.0], None, spot);
         let hinged = mark_through_the_door(&sim, Some([0, -6, 0, 96, 6, 160]));
         assert!(((hinged[0] - at[0]).hypot(hinged[1] - at[1]) - 48.0).abs() < 0.01, "{hinged:?}");
         assert!((hinged[2] - at[2]).abs() < 0.01);

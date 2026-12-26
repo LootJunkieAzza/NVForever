@@ -122,7 +122,7 @@ fn a_drop_becomes_a_spawn_and_a_take_a_despawn() {
 
 #[test]
 fn a_shots_reference_is_neither_drawn_nor_collided() {
-    // A shot's reference for scripts (`fnv_game::nvse_proj`, #2186): its flying model is
+    // A shot's reference for scripts (`fnv_extender::nvse_proj`, #2186): its flying model is
     // `shot_fx`'s, so the reference itself is not a dropped item; one put back from a save
     // keeps the mark.
     let ix = index();
@@ -382,6 +382,7 @@ fn a_dropped_modded_weapon_draws_its_mods_model() {
         held_world_model: None,
         grip: None,
         hide_backpack: false,
+        no_first_person_is: false,
         addons: Vec::new(),
     };
     w.mod_models[1] = Some(r"Weapons\2HandRifle\VarmintRifleScp.NIF".into());
