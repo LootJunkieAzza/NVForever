@@ -2155,6 +2155,12 @@ fn an_arrow_lambda_may_span_lines() {
 }
 
 #[test]
+fn multiline_sum_with_trailing_close() {
+    let (_, p) = mod_ok("begin GameMode\nSetFunctionValue (1\n + 2\n )\nend");
+    assert_eq!(call_args(&p, "SetFunctionValue"), Some(1));
+}
+
+#[test]
 fn an_if_with_open_parentheses_takes_the_lines_that_continue_it() {
     // [observed: NpcCombatChem.esp, `If (( … )` and `|| ( … )` lines below it.]
     let (_, p) = mod_ok("short a\nshort b\nbegin GameMode\nIf (( a == 4 && b < 1 )\n || ( a == 3 && b < 2 ) )\n set a to 1\nendif\nend");
