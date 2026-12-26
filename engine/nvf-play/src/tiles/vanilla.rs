@@ -599,6 +599,10 @@ pub fn write_corners(ui: &mut Ui, c: &Corner) {
         set_role(ui, roles::ARMOR_LABEL, "y", Value::Num(y));
         set_role(ui, roles::ARMOR_LABEL, "alpha", alpha);
         set_role(ui, roles::ARMOR_LABEL, "systemcolor", color);
+    } else {
+        for role_name in [roles::ARMOR_GROUND, roles::ARMOR, roles::ARMOR_LABEL] {
+            set_role(ui, role_name, "alpha", Value::Num(0.0));
+        }
     }
 }
 
@@ -922,6 +926,20 @@ mod tests {
         c.armor = Some(ArmorCorner { shown: false, red: false, drop: 0.0 });
         write_corners(&mut ui, &c);
         assert_eq!((f(&ui, "ActionPoints/meter:0/alpha"), f(&ui, "ActionPoints/justify_right_text:0/alpha"), f(&ui, "ActionPoints/meter:0/systemcolor")), (0.0, 0.0, 1.0));
+        // Taking body armor off (or turning the tweak off) hides all three armor tiles.
+        c.armor = Some(ArmorCorner { shown: true, red: false, drop: 26.0 });
+        write_corners(&mut ui, &c);
+        assert_eq!(f(&ui, "ActionPoints/meter:0/alpha"), 255.0);
+        c.armor = None;
+        write_corners(&mut ui, &c);
+        assert_eq!(
+            (
+                f(&ui, "ActionPoints/MeterBackground:0/alpha"),
+                f(&ui, "ActionPoints/meter:0/alpha"),
+                f(&ui, "ActionPoints/justify_right_text:0/alpha"),
+            ),
+            (0.0, 0.0, 0.0)
+        );
     }
 
     #[test]
