@@ -520,7 +520,7 @@ impl GameRule for Listen {
                     && v.choices.iter().all(|c| c.topic != 0 && c.info != 0 && c.flags & !0xF == 0)
                     && v.votes.iter().all(|&(who, at)| a_player(u32::from(who)) && usize::from(at) < v.choices.len())
             }
-            ListenMsg::Vote { choice } => choice.is_none_or(|(topic, info)| topic != 0 && info != 0),
+            ListenMsg::Vote { choice, .. } => choice.is_none_or(|(topic, info)| topic != 0 && info != 0),
             ListenMsg::Leave | ListenMsg::End | ListenMsg::Open { .. } => true,
         };
         if in_bounds {
@@ -1309,8 +1309,8 @@ mod tests {
         assert_eq!(listen(1, 1, &join), Verdict::Drop(Reason::Rule("listen: for no other player")), "to itself");
         assert_eq!(listen(1, 9, &join), Verdict::Drop(Reason::Rule("listen: for no other player")), "to no player");
         assert_eq!(listen(1, 0, &ListenMsg::Leave), Verdict::Accept);
-        assert_eq!(listen(1, 0, &ListenMsg::Vote { choice: Some((0x100, 0x200)) }), Verdict::Accept);
-        assert_eq!(listen(1, 0, &ListenMsg::Vote { choice: None }), Verdict::Accept, "a vote taken back");
+        assert_eq!(listen(1, 0, &ListenMsg::Vote { actor: 3, list: 7, choice: Some((0x100, 0x200)) }), Verdict::Accept);
+        assert_eq!(listen(1, 0, &ListenMsg::Vote { actor: 3, list: 7, choice: None }), Verdict::Accept, "a vote taken back");
         assert_eq!(listen(1, 1, &ListenMsg::Leave), Verdict::Drop(Reason::Rule("listen: for no other player")));
         // What is not one a game writes.
         assert_eq!(send(1, game::LISTEN, 0, vec![99]), Verdict::Drop(Reason::Rule("listen: unreadable")));
@@ -1345,7 +1345,7 @@ mod tests {
             ListenMsg::View(v)
         };
         assert_eq!(listen(2, 2, &shaped(&|v| v.line = Some((0x300, 1)))), bounds, "a line and choices at once");
-        assert_eq!(listen(2, 0, &ListenMsg::Vote { choice: Some((0x100, 0)) }), bounds, "a vote without its line");
+        assert_eq!(listen(2, 0, &ListenMsg::Vote { actor: 3, list: 7, choice: Some((0x100, 0)) }), bounds, "a vote without its line");
         assert_eq!(listen(2, 2, &shaped(&|v| v.votes = vec![(9, 0)])), bounds, "a vote by no player");
         assert_eq!(listen(2, 2, &shaped(&|v| v.votes = vec![(0, 2)])), bounds, "a vote for no choice");
         assert_eq!(listen(2, 2, &shaped(&|v| v.choices[0].topic = 0)), bounds, "a choice of no topic");

@@ -261,9 +261,12 @@ mod tests {
     fn listen_to_conversation_is_optional_and_selected_only_by_both() {
         let current = Offer::default();
         let id = 5218;
-        assert!(current.features.iter().any(|f| f.id == id && f.revision == 3 && !f.required));
+        assert!(current.features.iter().any(|f| f.id == id && f.revision == 4 && !f.required));
         assert!(current.select(&current).unwrap().has(id));
         let mut older = current.clone();
+        older.features.iter_mut().find(|f| f.id == id).unwrap().revision = 3;
+        assert!(!current.select(&older).unwrap().has(id));
+        assert!(!older.select(&current).unwrap().has(id));
         older.without(id);
         // A game without it joins, either way round, and the pair goes without.
         for (host, guest) in [(&current, &older), (&older, &current)] {

@@ -34,7 +34,7 @@ did not answer is asked again. The
 host's own listeners lend to the host's own conversation only: a guest's run on the host
 sets the host's boost and offered line aside (`Game::party_swap`).
 
-**On the wire** the game is the optional co-op feature 5218, revision 3 (nvf-coop
+**On the wire** the game is the optional co-op feature 5218, revision 4 (nvf-coop
 `features/coop-listen.wire`, #7719; revisions 1 and 2 were test builds of this feature and are
 not used again). A build without it joins, and nothing of it goes to or is taken from such a
 build:
@@ -78,7 +78,7 @@ anyway. No new control: it is the interact control that prompt already uses.
 |---|---|---|---|
 | `Join { skills+S.P.E.C.I.A.L. }` | listener → speaker | speaker id | at once, then every 1 s (heartbeat) |
 | `Leave` | listener → speaker | speaker id | Menu Mode, or any end below |
-| `Vote { topic, line \| none }` | listener → speaker | speaker id | Enter/Space/E/click/number; same again takes it back |
+| `Vote { actor, list, topic, line \| none }` | listener → speaker | speaker id | Enter/Space/E/click/number; same again takes it back |
 | `View { actor, through, list, line, choices, votes }` | speaker → listeners | speaker's id | on change, and every 0.5 s |
 | `End` | speaker → listeners | speaker's id | conversation over, or its switch turned off |
 | `Open { open }` | every player → all | own id | its switch: every 1 s while off, once when back on |

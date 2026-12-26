@@ -145,7 +145,7 @@ pub enum Msg {
     Join { values: Vec<(u16, f32)> },
     Leave,
     /// A listener's vote: the choice's topic and line; `None` takes it back.
-    Vote { choice: Option<(u32, u32)> },
+    Vote { actor: u32, list: u32, choice: Option<(u32, u32)> },
     View(View),
     /// The conversation is over.
     End,
@@ -221,8 +221,10 @@ impl Msg {
                 }
             }
             Msg::Leave => b.push(kind::LEAVE),
-            Msg::Vote { choice } => {
+            Msg::Vote { actor, list, choice } => {
                 b.push(kind::VOTE);
+                b.extend_from_slice(&actor.to_le_bytes());
+                b.extend_from_slice(&list.to_le_bytes());
                 let (t, i) = choice.unwrap_or((0, 0));
                 b.extend_from_slice(&t.to_le_bytes());
                 b.extend_from_slice(&i.to_le_bytes());
@@ -270,8 +272,9 @@ impl Msg {
             }
             kind::LEAVE => Msg::Leave,
             kind::VOTE => {
+                let (actor, list) = (r.u32()?, r.u32()?);
                 let (t, i) = (r.u32()?, r.u32()?);
-                Msg::Vote { choice: (t != 0 || i != 0).then_some((t, i)) }
+                Msg::Vote { actor, list, choice: (t != 0 || i != 0).then_some((t, i)) }
             }
             kind::VIEW => {
                 let (actor, through, list) = (r.u32()?, r.u32()?, r.u32()?);
@@ -358,6 +361,10 @@ pub struct Listen {
 }
 
 impl Listen {
+    fn accepts_vote(&self, actor: u32, list: u32) -> bool {
+        self.sent.as_ref().is_some_and(|(v, _)| (v.actor, v.list) == (actor, list))
+    }
+
     fn start_list(&mut self, actor: u32, list: u32) {
         if self.sent.as_ref().is_some_and(|(v, _)| (v.actor, v.list) != (actor, list)) {
             self.votes.clear();
@@ -619,7 +626,7 @@ fn speak(real: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut script: 
                     }
                     st.votes.remove(&from);
                 }
-                Msg::Vote { choice } if st.listeners.contains_key(&from) => {
+                Msg::Vote { actor, list, choice } if st.listeners.contains_key(&from) && st.accepts_vote(actor, list) => {
                     let text = choice.map_or_else(|| "nothing".to_string(), |(t, i)| format!("{:?}", rt.game.data.choice_text(FormId(t), FormId(i))));
                     info!("co-op listen: {} votes for {text}", tables.name(from));
                     match choice {
@@ -794,7 +801,7 @@ fn listen(
         match m {
             Msg::View(v) => {
                 // A new list: the cursor to its top, the vote gone with the old list.
-                if l.view.as_ref().is_none_or(|o| o.list != v.list || o.choices.len() != v.choices.len()) {
+                if l.view.as_ref().is_none_or(|o| o.actor != v.actor || o.list != v.list || o.choices.len() != v.choices.len()) {
                     l.cursor = 0;
                     l.vote = None;
                 }
@@ -898,7 +905,8 @@ fn input(
     // The same choice again takes the vote back.
     l.vote = if l.vote == choice { None } else { choice };
     info!("co-op listen: voted for choice {i} ({})", if l.vote.is_some() { "cast" } else { "taken back" });
-    tables.send(u32::from(l.speaker), game::LISTEN, Msg::Vote { choice: l.vote }.encode());
+    let Some(v) = &l.view else { return };
+    tables.send(u32::from(l.speaker), game::LISTEN, Msg::Vote { actor: v.actor, list: v.list, choice: l.vote }.encode());
 }
 
 /// The listener stands still (its keys are the view's): with the co-op conversation's hold
@@ -1135,7 +1143,8 @@ fn listen_aid(
                 l.cursor = i;
                 l.vote = if l.vote == Some(c) { None } else { Some(c) };
                 info!("test aid: NVF_PLAY_TEST_LISTEN: voted for choice {i} ({})", if l.vote.is_some() { "cast" } else { "taken back" });
-                tables.send(u32::from(l.speaker), game::LISTEN, Msg::Vote { choice: l.vote }.encode());
+                let Some(v) = &l.view else { continue };
+                tables.send(u32::from(l.speaker), game::LISTEN, Msg::Vote { actor: v.actor, list: v.list, choice: l.vote }.encode());
             }
             AidStep::Leave => {
                 if let Some(l) = st.listening.take() {
@@ -1288,8 +1297,8 @@ mod tests {
         for m in [
             Msg::Join { values: vec![(43, 62.0), (9, 7.0)] },
             Msg::Leave,
-            Msg::Vote { choice: Some((0x0010_A1E4, 0x0010_B755)) },
-            Msg::Vote { choice: None },
+            Msg::Vote { actor: 3, list: 7, choice: Some((0x0010_A1E4, 0x0010_B755)) },
+            Msg::Vote { actor: 3, list: 7, choice: None },
             Msg::View(view),
             Msg::View(said),
             Msg::End,
@@ -1324,6 +1333,10 @@ mod tests {
         assert_eq!(st.votes.get(&2), Some(&(10, 11)));
         st.start_list(3, 8);
         assert!(st.votes.is_empty());
+        st.sent = Some((View { actor: 3, list: 8, ..Default::default() }, 1.0));
+        assert!(!st.accepts_vote(3, 7));
+        assert!(!st.accepts_vote(4, 8));
+        assert!(st.accepts_vote(3, 8));
     }
 
     #[test]
