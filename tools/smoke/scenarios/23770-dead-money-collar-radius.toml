@@ -10,10 +10,10 @@ run_seconds = 14
 expect = [
   { re = 'console:   iRadius = 512', count = 2, label = "a radio's radius" },
   { re = 'console:   iRadius = 768', count = 2, label = "a speaker's radius" },
-  { re = 'console:   fDistance = (49[5-9]|50[0-9])\.', label = "500 from the radio" },
-  { re = 'console:   fDistance = (52[5-9]|53[0-9])\.', label = "530 from the radio" },
-  { re = 'console:   fDistance = (75[1-9]|76[0-5])\.', label = "756 from the speaker" },
-  { re = 'console:   fDistance = (78[1-9]|79[0-5])\.', label = "786 from the speaker" },
+  { re = 'console:   fDistance = (49[5-9]|50[0-9])(\.|$)', label = "500 from the radio" },
+  { re = 'console:   fDistance = (52[5-9]|53[0-9])(\.|$)', label = "530 from the radio" },
+  { re = 'console:   fDistance = (75[1-9]|76[0-5])(\.|$)', label = "756 from the speaker" },
+  { re = 'console:   fDistance = (78[1-9]|79[0-5])(\.|$)', label = "786 from the speaker" },
   { re = 'console:   bInRadius = 1', count = 2, label = "in range inside each radius" },
   { re = 'console:   bInRadius = 0', count = 2, label = "out of range past each radius" },
 ]
