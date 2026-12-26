@@ -1846,15 +1846,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn mp3_duration_skips_the_sample_count_only_when_available() {
-        let known = Some(Duration::from_millis(1250));
-        assert_eq!(radio_file_seconds("song.Mp3", known, || panic!("counted a whole MP3")), 1.25);
-        assert_eq!(radio_file_seconds("song.mp3", None, || 2.0), 2.0);
-        assert_eq!(radio_file_seconds("song.mp3", Some(Duration::ZERO), || 3.0), 3.0);
-        assert_eq!(radio_file_seconds("song.mp3.wav", known, || 4.0), 4.0);
-    }
-
     /// A skipped line is put on its last part with that part's time run out at once.
     #[test]
     fn a_skipped_line_ends_now() {
@@ -1863,6 +1854,15 @@ mod tests {
         skip_to_end(&mut on, 12.0);
         assert_eq!(on.part, 1);
         assert!(12.0 >= on.started + on.parts[1].seconds - 1e-9);
+    }
+
+    #[test]
+    fn mp3_duration_skips_the_sample_count_only_when_available() {
+        let known = Some(Duration::from_millis(1250));
+        assert_eq!(radio_file_seconds("song.Mp3", known, || panic!("counted a whole MP3")), 1.25);
+        assert_eq!(radio_file_seconds("song.mp3", None, || 2.0), 2.0);
+        assert_eq!(radio_file_seconds("song.mp3", Some(Duration::ZERO), || 3.0), 3.0);
+        assert_eq!(radio_file_seconds("song.mp3.wav", known, || 4.0), 4.0);
     }
 
     /// The stations received once go with the save and come back with it.
