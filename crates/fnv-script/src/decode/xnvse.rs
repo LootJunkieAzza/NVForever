@@ -126,9 +126,10 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
     if c.depth >= crate::MAX_NESTING {
         return err(base, format!("expression nested past MAX_NESTING ({})", crate::MAX_NESTING));
     }
+    type Item = (XExpr, usize);
     let mut r = Rd::new(b);
-    let mut stack: Vec<(XExpr, usize)> = Vec::new();
-    let pop2 = |stack: &mut Vec<(XExpr, usize)>, at: usize, what: &str| -> Result<((XExpr, usize), (XExpr, usize)), XErr> {
+    let mut stack: Vec<Item> = Vec::new();
+    let pop2 = |stack: &mut Vec<Item>, at: usize, what: &str| -> Result<(Item, Item), XErr> {
         let rhs = stack.pop();
         let lhs = stack.pop();
         match (lhs, rhs) {

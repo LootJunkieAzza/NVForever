@@ -414,27 +414,6 @@ fn units_without_extender_bytes_decode_as_before() {
     assert!(matches!(&p.blocks[0].body[..], [Stmt::Set { .. }]));
 }
 
-// ------------------------------------------------------------------ against the compiler
-
-struct NoForms;
-impl fnv_script::compile::Env for NoForms {
-    fn form(&self, _: &str) -> Option<fnv_script::compile::FormInfo> {
-        None
-    }
-    fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
-        None
-    }
-    fn editor_id(&self, _: u32) -> Option<String> {
-        None
-    }
-    fn local_form(&self, l: u32) -> Option<u32> {
-        Some(l)
-    }
-    fn script_vars(&self, _: u32) -> Option<Vec<VarDecl>> {
-        None
-    }
-}
-
 #[test]
 fn deep_unary_chain_and_nested_calls_stay_raw_past_max_nesting() {
     let mut unary = byte(1);
