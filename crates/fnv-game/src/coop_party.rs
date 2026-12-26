@@ -1043,12 +1043,12 @@ impl Game<'_> {
             if let (Err(e), None) = (&r, &g.dialogue) {
                 why = Some(g.party_why_refused(actor, topic, e));
             }
+            g.party_run_held(guest, at, speaker, &mut lines);
             r
         });
         self.party.acting_at = None;
         match started {
             r if conv.is_some() || (r.is_ok() && !lines.is_empty()) => {
-                self.party_run_held(guest, at, speaker, &mut lines);
                 let then = self.party_then(guest, at, conv, speaker);
                 self.party_echo(guest, speaker, at, &lines);
                 Reply { lines, then, items: items_after }
@@ -1133,6 +1133,7 @@ impl Game<'_> {
                 Ok(_) => {
                     g.party_run(&mut lines, before);
                     g.party_add_services(actor, true);
+                    g.party_run_held(guest, at, talk.speaker, &mut lines);
                     Ok(())
                 }
                 Err(_) => Err(Refusal::NotAvailable),
@@ -1141,7 +1142,6 @@ impl Game<'_> {
         self.party.acting_at = None;
         match picked {
             Ok(()) => {
-                self.party_run_held(guest, at, talk.speaker, &mut lines);
                 let then = self.party_then(guest, at, conv, talk.speaker);
                 self.party_echo(guest, talk.speaker, at, &lines);
                 Reply { lines, then, items: items_after }

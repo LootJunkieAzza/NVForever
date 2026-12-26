@@ -1576,6 +1576,23 @@ fn stage_zero() -> Vec<fnv_game::cond::Condition> {
 }
 
 #[test]
+fn a_follow_up_hire_charges_the_guest_and_returns_the_change() {
+    let mut f = goes_on_to_hire_fixture();
+    let payment = f.data.infos.get_mut(&FormId(I_DELIVER)).unwrap().end.take();
+    f.data.infos.get_mut(&FormId(I_HIRE)).unwrap().begin = payment;
+    let (mut host, hirer, _) = host_with_two_guests(&f);
+    host.world.add_item(FormId::PLAYER_REF, FormId(KEY), 1).unwrap();
+    let r = open(&mut host, hirer, &[(KEY, 1)]);
+    let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    let mut r = host.party_pick(1, Some(hirer), &items(&[(KEY, 1)]), at, FormId(I_CHAT));
+    assert_eq!(host.coop_party.leader_of(clerk()), Some(HIRER));
+    assert_eq!(count(&mut host, FormId::PLAYER_REF, KEY), 1);
+    assert_eq!(count(&mut host, FormId::PLAYER_REF, CASH), 0);
+    r.items.sort();
+    assert_eq!(r.items, vec![(FormId(KEY), -1), (FormId(CASH), 50)]);
+}
+
+#[test]
 fn the_way_to_a_hire_is_judged_with_the_guests_own_items() {
     // The hire is for whoever carries the key: this guest does, the host's player does not.
     let key = fixture_opts(Opts { companion: true, intro_hire: true, intro_needs_key: true, ..Opts::default() });
