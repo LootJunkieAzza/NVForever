@@ -437,7 +437,8 @@ impl SharedWritten {
 /// [design] How many tries one view gets to lay out before it is left to the hand-built menu
 /// until it changes. A mod's menu can fail every time (a tile it hides counts as missing), and
 /// each try lays the whole tree out again: 23 ms a frame for as long as a line was said
-/// [observed: Nuclear Sunset, DM_TextBackground draws nothing, 2026-12-11].
+/// [observed: Forever-Sunset author's Nuclear Sunset list, DM_TextBackground draws nothing,
+/// 2026-12-11; measurement log/tool not recorded here].
 const FAILED_DRAWS: u32 = 3;
 
 /// A view that did not lay out, and how often.
@@ -1383,6 +1384,8 @@ mod tests {
     use super::*;
     use crate::dialogue_menu::ChoiceRow;
 
+    use fnv_ui::input::{no_measure, Input, Pointer};
+
     #[test]
     fn a_view_that_keeps_failing_is_not_tried_again() {
         let view = |line: &str| MenuView { speaker: "A".into(), line: Some(line.into()), ..MenuView::default() };
@@ -1400,7 +1403,6 @@ mod tests {
         written.forget(None);
         assert!(!written.gave_up(&view("one"), &list));
     }
-    use fnv_ui::input::{no_measure, Input, Pointer};
 
     /// [design] The tree these tests stand on, tile by tile from the paths the code itself looks
     /// up ([`built`]'s list), each with only the plain numbers some test reads; no expressions,
