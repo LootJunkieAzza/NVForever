@@ -119,6 +119,9 @@ struct PublishedModelCache {
     has_live_material_fallback: bool,
     has_attached_emitters: bool,
     last_checked_epoch: u64,
+    /// The model moved while its reference was idle ([`WatchedDrawn::idles`]) and the
+    /// scripts' tree does not show it yet.
+    stale_pose: bool,
 }
 
 /// What the mirror keeps between frames: the references it logged, the held transforms,
@@ -196,9 +199,31 @@ struct WatchedDrawn {
     visual: Vec<u32>,
     /// The watched references with a model last frame.
     told: Vec<u32>,
+    /// The epoch each reference was last asked about, for [`IDLE_AFTER`] epochs.
+    asked: HashMap<u32, u64>,
 }
 
+/// Frames without a script's question after which a watched reference is idle [design].
+const IDLE_AFTER: u64 = 120;
+/// An idle reference's pose is told once in this many frames [design].
+const IDLE_REFRESH: u64 = 15;
+
 impl WatchedDrawn {
+    fn note_asked(&mut self, asked: impl IntoIterator<Item = FormId>, epoch: u64) {
+        self.asked.retain(|_, at| epoch.wrapping_sub(*at) < IDLE_AFTER);
+        self.asked.extend(asked.into_iter().map(|r| (r.0, epoch)));
+    }
+
+    /// Whether `r`'s pose can wait this frame: no script asked about it lately and it is
+    /// not its turn (each reference has a frame of its own). The player and created
+    /// references are told every frame (docs/design/nif-blocks.md, #2133) [design].
+    fn idles(&self, r: u32, epoch: u64) -> bool {
+        r != FormId::PLAYER_REF.0
+            && r >> 24 != 0xFF
+            && !self.asked.contains_key(&r)
+            && !epoch.wrapping_add(u64::from(r)).is_multiple_of(IDLE_REFRESH)
+    }
+
     /// This frame's references, each once: watched is read only when stamp differs
     /// from the last call's, marked (the references with a marked entity) only then or
     /// when marked_revision differs; others are the references drawn some other way
@@ -1525,6 +1550,7 @@ fn mirror_game_impl(
     } = mem;
     *cache_epoch = cache_epoch.wrapping_add(1);
     let epoch = *cache_epoch;
+    watch.note_asked(game.scene.take_asked(), epoch);
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
     let mut dirty_refs: HashSet<u32> = HashSet::with_capacity(edits.len());
@@ -2092,6 +2118,15 @@ fn mirror_game_impl(
                             else { fnv_game::nif_blocks::model_of(game, r) };
                         if model == cached.model {
                             let mat_ok = !cached.has_live_material_fallback || !assets_changed;
+                            // An idle reference keeps its last told pose. Added, removed and
+                            // replaced nodes never get here, so they are still told at once.
+                            if mat_ok && cached.key.root_told == root_told && watch.idles(r.0, epoch) {
+                                cached.stale_pose |= vis_bounds_changed || any_transform_changed;
+                                cached.last_checked_epoch = epoch;
+                                continue;
+                            }
+                            vis_bounds_changed |= cached.stale_pose;
+                            any_transform_changed |= cached.stale_pose;
                             if !vis_bounds_changed
                                 && !any_transform_changed
                                 && mat_ok
@@ -2154,6 +2189,7 @@ fn mirror_game_impl(
                             if !aborted {
                                 cached.key.root_told = root_told;
                                 cached.last_checked_epoch = epoch;
+                                cached.stale_pose = false;
                                 #[cfg(test)]
                                 {
                                     *fast_updates += 1;
@@ -2343,6 +2379,7 @@ fn mirror_game_impl(
                         has_live_material_fallback,
                         has_attached_emitters,
                         last_checked_epoch: epoch,
+                        stale_pose: false,
                     },
                 );
             }

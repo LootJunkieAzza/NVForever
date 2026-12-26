@@ -184,6 +184,8 @@ pub struct SceneMirror {
     watched: HashSet<FormId>,
     /// Changes whenever watched gains a reference ([SceneMirror::watched_stamp]).
     watched_stamp: u64,
+    /// The references asked about since the engine last took them ([SceneMirror::take_asked]).
+    asked: HashSet<FormId>,
     /// Whether the load order's scripts call a NIF block function
     /// ([`crate::data::GameData::scripts_use_nif_blocks`], or a unit compiled while the
     /// game runs did): the engine then tells the player's tree and those of created
@@ -295,6 +297,7 @@ impl SceneMirror {
 
     fn note_watched(&mut self, r: FormId) {
         if self.watched.insert(r) {
+            self.asked.insert(r);
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             self.watched_stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -311,6 +314,12 @@ impl SceneMirror {
     /// The references whose trees the engine should tell.
     pub fn watched(&self) -> impl Iterator<Item = FormId> + '_ {
         self.watched.iter().copied()
+    }
+
+    /// The references newly watched, or whose tree was read or written, since the last call:
+    /// the engine tells the others' poses less often (docs/design/nif-blocks.md).
+    pub fn take_asked(&mut self) -> HashSet<FormId> {
+        std::mem::take(&mut self.asked)
     }
 
     /// Whether `r` is currently watched by scripts (O(1) fast-path check).
@@ -637,6 +646,7 @@ impl SceneMirror {
 
     fn tree_for(&mut self, r: FormId, view: ModelView) -> Option<&mut Vec<SceneNode>> {
         self.note_watched(r);
+        self.asked.insert(r);
         let view = self.resolve_view(r, view);
         self.trees.get_mut(&(r, view))
     }
