@@ -48,9 +48,10 @@ trap models read with `fnvtool nif decode`, the placed references read from the 
 - A disarmed or sprung trap is its script's own business: the item enters the volume and
   the script does nothing.
 - A guest in co-op runs none of this: the host's world does, once for both.
-- Open: a drum dropped from 40 units on the Jury Street plate set nothing off [observed:
-  #9120]. The step test covers a touch between two frames, but it is not shown that this
-  was the cause there.
+- A drum made by script and dropped from 40 and from 120 units on the Jury Street plate
+  sets it off [observed: NVForever, #10101, 2026-12-26, smoke `ttw-jury-plate-drum-high`].
+  Before the step test a drop from 40 units set nothing off [observed: #9120]; that a touch
+  between two frames was the cause is not shown.
 
 ## 2. Activate parents
 
