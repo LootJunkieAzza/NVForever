@@ -1456,7 +1456,7 @@ impl Runtime {
     /// OnEquip / OnUnequip, OnDrop for items that left as new created references
     /// [hypothesis: the item's script runs on the player's copy, per change, not per
     /// unit; items stored into a container run nothing here].
-    fn observe_inventory(&mut self) {
+    pub(crate) fn observe_inventory(&mut self) {
         let g = &mut self.game;
         let now = InvView::of(g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()));
         let changes = script_events::inventory_changes(&self.inventory, &now);

@@ -44,7 +44,9 @@
 //! simulation and the status line says so [documented: GECK wiki Category:Items, the
 //! player cannot drop one]. Storing one in a container is allowed [hypothesis: the page
 //! does not mention containers]. They cannot be sold [documented: the same page], so the
-//! barter menu does not list them [hypothesis: hidden rather than refused]. Keys
+//! barter menu does not list the player's [hypothesis: hidden rather than refused]; a
+//! merchant's are offered like its other goods [hypothesis, #10010: the shipped data
+//! stocks one for sale; observed for its owned loose items, #3350]. Keys
 //! (`ItemKind::Key`, `KEYM`) are also excluded from both sides of the barter menu (#3432)
 //! [hypothesis: issue #3432 reports that keys do not appear in barter in the original
 //! engine], while remaining listed in the inventory (`Keyring` folder) and in containers.
@@ -1634,6 +1636,14 @@ impl MenuModel {
         self.refresh(world)
     }
 
+    /// What the merchant's stock holds that no barter list shows, whatever the merchant
+    /// sells: its keys ([`MenuModel::refresh_trade`]). For the log (#10010).
+    pub fn unlisted_stock(&self, world: &mut World<'_>) -> Vec<FormId> {
+        let Some(l) = self.trade.as_ref().and_then(|t| listing(world, t.stock).ok()) else { return Vec::new() };
+        let key = |r: &Row| r.kind == Some(ItemKind::Key) || world.resolve_item(r.item).is_some_and(|i| i.kind == ItemKind::Key);
+        l.rows.iter().filter(|r| key(r)).map(|r| r.item).collect()
+    }
+
     /// Limit the merchant's rows to what it sells, and list the trade again.
     pub fn set_sells(&mut self, world: &mut World<'_>, sells: Sells) -> Result<(), SimError> {
         if let Some(t) = self.trade.as_mut() {
@@ -2252,14 +2262,15 @@ impl MenuModel {
             own[i] = l
                 .rows
                 .into_iter()
-                // Caps, quest items, keys (`ItemKind::Key`, #3432), and live explosives
+                // Caps, the player's quest items, keys (`ItemKind::Key`, #3432), and live explosives
                 // (`Row::live`, #1640) are not for trade; items hidden by
                 // `HideItemBarterEx` (`t.is_hidden`) stay off the requested side(s).
                 .filter(|r| {
                     r.item != t.caps
-                        // A merchant's owned loose item is offered though it is a quest
-                        // item (observer check 256: Blake's two books, `owned_loose`).
-                        && (!r.quest || r.reference.is_some())
+                        // The player cannot sell a quest item; a merchant offers its own,
+                        // from its stock (#10010) as from what lies loose (observer check
+                        // 256: Blake's two books, `owned_loose`).
+                        && !(side == Side::Player && r.quest)
                         && !r.live
                         && r.kind != Some(ItemKind::Key)
                         && world.resolve_item(r.item).is_none_or(|i| i.kind != ItemKind::Key)
