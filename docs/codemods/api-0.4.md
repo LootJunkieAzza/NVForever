@@ -32,6 +32,11 @@ checks.
 | `vfx.procedural` | `procedural-gfx` | Dynamic RGBA8 canvas textures (`<= 2048` px) and runtime triangle meshes |
 | `net.localhost` | `external-bridge` | Opt-in loopback HTTP/1.1, `ws://`, and UDP telemetry (off by default) |
 | `net.http` | `external-bridge` | Opt-in cleartext public HTTP/1.1 and `ws://` to approved `[network].allow_hosts` (off by default) |
+| `world.build` *(0.3+)* | `world-builder-v04` | Streaming worldspaces/cells, static chunks, heightfields, lighting volumes, save-only `PlaceKey` |
+| `vfx.draw` / `render.material` / `assets.preload` *(0.2+/0.3+/0.3.1+)* | `vfx-render-v04` | Static prop batches, local reflection probes, GPU texture capability queries |
+| `anim.rig` / `combat.vats` *(0.3+/0.4)* | `anim-ik-v04` | `NavGraph` rig locomotion and joint-bound physics/VATS hit proxies |
+| `dialogue.scene` | `dialogue-v04` | Authored modal dialogue scenes (list/wheel choices, optional voice lip-sync) |
+| `game.read` *(0.1+)* | `forms-v04` | Apparel stats of an ARMO form in one call |
 | `events` *(0.1+)* | `events-v04` | Subscribe to `0.4` events (`on-event-v04`) |
 
 ### Character motion tier capabilities (`api = "0.4"`, Wasm-only)
@@ -50,6 +55,33 @@ motion tier design and budgets.
 All API `0.1`–`0.3.1` tokens (including `net.sync` and consent-gated
 `render.shader`) remain available under `api = "0.4"`.
 
+### Luau package
+
+Use a matching engine and `fnvtool` build with Luau API 0.4 support. A build
+that requires a compiled component for 0.4 cannot load this example.
+
+[design] Save this as `codemod.toml` beside `main.luau`. The example requests
+radio and event access. Keep `script-permissions` in sync with the capabilities
+your scripts use and include each one in `permissions`. Leave out `component`
+for a Luau package. See [script host permissions](script-host.md#host-bindings-and-permissions).
+
+```toml
+id = "example-v04-luau"
+name = "Example 0.4 Luau Radio"
+version = "0.1.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Example Author"]
+license = "MIT"
+description = "A Luau radio station with event callbacks"
+function-prefix = "ExampleRadio_"
+permissions = ["events", "audio.radio"]
+script-permissions = ["events", "audio.radio"]
+```
+
+### Wasm component
+
 ```toml
 id = "example-v04-radio"
 name = "Example 0.4 Radio"
@@ -62,6 +94,28 @@ description = "Minimal API 0.4 code mod"
 function-prefix = "ExampleV04_"
 permissions = ["events", "audio.radio"]
 ```
+
+## Language bindings (`0.4` modules & callbacks)
+
+| WIT interface (`0.4.0`) | Luau global (`runtime = "luau"`) | Rust SDK (`nvforever_codemod::v04`) |
+| --- | --- | --- |
+| `radio-audio` | `nvf.radio_audio` | `v04::radio_audio` |
+| `combat-vats` | `nvf.combat_vats` | `v04::combat_vats` |
+| `camera-cinematic` | `nvf.camera_cinematic` | `v04::camera_cinematic` |
+| `world-destruct` | `nvf.world_destruct` | `v04::world_destruct` |
+| `procedural-gfx` | `nvf.procedural_gfx` | `v04::procedural_gfx` |
+| `external-bridge` | `nvf.external_bridge` | `v04::external_bridge` |
+| `world-builder-v04` | `nvf.world_builder_v04` | `v04::world_builder_v04` |
+| `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
+| `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
+| `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
+| `forms-v04` | `nvf.forms_v04` | `v04::forms_v04` |
+| `events-v04` | `nvf.events_v04` | `v04::events_v04` |
+
+API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
+in Rust). Motion-tier interfaces (`pose-control`, `movement-control`,
+`physical-rig`, `anim-assets`, `motion-kernels`, `anim-events`, `motion-debug`)
+are Wasm-only.
 
 ## Extensions overview
 
@@ -158,3 +212,82 @@ permissions = ["events", "audio.radio"]
     embedded IPv4 is non-public, IPv4-translated `::ffff:0:0:0/96`, 6to4
     `2002::/16`, NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`,
     and Teredo `2001::/32`.
+
+### 7. Streaming worlds & `PlaceKey` saves (`world-builder-v04`, `world.build`)
+- Define up to `16` worldspaces (`define-worldspace`), `256` cells
+  (`define-cell`, `<= 16` aliases each), `512` static visual/collision chunks
+  (`register-static-chunk`), `128` tiled heightfields (`register-heightfield`,
+  grid dim `<= 129`, `<= 32 MiB` collision per mod), and `128` blending
+  lighting volumes (`register-lighting-volume`).
+- Query the player's current location with `current-place()`, which returns a
+  versioned `PlaceKey` persisted in NVForever's save (`__nvf_world_v04__` /
+  `place_v1`). Co-op `PlaceKey` sync is not part of this API cut.
+
+### 8. Render/VFX extensions (`vfx-render-v04`)
+- Spawn up to `128` instanced static prop batches (`spawn-static-batch`,
+  `vfx.draw`, up to `2048` instances/batch).
+- Register up to `64` local reflection probes (`register-reflection-probe`,
+  `render.material`), wired into `reflection_sky`.
+- Query live GPU texture format capabilities via `texture-capabilities()`
+  (`assets.preload`, `vfx.draw`, or `render.material`); uncompressed RGBA8 KTX2
+  and DDS images inside `.glb`/`.gltf` assets decode within
+  `CodeModAssetBudget`.
+
+### 9. Rig locomotion & joint hit proxies (`anim-ik-v04`)
+- Navigate skinned `.glb` rigs along `NavGraph` with `move-rig-to-navmesh`
+  (`max-replans <= 16`) and `stop-rig-locomotion` (`anim.rig`).
+- Attach up to `128` box/capsule joint hit proxies per mod (`<= 16` per rig)
+  via `attach-rig-proxy` (`anim.rig` or `combat.vats`), wired into combat hits
+  and optional VATS targeting (`vats-part = true`).
+
+### 10. Modal dialogue scenes (`dialogue-v04`, `dialogue.scene`)
+- Open up to `4` authored dialogue scenes per mod via `open-dialogue-scene`,
+  update stages with `set-dialogue-stage` (`<= 16` lines, `<= 12` list or wheel
+  choices, optional `0.3.1` voice lip-sync cue), and close with
+  `close-dialogue-scene`.
+- Subscribe to `events-v04::dialogue-choice` and `dialogue-closed`. Modal input
+  leases always release cleanly on close, `Esc`, interrupt, or mod unload.
+
+### 11. Apparel stats (`forms-v04`, `game.read`)
+- `apparel(form)` answers for an ARMO form: `damage-threshold`,
+  `damage-resistance` (percent), `slots`, `full-condition` (item health in full
+  repair) and `bonuses`. The figures are the ones the game uses now, so a change
+  that a script made to the form this session shows.
+- Each entry of `bonuses` is one actor value that the piece's enchantment holds
+  changed while it is worn: `actor-value` (a name that `actors.get-av` takes),
+  `magnitude` (negative for a detrimental effect) and `conditional` (the effect
+  has conditions and holds only while they pass). An actor value can come more
+  than once. Effects that restore, damage or run a script are left out.
+- An unknown form answers `not-found`, a form that is no armour `wrong-type`.
+- In Luau, `slots` is a list of names such as `"upper-body"`:
+
+```lua
+local coat, err = nvf.forms_v04.apparel(forms.by_editor_id("MyCoat"))
+if coat then
+    for _, bonus in coat.bonuses do
+        log.info(bonus.actor_value .. " " .. bonus.magnitude)
+    end
+end
+```
+
+### 12. `forms` and `ui` calls new to Luau
+A Luau mod with `api = "0.4"` also has the rest of the `0.1` calls that show a
+form or drive a menu. Wasm mods have had them since `0.1`; older `api` values
+keep their tables as they were. Like the other functions of these two tables,
+they raise an error instead of returning one.
+
+| Luau | Permission | Answer |
+| --- | --- | --- |
+| `forms.name(id)` | `game.read` | The displayed name, or `nil` |
+| `forms.editor_id(id)` | `game.read` | The editor ID, or `nil` |
+| `forms.form_type(id)` | `game.read` | The record type, such as `"ARMO"`; raises for an unknown form |
+| `ui.show_message_box(text, buttons)` | `ui` | The box's id |
+| `ui.set_text(path, value)` | `ui` | |
+| `ui.set_float(path, value)` | `ui` | |
+| `ui.get_float(path)` | `ui` | The number |
+
+`ui.show_message_box` takes `1..=8` buttons (`<= 256` B each, text `<= 4096` B)
+and returns at once. The press comes to `on_event` as `"message-box-answer"`
+with `id` and `answer`, the button counted from 0. It goes only to the mod that
+opened the box and needs no subscription; subscribing to it is an error. Tile
+paths are those of the menu XML, such as `"HUDMainMenu/MyPanel/x"`.
