@@ -315,7 +315,7 @@ fn guest_app() -> App {
 
 /// EXPL_MED goes off between the two cars; the hits that go to the host.
 fn blast_between(a: &mut App, cause: Option<Cause>) -> Vec<RelayedHit> {
-    a.world_mut().resource_mut::<Combat>().boom.push(QueuedBlast { id: EXPL_MED, at: [75.0, 0.0, 20.0], cause, normal: None, source: None, emitter: None, placed: None });
+    a.world_mut().resource_mut::<Combat>().boom.push(QueuedBlast { id: EXPL_MED, at: [75.0, 0.0, 20.0], cause, normal: None, source: None, emitter: None, placed: None, turn: None });
     step(a, 0.05);
     std::mem::take(a.world_mut().resource_mut::<CombatStats>().relay.as_mut().unwrap())
 }
