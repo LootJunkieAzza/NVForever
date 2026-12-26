@@ -2555,8 +2555,9 @@ struct Beside {
     /// The place they are around: the player's own, or the navmesh's nearest to it.
     pos: [f32; 3],
     tri: u32,
-    /// Where a body has to be able to walk to them from.
-    from: [f32; 3],
+    /// The player is off the navmesh: what is found may be on another floor or behind a
+    /// wall, so a way there from the player counts first ([`BroughtAlong::give_room`]).
+    off: bool,
 }
 
 impl Beside {
@@ -2566,11 +2567,11 @@ impl Beside {
     fn of(nav: &NavGraph, player: fnv_nav::Place) -> Option<Beside> {
         let p = player.pos;
         if let Some(tri) = nav.locate(player.space, p, 64.0) {
-            return Some(Beside { pos: p, tri, from: p });
+            return Some(Beside { pos: p, tri, off: false });
         }
         if let Some(tri) = nav.locate(player.space, p, BROUGHT_DROP) {
             let pos = [p[0], p[1], nav.height_on(tri, p[0], p[1])];
-            return Some(Beside { pos, tri, from: pos });
+            return Some(Beside { pos, tri, off: true });
         }
         let (tri, near) = nav.nearest(player.space, p, BROUGHT_FAR).filter(|(_, q)| (q[2] - p[2]).abs() <= BROUGHT_DROP)?;
         let mid = nav.centre(tri);
@@ -2583,7 +2584,7 @@ impl Beside {
         });
         let clear = |q: &[f32; 3]| nav.walkable_line(player.space, tri, *q, *q, BROUGHT_CLEAR, &fnv_nav::PathParams::default()).is_some();
         let pos = inside.clone().find(clear).or_else(|| inside.last())?;
-        Some(Beside { pos, tri, from: p })
+        Some(Beside { pos, tri, off: true })
     }
 }
 
@@ -2603,15 +2604,20 @@ struct Brought {
 #[derive(Debug, Default)]
 struct BroughtAlong(Vec<Brought>);
 
+/// The offsets from a place tried around it, for a player with `heading`: each distance of
+/// [`BROUGHT_REACH`] all the ways of [`BROUGHT_AROUND`].
+fn brought_around(heading: f32) -> impl Iterator<Item = [f32; 2]> {
+    let (right, ahead) = ([heading.cos(), -heading.sin()], [heading.sin(), heading.cos()]);
+    BROUGHT_REACH.iter().flat_map(move |&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]))
+}
+
 /// The places around `beside` an actor brought along can take, in their order: `at`, where
 /// it was put, first, then those of [`BROUGHT_AROUND`], and `beside` itself when the
 /// player stands elsewhere. Each on the navmesh within a straight walk of `beside`, at the
 /// navmesh's height, and clear of `taken`.
 fn brought_places<'a>(nav: &'a NavGraph, space: Space, beside: Beside, heading: f32, at: [f32; 3], taken: &'a [[f32; 3]]) -> impl Iterator<Item = [f32; 3]> + 'a {
-    let (right, ahead) = ([heading.cos(), -heading.sin()], [heading.sin(), heading.cos()]);
-    let around = BROUGHT_REACH.iter().flat_map(move |&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]));
-    let around = around.map(move |d| [beside.pos[0] + d[0], beside.pos[1] + d[1], beside.pos[2]]);
-    let own = (beside.pos != beside.from).then_some(beside.pos);
+    let around = brought_around(heading).map(move |d| [beside.pos[0] + d[0], beside.pos[1] + d[1], beside.pos[2]]);
+    let own = beside.off.then_some(beside.pos);
     // Where it was put is at the player's height, which can be far over the navmesh.
     let put = nav.locate(space, at, 96.0).map_or([at[0], at[1], beside.pos[2]], |_| at);
     std::iter::once(put).chain(around).chain(own).filter_map(move |p| {
@@ -2689,7 +2695,9 @@ impl BroughtAlong {
     /// Cloud, brought out of Morning Glory Cave's door in a cliff, was put 160 units to
     /// the player's left at the door's height, over the navmesh and inside the rock
     /// [observed: player report R-RB2MGN7Z; that the rock stood there: hypothesis, #9224].
-    /// With room nowhere it is put on the navmesh where it was. One that has gone, or has
+    /// With the player off the navmesh, a place on the player's own floor its body could walk
+    /// to comes before one on the navmesh it could not (another floor, behind a wall)
+    /// [design, #10013]. With room nowhere it is put on the navmesh where it was. One that has gone, or has
     /// walked on, is left alone.
     fn give_room(&mut self, game: &mut Game, nav: &NavGraph, player: fnv_nav::Place, heading: f32, phys: &mut PhysState) {
         if self.0.is_empty() {
@@ -2711,7 +2719,23 @@ impl BroughtAlong {
             }
             let places: Vec<[f32; 3]> = brought_places(nav, player.space, beside, heading, at, &taken).collect();
             let Some(&first) = places.first() else { continue };
-            let found = phys.npc_beside(b.id.0, beside.from, &places);
+            let mut on_nav = true;
+            let found = if beside.off {
+                // The ground the player stands on, or is about to fall to.
+                let filter = fnv_phys::world::Filter { exclude_layers: fnv_phys::layers::character_ignores(), no_actors: true, ..Default::default() };
+                let ground = phys.world.arrival(player.pos, &fnv_phys::CharacterParams::default(), &filter).feet;
+                phys.npc_reach(b.id.0, ground, &places).or_else(|| {
+                    // The navmesh found is on another floor, or behind a wall: beside the
+                    // player on the player's own floor instead.
+                    let near: Vec<[f32; 3]> =
+                        brought_around(heading).map(|d| [ground[0] + d[0], ground[1] + d[1], ground[2]]).filter(|q| !taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).collect();
+                    let beside_player = phys.npc_reach(b.id.0, ground, &near);
+                    on_nav = beside_player.is_none();
+                    beside_player.or_else(|| phys.npc_beside(b.id.0, ground, &places))
+                })
+            } else {
+                phys.npc_beside(b.id.0, player.pos, &places)
+            };
             let q = found.map_or(first, |(_, feet)| feet);
             taken.push(q);
             let moved = (q[0] - at[0]).hypot(q[1] - at[1]) > 1.0;
@@ -2721,6 +2745,7 @@ impl BroughtAlong {
             }
             let name = game.world.placed.get(b.id).and_then(|p| p.edid.clone()).unwrap_or_default();
             let why = match (found, moved) {
+                _ if !on_nav => "no way from the player to the navmesh nearest to them",
                 (None, _) => "no room for its body anywhere beside the player",
                 (_, true) => "no room for its body there or on the way from the player",
                 (_, false) => "off the navmesh's height",

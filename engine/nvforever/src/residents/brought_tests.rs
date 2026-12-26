@@ -223,6 +223,33 @@ fn a_follower_is_put_down_the_way_out_of_a_door_off_the_navmesh() {
     assert!((a[0] - b[0]).hypot(a[1] - b[1]) >= 64.0, "{a:?} {b:?}");
 }
 
+/// The player on a floor with no navmesh, over one that has: the follower stays on the
+/// player's floor.
+#[test]
+fn a_follower_is_not_put_on_the_floor_below_the_players() {
+    let mut s = scene([LEFT[0], LEFT[1], 200.0]);
+    s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL)), [0.0, 0.0, 200.0], 0.0).unwrap();
+    let mut p = phys(&[GROUND, ([0.0, 0.0, 190.0], [400.0, 400.0, 10.0])]);
+    let at = s.take(&mut p);
+    assert!((at[2] - 200.0).abs() < 6.0, "on the player's floor: {at:?}");
+}
+
+/// The nearest navmesh is behind a wall: the follower stays with the player.
+#[test]
+fn a_follower_is_not_put_on_a_navmesh_behind_a_wall() {
+    let mut s = scene([LEFT[0], LEFT[1], 0.0]);
+    let mesh = NavMeshRecord {
+        form_id: 0x830,
+        vertices: vec![[-300.0, 300.0, 0.0], [300.0, 300.0, 0.0], [300.0, 600.0, 0.0], [-300.0, 600.0, 0.0]],
+        triangles: vec![Triangle { v: [0, 1, 2], edges: [-1, -1, 1], flags: 0, cover: 0 }, Triangle { v: [0, 2, 3], edges: [0, -1, -1], flags: 0, cover: 0 }],
+        ..Default::default()
+    };
+    s.nav = NavGraph::assemble(&[(&mesh, Some(CELL), Some(Space::Interior(CELL)))]);
+    let mut p = phys(&[GROUND, ([0.0, 250.0, 100.0], [600.0, 4.0, 100.0])]);
+    let at = s.take(&mut p);
+    assert!(at[1] < 246.0, "on the player's side: {at:?}");
+}
+
 /// With no navmesh anywhere near, a follower is left where the game put it.
 #[test]
 fn a_follower_with_no_navmesh_near_is_left_beside_the_player() {

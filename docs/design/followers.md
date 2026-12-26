@@ -84,8 +84,10 @@ are not built.
   player off the navmesh the places are around the navmesh under or over the player (up to
   256 units: RobCo Facility's map marker is about 76 over it), else around its nearest place
   (up to 1,024 units across the ground: outside Vault 11's door it starts 504 units down the
-  way out) [design; the distances observed: `fnvtool nav near`; #10058, #10013]. With none
-  that near they are left where they were put. A fighter that followed the
+  way out) [design; the distances observed: `fnvtool nav near`; #10058, #10013]. A place
+  there counts only when the body could walk to it from the ground the player stands on;
+  otherwise (another floor, a wall between) one beside the player on the player's own floor
+  is taken. With no navmesh that near they are left where they were put. A fighter that followed the
   player through the door keeps the door's place (combat-door-pursuit.md). Code:
   nvforever `residents.rs`, `BroughtAlong`. Log: `followers: … brought along to (…), <why>:
   put at (…) instead`.
