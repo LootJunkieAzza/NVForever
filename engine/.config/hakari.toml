@@ -1,0 +1,62 @@
+hakari-package = "workspace-hack"
+dep-format-version = "4"
+workspace-hack-line-style = "workspace-dotted"
+resolver = "2"
+platforms = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+# Patched Bevy and naga crates are path dependencies outside the workspace.
+# nvf-rtgi has zero dependencies and stays independent of workspace-hack.
+# If dynamic linking is added, exclude bevy_dylib from both lists as well.
+[traversal-excludes]
+workspace-members = [
+    "nvf-android",
+    "nvf-rtgi",
+    "nvf-shader-tests",
+]
+third-party = [
+    # Keep Bevy tracing, physics profiling, code-mod test support and wgpu's
+    # dev-only `noop` backend opt-in.
+    { name = "bevy" },
+    { name = "fnv-phys", path = "../crates/fnv-phys" },
+    { name = "fnv-codemod", path = "../crates/fnv-codemod" },
+    { name = "rapier3d", path = "../vendor/rapier3d" },
+    { name = "bevy_core_pipeline", path = "vendor/bevy_core_pipeline" },
+    { name = "bevy_pbr", path = "vendor/bevy_pbr" },
+    { name = "bevy_post_process", path = "vendor/bevy_post_process" },
+    { name = "bevy_render", path = "vendor/bevy_render" },
+    { name = "bevy_transform", path = "vendor/bevy_transform" },
+    { name = "bevy_winit", path = "vendor/bevy_winit" },
+    { name = "naga", path = "vendor/naga" },
+    { name = "tracy-client" },
+    { name = "tracy-client-sys" },
+    { name = "tracing-tracy" },
+    { name = "mimalloc" },
+    { name = "libmimalloc-sys" },
+    { name = "wgpu" },
+]
+
+[final-excludes]
+workspace-members = [
+    "nvf-android",
+    "nvf-rtgi",
+    "nvf-shader-tests",
+]
+third-party = [
+    { name = "bevy_core_pipeline", path = "vendor/bevy_core_pipeline" },
+    { name = "bevy_pbr", path = "vendor/bevy_pbr" },
+    { name = "bevy_post_process", path = "vendor/bevy_post_process" },
+    { name = "bevy_render", path = "vendor/bevy_render" },
+    { name = "bevy_transform", path = "vendor/bevy_transform" },
+    { name = "bevy_winit", path = "vendor/bevy_winit" },
+    { name = "naga", path = "vendor/naga" },
+    { name = "tracy-client" },
+    { name = "tracy-client-sys" },
+    { name = "tracing-tracy" },
+    { name = "mimalloc" },
+    { name = "libmimalloc-sys" },
+    { name = "bevy" },
+    { name = "bevy_internal" },
+    { name = "bevy_log" },
+    { name = "bevy_diagnostic" },
+    { name = "wgpu" },
+]

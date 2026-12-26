@@ -19,6 +19,9 @@
 //! a path between two games), `portmap` and `reach` (the router asked to let friends in),
 //! `code` (address codes for LAN play) and `prefs` (the player's Co-op settings).
 
+// Unify engine dependency features even when building co-op on its own.
+use workspace_hack as _;
+
 pub mod action;
 pub mod acts;
 pub mod code;

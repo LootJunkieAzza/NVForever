@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 bevy.workspace = true
+workspace-hack.workspace = true

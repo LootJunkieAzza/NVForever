@@ -13,3 +13,4 @@ fnv-nif.workspace = true
 fnv-actor.workspace = true
 fnv-vfs.workspace = true
 clap.workspace = true
+workspace-hack.workspace = true

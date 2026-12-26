@@ -1,0 +1,94 @@
+[package]
+name = "workspace-hack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared dependency features for the engine workspace"
+
+# The generated dependencies unify features for other crates. The empty build
+# script intentionally imports none of the host dependencies.
+[lints.cargo]
+unused_dependencies = "allow"
+
+# Regenerate from the engine directory with cargo hakari generate.
+### BEGIN HAKARI SECTION
+[dependencies]
+bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics", "must_cast", "wasm_simd"] }
+digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
+either = { version = "1", default-features = false, features = ["use_std"] }
+foldhash = { version = "0.2", default-features = false, features = ["std"] }
+half = { version = "2", features = ["bytemuck", "num-traits"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more", "raw-entry"] }
+icu_locale_core = { version = "2", default-features = false, features = ["alloc", "zerovec"] }
+icu_provider = { version = "2", default-features = false, features = ["alloc", "baked"] }
+indexmap = { version = "2", features = ["serde"] }
+litemap = { version = "0.8", default-features = false, features = ["alloc"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+memchr = { version = "2" }
+num-traits = { version = "0.2", features = ["i128", "libm"] }
+once_cell = { version = "1" }
+potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
+regex-automata = { version = "0.4" }
+regex-syntax = { version = "0.8" }
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
+tinystr = { version = "0.8", default-features = false, features = ["alloc", "zerovec"] }
+toml = { version = "1" }
+toml_datetime = { version = "1", features = ["serde"] }
+toml_parser = { version = "1" }
+tracing-core = { version = "0.1" }
+typenum = { version = "1", default-features = false, features = ["const-generics"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+winnow = { version = "1" }
+writeable = { version = "0.6", default-features = false, features = ["alloc"] }
+yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
+zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
+zerotrie = { version = "0.2", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
+zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
+
+[build-dependencies]
+either = { version = "1", default-features = false, features = ["use_std"] }
+foldhash = { version = "0.2", default-features = false, features = ["std"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more", "raw-entry"] }
+indexmap = { version = "2", features = ["serde"] }
+memchr = { version = "2" }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = { version = "1" }
+regex-automata = { version = "0.4" }
+regex-syntax = { version = "0.8" }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+toml = { version = "1" }
+toml_datetime = { version = "1", features = ["serde"] }
+toml_parser = { version = "1" }
+winnow = { version = "1" }
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
+nix = { version = "0.31", default-features = false, features = ["event", "ioctl", "signal"] }
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "system", "time"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+
+[target.x86_64-pc-windows-msvc.dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+windows = { version = "0.62", features = ["Devices_Power", "Foundation_Collections", "Gaming_Input_ForceFeedback", "System_Power", "Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_Devices_Properties", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security_Authorization", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.aarch64-apple-darwin.dependencies]
+block2 = { version = "0.6" }
+dispatch2 = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+objc2 = { version = "0.6" }
+objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "time"] }
+
+### END HAKARI SECTION
