@@ -50,7 +50,7 @@
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
 use super::theme::bold;
-use crate::interface;
+use nvf_play::interface;
 use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2};
 
 /// The room left under a tool's body for its buttons and notice lines until the window has
@@ -599,7 +599,7 @@ impl Shell<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool_kit::headless::Headless;
+    use crate::headless::Headless;
 
     #[test]
     fn tabs_widen_the_panel_for_long_labels() {
@@ -647,8 +647,8 @@ mod tests {
         let b = h.pass(Vec::new(), |ctx| draw(ctx, &mut v));
         assert_eq!(a.rect, b.rect, "settled");
         assert!((a.rect.top() - PANEL_TOP).abs() < 0.5, "not pushed up: {:?}", a.rect);
-        assert!(a.rect.bottom() <= crate::tool_kit::headless::VIEW.y + 1.0, "{:?}", a.rect);
-        assert!(a.rect.bottom() > crate::tool_kit::headless::VIEW.y - 2.0, "the body takes the room it has, not egui's 400-unit first guess: {:?}", a.rect);
+        assert!(a.rect.bottom() <= crate::headless::VIEW.y + 1.0, "{:?}", a.rect);
+        assert!(a.rect.bottom() > crate::headless::VIEW.y - 2.0, "the body takes the room it has, not egui's 400-unit first guess: {:?}", a.rect);
         assert!(a.rows.len() == 40 + 1 && a.rows[39].rect.bottom() > a.rect.bottom(), "the body scrolls");
     }
 
@@ -765,7 +765,7 @@ mod tests {
         let narrow = h.settle(|ctx| draw(ctx, &["One", "Two"]));
         let long = ["A rather long first tab", "And a second tab, longer", "Third"];
         let first = h.pass(Vec::new(), |ctx| draw(ctx, &long));
-        let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
+        let right = crate::headless::VIEW.x - PANEL_RIGHT;
         // egui rounds an area's left edge to whole pixels, so the right edge may be off by
         // half a unit at one pixel per unit [documented: egui 0.36.2 `containers/area.rs`,
         // `round_area_position`].
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn content_wider_than_the_window_keeps_the_right_margin() {
         let h = Headless::new();
-        let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
+        let right = crate::headless::VIEW.x - PANEL_RIGHT;
         // A label that will not wrap, wider than the window's inner width.
         let draw = |ctx: &egui::Context| {
             ToolWindow::new("overflow", "Tool").show(ctx, |s| {
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn framed_window_anchors_at_its_own_margin_and_widens_for_long_tabs() {
         let h = Headless::new();
-        let right = crate::tool_kit::headless::VIEW.x - FRAMED_PANEL_RIGHT;
+        let right = crate::headless::VIEW.x - FRAMED_PANEL_RIGHT;
         let short = h.settle(|ctx| {
             ToolWindow::new("framed-short", "Tool").surface(Surface::Framed).density(Density::Compact).width(460.0).show(ctx, |s| {
                 s.tabs(&["Tone", "Grading", "Bloom", "Post"], 0);

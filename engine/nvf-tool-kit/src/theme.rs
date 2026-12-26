@@ -17,7 +17,7 @@
 //!   the pass drawn at the old scale is laid out again).
 
 use super::look::*;
-use crate::vector_font;
+use nvf_play::vector_font;
 use bevy_egui::egui::{self, epaint::text::VariationCoords, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin, Shadow, Stroke, Style, TextStyle, Theme, Visuals};
 use std::sync::Arc;
 
@@ -172,7 +172,7 @@ pub fn keep(ctx: &egui::Context, physical_height: f32, last: &mut Option<Look>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface;
+    use nvf_play::interface;
 
     fn every_colour(s: &Style) -> Vec<Color32> {
         let v = &s.visuals;
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn no_egui_grey_or_blue() {
-        for (name, rgb) in crate::ui_colour::PRESETS {
+        for (name, rgb) in nvf_play::ui_colour::PRESETS {
             let s = style(&Look { rgb, ppu: 1.0 });
             let shades: Vec<Color32> = [BRIGHT, NORMAL, DIM, DISABLED].map(|b| shade(rgb, b)).into();
             let faints: Vec<Color32> = [HOVER_ALPHA, PRESS_ALPHA, SELECT_ALPHA, 0.05].map(|a| faint(rgb, a)).into();
@@ -258,10 +258,11 @@ mod tests {
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = native;
             let mut applied = Vec::new();
             let mut drawn_at = 0.0;
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 applied.push(keep(ui.ctx(), 1080.0, last));
                 drawn_at = ui.ctx().pixels_per_point();
             });
+            output.textures_delta.clear();
             (applied[0], drawn_at)
         };
         let (applied, drawn_at) = frame(None, &mut last);

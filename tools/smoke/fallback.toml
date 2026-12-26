@@ -277,6 +277,10 @@ dir = "engine/nvf-shader-tests"
 none = "Shader unit tests only (its tests/ folder); cargo test runs them."
 
 [[crate]]
+dir = "engine/nvf-tool-kit"
+baseline = ["tool-panel", "preset-editor"]
+
+[[crate]]
 dir = "engine/nvf-viewer"
 none = "The model viewer is a program of its own; no smoke scenario starts it."
 
