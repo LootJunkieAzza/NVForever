@@ -506,10 +506,10 @@ fn blend_colour_scale(a: f32) -> f32 {
 }
 
 // The same factor for a particle system's squares, which lie on one another
-// (NifSurface::emissive_rule.z -1; CPU mirror and the reasons: nif_material.rs
+// (NifSurface::emissive_rule.z below 0, its power negated; CPU mirror and the reasons: nif_material.rs
 // `stacked_colour_scale`, #10052).
-fn stacked_colour_scale(a: f32) -> f32 {
-    return pow(saturate(a), 0.1);
+fn stacked_colour_scale(a: f32, stack: f32) -> f32 {
+    return pow(saturate(a), stack);
 }
 
 // [design, #6502] Whether a blended fragment of base colour `c` (texture × vertex colour ×
@@ -1838,7 +1838,7 @@ fn nif_fragment(
     // (the original-look order scales it after them, below).
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = vec4(out.color.rgb * select(blend_colour_scale(out.color.a), stacked_colour_scale(out.color.a), surface.emissive_rule.z < -0.5), out.color.a);
+        out.color = vec4(out.color.rgb * select(blend_colour_scale(out.color.a), stacked_colour_scale(out.color.a, -surface.emissive_rule.z), surface.emissive_rule.z < 0.0), out.color.a);
     }
     // The colour is a factor, not light: no fog and no tonemapping. Bevy's multiply blend
     // is destination × colour + destination × (1 − alpha), so the colour is premultiplied
@@ -1926,7 +1926,7 @@ fn nif_fragment(
     }
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = vec4(out.color.rgb * select(blend_colour_scale(out.color.a), stacked_colour_scale(out.color.a), surface.emissive_rule.z < -0.5), out.color.a);
+        out.color = vec4(out.color.rgb * select(blend_colour_scale(out.color.a), stacked_colour_scale(out.color.a, -surface.emissive_rule.z), surface.emissive_rule.z < 0.0), out.color.a);
     }
     // Every lit alpha-blended shape, glass and any other (nif_material.rs
     // LIT_BLEND_DISPLAY_DEF, which leaves out hair, landscape layers and the Pip-Boy screen;

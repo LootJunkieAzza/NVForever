@@ -964,8 +964,8 @@ pub struct NifSurface {
     /// Unlit emissive rules: x 1 skips the image-space scale; y holds each light channel
     /// to that value on the soft path (0: no hold); z 1: the vertex colours are display
     /// values, made linear per fragment (`nif_spawn::unlit_vertex_colors`), z 2 the same of an
-    /// additive shape, by the power [`add_display`] takes back (#9699), z -1 a blended
-    /// particle system, its colours linear already ([`stacked_colour_scale`]); w 1 marks a lit
+    /// additive shape, by the power [`add_display`] takes back (#9699), z below 0 a
+    /// blended particle system, its colours linear already, by [`stack_power`] negated; w 1 marks a lit
     /// material shaded from an authored set (`crate::authored::AUTHORED_MARK`, #2981), 0
     /// otherwise.
     /// Zero keeps the default [hypothesis, nif.md §6 "Unlit shapes that are pictures, and
@@ -2004,19 +2004,22 @@ pub fn blend_colour_scale(a: f32) -> f32 {
     a.clamp(0.0, 1.0).sqrt()
 }
 
-/// [`BLEND_ALPHA_POWER`] of a particle system's squares ([`stacked_colour_scale`]).
-pub const STACKED_ALPHA_POWER: f32 = 1.1;
-
-/// [`blend_colour_scale`] for a particle system, whose thin squares lie on one another
-/// (`NifSurface::emissive_rule` z = -1, set by `crate::particles`; CPU mirror of
-/// nif_material.wesl) [hypothesis, fitted: docs/spec-notes/nif.md §6 "Alpha blend of
-/// unlit shapes"].
+/// The power of alpha a particle system's colour is scaled by, for squares lying `deep` on
+/// one another: 0.5, [`blend_colour_scale`], for a lone one, towards none for a deep stack
+/// [hypothesis, fitted: docs/spec-notes/nif.md §6 "Alpha blend of unlit shapes"].
 ///
 /// A display-value blend of many layers of one colour comes to that colour. With √alpha on
 /// each, it comes to colour × √alpha: a pistol hit's 22 squares of dirt dust at alpha 0.1
 /// drew at a third of their linear colour, a dark cloud (#10052).
-pub fn stacked_colour_scale(a: f32) -> f32 {
-    a.clamp(0.0, 1.0).powf(STACKED_ALPHA_POWER - 1.0)
+pub fn stack_power(deep: f32) -> f32 {
+    0.5 / deep.max(1.0).powf(0.8)
+}
+
+/// [`blend_colour_scale`] for a particle system, by its [`stack_power`]
+/// (`NifSurface::emissive_rule` z, negated, set by `crate::particles`; CPU mirror of
+/// nif_material.wesl).
+pub fn stacked_colour_scale(a: f32, stack: f32) -> f32 {
+    a.clamp(0.0, 1.0).powf(stack)
 }
 
 pub struct NifMaterialPlugin;
@@ -3461,12 +3464,12 @@ mod tests {
     fn stacked_particles_keep_their_colour() {
         let display = |v: f32| v.powf(1.0 / MULTIPLY_GAMMA);
         let linear = |v: f32| v.powf(MULTIPLY_GAMMA);
-        let stack = |layers: usize, colour: f32, a: f32, behind: f32, scale: fn(f32) -> f32| {
-            display((0..layers).fold(linear(behind), |b, _| linear(colour) * scale(a) * a + b * (1.0 - a)))
+        let stack = |layers: usize, colour: f32, a: f32, behind: f32, power: f32| {
+            display((0..layers).fold(linear(behind), |b, _| linear(colour) * stacked_colour_scale(a, power) * a + b * (1.0 - a)))
         };
         // Root mean square error against the display-value blend, over the grid of
         // nif.md §6 (colours 0.15 to 0.85, alphas 0.02 to 0.6, any frame behind).
-        let error = |layers: usize, scale: fn(f32) -> f32| {
+        let error = |layers: usize, power: f32| {
             let (mut sum, mut n) = (0.0f32, 0.0f32);
             for c in 0..8 {
                 for b in 0..=10 {
@@ -3474,26 +3477,29 @@ mod tests {
                         let (colour, behind) = (0.15 + 0.1 * c as f32, 0.1 * b as f32);
                         let through = (1.0f32 - a).powi(layers as i32);
                         let game = colour * (1.0 - through) + behind * through;
-                        sum += (stack(layers, colour, a, behind, scale) - game).powi(2);
+                        sum += (stack(layers, colour, a, behind, power) - game).powi(2);
                         n += 1.0;
                     }
                 }
             }
             (sum / n).sqrt()
         };
-        for layers in [4, 8, 16, 32] {
-            let (now, before) = (error(layers, stacked_colour_scale), error(layers, blend_colour_scale));
-            assert!(now < 0.05 && now < before, "{layers} layers: {now} was {before}");
+        for layers in [1, 2, 3, 4, 6, 8, 16, 32] {
+            let own = error(layers, stack_power(layers as f32));
+            let best = (0..=70).map(|p| error(layers, p as f32 * 0.01)).fold(f32::MAX, f32::min);
+            assert!(own < best + 0.002, "{layers} layers: {own}, the best power {best}");
         }
         // A deep stack comes to its own colour, not to a fraction of it.
-        assert!(stack(40, 0.25, 0.1, 0.4, stacked_colour_scale) > 0.22);
-        assert!(stack(40, 0.25, 0.1, 0.4, blend_colour_scale) < 0.16);
-        // One opaque layer and no alpha are unchanged, and the shader has the same power.
-        assert_eq!(stacked_colour_scale(1.0), 1.0);
-        assert_eq!(stacked_colour_scale(0.0), 0.0);
+        assert!(stack(40, 0.25, 0.1, 0.4, stack_power(40.0)) > 0.22);
+        assert!(stack(40, 0.25, 0.1, 0.4, stack_power(1.0)) < 0.16);
+        // A lone square keeps the single sheet's rule; no alpha and a whole one are unchanged.
+        for a in [0.0, 0.05, 0.5, 1.0] {
+            assert!((stacked_colour_scale(a, stack_power(1.0)) - blend_colour_scale(a)).abs() < 1e-6);
+        }
+        assert_eq!(stacked_colour_scale(1.0, 0.1), 1.0);
         let shader = include_str!("nif_material.wesl");
-        assert!(shader.contains("return pow(saturate(a), 0.1);"));
-        assert_eq!(shader.matches("stacked_colour_scale(out.color.a), surface.emissive_rule.z < -0.5)").count(), 2);
+        assert!(shader.contains("return pow(saturate(a), stack);"));
+        assert_eq!(shader.matches("stacked_colour_scale(out.color.a, -surface.emissive_rule.z), surface.emissive_rule.z < 0.0)").count(), 2);
     }
 
     #[test]
