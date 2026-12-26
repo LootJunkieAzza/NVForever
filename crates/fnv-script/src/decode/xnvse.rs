@@ -23,8 +23,7 @@
 //!   §4]; its variables are the enclosing script's, as NVForever's lambdas are
 //!   [hypothesis: the embedded script carries no variable list of its own].
 //!
-//! `fnvtool ext lineup` checks every one of these readings against the source text the
-//! same plugins carry (`SCTX`), compiled by NVForever's own compiler.
+//! (#9384 adds `fnvtool ext lineup` to check these readings against source text.)
 
 use super::{one_param, params_from, Ctx, Piece, Rd};
 use crate::ir::*;
@@ -124,15 +123,26 @@ impl Ctx<'_> {
 
 /// One postfix expression that must use `b` exactly.
 fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<Parsed, XErr> {
+    if c.depth >= crate::MAX_NESTING {
+        return err(base, format!("expression nested past MAX_NESTING ({})", crate::MAX_NESTING));
+    }
     let mut r = Rd::new(b);
-    let mut stack: Vec<XExpr> = Vec::new();
-    let pop2 = |stack: &mut Vec<XExpr>, at: usize, what: &str| -> Result<(XExpr, XExpr), XErr> {
+    let mut stack: Vec<(XExpr, usize)> = Vec::new();
+    let pop2 = |stack: &mut Vec<(XExpr, usize)>, at: usize, what: &str| -> Result<((XExpr, usize), (XExpr, usize)), XErr> {
         let rhs = stack.pop();
         let lhs = stack.pop();
         match (lhs, rhs) {
             (Some(l), Some(r)) => Ok((l, r)),
             _ => err(at, format!("{what} with fewer than two operands")),
         }
+    };
+    let base_depth = c.depth;
+    let push_node = |stack: &mut Vec<(XExpr, usize)>, at: usize, expr: XExpr, depth: usize| -> Result<(), XErr> {
+        if base_depth + depth > crate::MAX_NESTING {
+            return err(at, format!("expression nested past MAX_NESTING ({})", crate::MAX_NESTING));
+        }
+        stack.push((expr, depth));
+        Ok(())
     };
     while r.left() > 0 {
         let at = base + r.i;
@@ -151,20 +161,20 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                     return err(at, format!("variable token of type {ty} (1-4 are recorded)"));
                 }
                 let var = VarRef { on: None, var: VarSlot::Local { index, letter: c.letter(index) } };
-                stack.push(XExpr::Var { var, form: ty == 4 });
+                push_node(&mut stack, at, XExpr::Var { var, form: ty == 4 }, 1)?;
             }
             T_BYTE => {
                 let v = r.u8().ok_or_else(|| short(&r))?;
-                stack.push(XExpr::Num { value: f64::from(v), text: v.to_string() });
+                push_node(&mut stack, at, XExpr::Num { value: f64::from(v), text: v.to_string() }, 1)?;
             }
             T_REF => {
                 let idx = r.u16().ok_or_else(|| short(&r))?;
-                stack.push(XExpr::Ref { r: RefIndex(idx) });
+                push_node(&mut stack, at, XExpr::Ref { r: RefIndex(idx) }, 1)?;
             }
             T_STR => {
                 let n = r.u16().ok_or_else(|| short(&r))?;
                 let s = r.take(n as usize).ok_or_else(|| short(&r))?;
-                stack.push(XExpr::Str { s: fnv_util::text::decode(s) });
+                push_node(&mut stack, at, XExpr::Str { s: fnv_util::text::decode(s) }, 1)?;
             }
             T_CALL => {
                 let on = r.u16().ok_or_else(|| short(&r))?;
@@ -173,33 +183,40 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                 let start = base + r.i;
                 let blob = r.take(n as usize).ok_or_else(|| short(&r))?;
                 let on = (on != 0).then(|| Box::new(XExpr::Ref { r: RefIndex(on) }));
-                let call = inner_call(c, on, opcode, blob, start)?;
-                stack.push(call);
+                let saved = c.depth;
+                c.depth += 1;
+                let call = inner_call(c, on, opcode, blob, start);
+                c.depth = saved;
+                push_node(&mut stack, at, call?, 1)?;
             }
             T_LAMBDA => {
                 let n = r.u32().ok_or_else(|| short(&r))?;
                 let start = base + r.i;
                 let sub = r.take(n as usize).ok_or_else(|| short(&r))?;
-                stack.push(lambda(c, sub, start)?);
+                let saved = c.depth;
+                c.depth += 1;
+                let lam = lambda(c, sub, start);
+                c.depth = saved;
+                push_node(&mut stack, at, lam?, 1)?;
             }
             _ => match operator(t) {
                 Some(XOperator::Assign(op)) => {
-                    let (target, value) = pop2(&mut stack, at, "assignment")?;
-                    stack.push(XExpr::Assign { op, target: Box::new(target), value: Box::new(value) });
+                    let ((target, td), (value, vd)) = pop2(&mut stack, at, "assignment")?;
+                    push_node(&mut stack, at, XExpr::Assign { op, target: Box::new(target), value: Box::new(value) }, td.max(vd) + 1)?;
                 }
                 Some(XOperator::Binary(op)) => {
-                    let (l, rr) = pop2(&mut stack, at, "operator")?;
-                    stack.push(XExpr::Binary { op, l: Box::new(l), r: Box::new(rr) });
+                    let ((l, ld), (rr, rd)) = pop2(&mut stack, at, "operator")?;
+                    push_node(&mut stack, at, XExpr::Binary { op, l: Box::new(l), r: Box::new(rr) }, ld.max(rd) + 1)?;
                 }
                 Some(XOperator::Unary(op)) => {
-                    let Some(e) = stack.pop() else { return err(at, "unary operator with no operand") };
-                    stack.push(XExpr::Unary { op, e: Box::new(e) });
+                    let Some((e, ed)) = stack.pop() else { return err(at, "unary operator with no operand") };
+                    push_node(&mut stack, at, XExpr::Unary { op, e: Box::new(e) }, ed + 1)?;
                 }
                 Some(XOperator::Arrow) => {
                     if !arrow_ok || r.left() > 0 {
                         return err(at, "`<-` outside the end of a foreach head");
                     }
-                    let (var, source) = pop2(&mut stack, at, "`<-`")?;
+                    let ((var, _), (source, _)) = pop2(&mut stack, at, "`<-`")?;
                     if !stack.is_empty() {
                         return err(at, format!("{} operand(s) left over", stack.len()));
                     }
@@ -210,7 +227,7 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
         }
     }
     match (stack.pop(), stack.is_empty()) {
-        (Some(e), true) => Ok(Parsed::Expr(e)),
+        (Some((e, _)), true) => Ok(Parsed::Expr(e)),
         (None, _) => err(base, "empty expression"),
         (Some(_), false) => err(base + b.len(), format!("{} operand(s) left over", stack.len() + 1)),
     }
@@ -375,7 +392,7 @@ pub(super) fn function_params(c: &Ctx<'_>, b: &[u8]) -> Option<Vec<Arg>> {
 fn lambda(c: &mut Ctx<'_>, sub: &[u8], base: usize) -> Result<XExpr, XErr> {
     let index = c.lambdas;
     c.lambdas += 1;
-    let d = super::decode_in(sub, c.table, c.vars, &mut c.lambdas);
+    let d = super::decode_in(sub, c.table, c.vars, &mut c.lambdas, c.depth);
     let mut blocks = d.program.blocks;
     if blocks.len() != 1 || !d.program.top.is_empty() {
         return err(base, format!("lambda holds {} block(s) and {} loose statement(s)", blocks.len(), d.program.top.len()));

@@ -435,42 +435,23 @@ impl fnv_script::compile::Env for NoForms {
     }
 }
 
-/// The same unit's source, compiled by NVForever's compiler, must give the tree the
-/// decoder reads from the GECK's bytes (what `fnvtool ext lineup` checks on real plugins).
-fn same_as_source(bytes: &[u8], code: &str) {
-    let t = table();
-    let src = format!("scn T\nint iA\nint iB\nfloat fC\nref rRef\narray_var aArr\nBegin GameMode\n{code}\nEnd\n");
-    let vs = vars();
-    let c = fnv_script::compile::compile(&src, &t, &NoForms, Some(fnv_script::compile::Seed { variables: &vs, refs: &[], unknown_calls: false }));
-    assert!(c.errors().next().is_none(), "{:?}", c.diags);
-    let from_source = c.decode(&t).program;
-    let (from_bytes, r) = run(bytes);
-    assert_eq!(r.raw_total(), 0, "{:?}", r.issues);
-    if let Some(d) = fnv_script::lineup::compare(&from_bytes, &from_source, &t) {
-        panic!("{code}: differs at {}: bytes {} source {}", d.path, d.bytes, d.source);
-    }
-}
-
 #[test]
-fn decoded_bytes_match_the_compiled_source() {
-    let let10 = stmt(0x1539, &args(&[&cat(&[&v(1, 1), &byte(10), &[0x00]])]));
-    same_as_source(&gamemode(&let10), "let iA := 10");
-    same_as_source(&gamemode(&let10), "iA = 10");
-    let add = stmt(0x1539, &args(&[&cat(&[&v(1, 1), &byte(10), &[0x1C]])]));
-    same_as_source(&gamemode(&add), "iA += 10");
-    let chain = stmt(0x1539, &args(&[&cat(&[&v(1, 1), &v(1, 2), &byte(2), &[0x00, 0x00]])]));
-    same_as_source(&gamemode(&chain), "let iA := iB := 2");
-    let logic = stmt(0x1539, &args(&[&cat(&[&v(1, 3), &v(1, 1), &v(1, 2), &v(1, 3), &[0x02, 0x01, 0x00]])]));
-    same_as_source(&gamemode(&logic), "let fC := iA || iB && fC");
-    let mut head = 0u32.to_le_bytes().to_vec();
-    head.extend(args(&[&cat(&[&byte(5), &v(1, 1), &byte(1), &[0x1C, 0x06]])]));
-    same_as_source(&gamemode(&cat(&[&stmt(0x153B, &head), &stmt(0x153F, &[]), &stmt(0x153C, &[])])), "while 5 > (iA += 1)\nbreak\nloop");
-    let mut fe = 0u32.to_le_bytes().to_vec();
-    fe.extend(args(&[&cat(&[&v(4, 4), &v(3, 5), &[0x1A]])]));
-    same_as_source(&gamemode(&cat(&[&stmt(0x153D, &fe), &stmt(0x153E, &[]), &stmt(0x153C, &[])])), "foreach rRef <- aArr\ncontinue\nloop");
-    let sv = stmt(0x1539, &args(&[&cat(&[&v(1, 3), &v(4, 4), &s("value"), &[0x18, 0x00]])]));
-    same_as_source(&gamemode(&sv), "let fC := rRef[\"value\"]");
-    let lam = lambda(&[0x01, 0x00, 0x00], &stmt(0x1539, &args(&[&cat(&[&v(1, 1), &byte(1), &[0x00]])])));
-    let setl = stmt(0x1539, &args(&[&cat(&[&v(4, 4), &lam, &[0x00]])]));
-    same_as_source(&gamemode(&setl), "let rRef := (begin function {}\nlet iA := 1\nend)");
+fn deep_unary_chain_and_nested_calls_stay_raw_past_max_nesting() {
+    let mut unary = byte(1);
+    unary.extend(std::iter::repeat_n(0x15u8, fnv_script::MAX_NESTING + 1));
+    let (_, r) = run(&gamemode(&stmt(0x1539, &args(&[&unary]))));
+    assert!(r.issues.iter().any(|i| i.kind == "nvse_unread" && i.detail.contains("MAX_NESTING")), "{:?}", r.issues);
+
+    // Nested calls past MAX_NESTING (`X` calling `X` ...).
+    let mut inner = args(&[&byte(1)]);
+    for _ in 0..=fnv_script::MAX_NESTING {
+        let mut call = vec![b'X'];
+        call.extend(0u16.to_le_bytes()); // on
+        call.extend(0x1400u16.to_le_bytes()); // arbitrary opcode
+        call.extend((inner.len() as u16).to_le_bytes());
+        call.extend(&inner);
+        inner = args(&[&call]);
+    }
+    let (_, r) = run(&gamemode(&stmt(0x1539, &inner)));
+    assert!(r.issues.iter().any(|i| i.kind == "nvse_unread" && i.detail.contains("MAX_NESTING")), "{:?}", r.issues);
 }

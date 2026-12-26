@@ -242,7 +242,8 @@ only what §1-§5 record:
 - an argument block as a count byte, then per argument a u16 length counting itself and
   a postfix expression [hypothesis: `01` is that count, §1];
 - the tokens `V` `B` `R` `S` `X` `F` and the operator bytes of §3; a `V` token's second
-  field is read only as 0 [observed]; its type byte 4 marks a `ref`;
+  field is read only as 0 [observed: §3's recorded `V` cases all hold `0x0000`]; its type
+  byte 4 marks a `ref`;
 - a call token's parameters as an argument block, a classic block, or a classic block
   whose parameters can be `FF FF` + u16 length (counting itself [hypothesis]) + an
   expression (§5); each reading must use the bytes exactly, and functions of the
@@ -255,14 +256,12 @@ only what §1-§5 record:
 Anything else (an unrecorded operator or token byte, a length that does not fit, a
 `let` without an assignment) keeps the piece raw with an `nvse_unread` issue naming the
 byte and offset. A unit whose bytes use these forms and that has source still runs from
-its source (fnv-game `source_compile::uses_extended`); the reading serves units without
+its source (`c.nvse > 0` in `compile_picked`); the reading serves units without
 source and those whose source does not compile. At load the engine logs every unit
 that still holds unread pieces, with the first reason (`log_unread`).
 
-`fnvtool ext lineup` checks the reading on a load order's own plugins: for every unit
-with bytes and source that uses these forms, the bytes' tree against the source's
-compiled tree (crates/fnv-script/src/lineup.rs; a number's spelling, a variable's `ref`
-mark, a lambda's number and a function named by opcode or name are left out of the
-comparison). Its counts of unread operator bytes and of differences are how §8's open
-items get recorded [observed: lineup, with the plugin set and date] without reading
-any extender source.
+#9384 adds `fnvtool ext lineup` to check the reading on a load order's own plugins: for
+every unit with bytes and source that uses these forms, it compares the bytes' tree
+against the source's compiled tree. Its counts of unread operator bytes and of
+differences are how §8's open items get recorded [observed: lineup, with the plugin set
+and date] without reading any extender source.

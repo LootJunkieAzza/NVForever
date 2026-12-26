@@ -238,6 +238,8 @@ struct Ctx<'t> {
     vars: &'t [crate::unit::VarDecl],
     /// Lambdas met so far in the unit, nested ones included.
     lambdas: u32,
+    /// Current recursion depth across expressions, calls, and lambdas (`MAX_NESTING`).
+    depth: usize,
 }
 
 /// What [`Ctx::rewind`] puts back: the report's counts and issue list length.
@@ -431,13 +433,9 @@ fn params(c: &mut Ctx<'_>, blob: &[u8], opcode: Option<u16>) -> Option<Vec<Arg>>
 
 /// Whether the classic reading of a call stands even with bytes left raw: the function's
 /// native layout is deferred, or it is SpawnTempParticle (0x40DE), whose authored bytes stay one
-/// opaque argument [decoder rule 0006, 2026-12-13; `itr_spawn_temp_particle`].
+/// opaque argument [design: `itr_spawn_temp_particle` keeps authored bytes opaque].
 fn keeps_classic(c: &Ctx<'_>, opcode: u16) -> bool {
     opcode == 0x40DE || c.table.get(opcode).is_some_and(|f| f.native_decode_deferred)
-}
-
-fn opcode_of(call: &Call) -> u16 {
-    call.opcode
 }
 
 fn call(c: &mut Ctx<'_>, on: Option<RefIndex>, opcode: u16, blob: &[u8]) -> Call {
@@ -505,7 +503,7 @@ fn expr(c: &mut Ctx<'_>, bytes: &[u8]) -> Expr {
                     let blob = r.take(len as usize)?;
                     let m = c.mark();
                     let classic = call(c, on, opcode, blob);
-                    if c.from_source || keeps_classic(c, opcode_of(&classic)) || !classic.args.iter().any(|a| matches!(a, Arg::Raw(_))) {
+                    if c.from_source || keeps_classic(c, classic.opcode) || !classic.args.iter().any(|a| matches!(a, Arg::Raw(_))) {
                         Token::Call { call: classic }
                     } else {
                         // Bytes the classic reading leaves raw: the extender's argument
@@ -646,7 +644,7 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         }
         let m = c.mark();
         let classic = call(c, f.on, f.opcode, f.body);
-        if c.from_source || keeps_classic(c, opcode_of(&classic)) || !classic.args.iter().any(|a| matches!(a, Arg::Raw(_))) {
+        if c.from_source || keeps_classic(c, classic.opcode) || !classic.args.iter().any(|a| matches!(a, Arg::Raw(_))) {
             return Piece::Stmt(Stmt::Call { call: classic });
         }
         // The classic reading left bytes raw: try the extender's argument block or inline
@@ -767,23 +765,23 @@ impl Frame {
 /// Decode compiled script bytes. The extender's variable tokens carry no letter: with
 /// no variable list they read as float; [`decode_unit`] gives them the unit's.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, false, None, &[], &mut 0)
+    decode_bytes(bytes, table, false, None, &[], &mut 0, 0)
 }
 
 /// Decode a script unit, validating shipped `Begin Function` (`0x000D`) parameter and
 /// trailing local indices against the unit's `SLSD` declarations and resolving extender
 /// variable tokens using the unit's variable list.
 pub fn decode_unit(unit: &crate::unit::ScriptUnit, table: &FunctionTable) -> Decoded {
-    decode_bytes(&unit.bytes, table, false, Some(&unit.variables), &unit.variables, &mut 0)
+    decode_bytes(&unit.bytes, table, false, Some(&unit.variables), &unit.variables, &mut 0, 0)
 }
 
 pub(crate) fn decode_source(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, true, None, &[], &mut 0)
+    decode_bytes(bytes, table, true, None, &[], &mut 0, 0)
 }
 
 /// A lambda's embedded script, numbering its lambdas after the enclosing unit's.
-fn decode_in(bytes: &[u8], table: &FunctionTable, vars: &[crate::unit::VarDecl], lambdas: &mut u32) -> Decoded {
-    decode_bytes(bytes, table, false, Some(vars), vars, lambdas)
+fn decode_in(bytes: &[u8], table: &FunctionTable, vars: &[crate::unit::VarDecl], lambdas: &mut u32, depth: usize) -> Decoded {
+    decode_bytes(bytes, table, false, Some(vars), vars, lambdas, depth)
 }
 
 fn decode_bytes(
@@ -793,9 +791,10 @@ fn decode_bytes(
     declared_vars: Option<&[crate::unit::VarDecl]>,
     vars: &[crate::unit::VarDecl],
     lambdas: &mut u32,
+    depth: usize,
 ) -> Decoded {
     let flats = split(bytes);
-    let mut c = Ctx { table, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas };
+    let mut c = Ctx { table, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas, depth };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();
