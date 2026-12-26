@@ -81,8 +81,8 @@ fn can_follow(phys: &mut PhysState, id: FormId, at: [f32; 3]) {
     assert!(phys.add_npc(id.0, at));
     let feet = phys.npc_spot(id.0, at).unwrap_or_else(|e| panic!("room for its body at {at:?}: {e:?}"));
     assert!((feet[2] - at[2]).abs() < 6.0, "{feet:?}");
-    // It walks towards the player until it is close.
-    for _ in 0..240 {
+    // It walks towards the player until it is close (up to 700 units away).
+    for _ in 0..420 {
         let b = phys.npcs.get_mut(&id.0).unwrap();
         let (dx, dy) = (-b.ch.feet[0], -b.ch.feet[1]);
         let left = dx.hypot(dy);
