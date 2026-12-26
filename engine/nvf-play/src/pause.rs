@@ -368,30 +368,9 @@ pub fn picture_held_in_coop(mode: MenuPause, paused: bool, state: PlayState, run
     }
 }
 
-/// Real time spent while the virtual clock stood still, and this frame's share of it.
-#[derive(Resource, Default, Debug)]
-pub struct PlayClock {
-    stopped: f32,
-    frame: Option<f32>,
-}
 
-impl PlayClock {
-    /// Real seconds spent so far while the virtual clock stood still.
-    pub fn stopped_secs(&self) -> f32 {
-        self.stopped
-    }
-
-    /// This frame's real time while the virtual clock stands still (capped at 0.25 s).
-    pub fn frame_secs(&self) -> Option<f32> {
-        self.frame
-    }
-
-    /// A clock whose frame stood still for `secs` of real time (tests).
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn frozen_frame(secs: f32) -> PlayClock {
-        PlayClock { stopped: 0.0, frame: Some(secs) }
-    }
-}
+// In `nvf-base` (#9334), under their old names here.
+pub use nvf_base::clock::{Paused, PlayClock};
 
 /// The clock of what goes on while a menu holds the picture: timed test aids, menu
 /// timers, the scripts' frame time.
@@ -405,7 +384,7 @@ pub struct AidTime<'w> {
 impl AidTime<'_> {
     /// Seconds since the start: the virtual clock's, plus the real time it stood still.
     pub fn elapsed_secs(&self) -> f32 {
-        self.time.elapsed_secs() + self.clock.stopped
+        self.time.elapsed_secs() + self.clock.stopped_secs()
     }
 
     /// The clock of the test aids that act on the world ([`WorldAidClock`]): the aids'
@@ -431,7 +410,7 @@ impl AidTime<'_> {
     /// The frame's time: the virtual clock's, or real time (at most 0.25 s, the virtual
     /// clock's own cap) while it stands still.
     pub fn delta_secs_f64(&self) -> f64 {
-        self.clock.frame.map_or_else(|| self.time.delta_secs_f64(), f64::from)
+        self.clock.frame_secs().map_or_else(|| self.time.delta_secs_f64(), f64::from)
     }
 }
 
@@ -634,16 +613,17 @@ pub fn stands_still(paused: bool, relative_speed: f32) -> bool {
 /// The start's loading screen (`crate::loading::StartCover`) counts on neither clock: the
 /// test aids count from when it comes down, as if the run began then.
 pub(crate) fn tick_play_clock(virt: Res<Time<Virtual>>, real: Res<Time<Real>>, loading: Option<Res<crate::loading::Loading>>, mut clock: ResMut<PlayClock>) {
-    clock.frame = virt.is_paused().then(|| real.delta_secs().min(0.25));
+    clock.begin_frame(virt.is_paused().then(|| real.delta_secs().min(0.25)));
     if loading.is_some_and(|l| l.starting()) {
         return;
     }
-    clock.stopped += clock.frame.unwrap_or(0.0);
+    let frame = clock.frame_secs().unwrap_or(0.0);
+    clock.count_stopped(frame);
     // A clock running at no speed (the classic VATS style's full stop, `crate::vats_mode`)
     // stands still too, but nothing takes the picture: the frame's time stays the
     // world's, none, and only the aids' clock goes on, so a timed key still comes.
     if stands_still(virt.is_paused(), virt.relative_speed()) {
-        clock.stopped += real.delta_secs().min(0.25);
+        clock.count_stopped(real.delta_secs().min(0.25));
     }
 }
 
@@ -739,9 +719,6 @@ fn fire(due: &mut Vec<f32>, now: f32) -> bool {
     due.len() < before
 }
 
-/// Whether the pause menu is the open menu.
-#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Paused(pub bool);
 
 /// The menu the pause menu is open over: the Pip-Boy (#8986), the container or the barter
 /// menu (#8995); owner requests: Esc in them pauses (`crate::pipboy::esc_pauses`,

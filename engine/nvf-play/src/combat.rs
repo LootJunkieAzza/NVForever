@@ -124,6 +124,7 @@
 //!   unless [`HitMarks`] says so: a cross at each impact and a line from the muzzle
 //!   along each hitscan shot.
 
+use crate::sim::RefNames as _;
 use fnv_extender::traits::*;
 use fnv_util::words::tr;
 use bevy::prelude::*;

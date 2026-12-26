@@ -72,6 +72,7 @@
 //!
 //! Solo: every system returns at once without a lobby (R1).
 
+use nvf_play::sim::RefNames as _;
 use super::*;
 use fnv_extender::nvse_data::is_clone_alias;
 use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Impact, ItemData, Loose, PoseBone, Shadow, Shot, ShotGate, Value};

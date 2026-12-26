@@ -48,6 +48,7 @@
 //! `impact0..5.wav` as a dart lands (never the same twice running), `stab.wav` for a clean
 //! stab.
 
+use crate::sim::RefNames as _;
 use fnv_util::words::{tr, tr_str, trf};
 use crate::darts_foes::{self, DartsOpponent};
 use crate::coop_tables::{game, DartsAction, DartsView, DuelView, FilletAction, FilletView, Tables, DARTS_AI};

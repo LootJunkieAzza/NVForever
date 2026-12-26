@@ -3324,6 +3324,7 @@ mod tests {
         let mut p = playing_inspect();
         let mut control = PlayerControl { weapon_out: true, ..Default::default() };
         let locks = nvf_play::control::ControlLocks { fighting: true, ..Default::default() };
+        use nvf_play::control::ApplyLocks as _;
         locks.apply(&mut nvf_play::player::MoveIntent::default(), &mut control);
         assert!(!control.weapon_out);
         assert!(!control.holstered_by_input);

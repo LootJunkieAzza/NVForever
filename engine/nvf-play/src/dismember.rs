@@ -4,6 +4,7 @@
 //! and tells the renderer ([`Dismembered`]: nvforever `dismember` draws the stumps, cuts
 //! the ragdoll and throws the gore).
 
+use crate::sim::RefNames as _;
 use bevy::prelude::*;
 use fnv_combat::data::BodyPartData;
 use fnv_combat::dismember::{self, Blow, Fate, OnHit, Settings};

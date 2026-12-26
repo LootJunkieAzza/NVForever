@@ -76,6 +76,7 @@ pub fn place_name(d: &crate::PlayData, loc: Location, feet: [f32; 3]) -> String 
 pub mod travel;
 pub mod view;
 
+use crate::sim::RefNames as _;
 use fnv_extender::traits::*;
 use super::frame::{Align, Ctx, Hint, Kit, FADE, FILL, LINE, MAIN, THICK};
 use super::{Page, PageBody, PipBoy, PipBoyAid, PipBoyInput, PipBoyScreen};

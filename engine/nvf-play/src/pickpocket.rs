@@ -27,6 +27,7 @@
 //! pocket: it dies` (or `: it lives, the explosion does not hurt its kind`), and at exit
 //! `pickpocket summary: …`.
 
+use crate::sim::RefNames as _;
 use fnv_util::words::trf;
 use crate::activate::HudMessage;
 use crate::combat::{Combat, DESTRUCTION_BLAST_HEIGHT};
