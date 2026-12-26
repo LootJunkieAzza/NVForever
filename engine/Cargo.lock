@@ -3873,6 +3873,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnv-save-convert"
+version = "0.10.1"
+dependencies = [
+ "fnv-extender",
+ "fnv-game",
+ "fnv-save",
+ "fnv-script",
+ "fnv-sim",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fnv-script"
 version = "0.10.1"
 dependencies = [
@@ -5930,6 +5944,7 @@ dependencies = [
  "fnv-nif",
  "fnv-phys",
  "fnv-save",
+ "fnv-save-convert",
  "fnv-script",
  "fnv-sim",
  "fnv-ui",
@@ -5998,6 +6013,13 @@ dependencies = [
  "glam 0.33.12",
  "naga",
  "wesl",
+]
+
+[[package]]
+name = "nvf-shader-types"
+version = "0.10.1"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]
@@ -6094,6 +6116,7 @@ dependencies = [
  "nvf-play",
  "nvf-rtgi",
  "nvf-rtgi-live",
+ "nvf-shader-types",
  "nvf-signal",
  "nvf-signal-server",
  "nvf-tool-kit",
