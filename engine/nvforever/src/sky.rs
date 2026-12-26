@@ -1785,10 +1785,11 @@ impl SkyState {
 
     /// The region whose list is followed: the overriding region here, unless none of its
     /// weathers is open now (each gated by a global that is 0), when the climate's list is
-    /// followed instead. Desert Natural Weathers' WeatherMegaton lists only
-    /// MegatonFalloutDecay, gated by MegatonDestroyedWeatherChance (0 until Megaton is
-    /// destroyed): followed regardless, nothing could be rolled and the weather the save
-    /// held stayed for good (from forever-sunset 3d0579096).
+    /// followed instead [design]. [observed: Desert Natural Weathers' `WeatherMegaton` in
+    /// the Forever-Sunset author's modlist, exact reader tool not recorded here] lists only
+    /// `MegatonFalloutDecay`, gated by `MegatonDestroyedWeatherChance` (0 until Megaton is
+    /// destroyed); followed regardless, nothing could be rolled and the weather the save
+    /// held stayed for good.
     fn followed_source(&self) -> Option<usize> {
         let i = self.source?;
         (!self.eligible_in(&self.regions[i].choices).is_empty()).then_some(i)
@@ -5395,9 +5396,9 @@ mod tests {
         (sky, vec![region])
     }
 
-    /// A region whose only weather waits for a global that is 0 (Desert Natural
-    /// Weathers' WeatherMegaton) gives way to the climate: the save's held weather is
-    /// rolled away, not kept for good (`SkyState::followed_source`, from forever-sunset 3d0579096).
+    /// A region whose only weather waits for a global that is 0 (e.g. Desert Natural
+    /// Weathers' `WeatherMegaton`) gives way to the climate: the save's held weather is
+    /// rolled away, not kept for good (`SkyState::followed_source`).
     #[test]
     fn weather_region_with_every_weather_closed_follows_the_climate() {
         let (mut sky, mut regions) = region_test_sky();
