@@ -31,9 +31,9 @@ $env:CXX_wasm32_wasip2 = "$wasi\bin\wasm32-wasip2-clang++.exe"
 $env:AR_wasm32_wasip2 = "$wasi\bin\llvm-ar.exe"
 $env:CXXSTDLIB_wasm32_wasip2 = "c++"
 $env:CXXSTDLIB = "c++"
-$env:LUAU_CXXFLAGS = "-fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false $prefixMap"
+$env:LUAU_CXXFLAGS = "-fno-strict-float-cast-overflow -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false $prefixMap"
 $env:CFLAGS_wasm32_wasip2 = "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false $prefixMap"
-$env:CXXFLAGS_wasm32_wasip2 = "-fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false $prefixMap"
+$env:CXXFLAGS_wasm32_wasip2 = "-fno-strict-float-cast-overflow -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false $prefixMap"
 $env:RUSTFLAGS = "--remap-path-prefix=$cargoSrc=/cargo-registry --remap-path-prefix=$repo=/nvf-src -L native=$wasi\share\wasi-sysroot\lib\wasm32-wasip2\eh -L native=$wasi\share\wasi-sysroot\lib\wasm32-wasip2 -l static=c++abi -l static=unwind"
 
 cargo build --manifest-path crates/fnv-codemod/luau-host/Cargo.toml --target wasm32-wasip2 --release --locked

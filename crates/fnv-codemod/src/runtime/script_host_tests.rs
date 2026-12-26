@@ -1531,3 +1531,34 @@ end
         assert_eq!(h.snapshot()["forms-ui"].storage["done"], b"1", "{api}");
     }
 }
+
+/// A number of 2^31 and above is a table key like any other. Luau casts such a key to a
+/// C int to look for an array slot; without `-fno-strict-float-cast-overflow`
+/// (tools/codemod_wasm/build.sh) the compiler dropped the check that the cast kept the
+/// value, and what was stored under a created reference's id (0xFF......) read as nil.
+#[test]
+fn luau_tables_take_reference_ids_as_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = forms_package(
+        dir.path(),
+        "0.3.1",
+        r#""save""#,
+        r#"
+function on_init()
+    for _, key in { 5, 0x7FFFFFFF, 0x80000000, 0xFF000001, 0xFF800001, 2^32, 2^40, -3, 1.5 } do
+        local t = { [0x14] = "player" }
+        t[key] = "here"
+        assert(t[key] == "here", "lost under " .. key)
+        t[key] = nil
+        assert(t[key] == nil and t[0x14] == "player")
+    end
+    storage.set("done", "1")
+end
+"#,
+    );
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert_eq!(h.snapshot()["forms-ui"].storage["done"], b"1");
+}
