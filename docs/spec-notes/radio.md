@@ -355,6 +355,25 @@ No texts are printed.
   position reference is received in its own cell only. At Goodsprings Black Mountain
   Radio is out of range, about 70,000 units from its station [observed: positions in
   `fnvtool world radio`, `broadcasts_from`].
+- **A station with several transmitters** (#9937): a station is a base, and more than one
+  placed reference of it can broadcast.
+  - Galaxy News Radio (Fallout3.esm, TTW) has two of base `06022487`: `06022488` with a
+    radius, and `06099360`, range Everywhere, disabled at the start. Putting the relay dish
+    in place runs a script (SCPT `0602446F`) that disables the first and enables the
+    second; it changes no range and no broadcast state. The add-ons' travel scripts and
+    TTW's own travel functions disable or enable both together, so both may be on at once
+    [observed: records and scripts of Fallout3.esm and TaleOfTwoWastelands.esm, #9937].
+  - Ours: the station is received when any enabled transmitter of it is in range, from the
+    one with the least static, so a radius never decides for one that reaches everywhere;
+    of equally clear ones the one tuned to stays, else the lowest FormID [design]. The
+    Pip-Boy tuned to the station follows it from one transmitter to the other in the middle
+    of a line. A script's own tuning names one transmitter and needs that one in range.
+  - The station speaks by its lowest enabled transmitter (the lowest when none is), whose
+    broadcast state counts and which Say Once remembers [design].
+  - Before, only the lowest FormID was looked at: after the swap that one is disabled, so
+    the station left the list and a Pip-Boy tuned to it fell silent.
+  - Log, when scripts switch one: `radio: <station> broadcasts from <reference> (radius N),
+    <reference> (Everywhere) now`, or `from no transmitter`.
 - **Static**: "plays static over this percentage of the radius" [documented]. Over that
   outer band the station falls evenly from full to nothing and the `UIRadioStaticLP`
   loop rises from nothing to full [design; hypothesis for the sound, by its name]. A
