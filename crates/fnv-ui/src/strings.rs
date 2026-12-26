@@ -218,6 +218,28 @@ pub fn shown(name: &str) -> Option<&'static str> {
     built_in(name).map(|label| in_language(name, label))
 }
 
+/// Labels for settings that mods' scripts read and no menu file names, so [`BUILT_IN`]
+/// has none [design: NVForever's own words from the setting's name, LEGAL.md; observed:
+/// no GMST record for them in the Forever-Sunset author's Nuclear Sunset load order,
+/// 2026-12-05]. The day names are the plain English ones the wait menu writes
+/// (docs/spec-notes/wait-menu.md §3), for MAPMO's clock, which asks for the `sDay…`
+/// setting of GetDayOfWeek's day.
+const SCRIPT_ONLY: &[(&str, &str)] = &[
+    ("sDaySunday", "Sunday"),
+    ("sDayMonday", "Monday"),
+    ("sDayTuesday", "Tuesday"),
+    ("sDayWednesday", "Wednesday"),
+    ("sDayThursday", "Thursday"),
+    ("sDayFriday", "Friday"),
+    ("sDaySaturday", "Saturday"),
+];
+
+/// What a script reads for a string setting the load order leaves undefined: the
+/// script-only labels, else [`shown`] in the chosen language (#6511).
+pub fn script_label(name: &str) -> Option<&'static str> {
+    SCRIPT_ONLY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, label)| label).or_else(|| shown(name))
+}
+
 fn in_language(name: &str, label: &'static str) -> &'static str {
     if OTHER_MEANING.iter().any(|n| n.eq_ignore_ascii_case(name)) {
         label

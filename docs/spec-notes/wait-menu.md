@@ -97,7 +97,10 @@ In the interface file [documented: `menus\sleep_wait_menu.xml` and the files it 
 - NVForever writes "How long would you like to sleep?" and "Sleep" [hypothesis: the
   wait title with the other verb], "1 hour" [hypothesis] and the English day names. A
   plugin that sets `sHowManyWait`, `sWait`, `sSleep`, `sCancel` or a `sDay…` setting is
-  followed.
+  followed. Scripts that read a `sDay…` setting get the same English names
+  (`fnv_ui::strings::script_label`) [design]: MAPMO's HUD clock does [observed: MAPMO's
+  HUD clock script in the Forever-Sunset author's Nuclear Sunset load order; exact file
+  and tool not recorded here].
 
 ## 4. The two lines of time
 
