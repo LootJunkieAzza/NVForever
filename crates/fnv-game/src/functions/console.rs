@@ -553,7 +553,7 @@ pub fn get_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<
     if a.is_empty() {
         return Err("GetINISetting \"<setting:section>\"".into());
     }
-    Ok(crate::nvse_console::ini_get(g, &ini_args(a)))
+    Ok((crate::ext_calls::EXTENDER.ini_get)(g, &ini_args(a)))
 }
 
 /// `SetINISetting "<setting:section>" <value>`: the store `con_SetINISetting` changes
@@ -562,7 +562,7 @@ pub fn set_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<
     if a.len() < 2 {
         return Err("SetINISetting \"<setting:section>\" <value>".into());
     }
-    crate::nvse_console::ini_set(g, &ini_args(a));
+    (crate::ext_calls::EXTENDER.ini_set)(g, &ini_args(a));
     Ok(Vec::new())
 }
 

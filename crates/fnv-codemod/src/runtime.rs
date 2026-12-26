@@ -63,27 +63,7 @@ mod wasi;
 use epoch::{TickerLease, TICKERS};
 use visual_log::{SharedLog, VisualLog};
 
-wasmtime::component::bindgen!({
-    path: "../../schemas/codemod/wit",
-    world: "code-mod-host",
-    imports: {
-        "nvforever:api/forms": async | trappable,
-        "nvforever:api/refs": async | trappable,
-        "nvforever:api/actors": async | trappable,
-        "nvforever:api/inventory": async | trappable,
-        "nvforever:api/quests": async | trappable,
-        "nvforever:api/globals": async | trappable,
-        "nvforever:api/script": async | trappable,
-        "nvforever:api/random": trappable,
-        "nvforever:api/storage": trappable,
-        "nvforever:api/ui": async | trappable,
-        "nvforever:api/config": trappable,
-        "nvforever:api/visual-bones": trappable,
-        "nvforever:api/nif-data": trappable,
-        "nvforever:api/world-query": trappable,
-    },
-    exports: { default: async },
-});
+pub use fnv_codemod_wit::v01::*;
 
 use nvforever::api::{codemod, game_time, log, random, storage, types};
 
@@ -486,7 +466,6 @@ pub struct Host {
     linker: Linker<Data>,
     linker_v02: Linker<Data>,
     linker_v03: Linker<Data>,
-    script_linker_v031: Linker<Data>,
     script_linker_v04: Linker<Data>,
     linker_v031: Linker<Data>,
     linker_v04: Linker<Data>,
@@ -603,6 +582,13 @@ fn contain_host_panic<T>(call: impl FnOnce() -> Result<T>) -> Result<T> {
 struct VmDispatch(Arc<Mutex<Host>>);
 
 impl fnv_game::functions::codemod::Runtime for VmDispatch {
+    fn knows(&self, game: &Game<'_>, name: &str) -> bool {
+        // Busy: a code mod is running, and which names it has cannot be read now.
+        self.0.try_lock().map_or(true, |host| {
+            matches!(host.registry.by_name(&game.data.table, name), Some(fnv_game::functions::Kind::CodeMod { .. }))
+        })
+    }
+
     fn gameplay_stage(&self, game: &mut Game<'_>, dt: Option<f32>) {
         if let Ok(mut host) = self.0.try_lock() {
             host.gameplay_stage(game, dt);
@@ -637,7 +623,7 @@ impl fnv_game::functions::codemod::Runtime for VmDispatch {
             host.registry.by_name(&game.data.table, name),
             Some(fnv_game::functions::Kind::CodeMod { .. })
         ) {
-            return Err(format!("unknown code-mod function {name}"));
+            return Err(format!("{}{name}", fnv_game::functions::codemod::UNKNOWN_FUNCTION));
         }
         host.call_function(game, name, ctx, args)
             .map_err(|e| e.to_string())
@@ -662,7 +648,6 @@ impl Host {
         let linker_v02 = v02_linker(engine)?;
         let linker_v03 = v03_linker(engine)?;
         let script_engine = script_host_engine()?;
-        let script_linker_v031 = v031_linker(script_engine)?;
         let script_linker_v04 = v04_linker(script_engine)?;
         let linker_v031 = v031_linker(engine)?;
         let linker_v04 = v04_linker(engine)?;
@@ -680,7 +665,6 @@ impl Host {
             linker,
             linker_v02,
             linker_v03,
-            script_linker_v031,
             script_linker_v04,
             linker_v031,
             linker_v04,
@@ -912,6 +896,12 @@ impl Host {
         Ok(())
     }
 
+    pub fn set_surface_weather(&mut self, weather: crate::surface_weather::SurfaceWeather) -> Result<()> {
+        ensure!(self.mods.is_empty(), "configure surface weather before loading mods");
+        ownership::lock(&self.scope).weather = Some(weather);
+        Ok(())
+    }
+
     /// Attach the engine's 0.4 Cut 4A bridge (radio/stems, VATS/cinematics, destructibles).
     pub fn set_phase4b_host(
         &mut self,
@@ -948,6 +938,20 @@ impl Host {
             "phase 4C external-bridge host must be configured before loading mods"
         );
         ownership::lock(&self.scope).set_phase4c_bridge(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4C (`world-builder-v04`, `vfx-render-v04`,
+    /// `anim-ik-v04`, `dialogue-v04`) bridge.
+    pub fn set_phase4c_world_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_world::Phase4cWorldHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C world host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_world(adapter);
         Ok(())
     }
 
@@ -1163,7 +1167,7 @@ impl Host {
         }
         let motion_exports = ["on-motion-prepare", "on-pose-finalize"]
             .map(|name| exports.iter().any(|e| e == name));
-        if motion_exports.contains(&true) {
+        if motion_exports.contains(&true) && !is_script_host {
             ensure!(
                 api >= ApiVersion::V04,
                 "on-motion-prepare and on-pose-finalize need api = \"0.4\""
@@ -1219,9 +1223,9 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V031, _) | (ApiVersion::V01 | ApiVersion::V02 | ApiVersion::V03, true) => {
-                let linker = if is_script_host { &self.script_linker_v031 } else { &self.linker_v031 };
-                let pre = linker
+            (ApiVersion::V031, false) => {
+                let pre = self
+                    .linker_v031
                     .instantiate_pre(&component)
                     .map_err(|e| e.context("link component imports"))?;
                 Prepared::V031(
@@ -1229,7 +1233,7 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V04, is_script_host) => {
+            (ApiVersion::V04, false) | (_, true) => {
                 let linker = if is_script_host {
                     &self.script_linker_v04
                 } else {
@@ -1762,6 +1766,10 @@ impl Host {
             .get_func(&mut store, "on-event-v03")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_pipboy_input = instance
+            .get_func(&mut store, "on-pipboy-input")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_event_v031 = instance
             .get_func(&mut store, "on-event-v031")
             .map(|f| f.typed(&store))
@@ -1875,6 +1883,7 @@ impl Host {
             on_event,
             on_event_v02,
             on_event_v03,
+            on_pipboy_input,
             on_event_v031,
             on_event_v04,
             on_interop_call,
@@ -2103,7 +2112,7 @@ impl Host {
         let component = script_host::component(self.script_engine)
             .map_err(|e| format!("failed to load {} REPL host: {e:#}", runtime.label()))?;
         let pre = self
-            .script_linker_v031
+            .script_linker_v04
             .instantiate_pre(&component)
             .map_err(|e| format!("failed to link {} REPL host: {e:#}", runtime.label()))?;
         let scratch_id = format!("__devtools_repl_{}", runtime.label().to_ascii_lowercase());
@@ -2128,7 +2137,7 @@ impl Host {
             self.script_engine,
             Data {
                 id: scratch_id.clone(),
-                api: ApiVersion::V031,
+                api: ApiVersion::V04,
                 scope: ownership::TierScope::new(
                     Arc::new(Mutex::new(ScopeState::default())),
                     OwnerScope::new(
@@ -2469,6 +2478,18 @@ impl Host {
                 game.as_deref_mut(),
                 GuestCall::EventV031(v031::to_wit_event_v031(&event)),
             );
+        }
+    }
+
+    /// Capture is the subscription. Never deliver an edge to a replacement generation.
+    pub fn pipboy_input(&mut self, game: &mut Game<'_>, owner: &crate::modifiers::OwnerScope, action: &str) {
+        if !self.call_stack.is_empty() { return; }
+        if let Some(index) = self.mods.iter().position(|m| m.gameplay.as_ref().is_some_and(|tier| {
+            let data = tier.store.data();
+            tier.on_pipboy_input.is_some() && data.api >= ApiVersion::V031
+                && data.permissions.contains("events") && data.scope.owner == *owner
+        })) {
+            let _ = self.run_gameplay(index, Some(game), GuestCall::PipboyInput(action.to_owned()));
         }
     }
 
@@ -3203,6 +3224,7 @@ impl Host {
                 GuestCall::Event(_)
                     | GuestCall::EventV02(_)
                     | GuestCall::EventV03(_)
+                    | GuestCall::PipboyInput(_)
                     | GuestCall::EventV031(_)
             );
         let start = Instant::now();
@@ -3482,6 +3504,7 @@ struct Tier {
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
     on_event_v03: Option<TypedFunc<(v03::events_v03::EventV03,), ()>>,
+    on_pipboy_input: Option<TypedFunc<(String,), ()>>,
     on_event_v031: Option<TypedFunc<(v031::events_v031::ExtensionEvent,), ()>>,
     on_event_v04: Option<v04::EventV04Func>,
     on_interop_call: Option<InteropCallFunc>,
@@ -3616,6 +3639,9 @@ mod phase3c_tests;
 
 #[cfg(test)]
 mod phase3d_tests;
+
+#[cfg(test)]
+mod surface_weather_tests;
 #[cfg(test)]
 mod phase3e_tests;
 #[cfg(test)]
