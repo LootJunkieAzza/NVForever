@@ -2,7 +2,9 @@
 //! own, not in the original].
 //!
 //! - **A campfire** ([`Game::is_campfire`]): a reference whose base is an activator whose
-//!   script names the recipe category [`CATEGORY`] among its references (SCRO). The
+//!   script names the recipe category [`CATEGORY`] among its references (SCRO), and whose
+//!   model path contains "campfire". Hot plates and stoves share the script, not the
+//!   model, so they are no campfire and get no fire. The
 //!   category is found by its Editor ID in the load order, so a campfire another plugin
 //!   makes from those scripts counts too. In FalloutNV.esm these are `CampfireCrafting01`
 //!   to `04` and `VCG03CampfireCrafting03`, with the scripts
@@ -39,22 +41,24 @@ pub const LIGHT: &str = "FireBrightOrange";
 pub const FIRE_NEAR: f32 = 150.0;
 
 impl Game<'_> {
-    /// Whether reference `r` is a campfire: its base is an activator whose script names
-    /// the recipe category [`CATEGORY`] among its references.
+    /// Whether reference `r` is a campfire: its base is a campfire base ([`Game::is_campfire_base`]).
     pub fn is_campfire(&self, r: FormId) -> bool {
         crate::functions::base_of(self, r).is_some_and(|base| self.is_campfire_base(base))
     }
 
     /// Whether `base` is a campfire's base: an activator whose script names the recipe
-    /// category [`CATEGORY`] among its references. Reads the load order alone (no
-    /// reference state), so the engine may ask it for the base under the crosshair.
+    /// category [`CATEGORY`] among its references, and whose model path contains
+    /// "campfire" (a hot plate or stove shares the script but not the model). Reads the
+    /// load order alone (no reference state), so the engine may ask it for the base under
+    /// the crosshair.
     pub fn is_campfire_base(&self, base: FormId) -> bool {
         let Some(category) = self.data.by_edid(CATEGORY).filter(|&c| self.data.sig(c) == Some(*b"RCCT")) else { return false };
         if self.data.sig(base) != Some(*b"ACTI") {
             return false;
         }
         let Some(unit) = self.data.script_of_base(base).and_then(|s| self.data.script(s)) else { return false };
-        unit.unit.refs.iter().any(|slot| matches!(slot, fnv_script::unit::RefSlot::Form(x) if FormId(*x) == category))
+        let names_category = unit.unit.refs.iter().any(|slot| matches!(slot, fnv_script::unit::RefSlot::Form(x) if FormId(*x) == category));
+        names_category && crate::nif_blocks::model_of(self, base).is_some_and(|m| m.to_ascii_lowercase().contains("campfire"))
     }
 
     /// Whether a fire burns at reference `r`: an enabled, not deleted light, or moveable

@@ -1,5 +1,6 @@
 //! Lighting cold campfires on a synthetic plugin (no game data): a campfire is an
-//! activator whose script names the recipe category `CampfireRecipes`; a cold one is lit
+//! activator whose script names the recipe category `CampfireRecipes` and whose model is a
+//! campfire's; a hot plate with the same script is no campfire; a cold one is lit
 //! once (a fire and a light placed at it) and then burns; one with a fire placed beside it
 //! is not lit; an activator without the category is no campfire; with the fire's or the
 //! light's form missing nothing is placed; with the switch off nothing is placed.
@@ -26,8 +27,12 @@ const LIGHT: u32 = 0x841;
 const PLACED_FIRE: u32 = 0x842;
 const BARREL: u32 = 0x843;
 const LAMP: u32 = 0x844;
+const HOT_PLATE_BASE: u32 = 0x845;
 /// A cold campfire, with a barrel beside it and a fire too far off to be its own.
 const COLD: FormId = FormId(0x501);
+/// A hot plate: an activator whose script is the campfire's (the same recipe category),
+/// with a model that is no campfire's.
+const HOT_PLATE: FormId = FormId(0x509);
 /// A campfire with a fire placed at it.
 const BURNING: FormId = FormId(0x502);
 /// A campfire with a light placed at it.
@@ -65,6 +70,7 @@ fn plugin_bytes(with_forms: bool, with_fire: bool) -> Vec<u8> {
     let actis = [
         base(b"ACTI", CAMPFIRE, "CampfireCrafting01", "Clutter\\Camps\\Campfire01.NIF", Some(CAMP_SCRIPT)),
         base(b"ACTI", LEVER, "TestLever", "Clutter\\Lever01.NIF", Some(OTHER_SCRIPT)),
+        base(b"ACTI", HOT_PLATE_BASE, "HotPlate", "Clutter\\Kitchen\\HotPlate01.NIF", Some(CAMP_SCRIPT)),
     ]
     .concat();
     let mut statics = vec![
@@ -88,6 +94,7 @@ fn plugin_bytes(with_forms: bool, with_fire: bool) -> Vec<u8> {
         refr(LAMPLIT.0, CAMPFIRE, [3000.0, 0.0, 0.0]),
         refr(0x508, LAMP, [3000.0, 100.0, 60.0]),
         refr(LEVER_REF.0, LEVER, [2000.0, 0.0, 0.0]),
+        refr(HOT_PLATE.0, HOT_PLATE_BASE, [4000.0, 0.0, 0.0]),
     ]
     .concat();
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs));
@@ -182,6 +189,19 @@ fn an_activator_without_the_category_is_no_campfire() {
     assert!(!g.is_campfire(LEVER_REF));
     assert!(!g.is_campfire(FormId(0x506)), "a moveable static is no campfire");
     assert_eq!(g.light_campfire(LEVER_REF), None);
+    assert!(created(&g).is_empty());
+}
+
+#[test]
+fn a_hot_plate_is_no_campfire() {
+    // Same recipe script as a campfire, so the category is named, but the model is no
+    // campfire's: it is offered no lighting and nothing is placed at it.
+    let f = fixture(true);
+    let mut g = game(&f);
+    assert!(!g.is_campfire(HOT_PLATE));
+    assert!(!g.is_campfire_base(FormId(HOT_PLATE_BASE)));
+    assert!(g.is_campfire(COLD), "a campfire base with the same script is still one");
+    assert_eq!(g.light_campfire(HOT_PLATE), None);
     assert!(created(&g).is_empty());
 }
 
