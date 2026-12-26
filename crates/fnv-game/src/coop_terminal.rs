@@ -203,7 +203,7 @@ impl Game<'_> {
                 let Some(child) = link.submenu else { continue };
                 // A scripted parent may already have consumed its key on entry.
                 // For a plain link check its conditions with the guest standing in.
-                if link.unit.is_some() || terminal::listed(self, reference, t, i, true) {
+                if (link.unit.is_some() || terminal::listed(self, reference, t, i, true)) && seen.insert(child) {
                     todo.push(child);
                 }
             }

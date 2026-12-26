@@ -240,6 +240,21 @@ fn a_far_guest_or_a_locked_terminal_is_refused() {
 }
 
 #[test]
+fn a_menu_cycle_cannot_hide_a_sibling_or_reach_an_unlinked_menu() {
+    let mut f = fixture();
+    let items = &mut f.data.terminals.get_mut(&FormId(TERM)).unwrap().items;
+    let mut back = items[1].clone();
+    back.submenu = Some(FormId(TERM));
+    items.push(back);
+    let mut g = game(&f, 100.0);
+    let none = BTreeMap::new();
+    assert_eq!(g.coop_terminal_choose(1, None, &none, pick(OTHER, 0)), Err(Refusal::NotAvailable));
+    assert!(locked(&g, R_DOOR2));
+    assert_eq!(g.coop_terminal_choose(1, None, &none, pick(SUB, 0)), Ok(()));
+    assert!(!locked(&g, R_DOOR2));
+}
+
+#[test]
 fn a_plain_link_to_a_submenu_must_be_listed_for_the_guest() {
     let mut f = fixture();
     let items = &mut f.data.terminals.get_mut(&FormId(TERM)).unwrap().items;
