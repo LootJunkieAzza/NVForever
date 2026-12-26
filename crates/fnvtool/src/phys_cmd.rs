@@ -151,8 +151,8 @@ fn owner_json(o: &Owner) -> Value {
 /// (`fnv_collide::nif::collision_objects`) from the game's archives and loose files.
 /// fnv-phys itself never reads NIF blocks (docs/design/layer4.md §7).
 pub(crate) struct Meshes {
-    vfs: fnv_vfs::Vfs,
-    schema: fnv_nif::Schema,
+    pub(crate) vfs: fnv_vfs::Vfs,
+    pub(crate) schema: fnv_nif::Schema,
     cache: BTreeMap<String, Result<Arc<Vec<CollisionObject>>, String>>,
     /// Water volumes (Water-layer phantoms) of the models read, by path.
     water: BTreeMap<String, Arc<Vec<CollisionObject>>>,

@@ -713,6 +713,21 @@ pub fn collision_objects(file: &NifFile, dec: &Decoded) -> (Vec<crate::shape::Co
     (objs, ex.problems)
 }
 
+/// The bounds of everything solid in a mesh, in its root's frame (game units); `None` when
+/// nothing is, or when the mesh holds animation sequences: its stored pose need not be
+/// where it comes to stand.
+pub fn still_bounds(bytes: &[u8], schema: &fnv_nif::Schema) -> Option<([f32; 3], [f32; 3])> {
+    let file = NifFile::parse(bytes, Some(schema)).ok()?;
+    if file.blocks.iter().any(|b| b.type_name == "NiControllerSequence") {
+        return None;
+    }
+    let mut all = Aabb::empty();
+    for o in collision_objects(&file, &Decoded::new(&file, bytes, schema)).0 {
+        all.merge(&o.root_bounds());
+    }
+    all.is_valid().then_some((all.min, all.max))
+}
+
 /// Solid collision objects and phantom volumes of a mesh in game units, with the problems
 /// met while reading (one parse for both).
 pub fn collision_and_phantoms(

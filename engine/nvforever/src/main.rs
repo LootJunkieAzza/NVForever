@@ -2529,7 +2529,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         Some(nav::NavState::without_graph())
     } else {
         let t0 = std::time::Instant::now();
-        let built = match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
+        let built = match nav::NavState::build(&world, Some(&game), &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
             Err(e) => return fail(e),
         };

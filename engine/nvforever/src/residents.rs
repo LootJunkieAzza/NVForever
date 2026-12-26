@@ -7527,7 +7527,7 @@ pub(crate) mod tests {
             Some((tp.door.0, tp.pos, tp.rot[2], space))
         });
         graph.place_doors(|door| refs.get(FormId(door)).map(|p| p.pos));
-        let mut nav = NavState::build(&empty_world_data(), &[], 100.0, false, false, false).unwrap();
+        let mut nav = NavState::build(&empty_world_data(), None, &[], 100.0, false, false, false).unwrap();
         nav.graph = graph.into();
 
         let mut streamer = Streamer {

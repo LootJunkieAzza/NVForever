@@ -251,6 +251,8 @@ pub struct NavGraph {
     /// A number no other obstacle state of this process had, taken anew at every change
     /// of `obstacles` ([`NavGraph::obstacles_stamp`]); 0 while none was learnt.
     pub(crate) obstacles_stamp: u64,
+    /// The references of `obstacles` as placed, for [`NavGraph::fit_obstacles`].
+    pub(crate) obstacles_placed: HashMap<u32, crate::obstacles::Obstacle>,
     /// How many enabled obstacles cut each triangle; empty when none does. A cut
     /// triangle takes no part in paths ([`NavGraph::usable`]).
     pub cut: Vec<u16>,
