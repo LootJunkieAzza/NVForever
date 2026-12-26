@@ -603,7 +603,7 @@ impl Radio {
         })
     }
 
-    /// Seconds a file lasts: from the Ogg or WAV headers, else by decoding it.
+    /// Seconds a file lasts, from the Ogg or WAV headers or the playback decoder.
     fn length(&mut self, vfs: &fnv_vfs::Vfs, path: &str) -> Option<f64> {
         if let Some(&s) = self.lengths.get(path) {
             return Some(s);
@@ -613,13 +613,27 @@ impl Radio {
             Ok(i) => i.seconds,
             Err(_) => {
                 let d = open(&bytes)?;
-                let (ch, rate) = (d.channels().get() as f64, d.sample_rate().get() as f64);
-                d.count() as f64 / (ch * rate)
+                radio_file_seconds(path, d.total_duration(), || {
+                    let (ch, rate) = (d.channels().get() as f64, d.sample_rate().get() as f64);
+                    d.count() as f64 / (ch * rate)
+                })
             }
         };
         self.lengths.insert(path.to_string(), secs);
         Some(secs)
     }
+}
+
+/// Prefer an MP3's reported duration to decoding the whole song on the frame that
+/// lays out the broadcast [design, #10087, docs/spec-notes/radio.md §6]. Keep the
+/// sample count for other formats and when the decoder has no usable duration.
+fn radio_file_seconds(path: &str, duration: Option<Duration>, count_seconds: impl FnOnce() -> f64) -> f64 {
+    if path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mp3")) {
+        if let Some(d) = duration.filter(|d| !d.is_zero()) {
+            return d.as_secs_f64();
+        }
+    }
+    count_seconds()
 }
 
 /// The file a song plays from a receiver: the `_mono.ogg` beside the named file when the
@@ -1831,6 +1845,15 @@ mod tests {
     mod travel_tests;
 
     use super::*;
+
+    #[test]
+    fn mp3_duration_skips_the_sample_count_only_when_available() {
+        let known = Some(Duration::from_millis(1250));
+        assert_eq!(radio_file_seconds("song.Mp3", known, || panic!("counted a whole MP3")), 1.25);
+        assert_eq!(radio_file_seconds("song.mp3", None, || 2.0), 2.0);
+        assert_eq!(radio_file_seconds("song.mp3", Some(Duration::ZERO), || 3.0), 3.0);
+        assert_eq!(radio_file_seconds("song.mp3.wav", known, || 4.0), 4.0);
+    }
 
     /// A skipped line is put on its last part with that part's time run out at once.
     #[test]
