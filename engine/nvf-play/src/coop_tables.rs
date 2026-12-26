@@ -95,6 +95,12 @@ pub struct Tables {
     pub chat: bool,
     /// The host: players in the session that negotiated text chat (the host too).
     pub chat_peers: Vec<u8>,
+    /// Links with shared mechanisms (on a guest, the host's id only).
+    pub mechanism_peers: Vec<u8>,
+    /// The host's drawn rigs for pending mechanism requests, keyed by reference.
+    pub mechanism_rigs: HashMap<u32, fnv_game::coop_party_menu::MechanismRig>,
+    /// The host: guests whose game joined, left or started again since this was last read.
+    pub started_over: Vec<u8>,
     /// Actions to send: table, game, blob.
     pub actions_out: Vec<(u32, u8, Vec<u8>)>,
     /// Actions from the others: from, table, game, blob.

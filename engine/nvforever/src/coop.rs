@@ -617,6 +617,8 @@ pub(crate) struct Coop {
     actions_in: Vec<(u8, Vec<u8>)>,
     /// The duels and trades the host's checks know of (`social::Open`).
     social_open: social::Open,
+    /// The host: guests that started over ([`guest_started_over`]), for `Tables::started_over`.
+    started_over: Vec<u8>,
     /// Shared progress's state on this side (`progress`).
     progress: progress::Shared,
     /// The host's story for the guests (`story`).
@@ -736,6 +738,7 @@ impl Coop {
             checks: Default::default(),
             actions_in: Vec::new(),
             social_open: social::Open::default(),
+            started_over: Vec::new(),
             progress: Default::default(),
             story: Default::default(),
             codemod: Default::default(),
@@ -2896,6 +2899,7 @@ fn take_events(
     for e in link.events() {
         if let Some(id) = guest_started_over(&e, is_host) {
             forget_player(&coop.social_open, id);
+            coop.started_over.push(id);
         }
         match e {
             Event::Welcomed(id) => {
