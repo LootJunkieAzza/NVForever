@@ -88,6 +88,9 @@ pub fn offered(registered: &[Premade]) -> Vec<Premade> {
 /// The most premades mods may register, and the longest name (bytes).
 pub const MAX_PREMADES: usize = 8;
 pub const MAX_NAME_BYTES: usize = 24;
+/// The name of player 2's copy of player 1's character, beside the premades; no premade
+/// may have it, as its save would be written over.
+pub const CURRENT_CHARACTER: &str = "Current character";
 
 /// One line of the start kit: an item or a leveled item list, by editor ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +157,18 @@ pub struct Resolved {
     pub note: Option<FormId>,
     /// Editor IDs the load order has no form for (left out).
     pub missing: Vec<String>,
+}
+
+impl Resolved {
+    /// Leave the trait out, as a form the load order lacks is, unless it is a trait:
+    /// a mod names it by Editor ID, which any record may have.
+    pub fn only_a_trait(mut self, p: &Premade, data: &GameData) -> Resolved {
+        if self.trait_perk.is_some_and(|t| !data.perk(t).is_some_and(|d| d.is_trait)) {
+            self.trait_perk = None;
+            self.missing.extend(p.trait_edid.clone());
+        }
+        self
+    }
 }
 
 /// The level leveled lists are rolled at: the premade's, 1.
@@ -311,9 +326,10 @@ pub fn premade_snapshot(base: &GameSnapshot, p: &Premade, r: &Resolved, opening:
 }
 
 /// Whether `name` may name a premade: it becomes part of a save's file name, so letters,
-/// digits, spaces and hyphens only, not empty, at most [`MAX_NAME_BYTES`] bytes.
+/// digits, spaces and hyphens only, not empty, at most [`MAX_NAME_BYTES`] bytes, and not
+/// [`CURRENT_CHARACTER`].
 pub fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && name.trim() == name && name.len() <= MAX_NAME_BYTES && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
+    !name.trim().is_empty() && name.trim() == name && !name.eq_ignore_ascii_case(CURRENT_CHARACTER) && name.len() <= MAX_NAME_BYTES && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
 }
 
 /// Whether `p` has a name a save may carry ([`valid_name`]), three different skills as
@@ -368,7 +384,7 @@ mod tests {
         assert!(!well_formed(&Premade { special: [0, 7, 5, 4, 5, 8, 11], ..base.clone() }), "a value out of range");
         assert!(!well_formed(&Premade { tags: [GUNS, GUNS, SNEAK], ..base.clone() }), "a skill tagged twice");
         assert!(!well_formed(&Premade { tags: [GUNS, SNEAK, av::STRENGTH], ..base.clone() }), "a tag that is no skill");
-        for bad in ["", " lead", "trail ", "a/b", "..", "ünï", "x".repeat(25).as_str()] {
+        for bad in ["", "current Character", " lead", "trail ", "a/b", "..", "ünï", "x".repeat(25).as_str()] {
             assert!(!well_formed(&Premade { name: bad.into(), ..base.clone() }), "{bad:?} cannot name a save");
         }
         assert!(well_formed(&Premade { trait_edid: None, ..base }), "a premade may have no trait");

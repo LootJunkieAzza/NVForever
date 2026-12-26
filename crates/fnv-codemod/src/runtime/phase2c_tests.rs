@@ -1035,12 +1035,34 @@ end
     let (down, held, bad, in_game, commands) = run("knock-yes", r#""game.write", "save""#);
     assert_eq!(down, "boolean", "knock-down answers whether it went down");
     assert_eq!(held, "yes");
-    assert!(in_game, "the hold is in the game");
+    assert!(!in_game, "the call only records the hold: the bridge sets it, so one that traps holds no one");
     assert_eq!(bad, "invalid-arg,wrong-type,wrong-type");
     assert_eq!(commands.iter().filter(|c| c.starts_with("held-down")).collect::<Vec<_>>(), ["held-down:00000014:true"]);
     let (down, held, _, in_game, commands) = run("knock-no", r#""save""#);
     assert_eq!((down.as_str(), held.as_str(), in_game), ("denied", "denied", false));
     assert!(commands.iter().all(|c| !c.starts_with("held-down")));
+}
+
+/// The mod of the smoke scenario `codemod-v04-additions`: what its `on_init` registers
+/// and claims is taken, a premade with the taken name is not, and the press reaches it.
+#[test]
+fn the_smoke_scenarios_mod_registers_and_claims() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/smoke/fixtures/codemod-v04-additions");
+    let pkg = Package::open(&folder).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let recording = RecordingPhase2cHost::new();
+    let mut h = host();
+    h.set_phase2c_host(Arc::clone(&recording) as Arc<dyn Phase2cHost>).unwrap();
+    h.set_language("de");
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    let commands = normalize_commands(&recording.actions());
+    let of = |kind: &str| commands.iter().filter(|c| c.starts_with(kind)).count();
+    assert_eq!((of("define:"), of("premade:"), of("revive-item:")), (1, 1, 1), "{commands:?}");
+    assert!(commands.contains(&"second-action:000e9b02:Asche aufwirbeln:None".to_string()), "{commands:?}");
+    h.dispatch_second_action("v04-additions", 0x000E_9B02, Some(&mut game));
+    assert_eq!(h.snapshot()["v04-additions"].storage["pressed"], b"through", "its handler ran to the end");
 }
 
 /// Code Mods 0.4 `screen-v04` from Luau (#7405): the size the engine published, nothing

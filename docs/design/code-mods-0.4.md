@@ -599,12 +599,14 @@ row on) it keeps the prompt and the press, so the two never show at once.
 - **API** (`game.write`): `knock-down(actor, shove) -> bool` and `set-held-down(actor,
   held)`. Both are what the engine's contest calls: `Game::knock_down` (an explosion's
   knockdown, so every rule of `can_knock_down` holds, god mode's tweak included) and
-  `RefExtra::unconscious` (what SetUnconscious sets). They read and write the live game:
-  async host functions, like 0.1's `actors`.
-- **Ended with the mod:** a hold is also recorded with the registry bridge
-  (`Phase2cCommand::SetHeldDown`); when the holding mod is retired and no other mod holds
-  the actor, the next sync lets it go. A session's end clears the record; the game's own
-  state is the save's, as for SetUnconscious.
+  `RefExtra::unconscious` (what SetUnconscious sets). They reach the live game: async
+  host functions, like 0.1's `actors`.
+- **Ended with the mod:** the registry bridge keeps who holds whom
+  (`Phase2cCommand::SetHeldDown`, at most 32 a mod) and sets it on its next sync
+  (`Game::set_codemod_hold`), so a call that traps holds no one and a mod ends only its
+  own hold. When the last holder lets go or is retired the actor is as it was before the
+  hold. A save made meanwhile holds what was before too: the player would otherwise lie
+  for good in a save loaded without the mod.
 - **Not here:** seating an actor on a given chair (arm wrestling) and created references
   under a key every co-op machine agrees on (both contests in co-op).
 
@@ -615,8 +617,8 @@ row on) it keeps the prompt and the press, so the two never show at once.
   has. The drinking contest draws a ball inside a ring: the ball's distance from the
   centre is a share of the ring's radius, so it needs both units.
 - **API** (`ui.overlay`): `size() -> option<screen-size { width, height }>`, logical
-  pixels. The engine's HUD system publishes the window's size to the HUD bridge when it
-  changes (`Phase2b1Bridge::publish_screen_size`); a read only, nothing to undo, and
+  pixels. The engine's HUD system publishes the window's size to the HUD bridge each frame
+  (`Phase2b1Bridge::publish_screen_size`); a read only, nothing to undo, and
   nothing is published while no mod is loaded (the system returns before it).
 
 ## 12. `0.4` Gameplay Events (`events-v04`) & Luau Host [design]

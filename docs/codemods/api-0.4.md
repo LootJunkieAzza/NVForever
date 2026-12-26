@@ -357,7 +357,8 @@ with no mod at all. A mod can do two things around it.
   applies. Words are 1 to 48 bytes on one line.
 - A press of Ready Item on the claimed reference calls your optional export
   `on-second-action(target)`; that press does not draw, reload or holster the weapon.
-  Nothing is sent while a script holds the player's movement.
+  Nothing is sent while a script holds the player's movement, and where the object has
+  no prompt of its own (a hostile actor) the press is the weapon's as ever.
 - Luau: `nvf.second_action_v04.set(ref, "Light fire", "Craft")`,
   `nvf.second_action_v04.clear()`, and a global `function on_second_action(target)`.
 
@@ -394,7 +395,8 @@ with no mod at all. A mod can do two things around it.
 - `spec`: `name` (letters, digits, spaces and hyphens, at most 24 bytes: it is part of a
   save's file name), `special` (seven values of 1 to 10 that add up to 40, Strength to
   Luck), `tags` (three different skills by actor value code, not Big Guns),
-  `trait-editor-id` (one trait's perk by Editor ID, or none).
+  `trait-editor-id` (one trait's perk by Editor ID, or none; a perk that is no trait is
+  left out). `Current character` is taken.
 - At most 8 a session; the same name again replaces the first; they go with the mod.
 - What a premade starts with and where is the engine's and follows the game's own
   opening: level 1, the kit a new character leaves Doc Mitchell's house with for its
@@ -409,8 +411,10 @@ with no mod at all. A mod can do two things around it.
   knocked down now (dead, seated, in a conversation, or made so it never is). The actor
   gets up by itself.
 - `set-held-down(actor, held)`: hold a lying actor down, as the game's SetUnconscious
-  does, or let it get up. Held, it stays down until you call it with false; if your mod
-  unloads while it holds one down, the actor is let go.
+  does, or let it get up. It takes effect within a frame. Held, it stays down until you
+  call it with false, or your mod unloads, or a game script calls SetUnconscious on it;
+  then it is as it was before, unless another mod holds it too. No save keeps the hold:
+  after a load, hold it again. A mod holds at most 32 actors.
 - Luau: `nvf.actor_control_v04.knock_down(0x14, { x = 0, y = -120, z = 60 })`,
   `nvf.actor_control_v04.set_held_down(0x14, true)`.
 

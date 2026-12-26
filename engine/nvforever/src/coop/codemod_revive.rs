@@ -43,11 +43,12 @@ pub(super) fn pump(
 ) {
     let now: BTreeSet<u8> = coop.peers.iter().filter(|(_, p)| p.down).map(|(&id, _)| id).collect();
     let mut events = Vec::new();
+    // Told again each frame while someone is down: a load in between empties the bridge.
+    if let Some(p2c) = p2c.as_deref().filter(|_| !now.is_empty() || now != coop.revive_news.down) {
+        p2c.set_coop_downed_peers(now.iter().map(|&p| u32::from(p)).collect());
+    }
     if now != coop.revive_news.down {
         events = down_changes(&coop.revive_news.down, &now);
-        if let Some(p2c) = p2c.as_deref() {
-            p2c.set_coop_downed_peers(now.iter().map(|&p| u32::from(p)).collect());
-        }
         coop.bypass_change_detection().revive_news.down = now;
     }
     if coop.revive_news.queued.is_empty() && events.is_empty() {

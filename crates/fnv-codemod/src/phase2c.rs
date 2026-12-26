@@ -994,7 +994,7 @@ pub enum Phase2cCommand {
         enabled: bool,
     },
     /// `actor-control-v04.set-held-down` (#7405): the owner holds `actor` down, or lets
-    /// it go. Recorded so that a mod's holds end with the mod.
+    /// it go. The bridge sets it, so that a mod's holds end with the mod.
     SetHeldDown {
         owner: OwnerScope,
         actor: u32,
@@ -1089,6 +1089,9 @@ pub struct SecondActionClaim {
     /// What the prompt calls the object's own action meanwhile; `None`: as it is.
     pub activate_word: Option<String>,
 }
+
+/// The most actors one mod may hold down at once (`actor-control-v04.set-held-down`).
+pub const MAX_HELD_DOWN_PER_MOD: usize = 32;
 
 /// The longest word of a second action, in bytes.
 pub const MAX_SECOND_ACTION_WORD_BYTES: usize = 48;

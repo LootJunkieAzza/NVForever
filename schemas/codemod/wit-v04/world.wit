@@ -1259,8 +1259,8 @@ interface actor-control-v04 {
     knock-down: func(actor: ref-id, shove: vec3) -> result<bool, error>;
 
     // Hold a lying actor down (true), as the game's SetUnconscious does, or let it get
-    // up (false). Held, it stays down until this is called with false; a mod that
-    // unloads while it holds one down has it let go.
+    // up (false), as it was before, unless another mod holds it. A hold ends with its
+    // mod and is in no save; at most 32 a mod.
     set-held-down: func(actor: ref-id, held: bool) -> result<_, error>;
 }
 

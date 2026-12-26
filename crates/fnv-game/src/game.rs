@@ -2295,6 +2295,9 @@ pub struct Game<'a> {
     /// `AGGRESSION` and `CONFIDENCE`), folded over live vanilla state at read time
     /// so saved state and later vanilla writes remain intact [design].
     pub codemod_av_layers: BTreeMap<(FormId, u16), Vec<crate::code_mod::AvLayer>>,
+    /// The actors code mods hold down ([`Game::set_codemod_hold`]) and whether each was
+    /// unconscious before. Not part of a save: [`Game::snapshot`] writes what was.
+    pub(crate) codemod_holds: BTreeMap<FormId, bool>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -4605,6 +4608,7 @@ impl<'a> Game<'a> {
             codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
             code_mods_may_attach: false,
+            codemod_holds: BTreeMap::new(),
             codemod_av_temporary: BTreeMap::new(),
             codemod_av_layers: BTreeMap::new(),
             ext: Default::default(),
@@ -12173,7 +12177,7 @@ impl<'a> Game<'a> {
                     InstKey::Ref { reference } | InstKey::Item { holder: reference, .. } => !self.world.is_transient_reference(reference),
                     _ => true,
                 }).map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id) && !self.world.spent_explosion(**id)).map(|(&id, e)| (id, e.clone())).collect(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id) && !self.world.spent_explosion(**id)).map(|(&id, e)| (id, self.extra_without_codemod_hold(id, e))).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),

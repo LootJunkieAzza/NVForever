@@ -1898,7 +1898,7 @@ fn premade_stem(name: &str) -> String {
 
 /// The file name (stem) of the copy of player 1's current character.
 fn continue_stem() -> String {
-    format!("{GENERATED_PREFIX}Current character")
+    premade_stem(fnv_game::split_premade::CURRENT_CHARACTER)
 }
 
 /// One save [`premade_saves`] makes: its file name (stem), header, picture and body.
@@ -1942,7 +1942,7 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
     let mut made = Vec::new();
     let mut out = Vec::new();
     for (n, p) in game.premades.iter().enumerate() {
-        let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1));
+        let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1)).only_a_trait(p, game.data);
         if !r.missing.is_empty() {
             warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
         }

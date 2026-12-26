@@ -2539,26 +2539,21 @@ impl actor_control_v04::Host for Data {
             .await)
     }
 
-    /// `RefExtra::unconscious`, as SetUnconscious holds a lying actor.
+    /// Held as SetUnconscious holds a lying actor. The engine bridge keeps who holds whom
+    /// and sets it on its next sync (`fnv_game::Game::set_codemod_hold`), so a call that
+    /// traps holds no one, one mod cannot end another's hold, and a hold ends with its mod.
     async fn set_held_down(&mut self, actor: u32, held: bool) -> wasmtime::Result<Result<(), types::Error>> {
         if let Err(e) = self.v04_claim_stage("actor-control-v04", "game.write") {
             return Ok(Err(e));
         }
-        let done = self
-            .game("game.write", move |g| {
-                let id = knockable_actor(g, actor)?;
-                g.extra.entry(id).or_default().unconscious = held;
-                Ok(())
-            })
-            .await;
-        if done.is_ok() {
-            // So that the hold ends with the mod (the engine bridge keeps who holds whom).
+        let known = self.game("game.write", move |g| knockable_actor(g, actor).map(|_| ())).await;
+        if known.is_ok() {
             let owner = self.scope.owner.clone();
             self.scope
                 .state()
                 .record_phase2c_command(&owner, crate::phase2c::Phase2cCommand::SetHeldDown { owner: owner.clone(), actor, held });
         }
-        Ok(done)
+        Ok(known)
     }
 }
 

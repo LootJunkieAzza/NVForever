@@ -1179,6 +1179,7 @@ pub fn set_unconscious(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     if g.is_dead(r) {
         g.resurrect(r, false);
     }
+    g.forget_codemod_hold(r);
     let done = set_unconscious_flag(g, ctx, a)?;
     let own_onload = g.onload_of == Some(r);
     let e = g.extra.entry(r).or_default();

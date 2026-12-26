@@ -245,10 +245,10 @@ struct Phase2cState {
     pending_ai_clear: Vec<u32>,
     /// Companion registrations owned by mods (`actor -> active owners`).
     companion_owners: BTreeMap<u32, BTreeSet<OwnerScope>>,
-    /// `actor-control-v04` (#7405): who holds which actor down, and the actors to let
-    /// go on the next sync (their holder unloaded).
+    /// `actor-control-v04` (#7405): who holds which actor down, and the actors whose
+    /// holders changed since the last sync.
     held_down: Vec<(OwnerScope, u32)>,
-    let_go: Vec<u32>,
+    held_changed: BTreeSet<u32>,
     /// `split-premades-v04` (#9735): the premade characters mods registered, in the
     /// order they came, and whether the game has them yet.
     premades: Vec<(OwnerScope, fnv_game::split_premade::Premade)>,
@@ -399,14 +399,9 @@ impl Phase2cState {
         }
         self.revive_items.retain(|(o, _, _)| o != owner);
         self.second_actions.retain(|(o, _, _)| o != owner);
-        // An actor no other mod holds down is let go.
-        let mine: Vec<u32> = self.held_down.iter().filter(|(o, _)| o == owner).map(|(_, a)| *a).collect();
+        // An actor no other mod holds down is let go on the next sync.
+        self.held_changed.extend(self.held_down.iter().filter(|(o, _)| o == owner).map(|(_, a)| *a));
         self.held_down.retain(|(o, _)| o != owner);
-        for actor in mine {
-            if !self.held_down.iter().any(|(_, a)| *a == actor) {
-                self.let_go.push(actor);
-            }
-        }
         if self.premades.iter().any(|(o, _)| o == owner) {
             self.premades.retain(|(o, _)| o != owner);
             self.premades_dirty = true;
@@ -593,23 +588,6 @@ pub struct Phase2cBridge {
 }
 
 impl Phase2cBridge {
-    /// The premade characters mods registered for split screen's player 2
-    /// (`split-premades-v04`, #9735), in the order they came.
-    pub fn premades(&self) -> Vec<fnv_game::split_premade::Premade> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).premades.iter().map(|(_, p)| p.clone()).collect()
-    }
-
-    fn premade_count(&self) -> usize {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).premades.len()
-    }
-
-    /// The premades when they changed since the last call ([`Self::premades`]), for the
-    /// sync that hands them to the game (`Game::split_premades`).
-    fn take_changed_premades(&self) -> Option<Vec<fnv_game::split_premade::Premade>> {
-        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut st.premades_dirty).then(|| st.premades.iter().map(|(_, p)| p.clone()).collect())
-    }
-
     /// The second action a mod claimed on reference `form_id` (`second-action-v04`,
     /// #9732), of the last mod in load order that claims it; `None` for a reference no
     /// mod claims, which is every reference while no mod uses the interface.
@@ -667,7 +645,7 @@ impl Phase2cBridge {
         st.revive_items.clear();
         st.second_actions.clear();
         st.held_down.clear();
-        st.let_go.clear();
+        st.held_changed.clear();
         st.premades_dirty |= !st.premades.is_empty();
         st.premades.clear();
         st.coop_downed.clear();
@@ -1354,8 +1332,13 @@ impl Phase2cHost for Phase2cBridge {
                     Phase2cCommand::SetHeldDown { owner, actor, held } => {
                         st.held_down.retain(|(o, a)| !(o == owner && a == actor));
                         if *held {
-                            st.held_down.push((owner.clone(), *actor));
+                            if st.held_down.iter().filter(|(o, _)| o == owner).count() < fnv_codemod::phase2c::MAX_HELD_DOWN_PER_MOD {
+                                st.held_down.push((owner.clone(), *actor));
+                            } else {
+                                warn!("codemod[{}]: 0x{actor:08X} not held down: the mod holds {} already", owner.mod_id, fnv_codemod::phase2c::MAX_HELD_DOWN_PER_MOD);
+                            }
                         }
+                        st.held_changed.insert(*actor);
                     }
                     Phase2cCommand::RegisterPremade { owner, premade } => {
                         // The same name again replaces the first; no more than the most.
@@ -1735,29 +1718,21 @@ pub(crate) fn sync_phase2c_world(
             None => st.world_instance = Some(world_instance),
             _ => {}
         }
-    }
-    let dt = time.delta_secs().clamp(0.0, 0.25);
-    bridge.tick_voices(dt);
-
-    // An actor a mod held down is let go when that mod is retired (#7405).
-    let let_go = std::mem::take(&mut bridge.state.lock().unwrap_or_else(PoisonError::into_inner).let_go);
-    if let (false, Some(rt)) = (let_go.is_empty(), script.rt.as_mut()) {
-        for actor in let_go {
-            if let Some(extra) = rt.game.extra.get_mut(&FormId(actor)) {
-                extra.unconscious = false;
+        if let Some(rt) = script.rt.as_mut() {
+            // Who mods hold down (#7405): the game keeps what each was before.
+            for actor in std::mem::take(&mut st.held_changed) {
+                let held = st.held_down.iter().any(|(_, a)| *a == actor);
+                rt.game.set_codemod_hold(FormId(actor), held);
+            }
+            // Split screen's premade characters reach the game when they change, and a
+            // game made anew takes the ones registered (#9735).
+            if std::mem::take(&mut st.premades_dirty) || rt.game.split_premades.len() != st.premades.len() {
+                rt.game.split_premades = st.premades.iter().map(|(_, p)| p.clone()).collect();
             }
         }
     }
-
-    // Split screen's premade characters reach the game when they change, and a game
-    // made anew takes the ones registered (#9735).
-    if let Some(rt) = script.rt.as_mut() {
-        if let Some(premades) = bridge.take_changed_premades() {
-            rt.game.split_premades = premades;
-        } else if rt.game.split_premades.len() != bridge.premade_count() {
-            rt.game.split_premades = bridge.premades();
-        }
-    }
+    let dt = time.delta_secs().clamp(0.0, 0.25);
+    bridge.tick_voices(dt);
 
     // 1. Apply dirty / removed forms and leveled injections into FormStore, GameData, CombatForms.
     let (dirty_forms, removed_forms, leveled_add, leveled_remove, spawns, despawns, voices) = {
@@ -3405,7 +3380,8 @@ mod tests {
     }
 
     /// `actor-control-v04` (#7405): an actor a mod holds down is let go when that mod is
-    /// retired, unless another mod still holds it.
+    /// retired or lets go, unless another mod still holds it; a mod holds no more than
+    /// the most.
     #[test]
     fn a_held_down_actor_is_let_go_when_its_holder_is_retired() {
         use bevy::ecs::system::RunSystemOnce;
@@ -3430,15 +3406,21 @@ mod tests {
             let script = world.resource::<crate::script::ScriptState>();
             script.rt.as_ref().unwrap().game.extra.get(&player).is_some_and(|e| e.unconscious)
         };
-        // The host sets the hold in the game when the mod calls; here as it would be.
-        world.resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.extra.entry(player).or_default().unconscious = true;
         hold(&a, true);
         hold(&b, true);
         assert!(held(&mut world));
+        hold(&b, false);
+        assert!(held(&mut world), "one mod cannot end another's hold");
+        hold(&b, true);
         retire(&a);
         assert!(held(&mut world), "another mod still holds it");
         retire(&b);
         assert!(!held(&mut world), "its last holder is gone: let go");
+        for n in 0..fnv_codemod::phase2c::MAX_HELD_DOWN_PER_MOD as u32 {
+            bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::SetHeldDown { owner: a.clone(), actor: 0x9000 + n, held: true })]);
+        }
+        hold(&a, true);
+        assert!(!held(&mut world), "one more than a mod may hold");
     }
 
     #[test]

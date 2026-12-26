@@ -42,8 +42,14 @@ fn press(
     if took.took || *state.get() != PlayState::Playing || !input.just_pressed(SECOND) || crate::quick_loot::holds_input() {
         return;
     }
-    let Some(id) = target.as_ref().and_then(|t| t.0.as_ref()).map(|t| t.form_id) else { return };
+    let Some(aimed) = target.as_ref().and_then(|t| t.0.as_ref()) else { return };
+    let id = aimed.form_id;
     let Some(claim) = p2c.as_deref().and_then(|b| b.second_action_for(id)) else { return };
+    // Where no prompt shows it (a hostile actor, an object with no action), Ready Item
+    // is the weapon's as ever.
+    if !aimed.prompted() || crate::reticle::Prompt::of(aimed, &sim).action.is_empty() {
+        return;
+    }
     took.took = true;
     if locks.is_some_and(|l| l.movement) {
         let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), crate::control::group::MOVEMENT);
