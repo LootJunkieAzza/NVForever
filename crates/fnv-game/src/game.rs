@@ -9517,7 +9517,7 @@ impl<'a> Game<'a> {
     ///
     /// Which line: [`Game::select_line`] (who can say a line: [`Game::can_say`]), with
     /// the listener as the conditions' target (the player for Say): lines of
-    /// higher-priority quests first, then the stored order, the first line the speaker
+    /// higher-priority quests first, then the topic's order, the first line the speaker
     /// can say, Random stacks apart [observed: Doc Mitchell's SayTo VCG01Intro took the
     /// next unsaid line each time, also the first line of the topic when it had never
     /// been said (stage 60 without 55), layer5-captures.md §10.3]. A speaker already

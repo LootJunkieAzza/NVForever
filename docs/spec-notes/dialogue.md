@@ -101,11 +101,11 @@ after the quest's last own line when none follows; shared lines that meet at one
 keep index order, then QSTI order. A quest with no own line in the topic (Powder
 Gangers in HELLO) has its shared lines appended after all own lines, quests in QSTI
 order, each quest's lines in index order, so the Powder Ganger Random pool still comes
-before their plain line. The list then gets the stable priority sort of §4, using each
-INFO's **owning** quest, even when that differs from the listing quest. Since the own
-lines never move, own lines of equal priority are tried in the same order as in a
-topic without shared lines (`GameData::lines_by_priority`, "within one priority the
-stored order", §4), also when two quests' own lines are interleaved. Hash-map
+before their plain line. The list then gets the stable sort of §4 (priority, then the
+quest's place in the topic's quest list), using each
+INFO's **owning** quest, even when that differs from the listing quest. So the own lines
+are tried in the same order as in a topic without shared lines
+(`GameData::lines_by_priority`). Hash-map
 iteration never decides the order. Missing INFOs are skipped; an INFO already present
 is not inserted again (the first pair in stable index order wins). If a valid pair
 lacks QSTI, the entire topic retains the previous topic-wide merge as a malformed-data
@@ -575,8 +575,8 @@ One rule for greetings, chosen topics and the script functions SayTo and Say (`G
    lines [observed: jobs p65a_greeting_order_248, p65b_greeting_order_ttw_248,
    p65c_greeting_order_more_248, 2026-12-26; §7 item A has the pairs]. Inside one quest
    the stored order of §3.1 stays. Which record's list counts when several plugins change
-   the topic is not known. The runtime still keeps the stored order here
-   [owner statement 2026-10-10]; Engine: see #3061 and #3199.
+   the topic is not known. This replaces the stored order of the owner's statement of
+   2026-10-10 [owner decision 2026-12-26, #10127]. Engine: below.
 3. **Inside one quest: first eligible line from the top**, unless lines carry the
    Random flag [owner statement 2026-10-10, from GECK use; not yet captured; observed
    for SayTo: Doc Mitchell's VCG01Intro lines, layer5-captures.md §10.3].
@@ -594,7 +594,53 @@ One rule for greetings, chosen topics and the script functions SayTo and Say (`G
    matter of where the lines sit, not of which qualify. Before this ruling the runtime
    skipped a plain line the actor could not say and let the pool run on across it.
 
-Implementation: a stable sort of the stored order by quest priority, highest first;
+**The quest list in the engine** (rule 2; `GameData::topic_quest_order`, #3061, #3199),
+for every topic with lines of more than one quest, not GREETING alone:
+
+- *Several plugins change the topic.* Each story add-on's GREETING lists FalloutNV.esm's 209
+  quests, in the same order, and its own (2 to 13), and no other add-on's [observed: the
+  retail files' DIAL records]. We take the winning record's list, as for every other
+  field of a topic (§1.1) [hypothesis], and put the quests that only earlier plugins'
+  lists name behind it, in load order [design]: with the last add-on's list alone, the
+  other add-ons' quests would be in no list.
+- *A quest no list names* goes after the listed ones of its priority; several of them keep
+  the stored order among themselves [design].
+- **The measured pairs do not tell whether the first or the last plugin's list counts**
+  [observed: records]: the two agree on every pair, in the load order it was measured on. A
+  list between them does not decide: for the dam's panel on TTW (below) four plugins in the
+  middle list the losing quest first. Observer check 3199-which-plugins-quest-list has a pair
+  on which first and last differ.
+- *Retail lists fall by quest priority, with FalloutNV.esm's equal quests in one order in all four
+  add-ons; sorted by FormID* are the lists of FalloutNV.esm and OldWorldBlues.esm in "Fixed
+  ESMs" and in TTW 3.4, and of most of TTW's own masters. "Fixed ESMs" leaves
+  Lonesome Road's list in retail order, so loaded last its list puts the dam's
+  panel (VHDHouseBattle) before House's generic line. In TTW, YUPTTW.esm's sorted list
+  wins, so there the panel says the generic line 0x00125EBD and All or Nothing stays at stage
+  10 on House's path [observed in NVForever: `house.actions.json` on the TTW load order]. The
+  original says House's generic greetings on that data too, three talks of three, and the
+  quest does not move [observed: job p81a_house_at_the_dam_ttw_3199, 2026-12-26; staged in
+  Goodsprings with the dam quest at stage 0, #3199]. The same three talks here: generic
+  greetings on TTW; on the retail files the dam line, then two generic ones, as in p65a
+  [observed in NVForever: Lucky38MrHouseREF, `fnvtool script run`]. So the stop is TTW's data, not the engine.
+- *How much it changes* against the stored order [observed: the topics summary's
+  `quest_order`, 2026-12-26]: on the base game with its story add-ons 73 of the 102 topics
+  with several quests are tried in another order; for 3 speakers the first line that names
+  them, other conditions aside, is another quest's (Mr. House, Ranger Andy, one in
+  GOODBYE). On TTW 79 of 167 topics and 45 speaker entries, most of them a quest
+  before its follow-up (MS08 before MS08Fin, MQ01 before MQ11).
+- *Lines it hides* [observed: records]: where a repeatable line newly ahead asks for no more
+  than the line behind it, the data stops the earlier quest in time (a StopQuest in its own
+  or its follow-up's scripts), but for two: Bigsley's once-a-day line of DLC03WQ03
+  (0x0D0071D9, TTW, behind DLC03WQ's Random greetings) and Dennis Crocker's goodbye of
+  vFreeformTheStreet02 (0x0015C891, base game, behind VMS23's). The original
+  hides Bigsley's too: with DLC03WQ running it says that quest's general lines, six talks of
+  six over three game days, then 0x0D0071D9 at the next talk once DLC03WQ is stopped
+  [observed: job p81e_bigsley_opening_line_3199, TTW 3.4; a copy of him placed in
+  Goodsprings, DLC03WQ at stage 0, where in play it would be at 2; the general lines have no
+  stage condition]. Crocker's is by rule 2 [hypothesis; not run].
+
+Implementation: a stable sort of the stored order by quest priority, highest first, then by
+the quest's place in that list;
 then down the list over items, an item being a plain line or a pool; the first item
 the speaker can say. A pool is a run in that sorted order, so lines of two quests of
 equal priority that sit together can share a pool [hypothesis]. The Random pick uses
@@ -1392,8 +1438,9 @@ lines --all` against `fnvtool script coverage`, 2026-10-24].
   started last: same winners), not Say Once first (Zimmer's later talks), not the quests'
   FormIDs. The rewritten masters (TTW's, "Fixed ESMs") group each quest's lines and sort the
   quest list by FormID, which puts VDialogueMrHouse before VHDHouseBattle; the retail file
-  lists the quests by falling priority [observed: records]. So by this rule the panel would
-  say House's generic line there [hypothesis; not run].
+  lists the quests by falling priority [observed: records]. By this rule the panel says
+  House's generic greetings there, and on TTW's data the original does [observed: job
+  p81a_house_at_the_dam_ttw_3199].
 - B. A conversation with the player pauses the game (GameMode, game time); SayTo and Say
   lines do not (§5, §6). Game time and an attacker were seen to hold while the menu is
   open [observed 2026-10-19, owner-decision-captures.md §7].
@@ -1487,11 +1534,15 @@ home (output with texts is never committed).
 
 **`dialogue topics [--quest Q] [--topic T] [--speaker A] [--top-level] [--type T]
 [--all] [--text]` → `fnv.dialogue.topics/1`**: `load_order`; `summary` (the counts of
-§1.3, `quest_mix` of §3.2, `subrecords`: per record type the signatures read, ignored
+§1.3, `quest_mix` of §3.2, `quest_order` of §4 rule 2: the topics whose quest list changes
+the order of their lines, `subrecords`: per record type the signatures read, ignored
 and unread over every plugin); `listed`; `topics`: for each selected topic `form`,
 `edid`, `type`, `flags`, `priority`, `name_chars` (`name` with `--text`), `quests`,
 `lines`, `line_quests`, `shared_infos`, `definitions`; with `--topic` also
-`line_forms` (the order lines are tried in), `shared_info_list` and `removed_quests`.
+`line_forms` (the order lines are tried in), `quest_order` (null when the stored order
+stays; else the speakers for whom the first line that names them, other conditions aside,
+is another quest's: `speaker`, `stored_first`, `listed_first`), `shared_info_list` and
+`removed_quests`.
 Without a filter or `--all` only the summary is printed. `--quest` and `--speaker`
 select topics that have such lines.
 
