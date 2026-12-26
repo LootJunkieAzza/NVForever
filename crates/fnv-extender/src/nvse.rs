@@ -700,6 +700,7 @@ pub(crate) fn gameplay_call(g: &mut Game, name: &str, subject: Option<FormId>, a
         .or_else(|| crate::nvse_faction_modifiers::call(g, name, args))
         .or_else(|| crate::nvse_refs::call(g, name, subject, args))
         .or_else(|| crate::nvse_leveled::call(g, name, args))
+        .or_else(|| crate::nvse_traits::codemod_sound_call(g, name, args))
 }
 
 pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {

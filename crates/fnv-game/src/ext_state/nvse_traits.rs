@@ -29,6 +29,14 @@ pub struct TraitState {
     /// numeric traits (`SOUND` values) is set: the sound sync rebuilds only when it moved
     /// (#9315).
     pub sound_revision: u64,
+    /// Per-`SOUN` physical outdoor attenuation overrides installed by code mods
+    /// (`fnv_util::sound_falloff::PhysicalFalloff`).
+    pub falloffs: HashMap<FormId, fnv_util::sound_falloff::PhysicalFalloff>,
+    /// Class-based physical falloff rules (e.g. `gunshot_rifle`, `explosion_grenade`)
+    /// applied to matching authored `SOUN` records without a direct override.
+    pub falloff_classes: HashMap<String, fnv_util::sound_falloff::PhysicalFalloff>,
+    /// Monotonic revision bumped whenever `falloffs` or `falloff_classes` changes.
+    pub falloff_revision: u64,
 }
 
 impl Default for TraitState {
@@ -42,6 +50,9 @@ impl Default for TraitState {
             weather_fog_revision: 0,
             weather_visual_revision: 0,
             sound_revision: 0,
+            falloffs: HashMap::new(),
+            falloff_classes: HashMap::new(),
+            falloff_revision: 0,
         }
     }
 }
@@ -68,6 +79,12 @@ impl TraitState {
     /// (`SetWeatherTransitionTimeOverride`).
     pub fn note_weather_visual_change(&mut self) {
         self.weather_visual_revision = self.weather_visual_revision.wrapping_add(1);
+    }
+
+    /// Record a live change to physical sound falloff overrides or class rules.
+    pub fn note_sound_falloff_change(&mut self) {
+        self.falloff_revision = self.falloff_revision.wrapping_add(1);
+        self.sound_revision = self.sound_revision.wrapping_add(1);
     }
 }
 
