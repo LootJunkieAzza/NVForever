@@ -91,6 +91,11 @@ pub(super) enum Held {
     Outdoors,
 }
 
+/// Accept only the deposits this host could send. Returns use the all-types code.
+pub(super) fn accept_part(code: i32, back: bool) -> bool {
+    back || fnv_game::coop::is_typed_weapon_check(code)
+}
+
 /// The checks of the casinos, kept while their members hold something.
 #[derive(Debug, Default)]
 pub(super) struct Parties(pub Vec<Party>);
@@ -747,6 +752,9 @@ mod tests {
     #[test]
     fn the_whole_gear_strip_makes_no_party() {
         let mut p = Parties::default();
+        assert!(accept_part(40, false));
+        assert!(accept_part(-1, true));
+        assert!(!accept_part(-1, false));
         assert!(p.check(100.0, CASINO, BOX, -1, 0, &[(1, CASINO)]).is_empty());
         assert!(p.0.is_empty());
     }

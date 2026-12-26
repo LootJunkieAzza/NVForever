@@ -1874,7 +1874,11 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 Effect::AnimReset { on } => g.anims.reset(FormId(on)),
                                 // The host's player went through a casino's weapon check, and
                                 // this player is in the party: its own weapons go the same way.
-                                Effect::Checkpoint { container, code, except, back } => checkpoints.push((container, code, except, back)),
+                                Effect::Checkpoint { container, code, except, back } => {
+                                    if super::checkpoint::accept_part(code, back) {
+                                        checkpoints.push((container, code, except, back));
+                                    }
+                                }
                                 // The host's verdict at a door: applied where this game is
                                 // (`checkpoint::guest_door`).
                                 Effect::DoorCheck { container, cell } => r.door_verdicts.push((container, cell)),
