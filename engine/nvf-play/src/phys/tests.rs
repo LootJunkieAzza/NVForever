@@ -1729,6 +1729,30 @@ fn a_ragdoll_started_under_the_terrain_rises_onto_what_stands_there() {
 }
 
 #[test]
+fn a_fallen_ragdoll_is_lifted_over_the_ground_under_each_of_its_bodies() {
+    use super::sinking::{fallen_parts, rise_over, under_terrain};
+    let (mut p, t) = steep();
+    // #9270: a head cut off lies 500 units down the slope, 200 lower than the ground under
+    // the trunk: nothing has fallen.
+    let pose = [[2000.0, 2000.0, t + 5.0], [2030.0, 2000.0, t + 17.0], [1500.0, 2000.0, t - 195.0]];
+    assert!(under_terrain(pose.iter().copied().enumerate(), |x, y| p.terrain_z(x, y), 150.0).is_empty());
+    // The trunk level, 160 under the terrain at its first body and 200 under it at the one
+    // uphill, which needs the most; then with a rock over the first, its top 80 over the
+    // terrain, that one does: onto the rock, not into it.
+    let fell = [[2000.0, 2000.0, t - 160.0], [2100.0, 2000.0, t - 160.0], pose[2]];
+    let under = under_terrain(fell.iter().copied().enumerate(), |x, y| p.terrain_z(x, y), 150.0);
+    let fallen = fallen_parts(&under, &[0, 0, 1]);
+    assert_eq!(fallen.iter().map(|f| (f.part, f.at)).collect::<Vec<_>>(), vec![(0, fell[1])]);
+    assert!((rise_over(&p.grounds(&fell[..2]), 20.0) - 220.0).abs() < 0.1, "the uphill body's 200 and the clearance");
+    box_at(&mut p, 0x0900_0013, [2000.0, 2000.0, t + 30.0], LEVEL, object(50.0, Motion::Static));
+    let grounds = p.grounds(&fell[..2]);
+    assert!(grounds[0].onto.starts_with("ref 09000013") && grounds[1].onto.starts_with("terrain"), "{grounds:?}");
+    assert!((rise_over(&grounds, 20.0) - 260.0).abs() < 0.5, "{grounds:?}");
+    // Where no terrain is loaded there is no ground to measure.
+    assert!(p.grounds(&[[-50_000.0, 0.0, 0.0]]).is_empty());
+}
+
+#[test]
 fn a_ragdoll_standing_on_a_floor_below_the_terrain_is_not_lifted() {
     let (mut p, t) = steep();
     // A floor whose top is 350 under the terrain; the feet 5 over it. The head lies uphill,

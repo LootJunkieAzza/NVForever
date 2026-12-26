@@ -605,7 +605,7 @@ are fixed, but how many run per frame depends on frame times).
 NPCs and corpses at rest on the terrain in exteriors going through it, the same creatures at
 the same spots on many installs [observed: player reports, build 0.7.0, issue #2753]; the
 safety nets (`dropped 0x… fell through the world`, 10,000 units under the drop point, and
-the ragdoll's `fell through at`, 150 under the terrain under its first bone) put them back.
+the ragdoll's `fell through at`, 150 under the terrain) put them back.
 Synthetic fnv-phys experiments did not reproduce it (square reloads, waking, the contact
 shell, characters, slow motion, shots, blasts). Diagnostic lines (`engine/nvf-play`
 `phys/sinking.rs` [design, #2753]): `dropped 0x… woke after resting S s … touching …` when a
@@ -613,9 +613,10 @@ resting drop moves again, with what its colliders touch; `dropped 0x… sank: �
 actor … sank: bone …` once, the first frame a body's centre is more than 20 units under the
 terrain at its own x, y, with its speed, its rest or settle state, every collider a ray finds
 straight down there (whether the terrain collider is in place where the surface says) and,
-for a drop, what it touches. A ragdoll `fell through` line with no `sank` line before it is
-the guard's reading on a slope (it measures under the first bone), not a body under the
-ground. Smoke probes `sinking-drop-*-spot` and `sinking-corpse-*-spot` run at the reported
+for a drop, what it touches. In logs from before #9270 a ragdoll `fell through` line with no
+`sank` line before it is the guard's reading on a slope (it measured the lowest bone against
+the terrain under the first one), not a body under the ground; it now measures each bone at
+its own x, y (ragdoll.md §4, Guard). Smoke probes `sinking-drop-*-spot` and `sinking-corpse-*-spot` run at the reported
 spots.
 
 What the probes found [observed: smoke runs of 241f1581d, 2026-11-18, logs in the session's
@@ -3870,8 +3871,9 @@ deck.rs`]:
   … under a deck over it: lifted N units onto …`. A saved pose is lifted only past 20 units
   (`SANK_NOTE`), as under the terrain.
 - **The fell-through guard's recovery** lifts a corpse onto what stands on the terrain where it
-  last lay (the first collision a ray finds coming down from 100 units over the terrain,
-  `PhysState::surface_over`: a rock, a road deck) and `LIFT_ABOVE` over it, rather than onto
+  last lay, at each body's own x, y (the first collision a ray finds coming down from 100
+  units over the terrain, `PhysState::surface_over`: a rock, a road deck) and `LIFT_ABOVE`
+  over it, also when the pose it last lay in was stuck in that deck, rather than onto
   the bare terrain, which at Grub n' Gulp lies inside the slab. The guard's trigger stays the
   terrain's: a corpse lying on the terrain under a bridge deck has fallen off it, not through.
 - Not changed: the static triangle meshes are still built without rapier's internal-edge fix

@@ -638,6 +638,77 @@ fn a_torn_pose_shows_in_its_widest_joint_gap() {
     assert!(fnv_phys::ragdoll::widest_joint_gap(&rag, 2.0, &[], &big).unwrap().1 < 2.0);
 }
 
+/// Which bodies still belong to the trunk (part 0) after dismemberment, and which lie apart:
+/// an uncut ragdoll is one part, and so is a body its stored joints never held (#9270).
+#[test]
+fn a_severed_part_is_told_from_the_trunk() {
+    use fnv_phys::ragdoll::cut_parts;
+    let rag = figure();
+    assert_eq!(cut_parts(&rag, &[]), vec![0; 7]);
+    // The neck (joint 1): the head alone.
+    assert_eq!(cut_parts(&rag, &[1]), vec![0, 0, 1, 0, 0, 0, 0]);
+    // And the left hip (joint 2): the thigh with its calf, still joined to each other.
+    assert_eq!(cut_parts(&rag, &[1, 2]), vec![0, 0, 1, 2, 2, 0, 0]);
+    // The knee of that severed leg too: two pieces.
+    assert_eq!(cut_parts(&rag, &[2, 3]), vec![0, 0, 0, 1, 2, 0, 0]);
+    // The trunk is the heaviest body's side (the chest), not the first body's.
+    assert_eq!(cut_parts(&rag, &[0]), vec![1, 0, 0, 1, 1, 1, 1]);
+    // A head no joint holds in the data is not a severed one.
+    let mut loose = (*rag).clone();
+    loose.joints.remove(1);
+    assert_eq!(cut_parts(&loose, &[]), vec![0; 7]);
+    assert_eq!(cut_parts(&Ragdoll { bodies: vec![], joints: vec![], problems: vec![] }, &[]), Vec::<usize>::new());
+}
+
+/// A severed leg under the ground is raised alone, stopped and whole, and lands; the corpse
+/// it came from stays where it lies (#9270).
+#[test]
+fn a_severed_part_is_raised_without_the_corpse() {
+    let mut w = ground();
+    let rag = figure();
+    let lying = Iso { translation: [0.0, 0.0, 12.0], rotation: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0] };
+    let poses: Vec<Iso> = rag
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let mut p = lying.compose(&b.rest());
+            if i == 3 || i == 4 {
+                p.translation[0] += 300.0;
+                p.translation[2] -= 200.0;
+            }
+            p
+        })
+        .collect();
+    w.add_ragdoll(&start(0x10, &rag, &poses));
+    assert_eq!(w.cut_ragdoll(0x10, &[3, 4]), 1);
+    for _ in 0..10 {
+        w.step();
+    }
+    let before = nodes(&w, 0x10);
+    assert!(before[3].translation[2] < -190.0, "the leg falls under the ground: {:?}", before[3].translation);
+    assert_eq!(w.raise_ragdoll_bodies(0x10, &[3, 4], 230.0), 2);
+    let after = nodes(&w, 0x10);
+    for (i, (a, b)) in after.iter().zip(&before).enumerate() {
+        let up = if i == 3 || i == 4 { 230.0 } else { 0.0 };
+        assert!((a.translation[2] - b.translation[2] - up).abs() < 1e-2, "body {i}: {:?} from {:?}", a.translation, b.translation);
+    }
+    let still = w.ragdoll_nodes(0x10).unwrap()[3].unwrap();
+    assert_eq!(still.linvel, [0.0; 3], "stopped, not falling on");
+    for _ in 0..120 {
+        w.step();
+    }
+    let landed = nodes(&w, 0x10);
+    for (i, p) in landed.iter().enumerate() {
+        assert!(p.translation[2] > 0.0 && p.translation[2] < 45.0, "body {i} at {:?}", p.translation);
+    }
+    assert!(rag.joints[3].pivot_gap(&landed[4], &landed[3]) < 1.5, "the knee holds");
+    // Held at rest it is not moved.
+    assert!(w.set_ragdoll_at_rest(0x10));
+    assert_eq!(w.raise_ragdoll_bodies(0x10, &[3, 4], 230.0), 0);
+    assert_eq!(w.raise_ragdoll_bodies(0x99, &[0], 230.0), 0);
+}
+
 /// A ragdoll's bodies slowed to a speed limit, its spin too; one held at rest is left.
 #[test]
 fn a_ragdolls_speed_is_capped() {
