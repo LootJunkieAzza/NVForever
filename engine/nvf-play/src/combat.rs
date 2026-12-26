@@ -3036,6 +3036,7 @@ impl Plugin for CombatPlugin {
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_impacts.in_set(CombatSteps).after(fly).after(fly_remote).before(remote_hits).run_if(remote_hits_land))
             .add_systems(Update, remote_hits.in_set(CombatSteps).after(fly).after(fly_remote).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
+            .add_systems(Update, apply_codemod_melee_strikes.in_set(CombatSteps).after(fly).after(fly_remote).after(remote_hits).before(crate::dismember::resolve).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(crate::codemods::host_active_or_standalone).run_if(resource_exists::<Combat>))
             .add_systems(Update, apply_codemod_projectile_impacts.in_set(CombatSteps).after(fly).before(crate::dismember::resolve).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(crate::codemods::host_active_or_standalone).run_if(resource_exists::<Combat>))
             .configure_sets(Update, CombatSteps.in_set(PlaySet::Activation))
             .configure_sets(
@@ -7295,6 +7296,90 @@ fn apply_codemod_projectile_impacts(
                     None,
                 );
             }
+        }
+    }
+}
+
+/// A code mod's strike waiting on its `delay`: the seconds left, the owner that asked
+/// for it and the strike.
+type WaitingStrike = (f32, fnv_codemod::modifiers::OwnerScope, fnv_codemod::phase2b1::MeleeStrikeSpec);
+
+/// The strikes due this step: `waiting` counts down by `dt`, takes the `fresh` strikes,
+/// and drops every strike, waiting or fresh, of an owner in `retired` (the mod was
+/// unloaded or reloaded, or a save loaded), so a blow queued before then never lands.
+fn due_melee_strikes(
+    waiting: &mut Vec<WaitingStrike>,
+    dt: f32,
+    fresh: Vec<(fnv_codemod::modifiers::OwnerScope, fnv_codemod::phase2b1::MeleeStrikeSpec)>,
+    retired: &[fnv_codemod::modifiers::OwnerScope],
+) -> Vec<fnv_codemod::phase2b1::MeleeStrikeSpec> {
+    for w in waiting.iter_mut() {
+        w.0 -= dt;
+    }
+    waiting.extend(fresh.into_iter().map(|(o, s)| (s.delay.unwrap_or(0.0), o, s)));
+    waiting.retain(|(_, o, _)| !retired.contains(o));
+    let (due, later): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|(left, _, _)| *left <= 0.0);
+    *waiting = later;
+    due.into_iter().map(|(_, _, s)| s).collect()
+}
+
+/// The blows code mods asked the player to strike (`player-melee.strike`, #8651): each is
+/// the player's own swing (the fan of rays from the eye along the view and the reach
+/// across the ground, `swing_reaching`) with no weapon. Its reach is the mod's, or the
+/// Fists' (`fCombatDistance` × Reach 1, plus the capsule radius, as [`melee`] reaches);
+/// every actor struck takes the mod's damage as a melee blow from the player, with the
+/// impacts of the Fists the load order names (`Combat::fists`, by EditorID) [design].
+#[allow(clippy::too_many_arguments)]
+fn apply_codemod_melee_strikes(
+    bridge: Option<Res<crate::codemod_p2b1::Phase2b1Bridge>>,
+    c: Res<Combat>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut sim: ResMut<SimState>,
+    mut phys: ResMut<PhysState>,
+    player: Res<Player>,
+    mut stats: ResMut<CombatStats>,
+    mut feedback: ResMut<HitFeedback>,
+    mut hud: Option<ResMut<HudMessage>>,
+    mut messages: MessageWriter<ActorHit>,
+    (sfx, mut sounds, mut impacts): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>),
+    (time, mut waiting): (Res<Time>, Local<Vec<WaitingStrike>>),
+) {
+    let Some(bridge) = bridge else {
+        return;
+    };
+    // A strike with a delay waits for it (`player-melee.strike`'s `delay`, #8654), so its
+    // blow lands at the peak of the mod's `viewmodel` motion.
+    // A strike queued just before its mod retires is dropped.
+    let retired = bridge.drain_melee_retired();
+    let strikes = due_melee_strikes(&mut waiting, time.delta_secs(), bridge.drain_melee_strikes(), &retired);
+    if strikes.is_empty() {
+        return;
+    }
+    let radius = phys.player.as_ref().map_or(0.0, |p| p.params.radius);
+    let eye = player.eye();
+    let dir = player.look_dir();
+    for strike in strikes {
+        let reach = strike.reach.map_or_else(|| player_melee_reach(radius, c.rules.combat_distance, 1.0), |r| r + radius);
+        let hits = {
+            let world = view(&mut phys, script.as_deref(), Some(&sim)).for_melee();
+            fnv_combat::projectile::swing_reaching(&world, &c.tuning, eye, player.feet[2], dir, reach, PLAYER)
+        };
+        info!("combat: code mod melee strike (damage {:.0}, reach {reach:.0}) lands on {} actors", strike.damage, hits.len());
+        for (actor, h) in &hits {
+            if h.part == Some(WEAPON_PART) {
+                continue;
+            }
+            if let (Some(s), Some(fists)) = (sfx.as_deref(), c.fists) {
+                if let (Some(impact), _) = impact_for(s, script.as_deref(), &sim, fists, Some(*actor), h.material) {
+                    let fx = ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: Some(*actor as u32), no_spray: false, no_decal: false, splatter: false, shot: None, stump: None };
+                    show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
+                }
+            }
+            if strike.damage <= 0.0 {
+                continue;
+            }
+            let info = HitInfo { attacker: Some(FormId::PLAYER_REF), hit_pos: Some(h.point), hit_dir: Some(dir), ..HitInfo::default() };
+            let _ = apply_hit(script.as_deref_mut(), &mut sim, FormId(actor_ref(*actor)), strike.damage, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &[], false, None);
         }
     }
 }
@@ -13168,5 +13253,34 @@ mod undrawn_death_drop_tests {
         let evs_melee = bridge.drain_events();
         assert!(evs_melee.iter().any(|e| matches!(e, EventV04::VatsPartHit { .. })));
         assert!(evs_melee.iter().any(|e| matches!(e, EventV04::VatsPartDestroyed { .. })));
+    }
+}
+
+#[cfg(test)]
+mod codemod_melee_strike_tests {
+    use super::*;
+    use fnv_codemod::modifiers::{InstanceGeneration, OwnerScope, SessionEpoch, TierKind};
+    use fnv_codemod::phase2b1::MeleeStrikeSpec;
+
+    fn owner(id: &str) -> OwnerScope {
+        OwnerScope::new(SessionEpoch(1), id.to_string(), InstanceGeneration(1), TierKind::Gameplay)
+    }
+
+    fn strike(damage: f32, delay: Option<f32>) -> MeleeStrikeSpec {
+        MeleeStrikeSpec { damage, reach: None, delay }
+    }
+
+    /// A delayed strike lands once its delay has run; one of a mod retired before then
+    /// (unloaded, reloaded or a save loaded) never lands, while another mod's still does.
+    #[test]
+    fn a_delayed_strike_waits_and_a_retired_mods_is_dropped() {
+        let mut waiting = Vec::new();
+        let due = due_melee_strikes(&mut waiting, 0.0, vec![(owner("a"), strike(1.0, None)), (owner("a"), strike(2.0, Some(0.5))), (owner("b"), strike(3.0, Some(0.5)))], &[]);
+        assert_eq!(due, [strike(1.0, None)], "no delay: at once");
+        assert_eq!(waiting.len(), 2);
+        assert!(due_melee_strikes(&mut waiting, 0.25, vec![], &[]).is_empty(), "still waiting");
+        let due = due_melee_strikes(&mut waiting, 0.25, vec![(owner("a"), strike(4.0, None))], &[owner("a")]);
+        assert_eq!(due, [strike(3.0, Some(0.5))], "only the other mod's strike lands");
+        assert!(waiting.is_empty());
     }
 }
