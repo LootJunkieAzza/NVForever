@@ -174,9 +174,10 @@ impl<'a> Nav<'a> {
     }
 
     /// Cut by what is solid of the obstacles' models, as the game does
-    /// (`NavGraph::fit_obstacles`); `source`: the data folder and the plugins' schema.
-    fn fit_obstacles(&mut self, source: (&std::path::Path, &std::path::Path), nif_schema: Option<&std::path::Path>) -> anyhow::Result<()> {
-        if let Some(m) = Meshes::open(source.0, source.1, nif_schema)? {
+    /// (`NavGraph::fit_obstacles`); the models come from the archives
+    /// of the plugins loaded.
+    fn fit_obstacles(&mut self, w: &crate::main::WorldArgs) -> anyhow::Result<()> {
+        if let Some(m) = Meshes::open_for(&w.lo.data_dir, &w.schema, None, &w.lo.resolved()?)? {
             self.graph.fit_obstacles_to_models(self.lo, self.schema, |path| fnv_collide::nif::still_bounds(&m.vfs.read(path)?.ok()?, &m.schema));
         }
         Ok(())
@@ -339,10 +340,10 @@ pub fn graph_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>) -> anyhow:
 /// of its footprint's middle over the navmesh (`Obstacle::cover`), the triangles under it
 /// and their area over its footprint's (`ObstacleCut::spread`), whether
 /// it ever cuts and whether it cuts at the start; sorted by space and reference.
-pub fn obstacles_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>, source: (&std::path::Path, &std::path::Path)) -> anyhow::Result<Value> {
+pub fn obstacles_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>, w: &crate::main::WorldArgs) -> anyhow::Result<Value> {
     let mut nav = Nav::open(lo, schema, false);
     let by_bounds: BTreeMap<u32, usize> = nav.graph.obstacles.iter().map(|(&r, c)| (r, c.tris.len())).collect();
-    nav.fit_obstacles(source, None)?;
+    nav.fit_obstacles(w)?;
     let g = &nav.graph;
     let only = only.map(|s| nav.space_by_name(s)).transpose()?;
     let edid = |id: u32| fnv_world::fields::winner(lo, id).and_then(|(pi, r)| fnv_world::fields::Fields::new(r, pi, schema).ok()?.string(b"EDID"));
@@ -463,9 +464,9 @@ pub fn near_cmd(lo: &LoadOrder, schema: &Schema, at: &str, space: &str, radius: 
     }))
 }
 
-pub fn path_cmd(lo: &LoadOrder, schema: &Schema, ends: &Ends, opts: &PathOpts, source: (&std::path::Path, &std::path::Path)) -> anyhow::Result<Value> {
+pub fn path_cmd(lo: &LoadOrder, schema: &Schema, ends: &Ends, opts: &PathOpts, w: &crate::main::WorldArgs) -> anyhow::Result<Value> {
     let mut nav = Nav::open(lo, schema, true);
-    nav.fit_obstacles(source, None)?;
+    nav.fit_obstacles(w)?;
     if let Some(&o) = opts.obstacles.iter().find(|o| !nav.graph.obstacles.contains_key(o)) {
         return Err(anyhow!("{} is no obstacle on the navmesh that can be enabled or disabled", fid(o)));
     }
