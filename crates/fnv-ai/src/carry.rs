@@ -3147,6 +3147,17 @@ impl Ai {
         match a.walker.go_to(nav, target, &params) {
             Ok(path) => {
                 let (length, doors) = (path.length, path.legs.iter().filter_map(|l| l.door.map(|d| FormId(d.door))).collect::<Vec<_>>());
+                // It stands where the way ends already, the target further off the navmesh
+                // than its distance: as near as it gets. It looks again after
+                // [`REPLAN_SECONDS`], for as long as that lasts: this is no way failed
+                // [design, #10013: a follower at the end of the navmesh outside Vault 11
+                // set off anew at every update for as long as the player stood at the door].
+                if first && away.is_finite() && doors.is_empty() && length <= self.cfg.arrive {
+                    let now = game.time;
+                    (a.walker.follower, a.activity, a.following) = (None, Activity::There, None);
+                    a.follow_no_way = Some(FollowNoWay { package, target: f.target, until: now + REPLAN_SECONDS, wait: 0.0, since: now, short: false });
+                    return;
+                }
                 // Said again when a way planned on the go takes other doors: the log had
                 // only the first way's, "0 doors" for a walk that then went through one
                 // (#9509). The rest of a way already said is not other doors.

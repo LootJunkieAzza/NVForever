@@ -12,6 +12,9 @@ expect = [
   { re = 'followers: CraigBooneREF \S+ brought along to \(-?\d+, -?\d+, 5168\), off the navmesh beside the player: put at \(-?\d+, -?\d+, \d+\) instead', label = "his place beside the player, in the rock, is left for one on the navmesh" },
   { re = 'CraigBooneREF: put at .* with the player \(teammate\)', label = "brought along through the door" },
 ]
+forbid = [
+  { re = 'CraigBooneREF: (runs|walks) after .* 0 units to go', label = "sets off anew though it stands where its way ends" },
+]
 order = [[
   { re = 'CraigBooneREF: put at \(25273, 22101, 5168\) .* by a script', label = "put where the report's follower stuck" },
   { re = 'followers: CraigBooneREF \S+ at \(.*\) is cut off, .*: put beside the player again', label = "freed: put beside the player again" },
