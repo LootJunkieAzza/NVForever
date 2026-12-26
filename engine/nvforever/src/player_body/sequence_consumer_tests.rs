@@ -209,6 +209,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         attack_loop: None,
         wound_up: None,
         wound_hit: None,
+        began: None,
         sighting2: None,
         sighting2_entity: None,
         attack_eject: None,

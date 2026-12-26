@@ -7,7 +7,7 @@ use crate::common;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::anim_state::{AnimAction, AnimState, MoveDir};
+use fnv_game::anim_state::{jump_group, AnimAction, AnimState, MoveDir};
 use fnv_game::game::{Game, GameConfig, RunCtx};
 use fnv_game::GameData;
 use fnv_script::vm::XVal;
@@ -329,4 +329,105 @@ fn playgroup_fires_from_script_and_locomotion_with_keywords_and_literal_zero() {
     q(&mut g, "TestActorB.PlayGroup Idle 1");
     assert_eq!(ui(&g, "eq_n"), 1.0, "removed Equip handler must not fire");
     assert_eq!(ui(&g, "idle_n"), 2.0, "removed Idle handler must not fire");
+}
+
+/// The body's jumps, landings, and draws and put-aways of the weapon reach
+/// SetOnPlayGroupEventHandler, once each (#10037).
+#[test]
+fn playgroup_fires_for_jumps_landings_and_the_weapon() {
+    let f = fixture();
+    let mut g = game(&f);
+    for name in ["JumpLoop", "JumpLoopForward", "JumpLand", "JumpLandForward", "JumpLandLeft", "Equip", "Unequip", "FastForward"] {
+        q(&mut g, &format!("SetUIFloat \"HUDMainMenu/Probe/_{name}_n\" 0\nSetUIFloat \"HUDMainMenu/Probe/_{name}_code\" 0"));
+        q(
+            &mut g,
+            &format!(
+                "SetOnPlayGroupEventHandler (Begin Function {{int grp}}\n\
+                   SetUIFloat \"HUDMainMenu/Probe/_{name}_n\" ((GetUIFloat \"HUDMainMenu/Probe/_{name}_n\") + 1)\n\
+                   SetUIFloat \"HUDMainMenu/Probe/_{name}_code\" grp\n\
+                 End) 1 TestActorA {name}"
+            ),
+        );
+    }
+    let seen = |g: &Game<'_>, name: &str| (ui(g, &format!("{name}_n")), ui(g, &format!("{name}_code")));
+    let run = |jump, action| AnimState { moving: MoveDir::Forward, group: Some("FastForward"), jump, action, ..Default::default() };
+    let a = FormId(ACTOR_A);
+
+    g.set_anim_state(a, run(None, None));
+    for _ in 0..3 {
+        g.set_anim_state(a, run(Some(jump_group(false, MoveDir::Forward)), None));
+    }
+    assert_eq!(seen(&g, "JumpLoopForward"), (1.0, 236.0), "held, it fires once");
+    assert_eq!(seen(&g, "JumpLoop").0, 0.0, "the plain loop is another group");
+    g.set_anim_state(a, run(Some(jump_group(true, MoveDir::Forward)), Some(AnimAction::WaitForSpecialIdle)));
+    g.set_anim_state(a, run(Some(jump_group(true, MoveDir::Left)), Some(AnimAction::WaitForSpecialIdle)));
+    assert_eq!(seen(&g, "JumpLandForward"), (1.0, 241.0));
+    assert_eq!(seen(&g, "JumpLandLeft").0, 0.0, "turning while landing starts no second landing");
+    g.set_anim_state(a, run(None, None));
+    assert_eq!(seen(&g, "FastForward"), (1.0, 7.0), "the movement group went on under the jump");
+    g.set_anim_state(a, run(Some(jump_group(false, MoveDir::None)), None));
+    g.set_anim_state(a, run(Some(jump_group(true, MoveDir::None)), None));
+    assert_eq!((seen(&g, "JumpLoop"), seen(&g, "JumpLand")), ((1.0, 228.0), (1.0, 229.0)));
+
+    for action in [AnimAction::Equip, AnimAction::Equip, AnimAction::Unequip] {
+        g.set_anim_state(a, run(None, Some(action)));
+    }
+    assert_eq!((seen(&g, "Equip"), seen(&g, "Unequip")), ((1.0, 24.0), (1.0, 25.0)));
+
+    g.set_anim_state(FormId(ACTOR_B), run(Some(jump_group(false, MoveDir::Forward)), None));
+    assert_eq!(seen(&g, "JumpLoopForward").0, 1.0, "another actor's jump is not this one's");
+}
+
+/// `SetOnPlayGroupEventHandler` hears each weapon clip that starts: every shot, a held
+/// loop once, a round-by-round reload's opening and its rounds once, and a block (#10037).
+#[test]
+fn playgroup_fires_for_each_attack_reload_and_block_clip() {
+    let f = fixture();
+    let mut g = game(&f);
+    for name in ["AttackRight", "AttackRightIS", "ReloadA", "ReloadX", "ReloadXStart", "JamA", "BlockIdle", "BlockHit"] {
+        q(&mut g, &format!("SetUIFloat \"HUDMainMenu/Probe/_{name}_n\" 0\nSetUIFloat \"HUDMainMenu/Probe/_{name}_code\" 0"));
+        q(
+            &mut g,
+            &format!(
+                "SetOnPlayGroupEventHandler (Begin Function {{int grp}}\n\
+                   SetUIFloat \"HUDMainMenu/Probe/_{name}_n\" ((GetUIFloat \"HUDMainMenu/Probe/_{name}_n\") + 1)\n\
+                   SetUIFloat \"HUDMainMenu/Probe/_{name}_code\" grp\n\
+                 End) 1 TestActorA {name}"
+            ),
+        );
+    }
+    let seen = |g: &Game<'_>, name: &str| (ui(g, &format!("{name}_n")), ui(g, &format!("{name}_code")));
+    let play = |n: u32, name: &str, action| AnimState { group: Some("Idle"), weapon_play: Some((n, name.into())), action: Some(action), ..Default::default() };
+    let a = FormId(ACTOR_A);
+
+    g.set_anim_state(a, play(1, "AttackRight", AnimAction::Attack));
+    assert_eq!(seen(&g, "AttackRight").0, 0.0, "under way when it came into view");
+    for (n, action) in [(2, AnimAction::Attack), (2, AnimAction::AttackReturn), (3, AnimAction::Attack), (3, AnimAction::Attack)] {
+        g.set_anim_state(a, play(n, "AttackRight", action));
+    }
+    assert_eq!(seen(&g, "AttackRight"), (2.0, 32.0), "two shots; a clip running on tells nothing");
+    g.set_anim_state(a, play(4, "attackrightis", AnimAction::Attack));
+    assert_eq!(seen(&g, "AttackRightIS"), (1.0, 35.0), "without case");
+
+    // Two magazines in a row; the action reads as a reload before the clip starts.
+    g.set_anim_state(a, play(4, "attackrightis", AnimAction::Reload));
+    for n in [5, 5, 6] {
+        g.set_anim_state(a, play(n, "ReloadA", AnimAction::Reload));
+    }
+    assert_eq!(seen(&g, "ReloadA"), (2.0, 177.0), "each magazine");
+    for reload in 1..3 {
+        g.set_anim_state(a, play(reload * 10, "ReloadXStart", AnimAction::ReloadOpen));
+        for round in 1..4 {
+            g.set_anim_state(a, play(reload * 10 + round, "ReloadX", AnimAction::Reload));
+        }
+    }
+    assert_eq!((seen(&g, "ReloadXStart"), seen(&g, "ReloadX")), ((2.0, 174.0), (2.0, 197.0)), "each once a reload");
+    g.set_anim_state(a, play(40, "JamA", AnimAction::Jam));
+    assert_eq!(seen(&g, "JamA"), (1.0, 200.0));
+
+    let block = |p: Option<(u32, &str)>| AnimState { group: Some("Idle"), weapon_play: p.map(|(n, s)| (n, s.into())), action: Some(AnimAction::Block), ..Default::default() };
+    for p in [None, None, Some((41, "BlockHit")), Some((41, "BlockHit")), None] {
+        g.set_anim_state(a, block(p));
+    }
+    assert_eq!((seen(&g, "BlockIdle"), seen(&g, "BlockHit")), ((1.0, 170.0), (1.0, 171.0)));
 }

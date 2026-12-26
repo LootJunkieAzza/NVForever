@@ -1385,6 +1385,8 @@ impl Game<'_> {
             let already_fired = self.showoff.unholster_pending.remove(&actor).is_some();
             if out && !already_fired {
                 (crate::ext_calls::EXTENDER.showoff_on_weapon_unholster)(self, actor);
+            } else if !out {
+                (crate::ext_calls::EXTENDER.showoff_on_weapon_holster)(self, actor);
             }
             self.extra.entry(actor).or_default().weapon_out = out;
         } else if !out {

@@ -123,7 +123,7 @@ use crate::npc_combat::Fighters;
 use crate::weapons::WeaponHold;
 use bevy::prelude::*;
 use fnv_actor::idle_play::DEFAULT_FADE;
-use fnv_actor::player_clips::{aim_variant, aim_weights, attack_clips, attack_stem, block_clips, reload_clips, reload_open_clips, Aim, ClipKeys, Stance};
+use fnv_actor::player_clips::{weapon_group, aim_variant, aim_weights, attack_clips, attack_stem, block_clips, reload_clips, reload_open_clips, Aim, ClipKeys, Stance};
 use fnv_actor::weapon::{AnimType, Stage};
 use fnv_game::anim_state::{shot_action, swing_action, AnimAction};
 use fnv_combat::melee::{swing_stem, NextAttack, PowerDir};
@@ -375,6 +375,9 @@ pub struct Attack {
     /// the creature moved then) and kept for the whole blow, so the pose does not snap
     /// when the creature stops or sets off mid-blow.
     pub head_blow: Option<bool>,
+    /// A number of its own among all the clips started, and its animation group, for
+    /// JIP's play-group event (`fnv_game::anim_state::AnimState::weapon_play`).
+    pub play: Option<(u32, Arc<str>)>,
 }
 
 /// Whether a creature's bone is of its head or neck (the jaw, tongue, ears, muzzle and
@@ -667,6 +670,8 @@ struct AttackClips {
     /// A body weapon's attack clips by (skeleton folder, stance prefix) ([`body_attack_names`]).
     body: HashMap<(String, String), Vec<String>>,
     turn: HashMap<u32, usize>,
+    /// How many clips started ([`Attack::play`]).
+    plays: u32,
     /// Each actor's kNVSE replacement files (`anim_paths::ActorAnimFiles`): its clips are
     /// taken from them where one stands for the clip by its name (module notes).
     files: HashMap<u32, Vec<String>>,
@@ -1176,7 +1181,9 @@ fn start(
                 }
             }
             let on_the_move = if biter && a.melee { head_only(&clip, &rig.skel.names).map(Arc::new) } else { None };
-            new_pose.attack = Some(Attack { clip, up, down, t, len, repeat, since: 0.0, fade_in, reload: reloads, kind: a.kind, opening, melee: a.melee, hit, on_the_move, head_blow: None });
+            clips.plays = clips.plays.wrapping_add(1);
+            let play = weapon_group(&clip.clip.name, &path).map(|g| (clips.plays, Arc::from(g)));
+            new_pose.attack = Some(Attack { play, clip, up, down, t, len, repeat, since: 0.0, fade_in, reload: reloads, kind: a.kind, opening, melee: a.melee, hit, on_the_move, head_blow: None });
             new_pose.lunge_stopped = false;
             new_pose.lunge_last = 0.0;
         }
@@ -1546,7 +1553,7 @@ mod tests {
         let mut clip = nvf_assets::anim_play::Clip::from_controllers(Vec::new(), Vec::new(), Vec::new());
         clip.stop = 0.167;
         let clip = Arc::new(BoundClip::bind(Arc::new(clip), |_| None));
-        let shot = Attack { clip: clip.clone(), up: None, down: None, t: 0.0, len: 0.167, repeat: None, since: 0.0, fade_in: true, reload: false, kind: Move::Attack, opening: false, melee: false, hit: 0.0, on_the_move: None, head_blow: None };
+        let shot = Attack { play: None, clip: clip.clone(), up: None, down: None, t: 0.0, len: 0.167, repeat: None, since: 0.0, fade_in: true, reload: false, kind: Move::Attack, opening: false, melee: false, hit: 0.0, on_the_move: None, head_blow: None };
         let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
         let mut pose = CombatPose { fighting: true, attack: Some(shot), ..Default::default() };
         let weight = |p: &BlendPlayer| p.layers[ATTACK_LAYER].as_ref().map_or(0.0, |l| l.weight);
@@ -1585,7 +1592,7 @@ mod tests {
         c.visibility.push(("##NifRound".into(), 0, fnv_nif::anim::BoolTrack { value: None, keys: vec![(3.0, false), (4.0, true)] }));
         let clip = Arc::new(BoundClip::bind(Arc::new(c), |_| None));
         for kind in [Move::Attack, Move::Reload, Move::ReloadRound, Move::BlockHit, Move::Recoil] {
-            let attack = Attack { clip: clip.clone(), up: None, down: None, t: 0.0, len: 1.0, repeat: None, since: 0.0, fade_in: true, reload: kind.reloads(), kind, opening: false, melee: false, hit: 0.0, on_the_move: None, head_blow: None };
+            let attack = Attack { play: None, clip: clip.clone(), up: None, down: None, t: 0.0, len: 1.0, repeat: None, since: 0.0, fade_in: true, reload: kind.reloads(), kind, opening: false, melee: false, hit: 0.0, on_the_move: None, head_blow: None };
             let mut pose = CombatPose { attack: Some(attack.clone()), ..Default::default() };
             let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
             pose.layers(&mut player, true, 1.5);

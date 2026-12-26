@@ -80,6 +80,16 @@ this section).
     projectile-impact event, while the shot's reference is still there (its damage readable
     with `GetProjectileRefDamage`) [hypothesis: JIP's before ShowOff's]. The impacted
     reference is `0` for the terrain or anything not placed.
+- **`ShowOff:OnProjectileCreate`** and **`ShowOff:OnProjectileDestroy`** [documented: GECK
+  wiki, their pages, ShowOff 1.50]: run when a projectile is created and when it is about
+  to be destroyed. The calling reference is the projectile; the arguments are its source
+  actor and its source weapon (base form). Filters: `0::` the projectile's type, `1::` (or
+  `"first"::`) the owner. Flushed on load.
+  - NVForever runs the first from `Game::projectile_fired`, for each projectile of a shot,
+    after `ShowOff:OnFireWeapon` [hypothesis: the order], and the second from
+    `Game::projectile_gone` and `retire_deleted_projectile` while the shot's getters still
+    read (#10037). The page says a projectile made with `PlaceAtMe` runs the first too,
+    with no owner; NVForever runs neither for one [gap left].
 - **`ShowOff:OnPreProjectileExplode`** [documented: GECK wiki
   ShowOff:OnPreProjectileExplode, ShowOff 1.70]: runs when a projectile is about to
   explode. The calling reference is the projectile; the arguments are its owner and
@@ -480,7 +490,14 @@ RemoveAllItemsShowOff.
   action, `set_weapon_out` / `hud_tick` still dispatches PRE-update while `IsWeaponOut`
   reads `0` [design]. Save restore writes `extra` directly without firing a spurious
   unholster event [design].
-- [design] All three events short-circuit on `Game::handled(...)` before allocating
+- **`ShowOff:OnWeaponHolster`** [documented: GECK wiki,
+  [ShowOff:OnWeaponHolster](https://geckwiki.com/index.php?title=ShowOff%3AOnWeaponHolster),
+  ShowOff 1.80]: runs whenever a weapon is holstered; the calling reference is the actor
+  and the single argument the weapon. NVForever runs it as IsWeaponOut goes from 1 to 0
+  (`Game::set_weapon_out`, `hud_tick` for `SetWeaponOut 0`, `HolsterWeapon`), which is
+  when the put-away begins on a drawn body, with IsWeaponOut still 1 inside [hypothesis:
+  from the unholster event's timing], and not for a dead actor [design] (#10037).
+- [design] All these events short-circuit on `Game::handled(...)` before allocating
   argument vectors or resolving weapon forms, leaving unmodded vanilla gameplay
   unchanged with zero allocations. No ShowOff NVSE DLL, PDB, or C++ source code was
   consulted.
