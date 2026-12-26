@@ -1351,8 +1351,8 @@ fn measure(
                 light: light[j],
                 moving: t.moving,
                 running: t.running,
-                // The player's Walk toggle; how an NPC's mode reads standing still was not
-                // measured (#10085).
+                // The player's Walk toggle; an NPC's mode standing still is not modelled
+                // [design, #10085].
                 run_mode: if j == 0 { player_run_mode } else { t.running },
                 sneaking: t.sneaking,
                 action_sound: shots.get(&t.id).copied().unwrap_or(0.0),

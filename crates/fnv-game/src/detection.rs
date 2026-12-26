@@ -427,7 +427,7 @@ pub struct Situation {
     pub moving: bool,
     pub running: bool,
     /// The target is in run mode, moving or not: the light bonus for running goes by it
-    /// [observed: #9907, job det_13, the player standing still in run and in walk mode,
+    /// [observed: #9907, job det_13, a target standing still in run and in walk mode,
     /// 16 of 16 trials in each of three runs]. The running sound goes by [`Self::running`].
     pub run_mode: bool,
     pub sneaking: bool,
