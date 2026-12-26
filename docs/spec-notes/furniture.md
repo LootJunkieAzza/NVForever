@@ -337,6 +337,14 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   put `back on` it: Joshua Graham, moved beside the player for Crush the White Legs, sat
   again at The Narrows 14,373 units away [observed: player report R-6DT2NKAC's log].
   What the original does with an actor moved right beside its own seat is not observed.
+  An actor put on its furniture in the frame it was moved is drawn on it, not as far off
+  as it had just been moved (`game_place`, #9599). An arrival does both at once when the
+  actor was drawn before the last cells were in: on 0.10.2 Little Buster (Camp McCarran,
+  07:28) and the Forecaster (188 Trading Post, 01:29) were not on their beds, the
+  Forecaster drawn 220 units away; since, both lie on them [observed in NVForever,
+  2026-12-26: `arrive-bed-little-buster`, `arrive-bed-forecaster`; player reports
+  R-YHM9KG6K, #9238, and R-WZK335A3, #10014 (that the second is this fault too:
+  hypothesis, its log does not reach back to the arrival)].
   Put back on at once, the loop does not start at its beginning but at the actor's own
   place in it, from its reference (`fnv_actor::furniture::stay_offset`; log: `starts its
   … loop N% in (on at once)`), so two actors drawn on like furniture in one frame do not
