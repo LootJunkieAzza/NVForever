@@ -575,8 +575,8 @@ One rule for greetings, chosen topics and the script functions SayTo and Say (`G
    lines [observed: jobs p65a_greeting_order_248, p65b_greeting_order_ttw_248,
    p65c_greeting_order_more_248, 2026-12-26; §7 item A has the pairs]. Inside one quest
    the stored order of §3.1 stays. Which record's list counts when several plugins change
-   the topic is not known. The runtime still keeps the stored order here
-   [owner statement 2026-10-10]; Engine: see #3061 and #3199.
+   the topic is not known. This replaces the stored order of the owner's statement of
+   2026-10-10 [owner decision 2026-12-26, #10127]. Engine: below.
 3. **Inside one quest: first eligible line from the top**, unless lines carry the
    Random flag [owner statement 2026-10-10, from GECK use; not yet captured; observed
    for SayTo: Doc Mitchell's VCG01Intro lines, layer5-captures.md §10.3].
