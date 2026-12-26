@@ -628,6 +628,42 @@ struct PhysMover<'a> {
     /// (`fnv_ai::sandbox::Sandbox::walks_to_wander`): not taken where the body they are
     /// drawn with has no room (#9290).
     wandering: &'a HashSet<u32>,
+    /// Where each of those last ended its walk, held up on the way ([`wander_ends`]).
+    wander_ends: &'a mut HashMap<u32, [f32; 3]>,
+}
+
+/// A wandering creature held up within this of where its last walk ended that way is moved
+/// on as any other actor, game units [design, #9931]: it is boxed in there.
+const WANDER_END_APART: f32 = 64.0;
+
+/// Whether creature `id`, stuck at `feet` on its way to a spot it only wanders to
+/// (`wandering`), ends its walk there: any other spot would do as well, and being moved on
+/// along its path or left to the navmesh walker, which knows no collision, takes it into or
+/// through the furniture or wall that holds it [design, #9931]. Not twice running at one
+/// place (`ends`: where each last did).
+fn wander_ends(wandering: &HashSet<u32>, ends: &mut HashMap<u32, [f32; 3]>, id: u32, feet: [f32; 3]) -> bool {
+    if !wandering.contains(&id) {
+        return false;
+    }
+    let near = |p: [f32; 3]| (p[0] - feet[0]).hypot(p[1] - feet[1]) < WANDER_END_APART;
+    if ends.remove(&id).is_some_and(near) {
+        return false;
+    }
+    ends.insert(id, feet);
+    true
+}
+
+/// Actor `id`'s walk ends where its body stands, short of the place it was for: a package or
+/// a sandbox sees an arrival and chooses again.
+fn end_walk(phys: &mut PhysState, unstuck: &mut HashMap<u32, Unstuck>, id: u32, walker: &mut Walker, feet: [f32; 3]) -> Option<WalkEvent> {
+    unstuck.remove(&id);
+    phys.remove_npc(id);
+    walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
+    walker.feet = feet;
+    walker.tri = fnv_nav::graph::NONE;
+    walker.turning = false;
+    walker.moving = false;
+    Some(WalkEvent::Arrived)
 }
 
 /// An actor walking on with its AI off (SetActorsAI 0): where it was when the AI went
@@ -886,14 +922,7 @@ impl Mover for PhysMover<'_> {
                             "actor {id:08X} wanders to a place with no room for its body as drawn, {remaining:.0} units on: its walk ends at ({:.0}, {:.0}, {:.0})",
                             feet[0], feet[1], feet[2]
                         );
-                        self.unstuck.remove(&id);
-                        phys.remove_npc(id);
-                        walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
-                        walker.feet = feet;
-                        walker.tri = fnv_nav::graph::NONE;
-                        walker.turning = false;
-                        walker.moving = false;
-                        return Some(WalkEvent::Arrived);
+                        return end_walk(phys, self.unstuck, id, walker, feet);
                     }
                     None => {
                         self.skip_until.insert(id, Skip { until: self.now + 4.0, last_stretch: true });
@@ -971,6 +1000,13 @@ impl Mover for PhysMover<'_> {
                     }
                     (WalkEvent::Moved, [0.0, 0.0])
                 }
+                // Stuck on its way to a spot it only wanders to: it goes no further.
+                _ if wander_ends(self.wandering, self.wander_ends, id, feet) => {
+                    info!("actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}) as it wanders, {remaining:.0} units to go: its walk ends there", feet[0], feet[1], feet[2]);
+                    self.refusals.forget(id);
+                    self.stats[1] += 1;
+                    return end_walk(phys, self.unstuck, id, walker, feet);
+                }
                 Advice::Skip if f.skip_candidate(feet, SKIP_AHEAD).is_some() => match skip_spot(phys, nav, &f, id, walker.space, feet) {
                     Ok((c, to)) => {
                         info!(
@@ -1026,15 +1062,8 @@ impl Mover for PhysMover<'_> {
                                     "actor {id:08X} has no room for its body on the way ahead after {rounds} tries and no way around: its walk ends at ({:.0}, {:.0}, {:.0}), not carried through",
                                     feet[0], feet[1], feet[2]
                                 );
-                                self.unstuck.remove(&id);
                                 self.stats[1] += 1;
-                                phys.remove_npc(id);
-                                walker.travelled += (feet[0] - walker.feet[0]).hypot(feet[1] - walker.feet[1]);
-                                walker.feet = feet;
-                                walker.tri = fnv_nav::graph::NONE;
-                                walker.turning = false;
-                                walker.moving = false;
-                                return Some(WalkEvent::Arrived);
+                                return end_walk(phys, self.unstuck, id, walker, feet);
                             }
                         } else if rounds >= SKIP_REFUSED_ROUNDS {
                             info!("actor {id:08X} still has nowhere to be moved on to after {rounds} tries: on the navmesh surface for a while");
@@ -1644,6 +1673,7 @@ struct Core {
     skip_until: HashMap<u32, Skip>,
     hopped: HashMap<u32, (usize, usize)>,
     leaps: HashMap<u32, Leap>,
+    wander_ends: HashMap<u32, [f32; 3]>,
     barred: HashMap<u32, u32>,
     coasting: HashMap<u32, Coasting>,
     skip_refusals: SkipRefusals,
@@ -2298,6 +2328,7 @@ impl Residents {
             skip_until: HashMap::new(),
             hopped: HashMap::new(),
             leaps: HashMap::new(),
+            wander_ends: HashMap::new(),
             barred: HashMap::new(),
             coasting: HashMap::new(),
             skip_refusals: SkipRefusals::default(),
@@ -4101,7 +4132,7 @@ impl Core {
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
         let wandering: HashSet<u32> = self.list.iter().filter(|r| r.creature && self.ai.agents.get(&r.actor).and_then(|a| a.sandbox.as_ref()).is_some_and(|s| s.walks_to_wander())).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, leaps: &mut self.leaps, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, rounds: &mut self.leaf_rounds, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, wandering: &wandering };
+        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, leaps: &mut self.leaps, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, rounds: &mut self.leaf_rounds, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting, wandering: &wandering, wander_ends: &mut self.wander_ends };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).
@@ -4843,7 +4874,7 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
         AiEvent::Furniture { furniture: Some(f) } => format!("is to use furniture {f}"),
         AiEvent::Furniture { furniture: None } => "leaves its furniture".into(),
         AiEvent::FurnitureEligibility { furniture, decision, reason } => format!("furniture {furniture}: {decision} ({reason})"),
-        AiEvent::Sandbox { doing, walk } => {
+        AiEvent::Sandbox { doing, walk, room } => {
             let what = match doing {
                 Doing::Standing => "stands".to_string(),
                 Doing::Wandering => "wanders".to_string(),
@@ -4853,7 +4884,8 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
                 Doing::Eating(Some(f)) => format!("has a meal on {f}"),
                 Doing::Eating(None) => "has a meal standing".to_string(),
             };
-            if *walk > 0.0 { format!("sandbox: {what}, {walk:.0} units away") } else { format!("sandbox: {what}") }
+            let room = room.map(|(room, body)| format!(", {room:.0} of the {body:.0} units of room its body wants there")).unwrap_or_default();
+            if *walk > 0.0 { format!("sandbox: {what}, {walk:.0} units away{room}") } else { format!("sandbox: {what}") }
         }
         AiEvent::PatrolWait { patrol_point, seconds } => format!("waits {seconds:.0}s at patrol point {}", n(patrol_point)),
         AiEvent::Approach { package, target, away, length, doors, running } => format!(
