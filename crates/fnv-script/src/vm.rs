@@ -4309,9 +4309,14 @@ impl Vm<'_, '_> {
                         EventCall::Dispatch { event, map, sender }
                     }
                     "dispatcheventalt" => {
+                        // The reference written, else the script's own: a call written
+                        // without a reference goes to the calling reference [documented:
+                        // Calling reference], and DispatchEventAlt passes its calling
+                        // reference on to the handlers [documented: DispatchEventAlt]
+                        // (docs/spec-notes/ext-events.md §5).
                         let on = match &c.on {
                             Some(e) => Some(self.xeval(e)?.value()?),
-                            None => None,
+                            None => self.host.calling_ref().map(Value::Ref),
                         };
                         let mut args = Vec::new();
                         for k in 1..c.args.len() {

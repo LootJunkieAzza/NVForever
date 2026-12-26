@@ -241,6 +241,15 @@ can add arguments later without breaking older handlers. SetEventHandlerAlt suit
 best, since it can filter each argument by index [documented: DispatchEventAlt, pasted by the owner from geckwiki.com, 2026-10-25].
 Returns `1`, runs handlers declaring fewer or more parameters than sent, matches `0::baseForm` against a placed calling reference, matches string filters case-insensitively, and reflects live `ar_Append` mutations to an array filter [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_showoff_xnvse_events_observed.json` probe `w6d1_05_dispatch_event_alt_arity_and_filters`: `PROBE|w6d1_05_dispatch_event_alt_arity_and_filters|ret=1/1|arity(0=1,3=1,selfDoc=1)|flt=1,1,2`; no binary, DLL, PDB, or third-party source consulted]; extra declared parameters default to 0 [hypothesis].
 
+Written without a reference, DispatchEventAlt's calling reference is the script's own (the
+one GetSelf returns), and that reference is passed on: a call written without a reference
+goes to the calling reference [documented: Calling reference, see
+[script-language.md](script-language.md) §1.2], and DispatchEventAlt passes its calling
+reference on to the handlers [documented: DispatchEventAlt]. A script with no reference of
+its own passes none. The probe above writes its reference, so the case with none written is
+not yet observed in the original [hypothesis until a probe sends from a script running on a
+reference with no reference written].
+
 **GetCurrentEventName** (returns a string): inside a SetEventHandler-style handler, the
 name of the event being handled, so one function can serve several events
 [documented: GetCurrentEventName, pasted by the owner from geckwiki.com, 2026-10-25].
@@ -328,7 +337,7 @@ One row per function E1–E3 cover, then one row per built-in event, from §2–
 | SetEventHandlerAlt | — | event name; handler; up to 16 `index::filter`?; `"priority"::n`? | bool | registers with indexed filters (6.2.8): 0 the calling reference, 1-15 the arguments | filter matching per §4; array value = any of; duplicate registrations rejected (return 0) [observed: `w6d1_03_set_event_handler_dups_and_bounds`]; flushed on every load; not for plugin (LN) events |
 | RemoveEventHandler | — | event name; handler; filter1?; filter2?; `"priority"::n`? (default 0 = any) | bool | removes matching handlers; 1 if any was removed | no filters: all of that handler for that event; takes Alt's numeric indexes |
 | DispatchEvent | — | event name; infoMap stringmap?; senderName string? | bool (1) | calls handlers of a user-defined event synchronously with one string map | default map: eventName, eventSender (the mod file); infoMap replaces the map, and eventName/eventSender are overwritten even if already present [observed: `w6d1_04_dispatch_event_map_and_sync`] |
-| DispatchEventAlt | — | [ref.] event name; up to 15 values any | bool | calls handlers whose filters match the arguments (6.2.8) | optional calling reference passed on; handlers may take fewer parameters than sent |
+| DispatchEventAlt | — | [ref.] event name; up to 15 values any | bool | calls handlers whose filters match the arguments (6.2.8) | optional calling reference passed on (the script's own when none is written); handlers may take fewer parameters than sent |
 | GetCurrentEventName | — | — | string | the event being handled | inside a SetEventHandler-style handler; outside: open |
 | IsEventHandlerFirst | — | event name; handler; startPriority int; scriptsToIgnore?; pluginsToIgnore array?; pluginHandlersToIgnore array? | bool | 1 for unique highest priority, 0 for middle/lowest/absent [observed: `w6d1p2_01_priority_first_last_higher_lower`: `10->1/0`, `5a->0/0`, `1->0/1`, `99->0/0`, `k5=hi(1,1),lo(1,1)`] | 0 when not at startPriority [observed]; 0 when tied at the top [hypothesis] (6.2.9) |
 | IsEventHandlerLast | — | as IsEventHandlerFirst | bool | 1 for unique lowest priority, 0 for highest/middle/absent [observed: `w6d1p2_01_priority_first_last_higher_lower`: `10->1/0`, `5a->0/0`, `1->0/1`, `99->0/0`, `k5=hi(1,1),lo(1,1)`] | 0 when not at startPriority [observed]; 0 when tied at the bottom [hypothesis] (6.2.9) |
