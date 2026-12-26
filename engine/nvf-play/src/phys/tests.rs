@@ -2,6 +2,7 @@
 //! must come out the same whatever order the loader finishes cells in, the same as
 //! loading every cell on the main thread, and the same on every run.
 
+use fnv_extender::traits::*;
 use super::*;
 use fnv_collide::{CollisionObject, Iso, Motion, Shape};
 use fnv_phys::{CharacterInput, PreparedRef, PreparedTerrain, RefPose};
@@ -1273,6 +1274,64 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert_eq!(p.npc_spot(7, [at[0] + 5.0, at[1], at[2]]), Err(NpcSpotRefused::NoRoom));
 }
 
+/// #9290: a creature drawn larger than its character is not to stand where only the
+/// character fits; an actor of a person's size is not looked at.
+#[test]
+fn a_body_drawn_larger_than_its_character_needs_room_of_its_own() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let ground = p.terrain_z(start[0], start[1]).expect("terrain");
+    assert!(p.add_npc(7, [start[0], start[1], ground + 1.0]));
+    // A person-sized character standing 10 units off: in the way of any body put here, so
+    // an actor that is looked at gets a no.
+    let at = [start[0], start[1], ground];
+    p.place_player([at[0] + 10.0, at[1], at[2] + 1.0], 48.0, 400.0);
+    assert_eq!(p.npc_spot(7, at), Err(NpcSpotRefused::NoRoom));
+    assert!(p.drawn_body_fits(7, at), "not measured: not refused");
+    p.actor_heights.insert(7, 120.0);
+    p.actor_block_radii.insert(7, 15.0);
+    assert!(p.drawn_body_fits(7, at), "no larger than its character: not refused");
+    p.actor_heights.insert(7, 150.0);
+    assert!(!p.drawn_body_fits(7, at), "taller");
+    p.actor_heights.insert(7, 100.0);
+    p.actor_block_radii.insert(7, 35.0);
+    assert!(!p.drawn_body_fits(7, at), "wider");
+    p.actor_heights.insert(7, 150.0);
+    let open = [start[0] + 300.0, start[1], p.terrain_z(start[0] + 300.0, start[1]).expect("terrain")];
+    assert!(p.drawn_body_fits(7, open), "in the open");
+    // Its own size counts: a roof 140 over the ground at the spot lets the character under.
+    let low = [start[0] - 300.0, start[1], p.terrain_z(start[0] - 300.0, start[1]).expect("terrain")];
+    assert!(p.world.add_static_box(0x900, [low[0], low[1], low[2] + 160.0], [100.0, 100.0, 20.0]));
+    assert!(p.npc_spot(7, low).is_ok(), "the character fits under the roof");
+    assert!(!p.drawn_body_fits(7, low), "its body does not");
+    assert!(p.drawn_body_fits(7, [open[0], open[1], open[2] + 1000.0]), "no ground there: not told");
+    assert!(p.drawn_body_fits(7, [CELL_SIZE - 10.0, start[1], 50.0]), "not loaded: not told");
+    assert!(p.drawn_body_fits(8, at), "no character: not told");
+}
+
+/// The ground a body gets up on is the terrain it lies on, not a character that stands
+/// there (its own, left where it fell, among them); its feet stand the contact shell above.
+#[test]
+fn the_ground_to_get_up_on_leaves_characters_out() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let at = [start[0] + 200.0, start[1] + 200.0];
+    let ground = p.terrain_z(at[0], at[1]).expect("terrain");
+    let lying = [at[0], at[1], ground + 17.0];
+    let bare = p.standing_ground(lying, 100.0).expect("the terrain");
+    assert!((bare.bare - ground).abs() < 0.5 && (bare.drawn - bare.bare).abs() < 0.01, "{bare:?} on {ground}");
+    assert!((bare.feet - bare.bare - fnv_phys::TERRAIN_SHELL).abs() < 0.01, "{bare:?}");
+    assert!(p.add_npc(7, [at[0], at[1], ground + 1.0]));
+    let with_character = p.standing_ground(lying, 100.0).expect("the terrain under the character");
+    assert!((with_character.bare - bare.bare).abs() < 0.01, "{with_character:?} against {bare:?}");
+}
+
 /// #5397: adding an actor read the drawn ground under it with a ray after the character had
 /// joined the world, and that ray rebuilt the whole broad and narrow phase for a ground it
 /// leaves characters out of. The ray now comes first, and the body sits where it did.
@@ -2069,4 +2128,24 @@ fn phys_state_apply_script_velocity_overlay_and_reset() {
     p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
     p.reset(Space::Exterior);
     assert!(p.player_script_vel.is_empty());
+}
+
+/// #9267 (additional finding 1): a script's move of the player is not a landing on another
+/// actor: `arrive_player`'s ray leaves other actors' capsules and hit volumes out, so a
+/// `SetPos` into a creature's body leaves the player at the asked place instead of on top
+/// of it (and a ghosted or `tcl` actor never holds the player up).
+#[test]
+fn arrive_player_ignores_other_actors() {
+    let mut p = PhysState::default();
+    let npc = 0x7701;
+    let ch = p.world.add_character(npc, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+    let top = ch.feet[2] + ch.params.height;
+    let asked = [100.0, 0.0, top - 20.0];
+    // The bare arrival rule over the same world does find the capsule: the fixture holds
+    // what the player's arrival leaves out.
+    let plain = p.world.arrival(asked, &fnv_phys::CharacterParams::default(), &fnv_phys::Filter { exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() });
+    assert!(plain.support.is_some_and(|h| matches!(h.owner, fnv_phys::Owner::Character { id } if id == npc)), "the fixture: the ray finds the NPC's capsule: {plain:?}");
+    let a = p.arrive_player(asked);
+    assert!(a.support.is_none(), "actors are no floor for a script's move: {a:?}");
+    assert_eq!(a.feet, asked, "the player stays where the script put them");
 }

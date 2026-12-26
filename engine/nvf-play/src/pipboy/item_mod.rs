@@ -46,6 +46,7 @@ use bevy::prelude::*;
 use fnv_combat::data::{mod_flag, WeaponStats};
 use fnv_sim::inventory::Extra;
 use fnv_sim::{FormId, World};
+use fnv_util::words::{tr, trf};
 
 /// The list and its rows [documented: `IMM_ItemModList`, the template].
 const LIST: Rect = Rect { min: Vec2::new(-15.0, 75.0), max: Vec2::new(415.0, 543.0) };
@@ -222,7 +223,6 @@ pub struct Offer {
 /// equipped unit first when `equipped`): the mods on it and the carried mods that fit a
 /// slot not taken yet, by name. `None` for an item that is not a weapon with mod slots.
 pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats, item: FormId, at: Option<f32>, mods: u8, equipped: bool) -> Option<Offer> {
-    let forms = world.forms;
     if !w.mods.iter().any(|m| m.item.is_some() && mod_flag(m.slot) != 0) {
         return None;
     }
@@ -241,7 +241,7 @@ pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats
                 slot: m.slot,
                 name: crate::menu::model::display_name(world, id),
                 count,
-                icon: forms.item(id).and_then(|i| i.icon.clone()),
+                icon: world.item_icon(id),
                 attached,
                 effect: effect_text(m.effect.as_deref(), m.value_a),
             })
@@ -252,7 +252,7 @@ pub fn offer(groups: &[(FormId, Extra, i32)], world: &World<'_>, w: &WeaponStats
         item,
         extra: mine.1,
         name: crate::menu::model::modded_name(crate::menu::model::display_name(world, item), mine.1.mods),
-        icon: forms.item(item).and_then(|i| i.icon.clone()),
+        icon: world.item_icon(item),
         choices,
     })
 }
@@ -278,18 +278,18 @@ pub fn effect_text(effect: Option<&str>, a: f32) -> Option<String> {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     };
     Some(match effect? {
-        "Increase Weapon Damage" => format!("Damage + {}", n(a)),
-        "Increase Clip Capacity" => format!("Ammunition capacity + {}", n(a)),
-        "Decrease Spread" => format!("Spread - {}", n(a)),
-        "Decrease Weight" => format!("Weight - {}", n(a)),
-        "Increase Max. Condition" => format!("Maximum condition + {}", n(a)),
-        "Increase Rate of Fire" => format!("Rate of fire + {}%", n(a * 100.0)),
-        "Increase Zoom" => "Zoom increased".to_string(),
-        "Split Beam" => format!("Beams + {}", n(a)),
-        "Silence" | "Suppressor" => "Silenced".to_string(),
-        "Increase Projectile Speed" => format!("Projectile speed x {}", n(a)),
-        "Regenerate Ammo (shots)" => "Every fourth shot is free".to_string(),
-        "Regenerate Ammo (seconds)" => format!("Recharge time + {} s", n(a)),
+        "Increase Weapon Damage" => trf("Damage + {n}", &[("n", &n(a))]),
+        "Increase Clip Capacity" => trf("Ammunition capacity + {n}", &[("n", &n(a))]),
+        "Decrease Spread" => trf("Spread - {n}", &[("n", &n(a))]),
+        "Decrease Weight" => trf("Weight - {n}", &[("n", &n(a))]),
+        "Increase Max. Condition" => trf("Maximum condition + {n}", &[("n", &n(a))]),
+        "Increase Rate of Fire" => trf("Rate of fire + {n}%", &[("n", &n(a * 100.0))]),
+        "Increase Zoom" => tr("Zoom increased").to_string(),
+        "Split Beam" => trf("Beams + {n}", &[("n", &n(a))]),
+        "Silence" | "Suppressor" => tr("Silenced").to_string(),
+        "Increase Projectile Speed" => trf("Projectile speed x {n}", &[("n", &n(a))]),
+        "Regenerate Ammo (shots)" => tr("Every fourth shot is free").to_string(),
+        "Regenerate Ammo (seconds)" => trf("Recharge time + {n} s", &[("n", &n(a))]),
         _ => return None,
     })
 }
@@ -320,7 +320,7 @@ pub(crate) fn has_mod_pc_button_x(ui: &fnv_ui::Ui) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn keys(
     pip: Res<PipBoy>,
-    keys: crate::pad::PageKeys,
+    keys: crate::pad::TakingKeys,
     mut aid: MessageReader<ModInput>,
     mut menu: ResMut<PipItemMod>,
     repair: Res<super::repair::PipRepair>,
@@ -432,7 +432,14 @@ pub fn keys(
                 // The slot's flag goes on, or off for an attached mod.
                 let flags = o.extra.mods ^ mod_flag(ch.slot);
                 let sign = if ch.attached { '-' } else { '+' };
-                let done = sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|inv| if ch.attached { detach(inv, o.item, o.extra, ch.item, flags) } else { attach(inv, o.item, o.extra, ch.item, flags) });
+                // Through the game, which counts a Weapon Modifications for an attach
+                // (#9231); without a script runtime the inventory alone changes.
+                let done = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    Some(rt) => crate::script::with_world(rt, &mut sim, |rt| {
+                        if ch.attached { rt.game.player_detach_weapon_mod(o.item, o.extra, ch.item, flags) } else { rt.game.player_attach_weapon_mod(o.item, o.extra, ch.item, flags) }
+                    }),
+                    None => sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|inv| if ch.attached { detach(inv, o.item, o.extra, ch.item, flags) } else { attach(inv, o.item, o.extra, ch.item, flags) }),
+                };
                 if done {
                     info!("pipboy mod: {} {sign} {} (slot {}, flags {flags})", o.name, ch.name, ch.slot);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Picked });
@@ -466,25 +473,7 @@ pub fn keys(
     }
 }
 
-/// Attach: one unit of the mod leaves the inventory (no script of it runs [documented:
-/// GECK wiki Weapon Mods]) and the weapon's unit `unit` gets the flags. Nothing changes
-/// unless both are there.
-pub fn attach(inv: &mut fnv_sim::inventory::Inventory, weapon: FormId, unit: Extra, item_mod: FormId, flags: u8) -> bool {
-    if inv.count(item_mod) < 1 || !inv.set_mods_one(weapon, unit, flags) {
-        return false;
-    }
-    inv.remove(item_mod, 1) == 1
-}
-
-/// Remove: the weapon's unit `unit` gets the flags `flags` (the mod's taken away) and one
-/// unit of the mod comes back to the inventory. Nothing changes unless the unit is there.
-pub fn detach(inv: &mut fnv_sim::inventory::Inventory, weapon: FormId, unit: Extra, item_mod: FormId, flags: u8) -> bool {
-    if !inv.set_mods_one(weapon, unit, flags) {
-        return false;
-    }
-    inv.add(item_mod, 1);
-    true
-}
+pub use fnv_game::player_weapon_mods::{attach, detach};
 
 /// The figure a mod's effect changes, as a card's title and value, and as a number for
 /// the gain (`None` for one without: Silence).
@@ -492,14 +481,14 @@ pub fn figure(effect: Option<&str>, w: &WeaponStats, condition: f32) -> Option<(
     let n = |title, v: f32, decimals: bool| Some((title, if decimals { format!("{v:.2}") } else { format!("{v:.0}") }, Some(v)));
     match effect? {
         "Increase Weapon Damage" => n(super::labels::built_in_label("sInventoryDamage"), w.base_damage as f32, false),
-        "Increase Clip Capacity" => n("Clip", w.clip_size as f32, false),
-        "Decrease Spread" => n("Spread", w.min_spread, true),
+        "Increase Clip Capacity" => n(tr("Clip"), w.clip_size as f32, false),
+        "Decrease Spread" => n(tr("Spread"), w.min_spread, true),
         "Decrease Weight" => n(super::labels::built_in_label("sInventoryWeightUpper"), w.weight, true),
-        "Increase Max. Condition" => n("Max CND", w.health as f32, false),
-        "Increase Rate of Fire" => n("DPS", super::items::weapon_dps(w, condition), false),
-        "Increase Zoom" => n("Zoom", w.sight_fov, false),
-        "Split Beam" => n("Beams", w.projectile_count.max(1) as f32, false),
-        "Silence" | "Suppressor" => Some(("Noise", w.sound_level.clone().unwrap_or_default(), None)),
+        "Increase Max. Condition" => n(tr("Max CND"), w.health as f32, false),
+        "Increase Rate of Fire" => n(super::labels::built_in_label("sInventoryDamagePerSecond"), super::items::weapon_dps(w, condition), false),
+        "Increase Zoom" => n(tr("Zoom"), w.sight_fov, false),
+        "Split Beam" => n(tr("Beams"), w.projectile_count.max(1) as f32, false),
+        "Silence" | "Suppressor" => Some((tr("Noise"), w.sound_level.clone().unwrap_or_default(), None)),
         _ => None,
     }
 }
@@ -663,7 +652,6 @@ mod tests {
     use super::*;
     use fnv_combat::data::WeaponMod;
     use fnv_sim::forms::{BaseData, BaseForm, Item, ItemKind};
-    use fnv_sim::inventory::Inventory;
 
     const GUN: FormId = FormId(0x100);
     const MAGS: FormId = FormId(0x201);
@@ -724,41 +712,6 @@ mod tests {
         let keys: Vec<String> = menu_hints(&s).iter().map(|h| h.key.clone()).collect();
         crate::pad::set_labels(crate::pad::Labels::Keys);
         assert_eq!(keys, ["A)", "B)"]);
-    }
-
-    #[test]
-    fn attaching_uses_the_mod_up_and_marks_the_weapon() {
-        let mut inv = Inventory::new();
-        inv.add(GUN, 1);
-        assert!(inv.set_equipped(GUN));
-        inv.add(MAGS, 2);
-        let on = Extra { equipped: true, ..Extra::default() };
-        assert!(attach(&mut inv, GUN, on, MAGS, 1));
-        assert_eq!((inv.count(MAGS), inv.equipped_mods(GUN), inv.count(GUN)), (1, 1, 1));
-        // A second time with the old unit: it is gone, nothing changes.
-        assert!(!attach(&mut inv, GUN, on, MAGS, 1));
-        assert_eq!(inv.count(MAGS), 1);
-        // No mod carried: nothing changes.
-        let now = Extra { mods: 1, ..on };
-        assert!(!attach(&mut inv, GUN, now, SIGHT, 3));
-        assert_eq!(inv.equipped_mods(GUN), 1);
-    }
-
-    #[test]
-    fn removing_gives_the_mod_back_and_clears_the_flag() {
-        let mut inv = Inventory::new();
-        inv.add(GUN, 1);
-        assert!(inv.set_equipped(GUN));
-        inv.add(MAGS, 1);
-        let on = Extra { equipped: true, ..Extra::default() };
-        assert!(attach(&mut inv, GUN, on, MAGS, 1));
-        assert_eq!(inv.count(MAGS), 0);
-        let modded = Extra { mods: 1, ..on };
-        assert!(detach(&mut inv, GUN, modded, MAGS, 0));
-        assert_eq!((inv.count(MAGS), inv.equipped_mods(GUN), inv.count(GUN)), (1, 0, 1));
-        // The modded unit is gone: nothing changes.
-        assert!(!detach(&mut inv, GUN, modded, MAGS, 0));
-        assert_eq!(inv.count(MAGS), 1);
     }
 
     #[test]

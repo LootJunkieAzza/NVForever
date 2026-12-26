@@ -72,7 +72,9 @@
 //! [hypothesis, docs/spec-notes/explosion-effects.md §7, refraction.md §6]. It is drawn after the opaque pass from Bevy's copy of it (the
 //! view transmission texture, as the water is), writes no depth, so the flames and smoke
 //! inside a fireball's shell still show, and draws nothing into the depth-only passes
-//! (shadows). Particles and other blended shapes are drawn later and are not bent.
+//! (shadows). Particles and other blended shapes are drawn later and are not bent. It is
+//! drawn after the water, from a copy taken once the water is drawn, so it bends the water
+//! instead of taking it away ([`refracts_after_water`], #8959).
 //!
 //! Fire refraction: a refracting shape with the Fire Refraction flag as well
 //! (`nif_spawn::fire_period`) moves its bend: its normal map is read scrolled up its
@@ -620,6 +622,72 @@ pub fn enable_foliage_canopy(descriptor: &mut RenderPipelineDescriptor) {
 /// takes it by [`reads_rtgi_volume`].
 pub const RTGI_VOLUME_DEF: &str = "NVF_RTGI_VOLUME";
 
+// [design] Faithful keeps the original global layout and composed shader.
+// The other looks can use wet ground even without the contact-ray pass.
+const SURFACE_WEATHER_DEF: &str = "NVF_SURFACE_WEATHER";
+static RTGI_WEATHER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Fix the bounce look before specializing NIF or landscape pipelines.
+pub fn set_rtgi_surface_weather(enabled: bool) {
+    let _ = RTGI_WEATHER.set(enabled);
+}
+
+static SURFACE_WEATHER_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leave the surface weather code out of every pipeline specialized from now on: the run's
+/// graphics driver is known to hang with it (nvforever mesh_blend_rule.rs).
+pub fn refuse_surface_weather() {
+    SURFACE_WEATHER_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static MULTISAMPLED_SCATTERING_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leave the skin, eye and hair scattering out of every multisampled pipeline specialized from
+/// now on: the run's graphics driver is known to hang with it (nvforever mesh_blend_rule.rs).
+pub fn refuse_multisampled_scattering() {
+    MULTISAMPLED_SCATTERING_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The def of a shape's subsurface scattering (`on`: the run's [`crate::authored::sss_enabled`];
+/// graphics-enhanced.md §3.26): an eye before skin (an eye may carry a FaceGen offset, which keys
+/// it as skin); hair's strand shading only under Physical lighting (`physical`) too. None in a
+/// view of more than one sample on a refused driver.
+fn scattering_def(on: bool, physical: bool, refused: bool, samples: u32, key: &NifSurfaceKey) -> &'static [&'static str] {
+    if !on || (refused && samples > 1) {
+        &[]
+    } else if key.eye {
+        &["NVF_EYE"]
+    } else if key.skin {
+        &["NVF_SKIN_SSS"]
+    } else if key.hair && physical {
+        &["NVF_HAIR"]
+    } else {
+        &[]
+    }
+}
+
+/// Select wet ground independently after the material has chosen its bounce path.
+pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
+    surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+fn surface_weather_def(descriptor: &mut RenderPipelineDescriptor, refused: bool) {
+    if refused {
+        return;
+    }
+    if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        let defs = &mut fragment.shader_defs;
+        if (!defs.contains(&RTGI_VOLUME_DEF.into()) || RTGI_WEATHER.get() == Some(&true))
+            && !defs.contains(&SURFACE_WEATHER_DEF.into())
+        {
+            defs.push(SURFACE_WEATHER_DEF.into());
+        }
+    }
+}
+
 /// Whether the main-pass pipeline of a NIF surface reads the probe volume of a view that has
 /// one ([`MeshPipelineKey::NVF_RTGI_VOLUME`]): every opaque or alpha-tested shape of the world,
 /// solid decals and actors among them. Told by the material and the blend bits, not by the
@@ -921,7 +989,8 @@ pub struct NifSurface {
     pub fire_period: f32,
     /// Unlit emissive rules: x 1 skips the image-space scale; y holds each light channel
     /// to that value on the soft path (0: no hold); z 1: the vertex colours are display
-    /// values, made linear per fragment (`nif_spawn::unlit_vertex_colors`); w 1 marks a lit
+    /// values, made linear per fragment (`nif_spawn::unlit_vertex_colors`), z 2 the same of an
+    /// additive shape, by the power [`add_display`] takes back (#9699); w 1 marks a lit
     /// material shaded from an authored set (`crate::authored::AUTHORED_MARK`, #2981), 0
     /// otherwise.
     /// Zero keeps the default [hypothesis, nif.md §6 "Unlit shapes that are pictures, and
@@ -1081,6 +1150,11 @@ pub struct NifSurface {
     /// True for body/hand skin shapes (`nif_spawn::is_body_skin_shape`), packed into
     /// `NifSurfaceUniform.terrain.w` so body skin keeps anatomical muscle relief and grain.
     pub skin_body: bool,
+    /// The material of [`TransmissionAnchor`]: it reads the frame's copy only to keep it,
+    /// draws nothing, and so is not one of the refracting shapes that read the copy taken
+    /// after the water ([`refracts_after_water`]); nor does it, alone before them, make
+    /// them a copy of their own (`transmission_reader_draws_nothing`).
+    pub transmission_anchor: bool,
 }
 
 /// What a blended shape's solid core ([`NifSurface::solid_core`]) is made from: its base
@@ -1302,6 +1376,7 @@ impl Default for NifSurface {
             hair: false,
             outfit_kind: 0.0,
             skin_body: false,
+            transmission_anchor: false,
         }
     }
 }
@@ -1399,6 +1474,14 @@ impl MaterialExtension for NifSurface {
         "embedded://nvf_assets/nif_material.wesl".into()
     }
 
+    fn reads_view_transmission_texture_after_readers(&self) -> bool {
+        refracts_after_water(self)
+    }
+
+    fn transmission_reader_draws_nothing(&self) -> bool {
+        self.transmission_anchor
+    }
+
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://nvf_assets/nif_material.wesl".into()
     }
@@ -1466,6 +1549,7 @@ impl MaterialExtension for NifSurface {
         // draws out of the depth prepass.
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
+        surface_weather_opt_in(descriptor);
         rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
@@ -1500,22 +1584,14 @@ impl MaterialExtension for NifSurface {
         // Physical lighting (graphics-enhanced.md §3.25): the shade-light mix, the hot light,
         // the ambient highlight and the environment map's weight take their physical forms.
         let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
-        // Subsurface scattering (part 6 of #3828's split, graphics-enhanced.md §3.26): an eye
-        // before skin (an eye may carry a FaceGen offset, which keys it as skin); hair's strand
-        // shading only under Physical lighting too.
-        let sss_def: &[&str] = if crate::authored::sss_enabled() {
-            if key.bind_group_data.eye {
-                &["NVF_EYE"]
-            } else if key.bind_group_data.skin {
-                &["NVF_SKIN_SSS"]
-            } else if key.bind_group_data.hair && crate::authored::physical_pbr() {
-                &["NVF_HAIR"]
-            } else {
-                &[]
-            }
-        } else {
-            &[]
-        };
+        // Subsurface scattering (part 6 of #3828's split, graphics-enhanced.md §3.26).
+        let sss_def = scattering_def(
+            crate::authored::sss_enabled(),
+            crate::authored::physical_pbr(),
+            MULTISAMPLED_SCATTERING_REFUSED.load(std::sync::atomic::Ordering::Relaxed),
+            descriptor.multisample.count,
+            &key.bind_group_data,
+        );
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1566,6 +1642,21 @@ impl MaterialExtension for NifSurface {
         blended_discard(descriptor, key.mesh_key);
         Ok(())
     }
+}
+
+/// Whether a shape reads the copy of the frame taken after the water and the other readers
+/// of the first copy have drawn (module notes, "Refraction", #8959): every refracting shape
+/// but [`TransmissionAnchor`]'s. The water and the refracting shapes are all drawn after the
+/// opaque pass from Bevy's copy of it, back to front; with one copy for all, a refracting
+/// shape drawn after a water surface repainted the pixels in front of it with the frame
+/// without the water (a gas trap's 245-unit blob over Vault 92's flooded corridor took the
+/// water away tile by tile as the camera moved). Drawn last from a second copy, it bends the
+/// water with the rest. The anchor, always in view, draws nothing: it is marked so
+/// (`transmission_reader_draws_nothing`), and the transmissive pass makes the second copy
+/// only when a reader before the refracting shapes draws something (the water). Heat haze
+/// or an explosion without water in view keeps one copy [engineering choice].
+pub fn refracts_after_water(surface: &NifSurface) -> bool {
+    surface.refract && !surface.transmission_anchor
 }
 
 /// The pipeline of a refracting shape (module notes, "Refraction"): in the main pass the
@@ -2012,6 +2103,16 @@ pub struct TransmissionAnchor;
 /// doors places' slot C layers (32, 33; nvforever `place_layers.rs`) [design, #5771].
 const ANCHOR_LAYERS: usize = 34;
 
+/// The material of [`TransmissionAnchor`]: opaque and reading the texture (specular
+/// transmission), so in the transmissive phase; the refraction pipeline writes no depth, and
+/// every fragment would fall below the cut.
+fn anchor_material() -> NifMaterial {
+    NifMaterial {
+        base: StandardMaterial { base_color: Color::NONE, unlit: true, specular_transmission: 1.0, ..default() },
+        extension: NifSurface { refract: true, alpha_cut: 1.0, transmission_anchor: true, ..default() },
+    }
+}
+
 fn spawn_transmission_anchor(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<NifMaterial>>) {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::PrimitiveTopology;
@@ -2019,13 +2120,7 @@ fn spawn_transmission_anchor(mut commands: Commands, mut meshes: ResMut<Assets<M
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3])
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 3])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
-    // Opaque and reading the texture (specular transmission), so in the transmissive
-    // phase; the refraction pipeline writes no depth, and every fragment would fall below
-    // the cut.
-    let material = NifMaterial {
-        base: StandardMaterial { base_color: Color::NONE, unlit: true, specular_transmission: 1.0, ..default() },
-        extension: NifSurface { refract: true, alpha_cut: 1.0, ..default() },
-    };
+    let material = anchor_material();
     commands.spawn((
         Name::new("Transmission anchor"),
         TransmissionAnchor,
@@ -2151,6 +2246,39 @@ fn see_through_casts_no_shadow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #8959: the gas of Vault 92's fire gas traps (`trapgasfire01.nif`, `RefractGas:0`:
+    /// BSShaderPPLightingProperty flags 0x82018100, Refraction and Fire Refraction,
+    /// strength 0.03, fire period 10, no NiAlphaProperty) reads the copy taken after the
+    /// water; the water and the anchor read the first copy.
+    #[test]
+    fn refracting_gas_reads_the_copy_taken_after_the_water() {
+        use bevy::pbr::Material;
+        let flags = 0x8201_8100;
+        assert!(crate::nif_spawn::refracts(flags));
+        let mut gas = NifMaterial::default();
+        crate::nif_spawn::refraction_material(&mut gas, 0.03, crate::nif_spawn::fire_period(flags, Some(10)));
+        assert!(gas.extension.fire_period > 0.0);
+        assert!(matches!(gas.base.alpha_mode, AlphaMode::Opaque) && !gas.extension.depth_write);
+        assert!(gas.reads_view_transmission_texture(), "drawn from the frame's copy");
+        assert!(refracts_after_water(&gas.extension));
+        assert!(gas.reads_view_transmission_texture_after_readers(), "from the copy taken after the water");
+        // The anchor reads the copy but draws nothing: with the first readers.
+        let anchor = anchor_material();
+        assert!(anchor.reads_view_transmission_texture());
+        assert!(!anchor.reads_view_transmission_texture_after_readers());
+        // It draws nothing, so with only it before them the refracting shapes share its
+        // copy (heat haze or an explosion without water: no second copy).
+        assert!(anchor.transmission_reader_draws_nothing());
+        assert!(!gas.transmission_reader_draws_nothing());
+        // A reader that is not a NIF refracting shape (the water is a material of its own,
+        // nvforever water.rs, and keeps the trait's default): with the first readers.
+        let water = StandardMaterial { specular_transmission: 1.0, ..default() };
+        assert!(water.reads_view_transmission_texture() && !water.reads_view_transmission_texture_after_readers());
+        assert!(!water.transmission_reader_draws_nothing());
+        // A shape that does not refract reads no copy at all.
+        assert!(!NifMaterial::default().reads_view_transmission_texture_after_readers());
+    }
 
     #[test]
     fn nif_motion_prepass_preserves_targets_alpha_and_first_person_depth() {
@@ -2295,6 +2423,55 @@ mod tests {
 
     /// #3009: the bounce light's def goes to the fragment of a main-pass pipeline that reads the
     /// volume, once, and to nothing else; the blend's opt-out leaves the descriptor as it was.
+    #[test]
+    fn wet_ground_tracks_the_final_bounce_path() {
+        let mut d = main_pipeline(1, None);
+        d.fragment.as_mut().unwrap().shader_defs.push(RTGI_VOLUME_DEF.into());
+        surface_weather_opt_in(&mut d);
+        assert_eq!(d.fragment.as_ref().unwrap().shader_defs, vec![ShaderDefVal::from(RTGI_VOLUME_DEF)]);
+        rtgi_volume_opt_out(&mut d);
+        surface_weather_opt_in(&mut d);
+        surface_weather_opt_in(&mut d);
+        assert_eq!(d.fragment.unwrap().shader_defs, vec![ShaderDefVal::from(SURFACE_WEATHER_DEF)]);
+        let mut prepass = prepass_pipeline(1);
+        prepass.fragment = main_pipeline(1, None).fragment;
+        let before = prepass.clone();
+        surface_weather_opt_in(&mut prepass);
+        assert_eq!(prepass, before);
+    }
+
+    /// On a driver known to hang with it, no pipeline gets the surface weather code.
+    #[test]
+    fn a_refused_driver_gets_no_surface_weather() {
+        let mut d = main_pipeline(1, None);
+        let before = d.clone();
+        surface_weather_def(&mut d, true);
+        assert_eq!(d, before);
+        surface_weather_def(&mut d, false);
+        assert_ne!(d, before);
+    }
+
+    /// A refused driver leaves the scattering out of multisampled views alone; every other
+    /// driver and view has it.
+    #[test]
+    fn a_refused_driver_scatters_in_single_sampled_views_alone() {
+        let shape = |f: fn(&mut NifSurfaceKey)| {
+            let mut k = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+            f(&mut k);
+            k
+        };
+        for (key, def) in [(shape(|k| k.skin = true), "NVF_SKIN_SSS"), (shape(|k| (k.eye, k.skin) = (true, true)), "NVF_EYE"), (shape(|k| k.hair = true), "NVF_HAIR")] {
+            for samples in [2, 4, 8] {
+                assert_eq!(scattering_def(true, true, true, samples, &key), [""; 0], "{def}, refused, {samples} samples");
+                assert_eq!(scattering_def(true, true, false, samples, &key), [def], "{samples} samples");
+            }
+            assert_eq!(scattering_def(true, true, true, 1, &key), [def], "refused, one sample");
+            assert_eq!(scattering_def(false, true, false, 1, &key), [""; 0], "{def}, the row off");
+        }
+        assert_eq!(scattering_def(true, false, false, 1, &shape(|k| k.hair = true)), [""; 0], "hair without Physical lighting");
+        assert_eq!(scattering_def(true, true, false, 1, &shape(|_| {})), [""; 0], "none of the three");
+    }
+
     #[test]
     fn the_rtgi_def_is_the_main_pass_fragments_alone() {
         let key = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
@@ -3414,5 +3591,205 @@ mod tests {
             apply_ambient_occlusion_policy(&mut d, &key, ao_key);
             assert!(!has_ao(&d), "{key:?} must stay without AO");
         }
+    }
+
+    /// An `@if` condition of nif_material.wesl (`!`, `&&`, `||`, brackets, def names) under
+    /// the defs in `on`.
+    fn gate_holds(gate: &str, on: &[&str]) -> bool {
+        fn or(t: &mut std::iter::Peekable<std::vec::IntoIter<String>>, on: &[&str]) -> bool {
+            let mut v = and(t, on);
+            while t.peek().is_some_and(|x| x == "||") {
+                t.next();
+                v |= and(t, on);
+            }
+            v
+        }
+        fn and(t: &mut std::iter::Peekable<std::vec::IntoIter<String>>, on: &[&str]) -> bool {
+            let mut v = not(t, on);
+            while t.peek().is_some_and(|x| x == "&&") {
+                t.next();
+                v &= not(t, on);
+            }
+            v
+        }
+        fn not(t: &mut std::iter::Peekable<std::vec::IntoIter<String>>, on: &[&str]) -> bool {
+            match t.next().expect("a term").as_str() {
+                "!" => !not(t, on),
+                "(" => {
+                    let v = or(t, on);
+                    assert_eq!(t.next().as_deref(), Some(")"));
+                    v
+                }
+                name => on.contains(&name),
+            }
+        }
+        let spaced = gate.replace('(', " ( ").replace(')', " ) ").replace('!', " ! ");
+        let mut tokens = spaced.split_whitespace().map(str::to_owned).collect::<Vec<_>>().into_iter().peekable();
+        let v = or(&mut tokens, on);
+        assert!(tokens.next().is_none(), "{gate}: read to its end");
+        v
+    }
+
+    /// #8261's siblings: the screen derivatives of the fragment's position that nif_material.wesl
+    /// takes are taken of the camera-relative rebuild (bevy_pbr pbr_fragment.wesl
+    /// `parallax_camera_relative_position`), not of the absolute f32 `in.world_position`, whose
+    /// steps (0.0078 units at x ~ 70,000) are a large share of a close-up pixel's footprint:
+    /// the hair strand direction, the iris shift, the mesh-to-terrain blend's steepness fade and
+    /// gradients, the skin, leather and weave micro normal, the skin curvature's fallback, the
+    /// anti-tiled landscape's coordinate change and the soft fade's two facings. The rebuild is
+    /// taken once at nif_fragment's top, before any discard (the soft fade's two in soft_fade,
+    /// where its derivatives are), and only in the variants that take one of these derivatives
+    /// and have no ray-traced lighting compiled in (#8437: `NVF_RT_SHADOWS`, `NVF_RTGI_VOLUME`;
+    /// a Radeon 780M lost the device with the rebuild beside the ray queries). There `camera_p`
+    /// is the absolute position and the soft fade keeps its absolute facings, as on main; the
+    /// bounce volume's face (only in such shaders) is of the absolute position. Every gate is
+    /// tried over every def combination, so every variant without a site composes the text it did.
+    ///
+    /// What it can catch: a `dpdx`/`dpdy`/`fwidth` of `in.world_position` or `world_pos` written
+    /// in nif_material.wesl outside a ray-traced shader, a fed site put back, a use of `camera_p`
+    /// beyond the sites, a gate out of step, the rebuild let into a ray-traced shader. What it
+    /// cannot: a derivative taken inside another module's function of a value made from the
+    /// absolute position (a coordinate, say) that the NIF path calls. The two such callees are
+    /// checked by name here (`nvf_rtgi_face`, ray-traced shaders only, is given the absolute
+    /// position; the landscape footprint, `terrain_footprint_from_derivatives`, takes none); a new
+    /// one is not.
+    #[test]
+    fn position_derivatives_are_camera_relative() {
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        // A gated line's condition (inside its `@if(...)`, to the matching bracket) and the rest.
+        let split_gate = |line: &str| -> Option<(String, String)> {
+            let inner = line.trim().strip_prefix("@if(")?;
+            let mut depth = 1;
+            let end = inner
+                .char_indices()
+                .find(|&(_, c)| {
+                    depth += match c { '(' => 1, ')' => -1, _ => 0 };
+                    depth == 0
+                })?
+                .0;
+            Some((inner[..end].to_owned(), inner[end + 1..].to_owned()))
+        };
+        // The condition of the `@if(...)` the statement's line starts with.
+        let gate_of = |statement: &str| -> String {
+            let line = shader.lines().map(str::trim).find(|l| l.contains(statement)).unwrap_or_else(|| panic!("{statement}"));
+            let (gate, rest) = split_gate(line).unwrap_or_else(|| panic!("{statement}: no gate"));
+            assert!(rest.contains(statement), "{statement}: on the gate's line");
+            gate
+        };
+        let defs = ["PREPASS_PIPELINE", "TERRAIN_ANTI_TILING", "MESH_TERRAIN_BLEND", "NVF_RTGI_VOLUME", "NVF_RT_SHADOWS", "NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "VERTEX_UVS_A", "VERTEX_UVS_B", "NVF_SOFT_FADE", "DEPTH_PREPASS"];
+        let combinations = || {
+            (0u32..1 << defs.len()).map(|bits| defs.iter().enumerate().filter(|&(i, _)| bits & (1u32 << i) != 0).map(|(_, d)| *d).collect::<Vec<&str>>())
+        };
+        let ray_traced = |on: &[&str]| on.contains(&"NVF_RT_SHADOWS") || on.contains(&"NVF_RTGI_VOLUME");
+        // An absolute position's derivative only in a shader with the ray-traced lighting (#8437):
+        // its gate holds in no combination without either def.
+        let mut absolute_lines = 0;
+        for line in shader.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            if ["dpdx(in.world_position", "dpdy(in.world_position", "fwidth(in.world_position", "dpdx(world_pos", "dpdy(world_pos", "fwidth(world_pos", "position_ndc_to_world("].iter().any(|a| line.contains(a)) {
+                let (gate, _) = split_gate(line).unwrap_or_else(|| panic!("#8261: ungated: {line}"));
+                assert!(combinations().all(|on| ray_traced(&on) || !gate_holds(&gate, &on)), "#8261: outside a ray-traced shader: {line}");
+                absolute_lines += 1;
+            }
+        }
+        assert_eq!(absolute_lines, 2, "the soft fade's two absolute facings, in ray-traced shaders only");
+        let rebuild = "let camera_p = parallax_camera_relative_position(in.position);";
+        let absolute = "let camera_p = in.world_position.xyz;";
+        assert_eq!(shader.matches(rebuild).count(), 1);
+        assert_eq!(shader.matches(absolute).count(), 1);
+        let face = "nvf_rtgi_face(in.world_position.xyz);";
+        assert_eq!(shader.matches(face).count(), 1);
+        assert_eq!(gate_of(face), "NVF_RTGI_VOLUME && !PREPASS_PIPELINE");
+        let sites = [
+            "let terrain_wdx = dpdx(camera_p);",
+            "let terrain_wdy = dpdy(camera_p);",
+            "let skin_curv_raw = length(fwidth(skin_n_unit)) / max(length(fwidth(camera_p)), 1e-4);",
+            "let eye_shift = eye_iris_shift(in.uv, dpdx(camera_p), dpdy(camera_p), dpdx(in.uv), dpdy(in.uv), select(-eye_n, eye_n, is_front), eye_v);",
+            "let hair_dp_dx = dpdx(camera_p);",
+            "let hair_dp_dy = dpdy(camera_p);",
+            "let detail_dp_dx = dpdx(camera_p);",
+            "let detail_dp_dy = dpdy(camera_p);",
+            "let terrain_fp = terrain_footprint_from_derivatives(in.world_position, dpdx(camera_p), dpdy(camera_p), nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);",
+        ];
+        // Taken where the other derivatives are: nif_fragment's top level, before the
+        // visibility dither, every discard and every block; each site after it.
+        let fragment = shader.find("\nfn nif_fragment(").expect("nif_fragment");
+        let opening = ") -> FragmentOutput {";
+        let body = &shader[fragment + shader[fragment..].find(opening).unwrap() + opening.len()..];
+        let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("nif_fragment: {needle}"));
+        for taken in [at(rebuild), at(absolute)] {
+            for later in ["visibility_range_dither(in.position", "discard;", "{"] {
+                assert!(taken < at(later), "camera_p before {later}");
+            }
+            for site in sites {
+                assert!(taken < at(site) && at(site) < at("discard;"), "{site}: after camera_p, before any discard");
+            }
+        }
+        for site in sites {
+            assert_eq!(shader.matches(site).count(), 1, "{site}");
+        }
+        let code_uses: usize = shader.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("camera_p").count()).sum();
+        assert_eq!(code_uses, 2 + 9 + 2, "camera_p: its two statements and the sites' uses (the iris shift's and the footprint's two each), no other");
+        // The soft fade's facings: the surface behind at the prepass depth, the shape's own at
+        // its frag coord, both camera-relative outside a ray-traced shader; inside one, the
+        // absolute facings as on main.
+        let soft = &shader[shader.find("fn soft_fade(").expect("soft_fade")..];
+        let soft = &soft[..soft.find("\n}\n").expect("its end")];
+        let soft_on = "!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS";
+        for (statement, gate) in [
+            ("let scene = parallax_camera_relative_position(vec4(frag_coord.xy, max(depth, 1e-7), 1.0));", format!("{soft_on} && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME")),
+            ("let own = parallax_camera_relative_position(frag_coord);", format!("{soft_on} && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME")),
+            ("let own_n = cross(dpdx(own), dpdy(own));", format!("{soft_on} && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME")),
+            ("let scene = position_ndc_to_world(frag_coord_to_ndc(vec4(frag_coord.xy, max(depth, 1e-7), 1.0)));", format!("{soft_on} && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)")),
+            ("let own_n = cross(dpdx(world_pos), dpdy(world_pos));", format!("{soft_on} && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)")),
+            ("let scene_n = cross(dpdx(scene), dpdy(scene));", soft_on.to_owned()),
+        ] {
+            assert!(soft.contains(statement), "{statement}");
+            assert_eq!(gate_of(statement), gate, "{statement}");
+        }
+        // The gates: the rebuild exists exactly where a site uses it outside a ray-traced shader,
+        // the absolute `camera_p` exactly where one does inside one, and the import exactly where
+        // the rebuild or the soft fade's camera-relative facings do.
+        let import = gate_of("import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;");
+        let own_gate = gate_of(rebuild);
+        let absolute_gate = gate_of(absolute);
+        let site_gates: Vec<String> = sites.iter().map(|&s| gate_of(s)).collect();
+        let soft_gate = gate_of("let own = parallax_camera_relative_position(frag_coord);");
+        for on in combinations() {
+            let rt = ray_traced(&on);
+            let used = site_gates.iter().any(|g| gate_holds(g, &on));
+            assert_eq!(gate_holds(&own_gate, &on), used && !rt, "{on:?}: the rebuild where a site uses it, outside a ray-traced shader");
+            assert_eq!(gate_holds(&absolute_gate, &on), used && rt, "{on:?}: the absolute camera_p where a site uses it, inside one (#8437)");
+            assert_eq!(gate_holds(&import, &on), (used && !rt) || gate_holds(&soft_gate, &on), "{on:?}: the import");
+            assert!(!(rt && gate_holds(&import, &on)), "{on:?}: #8437: no rebuild in a ray-traced shader");
+        }
+        // None of the defs: no rebuild, no import (the default variants' text is unchanged;
+        // nvf-shader-tests camera_relative_derivatives.rs composes it).
+        assert!(!gate_holds(&import, &["VERTEX_UVS_A", "VERTEX_UVS_B", "DEPTH_PREPASS"]));
+        // The anti-tiled landscape: no coordinate made of the absolute position is
+        // differentiated on the NIF path. Its footprint's change is the linear part of the
+        // coordinate's affine map (no offset in `terrain_world_uv`; the transform at w = 0) applied
+        // to `camera_p`'s derivatives, and the function takes no derivative of its own;
+        // terrain.wesl keeps `terrain_footprint`.
+        assert!(shader.contains("@if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};"));
+        assert!(!shader.contains("terrain_footprint("), "the NIF path does not call the footprint that differentiates its coordinate");
+        let terrain_pbr = include_str!("terrain_pbr.wesl").replace("\r\n", "\n");
+        let from = terrain_pbr.split("fn terrain_footprint_from_derivatives(").nth(1).expect("the footprint from derivatives").split("\n}\n").next().unwrap();
+        for derivative in ["dpdx", "dpdy", "fwidth"] {
+            assert!(!from.contains(derivative), "{derivative}");
+        }
+        for line in [
+            "let uv = (uv_transform * vec3(terrain_world_uv(world.xyz, repeat), 1.0)).xy;",
+            "let mip_scale = exp2(view.mip_bias);",
+            "let duv_dx = (uv_transform * vec3(terrain_world_uv(dp_dx, repeat), 0.0)).xy;",
+            "let duv_dy = (uv_transform * vec3(terrain_world_uv(dp_dy, repeat), 0.0)).xy;",
+            "return TerrainFootprint(uv, duv_dx * mip_scale, duv_dy * mip_scale);",
+        ] {
+            assert!(from.contains(line), "{line}");
+        }
+        let plain = terrain_pbr.split("fn terrain_footprint(").nth(1).expect("terrain.wesl's footprint").split("\n}\n").next().unwrap();
+        assert!(plain.contains("let uv = (uv_transform * vec3(terrain_world_uv(world.xyz, repeat), 1.0)).xy;") && plain.contains("let mip_scale = exp2(view.mip_bias);"), "the same coordinate and bias as the plain footprint");
+        let sampling = include_str!("terrain_sampling.wesl").replace("\r\n", "\n");
+        assert!(sampling.contains("fn terrain_world_uv(world: vec3<f32>, repeat: f32) -> vec2<f32> {\n    return vec2<f32>(world.x, -world.z) / repeat;\n}"), "linear in the position: no offset");
+        assert!(gate_holds("!A && (B || (C && !D))", &["B"]) && !gate_holds("!A && (B || (C && !D))", &["A", "B"]) && !gate_holds("(C && !D)", &["C", "D"]));
     }
 }

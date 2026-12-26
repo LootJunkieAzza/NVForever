@@ -487,9 +487,14 @@ same rule, observer-checks.md P3 16]. Other actors, hostile or not, still count
 [hypothesis: a neutral seeing the player is what theft and pickpocketing care about;
 not checked in the original, observer-checks.md P3 16]. An actor with the player that
 is in Combat with the player still gives `[DANGER]` [design].
+In the original, after one of three hostiles is killed the word stays `[DANGER]` when the
+others had joined its fight, and goes to `[DETECTED]` or `[HIDDEN]`, not `[CAUTION]`, when
+they had not [observed: p52d_sneak_group_9443, p52j_sneak_group_late_9443, #9443; the table
+is in docs/design/combat-ai.md §12.3].
 Who counts for `[DANGER]` and `[CAUTION]` (`Game::fights_player`,
 `Game::searches_for_player`; the level-up gate, `fnv_game::experience::hunters`, by the
-same rule) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
+same rule and one more: hostiles near in a companion's fight or called to the fight,
+`Game::in_players_fight`, #9444) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
 AI running (not SetActorsAI 0, not `tai`: such an actor detects nothing and searches for
 nobody [documented: GECK wiki SetActorsAI]) and neither a fixture nor combat-disabled
 (`Game::is_fixture`, `Game::combat_disabled`). A searcher must also be one that would
@@ -508,6 +513,16 @@ worldspace, the grid cell at its position must be loaded, not the cell it was la
 which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
 kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
 9137-danger-while-fighting].
+Indoors, an actor with no cell counts only when its own placement is the player's
+interior and it stands within `CELLESS_FIGHT_REACH` of the player: its position is then
+in that cell's frame [hypothesis, #9285: a persistent, initially disabled super mutant of
+the player's cell, enabled by a script, fought the player "in no cell" and the word stayed
+`[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
+check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
+far off, does not count (#8268 kept).
+The whole rule is `Game::player_sneak_state`, which GetPCDetectionState reads too (#9519:
+Modern Minimap's red for caution showed under `[HIDDEN]`, from a neutral that only noticed
+the player; jip-traits-4.md §10).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -542,7 +557,9 @@ menu's (`dialogue_menu.rs`).
   `Map Markers`] An actor is a tick over the strip, red when hostile and amber (the HUD's
   colour) otherwise; a map marker is a small triangle under the letters, hollow before
   the player has been there (`glow_hud_compass_landmark.dds`) and filled after
-  (`…_landmark_discovered.dds`). The triangle's size and place are fitted to those
+  (`…_landmark_discovered.dds`). The HUD file names only the hollow one, so the code sets
+  the other [hypothesis]; the tile-drawn HUD does the same (#9765, `ui_hud::copies`), and
+  a HUD mod's own hollow picture stays. The triangle's size and place are fitted to those
   screenshots: drawn at 0.6 of its texture with its middle 46.7 down the window. So were
   the tick's until #3310 (26 units high, its top 9 below the window's).
 - **The actor ticks' box** (#3310; the hand-built HUD, `compass::mark_box`; the tile HUD
@@ -619,7 +636,18 @@ menu's (`dialogue_menu.rs`).
   interior, another worldspace) at the door of the player's place that starts the
   shortest way to it through load doors, up to 8, avoiding locked doors unless the target
   "Ignores Locks" (`fnv_game::quest_targets::DoorGraph`, 2026-10-25) [hypothesis: the
-  shortest way; one step of doors before]. No distance figure: the icon file sets
+  shortest way; one step of doors before]. The mark stands on the middle of the door's
+  bounds (the DOOR record's OBND, turned and scaled as the door is placed), at the height
+  of their lowest point, when that is nearer the spot where the way back through the door
+  sets the player down than the reference's origin is; otherwise, and without bounds or a
+  way back, at the origin (#9314). The Pip-Boy maps' quest markers stand there too
+  [design; hypothesis: that the original marks the door that is seen, and that this spot
+  tells best where the doorway is. In a player's report the mark for a Tale of Two
+  Wastelands door stood about 860 units from where that door sets the player down, out on
+  the floor; observed in that load order's data: that door's bounds lie that far from its origin. Of
+  2,885 teleport doors of that load order, 174 have no bounds, 79 have their middle over
+  200 units from the origin and 91 more 100 to 200; for many of those the origin is the
+  nearer to the spot, so the bounds alone do not decide]. No distance figure: the icon file sets
   `_Distance` "set by code, distance to this object in game" and no trait reads it, so the
   original's compass shows none [documented: `menus/prefabs/compassicon.xml`, Fallout -
   Misc.bsa].
@@ -1176,6 +1204,19 @@ every mark's `x` and `visible` under `compass_window/*:k/*:m`.]
   the font (`tiles::draw::FontKit::prompt_name_height`). [hypothesis: that the original
   wraps the name at the tile's `wrapwidth` and writes that height; observer check
   6229-long-prompt-name-height]
+- [observed: Vanilla UI Plus 9.48, `menus\prefabs\vui+\hudcenteredtext.xml` and
+  `orphancontrol.xml`, which Clean Vanilla HUD's `hudtemplates.xml` includes too] A mod may
+  make the centred text template a rect whose name, and a copy of the verb's row over it,
+  are tiles of its own inside. The name's `y` is worked out from its own `height`, the
+  verb's from its row's, and the name's `wrapwidth` from the heights of two hidden copies of
+  the text at different wrap widths. [design, #8916] So a text inside a code-made copy (not
+  the copy itself) gets its measured `height` like an injected one, unless its file gives
+  one or a tile above it clips; the measures are repeated in the same frame, up to six
+  times, until nothing changes, as one text's size sets another's wrap width
+  (`FontKit::settle_copy_texts`). Without it the name stood its whole height too low, the
+  verb on top of it, and a name that fits one line was wrapped in two. The stock templates
+  have no texts inside a text, so nothing changes for them. [hypothesis] That the original
+  writes these heights is read from the file, which could not place its texts otherwise.
 - [design] `engine/nvf-play/src/tiles.rs` supplies the latest `HudView` shares and
   `CompassView` marks, current weapon/ammo, accumulated radiation actor value and
   existing activation prompt. Drawing systems are unchanged; snapshots gathered
@@ -1240,6 +1281,19 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground an opaque 100/255 (same shots); the hand-built row drew 255 and a quarter-alpha
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
+- [documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair or the activation
+  prompt"; reticle.md §6] The prompt over something another owns (the verb "Steal") and the
+  crosshair over it are the crime colour, the HUD's alternative colour, as they are over a
+  hostile. With the HUD drawn from its tiles the colour is written as the tiles'
+  `systemcolor`: 2 (`&hudalt;`) over such a target, 1 (`&hudmain;`) otherwise, on every tile
+  of the prompt box (`Info/justify_center_hotrect` with its `button_text` and
+  `PCShortcutLabel`, and the code-made `info_seperator`, `justify_left_text:0/1`,
+  `justify_right_text:0/1` and `justify_center_text:0/1/2`) and on
+  `ReticleCenter/reticle_center`, matching the one colour the hand-built prompt draws the
+  whole box in. The box's colour is written only while a prompt shows and is kept with the
+  strings after it goes (§14.2) (#9093). [hypothesis] That the original says it in this
+  trait, rather than in a colour outside the traits, is not captured: observer check
+  9093-steal-prompt-systemcolor.
 - [design] Differences still to compare: the crosshair does not spread (the original's
   look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).
@@ -1542,6 +1596,15 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   HUD's `BRACKET_STRENGTH`, corner-messages.md §4); with no message all three alpha 0 and
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
+  It is written when a message comes on, not every frame (#9217): a script that sets
+  `*:2`'s `filename` while a message shows keeps its picture until the next message
+  [observed: captures o49d, o49g, 2026-12-21/22; observer check
+  9217-corner-message-icon-tile]. In the original a corner-message handler runs when the
+  message is queued, before that write, so what it writes at once lands on the message
+  already showing, if any, and never on its own [observed: o49g]; ours runs ShowOff's
+  handlers on the next frame, so there it holds [design]. The same words again after a gap
+  with no message count as a new one [hypothesis]. The hand-built HUD (the switch off) does not read the
+  tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
 - **Quest notices** [design]: made at the first notice (none were there before one),
@@ -1679,19 +1742,36 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   `HUDMainMenu/InfoWrap/Info/visible`) therefore
   persist across steady frames while still updating on resolution or UI-scale changes.
 - [design] **Suppression of hand-built prompt and crosshair**: in `reticle::draw`, the
-  hand-built crosshair prompt is suppressed whenever `hud_info_suppressed` sees `Info` or
+  hand-built crosshair prompt is suppressed whenever `hud_info_hide` sees `Info` or
   `InfoWrap` hidden (`visible == 0` while `HUDMainMenu` is visible, or `alpha <= 0`) or
-  moved outside the virtual viewport (`tile_hidden_or_offscreen`), and the hand-built
-  crosshair is suppressed whenever `hud_reticle_suppressed` sees `ReticleCenter` hidden or
-  offscreen. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
+  moved outside the virtual viewport (`tile_hide`), and the hand-built
+  crosshair is suppressed whenever `hud_reticle_hide` sees `ReticleCenter` hidden or
+  offscreen, or the crosshair's picture in it, `ReticleCenter/reticle_center` (#9910): JAM's
+  crosshair hides that copy and not the rect [observed: JAM - Just Assorted Mods 4.6, Nexus Mods
+  `#66666`, `JustAssortedMods.esp` SCPT xx001802, `fnvtool script decompile`], and stood beside
+  NVForever's own (seen in NVForever with the mod, before #9910's fix). The
+  picture's place counts from `ReticleCenter`'s, so a small negative `x` or `y` is still on the
+  screen. The rect's `visible` 0 counts only while the HUD's root shows and not while aiming:
+  the engine writes it itself then (§14.1, #7741). The picture's `visible` the engine never
+  writes, its own hides being the root's and the rect's, so a 0 there is a script's and always
+  counts, while aiming and with the root hidden too. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
   rendering is unchanged.
-- [design] **Thresholds in `hud_info_suppressed`**: when screen dimensions are unavailable,
-  both `tile_hidden_or_offscreen` and `hud_info_suppressed` fall back to a `1707 × 960`
+- [design] **Thresholds in `hud_info_hide`**: when screen dimensions are unavailable,
+  both `tile_hide` and `hud_info_hide` fall back to a `1707 × 960`
   virtual viewport (16:9 at 960 interface units high). As defense-in-depth for scripts that
   push `Info`'s caption children (`justify_center_text:2`, `justify_center_hotrect`) far
-  offscreen rather than moving `Info` itself, `hud_info_suppressed` also treats child
+  offscreen rather than moving `Info` itself, `hud_info_hide` also treats child
   positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
   `y >= 1960` at the 960-unit reference height) as suppressed.
+- [design, #9003, #9933] **What the log says of it.** `prompt: hidden: <tile> has <trait>` and
+  `crosshair: hidden: … <tile> has <trait>` name the tile and the trait that took the
+  prompt or the crosshair away. Each tile a mod puts into the HUD has a line when its state
+  changes, looked at every two seconds while the HUD shows and at most six times a tile:
+  `tiles: HUD mod tile <path>: drawn`, or `…: not drawn:` with the first of these that
+  holds: `visible` 0 on it or a tile above it, nothing shown inside it, `alpha` 0, no size,
+  off the screen (`nvf-play` `tiles::hud_mod_states`). [observed: JIP Companions Command &
+  Control, `menus\prefabs\jazzisparis\ccchud.xml`] A mod's tile may be hidden by its own
+  file until it has something to show, so a count of 0 drawn is not a fault by itself.
 - [design] **Why `HardcoreMode` is the model to follow**: on `main`,
   `crates/fnv-game/src/ui_hud.rs` already writes the `HardcoreMode` need-word `string`
   traits (`Dehydration`, `Hunger`, `Sleep`, `Rads`, `LMBs`) only on change via
@@ -1745,10 +1825,19 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
 - **NVForever** (`engine/nvf-play/src/grenade_indicator.rs`): the picture at zoom 120 from
   the box's top left, cut to the box, as the tile renderer reads `zoom`; one mark per live
   grenade whose explosion radius + 64 reaches the player's feet (the rule actors use to
-  get away, combat-ai.md §17.7), the nearest 8; on the grenade upright while it is in
-  view, else on the view's edge 90 pixels in, turned so the point faces it
-  [hypothesis: all of the placing; observer check 190]. Not the player's own grenade in
-  its first 0.5 s. The Tweaks tab's three grenade-indicator switches (tweaks.md).
+  get away, combat-ai.md §17.7), the nearest 8 [hypothesis: the reach; observer check
+  190]. Not the player's own grenade in its first 0.5 s [design]. The Tweaks tab's three
+  grenade-indicator switches (tweaks.md).
+- **Its place and turn** [design: owner 2026-12-22, #9664]: the mark does not move. It
+  stays at `Explosive_positioning_rect`'s place, the middle of the view (W/2, 480
+  [documented: the menu file]), where the crosshair is, for every grenade, in view or not.
+  The picture turns about that point so its point faces the explosive: the way it lies on
+  the screen from the crosshair, and for one out of view or behind the camera the way it
+  lies from the line of sight (camera space: right and up). It follows the explosive as it
+  or the player moves. Exactly on the line of sight the point is up for one ahead and down
+  for one behind [design]. Several marks share the spot, each with its own turn; the
+  crosshair does not turn. (Until then the mark stood on the grenade while it was in view,
+  else on the view's edge, a guess.)
 
 
 ### Hover text consumers of the ammo copy's alpha
