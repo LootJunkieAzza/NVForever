@@ -95,10 +95,22 @@ pub enum Kind {
     Actors,
     /// Proximity voice (`crate::voice`): unreliable frames, guest to host.
     Voice,
+    /// Optional pre-join diagnostics (`crate::net::join_diag`).
+    JoinDiag,
     /// Unreliable code-mod channel datagram (`crate::codemod_net`).
     CodemodUnreliable,
     /// Optional item-use animations (`crate::item_use`): unreliable kind-32 lane in both directions.
     ItemUse,
+    /// Optional early quest completion rewards (`crate::reward_early`): kind-32 lane, from the host only.
+    RewardEarly,
+    /// What an actor did (`crate::acts`): unreliable kind-32 lane in both directions.
+    Acts,
+    /// The host's sneak view of a guest (`crate::sneak`): optional kind-32 lane, host only.
+    Sneak,
+    /// The host's cloaked actors (`crate::stealth`): optional kind-32 lane, host to guest only.
+    Stealth,
+    /// The host's out-cold actors (`crate::out_cold`): optional kind-32 lane, host to guest only.
+    OutCold,
     /// An item of the reliable stream, by its first byte (its `crate::repl` kind).
     Item(u8),
 }
@@ -126,7 +138,8 @@ const TICKS: f32 = 1000.0 / TICK.as_millis() as f32;
 /// every few seconds, a crowded area's in several) 4, and the syncing screen's ask, the
 /// only effect a guest sends, one per 5 seconds: each ask makes the host send the
 /// guest's whole area again; its blasts, a launcher's volley or a thrown handful, each
-/// with a water splash beside it (two items), a burst of 24 and 12 a second; its mine
+/// with a water splash beside it (two items), a burst of 24 and 12 a second; its shared-loot
+/// opens, closes and requests (a take-all of a large container is a few items) a burst of 20 and 10 a second; its mine
 /// messages (a thrown handful of mines, its skills when they change), a burst
 /// of 16 and 8 a second.]
 pub fn default_rate(kind: Kind) -> Option<Rate> {
@@ -138,17 +151,20 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Door => copies(8.0, 4.0),
         Kind::Revive | Kind::ReviveAnswer => copies(3.0, 1.0),
         Kind::Voice => Some(crate::voice::RATE),
+        Kind::JoinDiag => r(64.0, 32.0),
         Kind::ItemUse => Some(crate::item_use::RATE),
-        Kind::Npcs | Kind::Lines | Kind::Presence | Kind::Wear | Kind::Clock | Kind::Scene | Kind::Actors => r(10.0, 10.0),
+        Kind::Acts => Some(crate::acts::RATE),
+        Kind::Npcs | Kind::Lines | Kind::Presence | Kind::Wear | Kind::Clock | Kind::Scene | Kind::Actors | Kind::Sneak | Kind::Stealth | Kind::OutCold => r(10.0, 10.0),
         Kind::State | Kind::Ping => r(2.0 * SEND_HZ as f32, 3.0 * SEND_HZ as f32),
         Kind::Rel => r(300.0, 1.5 * REL_PACKETS as f32 * TICKS),
         Kind::Hello => r(10.0, 5.0),
         Kind::Look => r(10.0, 5.0),
-        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Restarting | Kind::Names => r(10.0, 10.0),
+        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Restarting | Kind::RewardEarly | Kind::Names => r(10.0, 10.0),
         Kind::Item(repl_kind::CARRY) => r(60.0, 30.0),
         Kind::Item(repl_kind::LOOSE) => r(20.0, 10.0),
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
         Kind::Item(repl_kind::EFFECTS) => r(1.0, 0.2),
+        Kind::Item(repl_kind::LOOT) => r(20.0, 10.0),
         Kind::Item(repl_kind::BLAST) => r(24.0, 12.0),
         // An automatic weapon's shots, a few a second each with its spark, decal and blood
         // [design: a burst of 40, 30 a second, as a hit's].
@@ -496,15 +512,17 @@ impl Guard {
             return Err(Reason::Rate);
         }
         match msg {
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Restarting | Msg::Names { .. } => Err(Reason::HostOnly),
-            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => Err(Reason::HostOnly),
+            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Restarting | Msg::RewardEarly(_) | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::JoinDiag(crate::net::DiagPacket::ProfileReq { .. }) => Ok(None),
+            Msg::JoinDiag(_) => Err(Reason::HostOnly),
+            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } | Msg::Sneak(_) | Msg::Stealth(_) | Msg::OutCold(_) => Err(Reason::HostOnly),
             Msg::Revive { perks, .. } => {
                 *perks &= revive_perk::KNOWN;
                 Ok(None)
             }
             Msg::ReviveAnswer { answer, .. } => bounded(*answer <= revive_answer::MAX),
             // Their checks are the world's rules (`crate::world`).
-            Msg::Hit { .. } | Msg::Unlock { .. } | Msg::Door { .. } => Ok(None),
+            Msg::Hit { .. } | Msg::Unlock { .. } | Msg::Lockout { .. } | Msg::Door { .. } => Ok(None),
             Msg::Hello { name, .. } => {
                 *name = clean_name(name);
                 Ok(None)
@@ -521,6 +539,8 @@ impl Guard {
                 Some(Ok(())) | None => Ok(None),
                 Some(Err(_)) => Err(Reason::Bounds),
             },
+            // Its own player's attacks only: the NPCs are the host's (`crate::acts::check`).
+            Msg::Acts(acts) => bounded(peer.is_none_or(|id| crate::acts::check(id, acts))),
             Msg::Look { look, .. } => bounded(look.len() <= LOOK_MAX),
             Msg::CodemodUnreliable { payload } => {
                 bounded(payload.len() <= crate::codemod_net::CODEMOD_UNREL_MAX)
@@ -1112,15 +1132,25 @@ mod tests {
         assert_eq!(check(&mut g, &mut rel(vec![Vec::new(); PACKET_BUDGET]), now), refused(Reason::Bounds));
     }
 
+    /// #9276: the host's out-cold snapshot is the host's alone; a guest's is refused.
+    #[test]
+    fn an_out_cold_snapshot_from_a_guest_is_dropped() {
+        let mut g = Guard::default();
+        let now = Instant::now();
+        let mut msg = Msg::OutCold(Default::default());
+        assert_eq!(check(&mut g, &mut msg, now), refused(Reason::HostOnly));
+        assert_eq!(g.bad(1), 1);
+    }
+
     #[test]
     fn messages_only_the_host_sends_are_dropped() {
         let mut g = Guard::default();
         let now = Instant::now();
-        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }] {
+        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }, Msg::Stealth(Default::default())] {
             assert_eq!(check(&mut g, &mut msg, now), refused(Reason::HostOnly), "{msg:?}");
         }
-        assert_eq!(g.bad(1), 4);
-        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 4);
+        assert_eq!(g.bad(1), 5);
+        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 5);
         for mut msg in [Msg::Ping, Msg::Bye { id: 1 }] {
             assert_eq!(check(&mut g, &mut msg, now), Verdict::Accept);
         }
@@ -1177,6 +1207,20 @@ mod tests {
     }
 
     #[test]
+    fn a_guests_acts_are_its_own_players_and_bounded_in_rate() {
+        use crate::acts::{Act, Attack, What, Who};
+        let mut g = Guard::default();
+        let now = Instant::now();
+        let act = |who, count| Msg::Acts(vec![Act { who, count, what: What::Attack(Attack::default()) }]);
+        assert_eq!(check(&mut g, &mut act(Who::Player(1), 0), now), Verdict::Accept);
+        for who in [Who::Player(0), Who::Player(2), Who::Npc(1)] {
+            assert_eq!(check(&mut g, &mut act(who, 1), now), refused(Reason::Bounds), "{who:?}");
+        }
+        assert_eq!(g.bad(1), 3);
+        assert!((2..200).any(|n| check(&mut g, &mut act(Who::Player(1), n), now) == refused(Reason::Rate)));
+    }
+
+    #[test]
     fn item_use_checks_sender_kind_and_rate() {
         use crate::item_use::{use_kind, ItemUse};
         let mut g = Guard::default();
@@ -1201,5 +1245,16 @@ mod tests {
             }
         }
         assert!(limited, "item-use rate bucket must bound floods");
+    }
+
+    #[test]
+    fn reward_early_from_guest_is_dropped_as_host_only() {
+        use crate::reward_early::RewardEarly;
+        let mut g = Guard::default();
+        let now = Instant::now();
+        let mut msg = Msg::RewardEarly(RewardEarly { quest: 0x0010_4C1D, award: 100, xp: 250, caps: 50 });
+        assert_eq!(check(&mut g, &mut msg, now), refused(Reason::HostOnly));
+        assert_eq!(g.bad(1), 1);
+        assert_eq!(g.stats().dropped, vec![(Kind::RewardEarly, Reason::HostOnly, 1)]);
     }
 }

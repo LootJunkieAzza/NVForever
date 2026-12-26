@@ -26,9 +26,18 @@
 //! get their own materials back from `pipboy_arm.rs`, which swaps them for the menus'; the
 //! glows, which nothing else swaps, get theirs back here.
 //!
+//! In co-op a guest's game runs neither the host's actors' scripts nor the spells they add,
+//! so the guest draws the host's actors with the Chameleon the host's game holds
+//! ([`HostFields`], sent by `coop::stealth` on the optional lane of #9147): every actor but
+//! the players' (the player and the puppets, `nvf_play::coop_downed::is_player_actor`),
+//! 0 for one the host did not list. Without a snapshot from the host (single player, the
+//! host, an older host) the game's own values are drawn [design].
+//!
 //! Log lines: `stealth field: on (Chameleon 75): <n> meshes see-through (refracting,
 //! strength 0.030)`, `stealth field: <n> Pip-Boy button glows drawn plain while the menus
-//! are up` and `stealth field: off`.
+//! are up` and `stealth field: off`; for an NPC, `stealth field: <name> <ref> on
+//! (Chameleon 95: from <magic item> <id> (<effect>, ability) 95)`, naming each source
+//! ([`chameleon_sources`], #9140).
 
 use crate::limbs::ActorRig;
 use crate::pipboy_arm::PipBoyPart;
@@ -56,6 +65,21 @@ pub const PERIOD: f32 = 2.0;
 /// The cut of a blended part (hair, eyelashes) drawn refracting [hypothesis].
 const BLEND_CUT: f32 = 0.5;
 
+/// A co-op guest's: the host's actors' Chameleon from the host's newest snapshot (#9147),
+/// by reference. `None` everywhere else: the game's own values are drawn.
+#[derive(Resource, Default)]
+pub struct HostFields(pub Option<HashMap<u32, f64>>);
+
+/// The Chameleon an actor's field is drawn with: the host's when this is a guest that has
+/// the host's snapshot (0 for an actor not in it), else this game's own. The players'
+/// actors always draw their own [design, #9147].
+fn chameleon_of(own: impl FnOnce() -> f64, host: Option<&HashMap<u32, f64>>, reference: u32) -> f64 {
+    match host {
+        Some(h) if !nvf_play::coop_downed::is_player_actor(reference, false) => h.get(&reference).copied().unwrap_or(0.0),
+        _ => own(),
+    }
+}
+
 /// The meshes made see-through and their own materials.
 #[derive(Resource, Default)]
 pub struct StealthField {
@@ -71,6 +95,7 @@ impl Plugin for StealthFieldPlugin {
         // screen is skipped exactly while the menus are on it.
         app.init_resource::<StealthField>()
             .init_resource::<ActorFields>()
+            .init_resource::<HostFields>()
             .add_systems(Update, apply.after(nvf_play::player::BodySet).after(crate::pipboy_arm::show_screen))
             .add_systems(PostUpdate, apply_actors);
     }
@@ -239,6 +264,8 @@ struct ActorTarget {
     name: String,
     chameleon: f64,
     dead: bool,
+    /// Where its Chameleon comes from, for the log ([`chameleon_sources`]); empty without.
+    from: String,
 }
 
 #[derive(SystemParam)]
@@ -290,7 +317,7 @@ impl ActorDrawing<'_, '_> {
             // fields need dirty-ancestor tracking yet.
             for _ in self.removed_children.read() {}
             for target in active_targets {
-                let ActorTarget { root, reference, name, chameleon, .. } = target;
+                let ActorTarget { root, reference, name, chameleon, from, .. } = target;
                 let mut field = ActorField { reference, name, originals: HashMap::new(), pending: false };
                 let descendants: HashSet<_> = std::iter::once(root).chain(self.children.iter_descendants(root)).collect();
                 for e in descendants {
@@ -307,7 +334,7 @@ impl ActorDrawing<'_, '_> {
                     self.commands.entity(e).insert(MaterialOverride { source: original.clone(), copy: copy.clone() });
                     field.originals.insert(e, (original, copy));
                 }
-                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
+                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0}{from})", field.name);
                 self.fields.0.insert(root, field);
             }
             return;
@@ -355,7 +382,7 @@ impl ActorDrawing<'_, '_> {
             }
         }
         for target in targets {
-            let ActorTarget { root, reference, name, chameleon, dead } = target;
+            let ActorTarget { root, reference, name, chameleon, dead, from } = target;
             let want = !dead && chameleon >= 1.0;
             if !want {
                 if let Some(field) = self.fields.0.remove(&root) {
@@ -407,7 +434,7 @@ impl ActorDrawing<'_, '_> {
                 field.originals.insert(e, (original, copy));
             }
             if fresh {
-                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
+                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0}{from})", field.name);
             }
             self.fields.0.insert(root, field);
         }
@@ -416,19 +443,53 @@ impl ActorDrawing<'_, '_> {
 
 /// [design, #2557; actors.rs] ActorRig + RefVisual identifies loaded actor visual roots,
 /// including bind-pose actors. PostUpdate sees scripts and newly attached outfits/weapons.
-fn apply_actors(script: Option<Res<ScriptState>>, actors: Query<(Entity, &ActorRig), With<RefVisual>>, mut drawing: ActorDrawing) {
+fn apply_actors(script: Option<Res<ScriptState>>, host: Option<Res<HostFields>>, actors: Query<(Entity, &ActorRig), With<RefVisual>>, mut drawing: ActorDrawing) {
     let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let host = host.as_deref().and_then(|h| h.0.as_ref());
     drawing.sync(actors.iter().filter(|(_, rig)| rig.reference != FormId::PLAYER_REF.0).map(|(root, rig)| {
         let reference = FormId(rig.reference);
         let dead = game.is_some_and(|g| g.is_dead(reference));
-        let chameleon = if dead { 0.0 } else { game.map_or(0.0, |g| fnv_game::functions::actor_value_temporary(g, reference, CHAMELEON)) };
-        let name = if !dead && chameleon >= 1.0 {
-            game.map_or_else(|| format!("0x{:08X}", rig.base), |g| g.data.name(FormId(rig.base)))
+        let own = || game.map_or(0.0, |g| fnv_game::functions::actor_value_temporary(g, reference, CHAMELEON));
+        let chameleon = if dead { 0.0 } else { chameleon_of(own, host, rig.reference) };
+        let (name, from) = if !dead && chameleon >= 1.0 {
+            let name = game.map_or_else(|| format!("0x{:08X}", rig.base), |g| g.data.name(FormId(rig.base)));
+            // A guest drawing the host's value has no sources of its own to name (#9147).
+            let from_host = host.is_some() && !nvf_play::coop_downed::is_player_actor(rig.reference, false);
+            let from = if from_host { ": from the host's game".to_string() } else { game.map(|g| chameleon_sources(g, reference, chameleon)).unwrap_or_default() };
+            (name, from)
         } else {
-            String::new()
+            (String::new(), String::new())
         };
-        ActorTarget { root, reference: rig.reference, name, chameleon, dead }
+        ActorTarget { root, reference: rig.reference, name, chameleon, dead, from }
     }));
+}
+
+/// Where `actor`'s Chameleon (`total`, its temporary modifier) comes from, for the log
+/// line of its stealth field (#9140: a player saw ordinary super mutants cloaked, and
+/// nothing said why): `: from <magic item> 0x… (<base effect>[, ability][, worn …]) <n>,
+/// …`, each active effect that raises it, and what is left over (a script's ModAV, a
+/// codemod) as `<n> from elsewhere`.
+fn chameleon_sources(g: &fnv_game::Game, actor: FormId, total: f64) -> String {
+    let mut parts = Vec::new();
+    let mut from_effects = 0.0;
+    for e in g.effects.iter().filter(|e| e.target == actor && !e.inactive) {
+        let Some(c) = e.change.as_ref().filter(|c| c.code == CHAMELEON && c.applied != 0.0) else { continue };
+        from_effects += c.applied;
+        let how = match (e.permanent, e.worn) {
+            (_, Some(item)) => format!(", worn {} {item}", g.data.name(item)),
+            (true, None) => ", ability".to_string(),
+            (false, None) => String::new(),
+        };
+        parts.push(format!("{} {} ({}{how}) {:.0}", g.data.name(e.source), e.source, g.data.name(e.effect), c.applied));
+    }
+    let rest = total - from_effects;
+    if rest.abs() >= 0.5 {
+        parts.push(format!("{rest:.0} from elsewhere (a script's ModAV or a codemod)"));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(": from {}", parts.join(", "))
 }
 
 #[cfg(test)]
@@ -480,7 +541,7 @@ mod tests {
     fn actor(app: &mut App, chameleon: f64) -> Entity {
         let root = app.world_mut().spawn_empty().id();
         let reference = 0xFF000000 + app.world().resource::<Targets>().0.len() as u32;
-        app.world_mut().resource_mut::<Targets>().0.push(ActorTarget { root, reference, name: "TestActor".into(), chameleon, dead: false });
+        app.world_mut().resource_mut::<Targets>().0.push(ActorTarget { root, reference, name: "TestActor".into(), chameleon, dead: false, from: String::new() });
         root
     }
 
@@ -528,6 +589,49 @@ mod tests {
         app.world_mut().resource_mut::<Targets>().0[0].dead = false;
         app.update();
         assert!(refracts(&app, body));
+    }
+
+    /// #9147: on a co-op guest the host's actors cloak and uncloak with the host's
+    /// snapshot, whatever the guest's own game holds; the player keeps its own; without a
+    /// snapshot the game's own values are drawn again.
+    #[test]
+    fn a_guest_draws_the_hosts_fields_on_and_off_with_the_host() {
+        const NIGHTKIN: u32 = 0x000B_9A2D;
+        let mut app = App::new();
+        app.init_resource::<ActorFields>().init_resource::<Assets<NifMaterial>>().init_resource::<HostFields>().add_systems(PostUpdate, apply_actors);
+        let rig = |reference: u32| ActorRig { reference, base: 1, body: 1, skeleton: String::new(), skel: std::sync::Arc::new(nvf_assets::actor::PreparedSkeleton::default()), nodes: Vec::new(), base_scale: 1.0 };
+        let nightkin = app.world_mut().spawn((rig(NIGHTKIN), RefVisual(NIGHTKIN))).id();
+        let puppet = nvf_play::coop_downed::PUPPET_BASE;
+        let player = app.world_mut().spawn((rig(puppet), RefVisual(puppet))).id();
+        let (body, original) = mesh(&mut app, nightkin);
+        let (puppet_body, puppet_original) = mesh(&mut app, player);
+        let host = |app: &mut App, fields: Option<&[(u32, f64)]>| app.world_mut().resource_mut::<HostFields>().0 = fields.map(|f| f.iter().copied().collect());
+
+        app.update();
+        assert_eq!(worn(&app, body), original, "single player, no own Chameleon: plain");
+        host(&mut app, Some(&[(NIGHTKIN, 75.0), (puppet, 75.0)]));
+        app.update();
+        assert!(refracts(&app, body), "the host cloaks it: the guest draws it cloaked");
+        assert_eq!(worn(&app, puppet_body), puppet_original, "a player's puppet keeps its own");
+        host(&mut app, Some(&[]));
+        app.update();
+        assert_eq!(worn(&app, body), original, "the host uncloaks it in combat");
+        host(&mut app, Some(&[(NIGHTKIN, 100.0)]));
+        app.update();
+        assert!(refracts(&app, body), "and cloaks it again");
+        host(&mut app, None);
+        app.update();
+        assert_eq!(worn(&app, body), original, "no snapshot: the guest's own game (none here)");
+    }
+
+    #[test]
+    fn the_hosts_value_stands_for_every_actor_but_the_players() {
+        let host: HashMap<u32, f64> = [(0x10, 75.0)].into();
+        assert_eq!(chameleon_of(|| 5.0, None, 0x10), 5.0);
+        assert_eq!(chameleon_of(|| 5.0, Some(&host), 0x10), 75.0);
+        assert_eq!(chameleon_of(|| 5.0, Some(&host), 0x11), 0.0, "not listed: not cloaked on the host");
+        assert_eq!(chameleon_of(|| 5.0, Some(&host), FormId::PLAYER_REF.0), 5.0);
+        assert_eq!(chameleon_of(|| 5.0, Some(&host), nvf_play::coop_downed::PUPPET_BASE + 1), 5.0);
     }
 
     #[test]
@@ -639,7 +743,7 @@ mod tests {
             let plain = materials.get(&worn(&app, body)).unwrap();
             assert!(!plain.extension.refract);
             assert_eq!(plain.base.emissive.red, if stop_while_cloaked { 1.0 } else { 2.0 });
-            assert_eq!(plain.base.uv_transform.translation.x, if stop_while_cloaked { 0.0 } else { 0.25 });
+            assert_eq!(plain.base.uv_transform.translation.x, if stop_while_cloaked { 0.0 } else { -0.25 });
             assert_eq!(materials.get(&original).unwrap().base.emissive.red, 0.0);
             assert_eq!(materials.get(&original).unwrap().base.uv_transform.translation.x, 0.0);
             app.update();
@@ -696,7 +800,7 @@ mod tests {
                 let materials = app.world().resource::<Assets<NifMaterial>>();
                 for handle in [&source, &copy] {
                     let m = materials.get(handle).unwrap();
-                    assert_eq!(m.base.uv_transform.translation.x, time * 0.75);
+                    assert_eq!(m.base.uv_transform.translation.x, -(time * 0.75));
                     assert_eq!(m.base.base_color.alpha(), 1.0 - time * 0.75);
                 }
                 assert!(!materials.get(&source).unwrap().extension.refract);
@@ -718,14 +822,14 @@ mod tests {
             assert_eq!(app.world().get::<RigMaterials>(rig).unwrap().slots[0].handle, source);
             let materials = app.world().resource::<Assets<NifMaterial>>();
             assert_eq!(materials.get(&worn(&app, body)).unwrap().base.uv_transform.translation.x, 0.0);
-            assert_eq!(materials.get(&source).unwrap().base.uv_transform.translation.x, 0.875 * 0.75);
+            assert_eq!(materials.get(&source).unwrap().base.uv_transform.translation.x, -(0.875 * 0.75));
             assert!(!materials.get(&source).unwrap().extension.refract);
             assert!(!materials.contains(copy.id()));
             // [design, #2557] A producer restoring the rig's source gets its latest
             // animation, without rig publication taking over that producer's material.
             app.world_mut().entity_mut(body).insert(MeshMaterial3d(source.clone()));
             app.update();
-            assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&worn(&app, body)).unwrap().base.uv_transform.translation.x, 0.875 * 0.75);
+            assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&worn(&app, body)).unwrap().base.uv_transform.translation.x, -(0.875 * 0.75));
             app.world_mut().resource_mut::<Targets>().0[0].chameleon = 0.0;
             for time in [0.875, 1.0] {
                 app.world_mut().get_mut::<Playing>(rig).unwrap().time = time;
@@ -734,7 +838,7 @@ mod tests {
                 let materials = app.world().resource::<Assets<NifMaterial>>();
                 let m = materials.get(&source).unwrap();
                 assert!(!m.extension.refract);
-                assert_eq!(m.base.uv_transform.translation.x, time * 0.75);
+                assert_eq!(m.base.uv_transform.translation.x, -(time * 0.75));
                 assert_eq!(m.base.base_color.alpha(), 1.0 - time * 0.75);
                 for handle in [&original, &replacement] {
                     let shared = materials.get(handle).unwrap();

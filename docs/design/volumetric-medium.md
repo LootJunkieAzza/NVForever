@@ -86,7 +86,7 @@ repeated on the bank field]).
 A live change of the level is a change of the view's key (the far buffer's scale in force is part of
 it, #5078) and of the size the render world wants: the epoch moves on the switch's own frame, which
 hands back rather than show the last buffer while the trace waits for the new size, then a new image
-and a new history, as for a render size change; the old image goes when the material takes the new
+and a new history; the old image goes when the material takes the new
 one. Log: `volumetric clouds: level <name>
 (far buffer scale <s>, probe spacing x<f>)`.
 
@@ -324,7 +324,18 @@ flat layers: <reason>` (the first at once, then at most one batch a second, the 
 count of those not
 shown) and the return `volumetric medium: the volume takes over again (<n> hand-backs so far)`;
 the smoke scenarios forbid a hand-back in a run where nothing changes. A
-loss the main world can see hands back in the same frame. A frame the render world alone
+loss the main world can see hands back in the same frame.
+
+**A new render size alone does not hand back** (#9934) [design]. The Sharp Pip-Boy screen row
+(`pipboy-native-res`) draws the view at the window's size while the Pip-Boy is up, a change the
+render world makes and the main world's key does not show. The buffer is made again at the raise
+and at the lowering, and until 2026-12-25 each change handed back for the frames until the new one
+was written: the weather's flat clouds flashed over the sky. Now the last drawn image stays on
+the sky (it is read by screen position, so its size does not matter) until the new one is written
+whole, for eight frames at most, and the water's reflected clouds do not start again. A changed key,
+a lost trace and a proxy that cannot be drawn still hand back at once.
+
+A frame the render world alone
 cannot draw leaves a buffer that had a whole write as it was (one frame of last frame's
 clouds) and clears one that never had. The flat layers move to a render layer of their own while the volume draws, so
 the water's mirror, the scope's lens and the extra cameras keep the weather's flat clouds. Under water the
@@ -966,8 +977,14 @@ with the stepped hour's sun is needed), the moon at and under it where the clima
 illuminance, so the share, is 0 on both sides, and the change of source cannot show (tested). The share is the same `d / (d + a)`, so
 the moon's share of the sun's strength and MoonlightNVSE.ini's factor come with the illuminance, once. The moon's
 constants are its own (`MoonTune`, `AirTune::lit_by`; [design], the contributor's pick from stills, 2026-11-25): the strength's factor
-`MOON_STRENGTH` (1) times the aid's or the slider's strength, rays 8, lift 1.6, shade 0.4, phase g 0.7, cap 3, sky 0.3, sky phase 0.15
-(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
+`MOON_STRENGTH` (0.5) times the aid's or the slider's strength times the moon's lit share (`moon_phase_factor`: the night
+sky's `lit_share`, 1 full, 0.5 half, 0.25 a crescent, 0 new, which closes the gate with "the strength is 0"), rays 8,
+lift 1.4, shade 0.4, phase g 0.7, cap 1.5, sky 0.3, sky phase 0.15
+(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's.
+Until LootJunkieAzza/NVForever#8725 the strength's factor was 1, lift 1.6 and cap 3, with no phase: a rising crescent
+added up to 0.85 x the fog colour, like a dusk [observed: player report, 0.10.0]. Lift and cap are now the sun's, the
+factor half the sun's, so at the same share a full moon lights the air at most half as much as the sun (tested,
+`the_moonlight_follows_its_phase_and_stays_under_the_sun`) [design]. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
 their own clock, the sky's stepped hour (graphics-enhanced.md §3.23, "By moonlight"): the two are not joined.
 
 **The deck's share** D: the weather's lights still name a direct part under a closed deck (an s of
@@ -1171,7 +1188,7 @@ weather and the size were not kept].
 
 An engineering choice of the enhanced look, never a parity claim (solid_cores.rs,
 nif_spawn.rs `solid_core_rules`, `solid_core`). One class is drawn with the light off too, for
-another reason (#4290): a shape whose texture is nearly all solid and that has no environment map
+another reason (#4290): a shape whose texture is three quarters solid or more and that has no environment map
 ("Always drawn" below; docs/spec-notes/nif.md, "Solid shapes that blend").
 
 **Why.** The composite tells each pixel's distance from the depth prepass, which holds no blended
@@ -1186,34 +1203,52 @@ that is not committed].
 **What.** While the light in the air is drawn (and, but for the class "Always drawn", only then: from its gate's "on" line to its "off" line,
 `AirDraws`, so not at night without a moon, indoors, under water or at a strength of 0; hidden from the first frame the
 composite stops, `AirOpen`, gone half a second later) such a shape is drawn once more as its
-solid core: the same mesh with a copy of its material as a cut-out at 0.85
+solid core: the same mesh with a copy of its material as a cut-out at 0.88
 (`SOLID_CORE_CUT`), so its solid texels are in the depth prepass. The blended draw stays and is drawn
 over the core at its depth (the main pass's test is greater or equal; a hair model's layer relies on
 the same), so the soft edges are the blend's. The core's own edge is hard: under multisampling a soft
 one would widen the solid part.
 
-**Two cuts.** 0.85 where the texture is known to be mostly solid: of its top level's texels at 0.85 and
+**Two cuts.** 0.88 where the texture is known to be mostly solid: of its top level's texels at 0.88 and
 above, three quarters or more are at 250 of 255 or above, so the rest are the edges of what is solid. 0.98
 otherwise (`SOLID_CORE_CUT_THIN`): a texture with thin parts in that range too (an atlas with a pane), and
 BC7, whose alpha is not read here (no CPU decoder) [engineering choice; texture.rs `SolidTexels`]. A BC7
 replacement of the tank's texture may so show the line along its rim again.
 
-**Always drawn** (#4290). Where nine tenths of all the texels of the texture's top level are at 250 of 255 or
-above (`SolidTexels::Whole`; the tank's 96 %) and the shape has no environment map, the core is
+The first of them was 0.85 until #9783. The lamp post `keybridgelight01nv.nif` has its glass globe in the
+post's shape and texture: 86.9 % of the texels at 255, 12.9 % at 217 (0.851) [observed: decoded, #9783].
+At 0.85 the glass was in the core, so in depth, and the lit bulb inside it failed the depth test: a dark
+globe in its own glow while the light in the air was drawn [observed: player report R-RLMX5XGJ, for the
+look; the cause read from the code and the texture's numbers, not checked in a run]. At 0.88 the least
+texel in the core is 225: the glass is out, the tank's border texels (226 to 244) are in [engineering
+choice]. Glass of 0.88 and above in a mostly solid texture would still hide what is inside it.
+
+**Always drawn** (#4290, #8960). Where three quarters or more of all the texels of the texture's top level are at 250 of 255 or
+above (`SolidTexels::Surface` from three quarters, `SolidTexels::Whole` from nine tenths, the water tank's 96 %;
+`SolidTexels::core_at_all_times`) and the shape has no environment map, the core is
 drawn whether or not the light is, indoors and at night too, and is not hidden when the gate closes. What it
 fixes is the shape's own order: without depth its triangles paint in their stored order. The rest of this section holds for it.
 A cut-out edge is the core's hard one behind the blend's soft one. Of 33 models placed alone and turned four ways, old build against new, the
 Gomorrah lanterns (`spherelight.nif`, `moroccanlanternorange.nif`) and the antique Mr Handy's saws changed most, and each towards the original captured beside them:
 the lattice's dots apart, no far rim through the front, the saws' hubs shown [observed, by eye, 2026-11-25; the light and the ground differ]
 [design; a texture whose alpha cannot be read here (BC7) is not of it].
+The line was nine tenths until #8960. The Marigold Station mutagen tank (`ms04mutagentank01.nif`, one shape for box,
+frame, inner panels and glass tubes; flags 4333, threshold 0, ZBuffer_Write, no environment map) draws from an atlas with
+a glass pane, `MS04Mutagen01.dds`, 87.9 % solid: indoors it had no core, and from the north its far faces and inner panels
+painted over its front like milky glass, from the east it looked solid [observed: player report on 0.10.0]. At three quarters
+its core is drawn there too at the 0.88 cut; the pane (alpha 139 to 224 but for 2,067 texels between 225 and 249
+[observed: Fallout 3's own `MS04Mutagen01.dds`, its DXT5 alpha counted, 2026-12-24]) stays the blend's. The lamp post of
+#9783 above (86.9 % solid) is of this class too: its core is drawn by day and indoors as well, its globe (0.851) left out. A texture with a see-through part of more than a quarter keeps its core for the light alone. Only `Whole` makes an
+environment-mapped shape write depth in the main pass (`blend_writes_depth`, #6174): that draw has no cut at 0.88, so
+a pane's depth would hide what is behind it. Observer check 8960-mutagen-tank-from-every-side asks the original.
 
-**The colour is close, not the same.** Where the texture's alpha is between 0.85 and 1 the
-blend let up to 15 % of the background through; that part is now the core's colour (the first cut, 0.98,
+**The colour is close, not the same.** Where the texture's alpha is between 0.88 and 1 the
+blend let up to 12 % of the background through; that part is now the core's colour (the first cut, 0.98,
 left the border texels of the tank's texture out, 0.89 to 0.96, and the light behind drew a bright line
 along its rim [design: judged by eye in a play test, 2026-11-24]). And the core is not
 shaded exactly as the blend: ambient occlusion is compiled only into pipelines that write depth (vendored
 bevy_pbr mesh.rs, `NVF_AMBIENT_OCCLUSION`), so the core takes it and the blend does not. What shows of that
-is the same up to 15 %: the blended draw covers the rest.
+is the same up to 12 %: the blended draw covers the rest.
 
 **Which shapes.** By the file (once, at the material's build): blended SRC_ALPHA / INV_SRC_ALPHA, lit,
 the shader flag ZBuffer_Write set (BSShaderFlags2 bit 0 [documented: nif.xml]), a base texture, and
@@ -1224,7 +1259,7 @@ level read once per file on a background task and only while cores are wanted (a
 texture's shape is drawn opaque already, `blend_is_opaque`). That answer is the file's, not the
 shape's: BC7 counts as having solid texels (no CPU decoder), and one solid texel of a shared atlas
 qualifies a shape that never samples it. The cut decides per pixel: at 0.98 such a shape's thin parts
-stay out; at 0.85 a part between 0.85 and 0.98 would be in, which is why that cut asks for a mostly solid
+stay out; at 0.88 a part between 0.88 and 0.98 would be in, which is why that cut asks for a mostly solid
 texture ("Two cuts"). By the material as it stands now: still that blend, alpha 1, the
 texture it was built with, no alpha cut, holes, height map or other special draw. By the mesh: a placed
 reference's, not skinned, not morphing, under no material override, not under an actor's
@@ -1470,8 +1505,8 @@ defaults given here. Read once at the start, usable in a played run:
 | `SAMPLES` | 1..8 | 4 | visibility samples a froxel |
 | `FILTER` | 0, 1 | 1 | the 3 x 3 filter pass |
 | `VIEW`, `OCCLUDERS` | as the aids | none, all | |
-| `MOON_STRENGTH` | 0..2 | 1 | by moonlight: the factor on the strength (the product held to 2) |
-| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.6, 0.4, 0.7, 3, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
+| `MOON_STRENGTH` | 0..2 | 0.5 | by moonlight: the factor on the strength (times the moon's lit share; the product held to 2) |
+| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.4, 0.4, 0.7, 1.5, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
 
 The defaults are the Natural look, set by stills [design, 2026-11-24]. The earlier values (G 0.6, CAP 2.5,
 RAYS 6, LIFT 1.5, SKY 0.5, the same SHADE) drew the far plain and the pylons on the horizon of a hazy morning
@@ -1584,3 +1619,36 @@ wind direction that is not leaves the dust the velocity it had.
 (docs/spec-notes/world.md §6): the weather's Rainy flag cuts the dust there; those activators'
 drops are not counted. A fade redirected away from a wet weather that has no model may lower the
 amount within a second with no rain to see.
+
+## Ground dust: the shared density (#7083)
+
+[design] An engineering choice for the enhanced look, like the dust itself: not a fact about the
+original. The ground dust that is drawn (#6130; graphics-enhanced.md §3.25, "Ground dust" and "Both
+hazes") lives in the froxel grid's local pass (`medium_air_local.wesl`, Physical lighting with
+Volumetric light on). Its terms are one WESL module, `engine/nvforever/src/ground_dust.wesl`, that
+the pass imports as `nvforever::ground_dust` (registered by `ground_dust.rs`, as the shared lookups
+of sun_visibility_lookup.wesl are):
+
+- **What it holds.** The haze noise (`hash21`, `haze_lattice`, `value_noise_2d_periodic`, its
+  lattice period of 1,024 cells) and the drifting patches (`haze_wisps`); the dust's height fall-off
+  (`ground_dust_density`); the phase (`haze_phase`); the dust's colour from the sunlit and ambient
+  light (`ground_dust_colour`); the near fade (`ground_dust_grid_weight`: 0 up to the uniform's fade
+  start, `HAZE_NEAR_FADE`, full at 3.4 times it; the pass holds the start to at least 50 units
+  before the call, and a near pass must do the same); and its complement (`ground_dust_near_weight`,
+  1 minus the grid's weight). The mist shares the fade, the patches and the phase; its own density
+  and colour, the dust's height band and the far fade stay in the pass.
+- **Who uses it.** The grid's local pass alone. The code was moved word for word and the pass
+  computes the same expressions in the same order, so the picture should not change [observed:
+  2026-12-17, RTX 5070 Ti, 1280x720, Goodsprings, Physical lighting with Volumetric light on, a
+  build of ef23045876 shot twice and the branch once per scene, four scenes (07:00 looking east,
+  17:30 looking west, noon, 17:30 with desert haze, aerial perspective and volumetric clouds)]: the
+  branch differs from the base in 0.00 to 0.32 % of pixels by more than 2 levels, and the base from
+  itself in 0.00 to 0.34 %; no scene sets the branch apart.
+- **Why the complement.** #7083's near dust is a pass of its own in front of the grid. It is to
+  evaluate this same density weighted by `ground_dust_near_weight`, so across the fade's band (320
+  to 1,088 units today) the grid's share and the near pass's add up to 1 at every distance, and a
+  later change to the dust goes through one module and reaches both. Written as 1 minus the grid's
+  weight, the two sum to exactly 1 in f32 (`ground_dust.rs` mirrors both weights and tests the sum,
+  the fade's ends and the module's constants). It settles the weights only: the grid takes one
+  dithered tap a slice with no filter or history, so in the picture the two would meet only on
+  average [hypothesis: read from the shader, nothing drawn yet].

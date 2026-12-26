@@ -30,14 +30,14 @@ Every one of the nine files is 14 632 bytes [observed]. Numbers are little-endia
 | 12 to 295 | the texture's name, ended by a zero byte, the rest zero: the texture file's name without folder and extension (`Monofonto_Large_0_Lod_A` for `textures\fonts\monofonto_large_0_lod_a.dds`) | [observed] |
 | 296 to the end | 256 glyphs of 56 bytes, one per character code | [observed: 256 x 56 is what is left] |
 
-The parser refuses a file of another size, or one whose second number is not 1: where a
-second texture's name would stand is not known.
+A file whose second number is more than 1 is read as §2.4 says; the parser refuses a size
+that fits neither of its layouts.
 
 A glyph is 14 floats [observed]:
 
 | Number | What | Tag |
 |---|---|---|
-| 0 | zero in every glyph of all nine fonts | unknown |
+| 0 | zero in every glyph of all nine fonts. Read as the texture the picture is on (§2.4) | [hypothesis] |
 | 1 to 8 | four corners of the glyph's picture on the texture, each a pair from 0 to 1 across and down: top left, top right, bottom left, bottom right | [observed: cutting these rectangles out of the texture gives the letters] |
 | 9, 10 | the picture's width and height; equal to the rectangle's size in texels | [observed] |
 | 11 | room before the picture. Zero in eight fonts; 0 to 3 in `fixedsys_comp_uniform_width` | [hypothesis, not checked on a picture] |
@@ -248,8 +248,72 @@ when no font provides the character. When the font is ready, visible text is mea
 and redrawn. The same cached glyph supplies the advance and image on the primary
 face's baseline, preserving line spacing.
 
+[design] Text drawn by Bevy rather than laid out from a font table can take the same
+fallback (`FallbackText`; the report form does, #9748): the sharp font first, then the
+fonts read so far, the next file queued when a CJK letter has none. Its own missing-letter
+mark shows while waiting. Of a collection, the face preferred is the raster fallback's.
+
 [design] The same outline fallback can supply U+2605 BLACK STAR and U+2606 WHITE
 STAR when the original font has no slot for these item-name symbols.
+
+[observed: the nine `.fnt` files of an English install's archives, read 2026-12-24] The
+codes of `ª « ° · º » × œ – — ‘ ’ “ ” „ …` have no picture in any of them, `Ã ã õ` in none but
+font 8 (the capitals font).
+
+[design, #9920] A character outside CJK that the code page has no code for, or a *letter* whose
+code has no picture (`ã`, `õ`, `œ`), is drawn from the built-in sharp font (Roboto Condensed)
+through the same path as the CJK glyphs: ready at once, always on, on every
+interface text set from a font table (`fnv_font::Font::outline_char`). In a font of capitals it
+is a capital. Punctuation and signs with a code and no picture stay as they are: empty, as the
+game's own text has them.
+
+[observed: the nine `.fnt` tables, 2026-12-25] The game's glyph pictures hold a margin for the
+glow and lap over the next letter's place: 'H' has `before` 0 and `after` -10 in font 7
+(`baked-in_monofonto_large`, line 36), -14 in font 8 (`glow_futura_caps_large`, line 52), 0 to
+-4 in six others, and +6 in `monofonto_verylarge02_dialogs2`. So their ink starts later (or, in
+the last, sooner) than that of an outline glyph put at the same place.
+
+[design, #9920] The outline letter moves along by half of `before - after` of the font's 'H',
+which puts its ink midway between its neighbours'; its advance stays
+(`fnv_font::Font::outline_place`). CJK stays where it was. Where 'H' laps over by a fifth of the
+line or more (fonts 7 and 8, the heavy ones) the letter is drawn at weight 700, else 400
+(`Font::bold_outlines`).
+
+### 2.4 Fonts of more than one texture (#8612)
+
+[observed: one player's log, 0.10.0 log audit, the Polish install of #8450] An install's
+`glow_monofonto_medium.fnt` gives 2 as its second number (bytes 4 to 7). Its numbers and
+textures were not seen: what follows is read from the nine one-texture files alone, and
+observer check 8612-two-texture-font asks for the real file.
+
+- **Where the further names stand** [hypothesis, two readings]. In the one-texture
+  files, the integer at bytes 8 to 11 (1) and the name's 284 bytes are 288 bytes. Either
+  every texture is such a pair (*records*: name n at 12 + 288 n, the glyphs at 8 + 288 x
+  the count), or the integer is there once and the names follow one another (*names*:
+  name n at 12 + 284 n, the glyphs at 12 + 284 x the count). With 256 glyphs of 56 bytes
+  after them, the two give file sizes that differ for every count from 2 to 16 (14 920
+  and 14 916 bytes for two textures), so NVForever takes the one the file's size fits and
+  refuses a size that fits neither, naming both [design]. Counts above 16 are refused
+  [design: a bound, no file seen has more than 2].
+- **Which texture a glyph is on** [hypothesis]: its number 0, zero in every glyph of the
+  nine one-texture files, as the texture's place in the list. Whether a file writes it
+  as a float or an integer is not known; a whole float below the count is read first,
+  then an integer below the count [design]. A glyph with a picture and any other value
+  makes the file refused (its code and value in the log); a glyph without one is put on
+  the first texture. If the real file keeps the number 0 at zero, every glyph reads as on
+  the first texture and the further textures are read but unused. A one-texture file's
+  number 0 is not read at all: every glyph is on its one texture, whatever the number
+  holds, so a modded or tool-made file with another value there is drawn as before [design].
+- **The `_0_lod_a` names** [hypothesis]: the `0` may be the texture's place, so a second
+  texture would be `<name>_1_lod_a`. NVForever does not rely on it: each texture is looked
+  up by the name the file gives it.
+- **How NVForever draws one** [design, `fnv_font::Paged`, `nvf_play::interface::
+  font_picture`]: each texture is read as a one-texture font's is (its `.tex` first,
+  else its `.dds`'s largest level, §2.2), the pictures are stacked top to bottom in one,
+  each at the left, and every glyph's corners are moved onto its own texture's place in
+  the stack. The text drawers keep one picture a font. When a texture cannot be read the
+  font is drawn with the stand-in, and the log names the texture. A one-texture font is
+  read and drawn as before.
 
 ## 3. Setting text
 

@@ -7,15 +7,23 @@
 //! machine (#7900). Without an answerer (headless) the view follows from the next frame
 //! the engine tells it, as before.
 
-use crate::nvse_jip13::PhysView;
+use crate::ext_state::nvse_jip13::PhysView;
 use fnv_sim::FormId;
 use std::cell::Cell;
 
-/// What the engine answers.
-pub trait PhysAsk {
+/// What the engine answers. Must be `Sync` because [`crate::Game::nested`] may lend the
+/// reference across an OS thread hop while the calling thread waits.
+pub trait PhysAsk: Sync {
     /// `r`'s physics now, as the engine tells it each frame (`Game::set_phys_view`);
     /// `None` when it is not in the physics world.
     fn view(&self, r: FormId) -> Option<PhysView>;
+
+    /// `r`'s character velocity now (game units per second, world axes, a pending
+    /// `SetActorVelocity` override laid over it); `None` when `r` has no character in the
+    /// physics world (#8370).
+    fn velocity(&self, _r: FormId) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 thread_local! {
@@ -24,10 +32,9 @@ thread_local! {
 
 /// Run `body` with `phys` answering on this thread.
 pub fn with_phys<R>(phys: &dyn PhysAsk, body: impl FnOnce() -> R) -> R {
-    // SAFETY: the pointer is only read by `ask` while `body` runs on this thread (or on a
-    // thread a nested script run moved to while this one waits, `Game::nested`), and
-    // `lend` takes it back out when `body` returns or unwinds, so it never outlives the
-    // borrow of `phys`.
+    // SAFETY: `PhysAsk: Sync` so sharing `&dyn PhysAsk` across a thread hop in
+    // `Game::nested` (while this thread blocks in `join`) is sound, and `lend` restores the
+    // previous TLS slot on return or unwind so the pointer never outlives the borrow.
     let p = unsafe { std::mem::transmute::<*const (dyn PhysAsk + '_), *const (dyn PhysAsk + 'static)>(phys as *const dyn PhysAsk) };
     unsafe { lend(Some(p), body) }
 }
@@ -62,6 +69,16 @@ pub fn view(r: FormId) -> Option<Option<PhysView>> {
         // SAFETY: set by `with_phys`, whose borrow is live while the pointer is set.
         let a = unsafe { &*p };
         a.view(r)
+    })
+}
+
+/// The lent answerer's character velocity of `r`: `None` without an answerer,
+/// `Some(None)` when `r` has no character.
+pub fn velocity(r: FormId) -> Option<Option<[f32; 3]>> {
+    PHYS.with(|c| c.get()).map(|p| {
+        // SAFETY: as in `view`.
+        let a = unsafe { &*p };
+        a.velocity(r)
     })
 }
 

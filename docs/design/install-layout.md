@@ -50,6 +50,8 @@ The game's folder comes from, in order:
    [Game]
    Path=F:\SteamLibrary\steamapps\common\Fallout New Vegas
    ```
+   An empty `Path=`, as in the INI the launcher makes at its first launch
+   (docs/design/launcher.md), names no folder: NVForever asks, as with no INI.
 3. Otherwise NVForever asks: a welcome box, then the system's folder picker (opened at
    Steam's or GOG's default folder when one exists). The player picks the **game's root
    folder** (the one holding `FalloutNV.exe` and `Data`; picking `Data` itself is accepted
@@ -58,6 +60,15 @@ The game's folder comes from, in order:
 
 A stored folder that no longer works (moved, files missing) brings back the picker with the
 reason. Saving the INI changes only `Path` and keeps other lines and comments.
+
+Before that, the home and its folders are made and each is checked with a small file
+written and removed (#9225): a folder that exists can still refuse writes (Windows
+Security's Controlled folder access lets the game read `Documents` and refuses the write
+[hypothesis, from a player's report]). A refused write (`PermissionDenied`,
+`ReadOnlyFilesystem`) shows a message box naming the folder and what to allow (Controlled
+folder access, the folder's permissions, OneDrive); the start goes on without keeping what
+it writes there, or ends when the folder could not be made at all. Other errors are in the
+log only. Unattended runs and a handoff's new run show no box (`crash::tell_player_at_start`).
 
 A player's start is `nvforever.exe` with no arguments (double-clicked, or through
 `tools/release/nvforever.cmd` / `.sh`): the folder comes from step 2 or 3, then the game
@@ -82,7 +93,8 @@ Another is read at start only and never written: `rt-ignore-known-crash`, off wh
 read only by a run that reads the INI (a `--play` run, or a benchmark with stored settings),
 as the GPU row; a value other than a switch word is warned of and off. Set to `1`, it admits
 AMD integrated graphics on Windows to the ray-traced rows, which a known-crash rule otherwise
-refuses (#8069), at the player's own risk: the graphics device may be lost. On any other
+refuses (#8069), at the player's own risk: the graphics device may be lost. It admits the
+adapters Blend meshes into ground is refused on (#8607) in the same way. On any other
 adapter it changes nothing. The rule and the key: docs/design/rtgi-entry.md "The device"
 (`engine/nvforever/src/rtgi_volume/admit.rs`).
 

@@ -68,7 +68,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, BufferUsages, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, BufferUsages, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
@@ -94,7 +94,8 @@ impl Plugin for WaterPlugin {
             .init_resource::<DistantWater>()
             .init_resource::<WaterRemaps>()
             .add_plugins(crate::underwater::UnderwaterFogPlugin)
-            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>));
+            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>))
+            .add_systems(PostUpdate, script_drawn_water.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate).before(bevy::asset::AssetEventSystems));
         add_update_systems(app);
     }
 }
@@ -113,49 +114,9 @@ pub(crate) fn add_update_systems(app: &mut App) {
     );
 }
 
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-pub struct WaterParams {
-    pub shallow: Vec4,
-    pub deep: Vec4,
-    pub reflection: Vec4,
-    pub sky_upper: Vec4,
-    pub sky_horizon: Vec4,
-    pub above_fog: Vec4,
-    pub under_fog: Vec4,
-    pub surface: Vec4,
-    pub layers: [Vec4; 3],
-    /// Bevy y of the plane the reflection texture shows, and 1 when it is in use.
-    pub reflection_plane: Vec4,
-    /// Ripple grid: game x, y of its corner, units per cell, height scale (0: none).
-    pub ripple: Vec4,
-    /// Shore fade: the depth falloff's start and end in units of water crossed, and 1
-    /// when the type has one (`fnv_world::sky::Water::edge_falloff`).
-    pub edge: Vec4,
-    /// Visibility probe: Bevy y of the plane, whether to count it, and the two 16-bit
-    /// halves of the probe generation (`crate::reflection`, #1060).
-    pub seen_plane: Vec4,
-    /// Direction toward the outdoor sun (Bevy axes) and daylight strength.
-    pub water_sun: Vec4,
-    /// Where the reflection texture holds a point: the clip-from-world matrix the mirror
-    /// camera was placed by (the main camera's, without temporal jitter), used for the
-    /// lookup in place of the drawing camera's own while `reflection_plane.w` is 1
-    /// (`crate::reflection::reflection_lookup`, #5071). Identity while unused.
-    pub reflection_clip_from_world: Mat4,
-    shot_rings: [ShotRingUniform; MAX_SHOT_RINGS],
-}
+pub use nvf_shader_types::WaterParams;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-struct ShotRingUniform {
-    /// Game x/y, surface height, and wrapped shader start time plus one. Empty slots are zero.
-    point_time: Vec4,
-    /// Unit projectile direction projected onto the surface, or the axis of a blast's fallout.
-    travel: Vec2,
-    receiver: u32,
-    /// 0 for a bullet, 1 for a heavy projectile crossing, 2 for a blast.
-    kind: u32,
-    /// Horizontal spread and vertical strength of a blast, relative to the authored column.
-    blast_scale: Vec2,
-}
+use nvf_shader_types::ShotRingUniform;
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct WaterMaterial {
@@ -257,6 +218,16 @@ pub const SHALLOW_TINT_LENGTH: f32 = 90.0;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SHALLOW_TINT_FLOOR: f32 = 0.62;
 
+/// Water SSR fade & fog-deficit constants (`water.wesl` `SSR_*`, #8590 slice 2) [design].
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SSR_EDGE_FADE: f32 = 0.1;
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SSR_BACK_FADE_START: f32 = 0.35;
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SSR_BACK_FADE_END: f32 = 0.85;
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SSR_FOG_DEFICIT_EPS: f32 = 1.0;
+
 /// The part under the surface (at `surface_y`) of a lamp's straight path down to a
 /// receiver, Bevy space (y up); 0 for a receiver not under the surface or a lamp not above
 /// it (CPU mirror of water.wesl `lamp_path_in_water`, #4829).
@@ -331,7 +302,7 @@ pub struct WaterCache {
 }
 
 // Keep the newest crossings under automatic fire. The shader stops at the first empty slot.
-const MAX_SHOT_RINGS: usize = 8;
+use nvf_shader_types::MAX_SHOT_RINGS;
 const SHOT_RING_LIFETIME: f64 = 1.2;
 const BLAST_RING_LIFETIME: f64 = 3.4;
 const BLAST_RING: u32 = 2;
@@ -598,6 +569,37 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
     let m = water.materials.add(WaterMaterial { params, wind_layers, current_layers, noise, reflection, ripples, seen });
     water.cache.materials.insert(key, m.clone());
     Some(m)
+}
+
+/// The material of placed water `r`: the water type of its base `pwat` (PWAT), with or without
+/// its reflections; `None` when it names no water type that can be read.
+pub(crate) fn placed_water_material(world: &WorldData, r: u32, pwat: u32, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
+    let wid = fnv_world::sky::placeable_water_type(world.lo, world.schema, pwat)?;
+    let reflects = fnv_world::sky::placeable_water_reflects(world.lo, world.schema, pwat);
+    let mat = water_material(world, wid, reflects, true, exterior_position, models, water)?;
+    if !reflects {
+        info!("placed water {r:08X}: its PWAT {pwat:08X} does not set Reflects, drawn without reflection");
+    }
+    Some(mat)
+}
+
+/// A placeable water a script enabled, drawn by nvf-play (`script_draw`): its shapes take
+/// the water material, layer and tag `world::spawn_placed_water` gives one enabled from the
+/// start (#9483). In `PostUpdate`, before the frame is extracted, so its model's own
+/// untextured material is never drawn. Without a water type it stays its model.
+fn script_drawn_water(mut commands: Commands, world: Option<Res<WorldData>>, mut models: ModelCtx, mut water: WaterCtx, shapes: Query<(Entity, &nvf_play::script_draw::WantsWater)>) {
+    let Some(world) = world else { return };
+    for (e, w) in &shapes {
+        let mut shape = commands.entity(e);
+        shape.remove::<nvf_play::script_draw::WantsWater>();
+        let Some(mat) = placed_water_material(&world, w.reference, w.base, w.exterior, &mut models, &mut water) else { continue };
+        shape.remove::<MeshMaterial3d<nvf_assets::NifMaterial>>().insert((
+            MeshMaterial3d(mat),
+            bevy::mesh::MeshTag::new(w.reference),
+            RenderLayers::layer(WATER_LAYER),
+        ));
+        info!("placed water {:08X}: enabled by a script, drawn as water", w.reference);
+    }
 }
 
 /// Water planes beyond the loaded cells, over the cells of the distant terrain chunks
@@ -1292,12 +1294,16 @@ mod lamp_tests {
         assert_eq!(lamps_kept(Vec3::splat(1.0), Vec3::splat(3.0)), Vec3::ZERO);
     }
 
-    /// The shader's tint constants are the ones mirrored here.
+    /// The shader's tint and SSR constants are the ones mirrored here.
     #[test]
     fn the_shader_takes_the_mirrored_constants() {
         let wesl = include_str!("water.wesl");
         assert!(wesl.contains(&format!("const SHALLOW_TINT_LENGTH: f32 = {SHALLOW_TINT_LENGTH:?};")));
         assert!(wesl.contains(&format!("const SHALLOW_TINT_FLOOR: f32 = {SHALLOW_TINT_FLOOR:?};")));
+        assert!(wesl.contains(&format!("const SSR_EDGE_FADE: f32 = {SSR_EDGE_FADE:?};")));
+        assert!(wesl.contains(&format!("const SSR_BACK_FADE_START: f32 = {SSR_BACK_FADE_START:?};")));
+        assert!(wesl.contains(&format!("const SSR_BACK_FADE_END: f32 = {SSR_BACK_FADE_END:?};")));
+        assert!(wesl.contains(&format!("const SSR_FOG_DEFICIT_EPS: f32 = {SSR_FOG_DEFICIT_EPS:?};")));
         assert!(wesl.contains(&format!("@if(!{WATER_PHYSICAL_DEF}) import bevy_pbr::render::{{")));
     }
 
@@ -1312,6 +1318,32 @@ mod lamp_tests {
         }
         let mut defs: Vec<ShaderDefVal> = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_OUTPUT_INSTANCE_INDEX", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3", "VIEW_TRANSMISSION_TEXTURE", "DEPTH_PREPASS"].map(ShaderDefVal::from).to_vec();
         defs.extend([("MATERIAL_BIND_GROUP", 3), ("MAX_DIRECTIONAL_LIGHTS", 10), ("MAX_CASCADES_PER_LIGHT", 4), ("MAX_RECT_LIGHTS", 1)].map(|(d, n)| ShaderDefVal::UInt(d.into(), n)));
+        // Enhanced SSR is a uniform. Cross the sun, lighting and counter defs
+        // with the three depth layouts used by scene_point and hidden_by_scene.
+        for sun in [false, true] {
+            for physical in [false, true] {
+                for seen in [false, true] {
+                    let mut variant = defs.clone();
+                    for (enabled, name) in [(sun, "NVF_SUN_VISIBILITY"), (physical, WATER_PHYSICAL_DEF), (seen, WATER_SEEN_BUFFER_DEF)] {
+                        if enabled {
+                            variant.push(name.into());
+                        }
+                    }
+                    for layout in 0..3 {
+                        let mut row = variant.clone();
+                        if layout == 0 {
+                            row.retain(|d| !matches!(d, ShaderDefVal::Bool(name, _) if name == "DEPTH_PREPASS"));
+                        } else if layout == 2 {
+                            row.push("MULTISAMPLED".into());
+                        }
+                        let shader = compose(&modules, "embedded://nvforever/water.wesl", &row);
+                        assert!(shader.contains("reflection_variance") && shader.contains("shore_noise") && shader.contains("sample_world_reflection"));
+                        assert_eq!(shader.contains("water_seen"), seen);
+                        assert_eq!(shader.contains("lamps_through_water"), !physical);
+                    }
+                }
+            }
+        }
         // Android Early-Z variant (no NVF_WATER_SEEN_BUFFER): zero fragment read_write SSBO and zero discard.
         let android_wgsl = compose(&modules, "embedded://nvforever/water.wesl", &defs);
         assert!(android_wgsl.contains("lamps_through_water"), "the lamps' loss is drawn");
@@ -1349,6 +1381,108 @@ mod lamp_tests {
         desktop_defs.push(WATER_PHYSICAL_DEF.into());
         let off = compose(&modules, "embedded://nvforever/water.wesl", &desktop_defs);
         assert!(!off.contains("lamps_through_water"), "the Physical row keeps the bed's lamps");
+
+        // SSR double-fog exclusion (#8590 slice 2): validate HDR + DISTANCE_FOG, non-HDR
+        // TONEMAP_IN_SHADER + DISTANCE_FOG, and no-DEPTH_PREPASS fallback.
+        let mut hdr_fog_defs = desktop_defs.clone();
+        hdr_fog_defs.push("DISTANCE_FOG".into());
+        let hdr_fog_wgsl = compose(&modules, "embedded://nvforever/water.wesl", &hdr_fog_defs);
+        assert!(hdr_fog_wgsl.contains("pbr_deficit"), "HDR path evaluates deficit fog for foreground SSR hits");
+
+        let mut tonemap_modules = modules.clone();
+        let cp_root = src.join("../vendor/bevy_core_pipeline/src");
+        tonemap_modules.push((
+            "embedded://bevy_core_pipeline/tonemapping.wesl".into(),
+            std::fs::read_to_string(cp_root.join("tonemapping.wesl")).unwrap(),
+        ));
+        tonemap_modules.push((
+            "embedded://bevy_core_pipeline/tonemapping/lut_bindings.wesl".into(),
+            std::fs::read_to_string(cp_root.join("tonemapping/lut_bindings.wesl")).unwrap(),
+        ));
+        let mut tonemap_fog_defs = hdr_fog_defs.clone();
+        tonemap_fog_defs.push("TONEMAP_IN_SHADER".into());
+        tonemap_fog_defs.push("TONEMAP_METHOD_REINHARD".into());
+        tonemap_fog_defs.push(ShaderDefVal::UInt("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(), 18));
+        tonemap_fog_defs.push(ShaderDefVal::UInt("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX".into(), 19));
+        let tonemap_fog_wgsl = compose(&tonemap_modules, "embedded://nvforever/water.wesl", &tonemap_fog_defs);
+        assert!(!tonemap_fog_wgsl.contains("pbr_deficit"), "TONEMAP_IN_SHADER never re-fogs already-tonemapped SSR hits");
+
+        let no_prepass_defs: Vec<ShaderDefVal> = defs.iter().filter(|d| !matches!(d, ShaderDefVal::Bool(k, true) if k == "DEPTH_PREPASS")).cloned().collect();
+        let no_prepass_wgsl = compose(&modules, "embedded://nvforever/water.wesl", &no_prepass_defs);
+        assert!(no_prepass_wgsl.contains("fn ssr("), "no-prepass variant compiles clean fallback ssr()");
+
+        // Source-level check: SSR hit is swapped after main_pass_post_lighting_processing, never
+        // mixed into `sky` before it.
+        let wesl = include_str!("water.wesl").replace("\r\n", "\n");
+        assert!(!wesl.contains("sky = mix(sky, traced"), "SSR hit must not mix into sky before fog");
+        assert!(wesl.contains("if traced.trust > 0.0 {"), "unified post-fog SSR swap");
+    }
+
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn ssr_trust_mirror(uh: Vec2, step: i32, steps: i32, dir_view_z: f32) -> f32 {
+        let back_fade = 1.0 - smoothstep(SSR_BACK_FADE_START, SSR_BACK_FADE_END, dir_view_z);
+        if back_fade <= 0.0 {
+            return 0.0;
+        }
+        let edge = uh.x.min(1.0 - uh.x).min(uh.y.min(1.0 - uh.y));
+        smoothstep(0.0, SSR_EDGE_FADE, edge) * (1.0 - smoothstep(0.6, 1.0, step as f32 / steps as f32)) * back_fade
+    }
+
+    fn ssr_fog_deficit_mirror(water_dist: f32, hit_dist: f32) -> f32 {
+        let deficit = water_dist - hit_dist;
+        if deficit > SSR_FOG_DEFICIT_EPS { deficit } else { 0.0 }
+    }
+
+    #[test]
+    fn ssr_trust_and_fog_deficit_prevent_double_fog_and_hard_cutoffs() {
+        // Center hit going away from camera has full trust at early steps.
+        assert_eq!(ssr_trust_mirror(Vec2::splat(0.5), 4, 28, -0.8), 1.0);
+        // Screen edges feather smoothly from 0 to 1 across SSR_EDGE_FADE.
+        assert_eq!(ssr_trust_mirror(Vec2::new(0.0, 0.5), 4, 28, -0.5), 0.0);
+        let mid_edge = ssr_trust_mirror(Vec2::new(0.5 * SSR_EDGE_FADE, 0.5), 4, 28, -0.5);
+        assert!((mid_edge - 0.5).abs() < 1e-6, "mid_edge {mid_edge}");
+        // Camera-facing reflected rays fade smoothly to 0 instead of popping at the near plane.
+        assert_eq!(ssr_trust_mirror(Vec2::splat(0.5), 4, 28, SSR_BACK_FADE_START), 1.0);
+        assert_eq!(ssr_trust_mirror(Vec2::splat(0.5), 4, 28, SSR_BACK_FADE_END), 0.0);
+        let mid_back = ssr_trust_mirror(Vec2::splat(0.5), 4, 28, 0.5 * (SSR_BACK_FADE_START + SSR_BACK_FADE_END));
+        assert!((mid_back - 0.5).abs() < 1e-6, "mid_back {mid_back}");
+
+        // Shoreline (hit_dist == water_dist) and distant hits (hit_dist > water_dist) add zero extra fog.
+        assert_eq!(ssr_fog_deficit_mirror(1500.0, 1500.0), 0.0);
+        assert_eq!(ssr_fog_deficit_mirror(1500.0, 4200.0), 0.0);
+        assert_eq!(ssr_fog_deficit_mirror(1500.0, 1499.5), 0.0);
+        // Foreground hit closer than the water receives only the missing distance of fog.
+        let deficit = ssr_fog_deficit_mirror(3000.0, 1200.0);
+        assert_eq!(deficit, 1800.0);
+        // Under Beer-Lambert linear aerial perspective, T(hit_dist) * T(deficit) == T(water_dist).
+        let sigma = 0.0002f32;
+        let t_hit = (-sigma * 1200.0).exp();
+        let t_def = (-sigma * deficit).exp();
+        let t_water = (-sigma * 3000.0).exp();
+        assert!((t_hit * t_def - t_water).abs() < 1e-6);
+
+        // Linear HDR post-fog swap is algebraically exact, preserving sun specular and body alpha = 0.
+        let fog_lin = |c: Vec3, d: f32| {
+            let t = (-sigma * d).exp();
+            c * t + Vec3::new(0.4, 0.5, 0.65) * (1.0 - t)
+        };
+        let (sky, lit, sun, refracted) = (Vec3::new(0.3, 0.5, 0.9), Vec3::new(0.08, 0.12, 0.10), Vec3::new(4.0, 3.2, 2.0), Vec3::new(0.2, 0.18, 0.15));
+        let hit_already_fogged = fog_lin(Vec3::new(0.7, 0.4, 0.2), 4200.0);
+        for (fr, body_alpha, edge, trust) in [(0.6f32, 0.5f32, 1.0f32, 0.8f32), (1.0, 0.0, 1.0, 1.0), (0.35, 0.2, 0.7, 0.0)] {
+            let alpha = (fr + (1.0 - fr) * body_alpha) * edge;
+            let premult = (fr * (sky + sun) + (1.0 - fr) * body_alpha * lit) * edge;
+            let base = fog_lin(premult / alpha.max(1e-4), 1500.0) * alpha + refracted * (1.0 - alpha);
+            let swapped = (base + fr * edge * trust * (hit_already_fogged - fog_lin(sky, 1500.0))).max(Vec3::ZERO);
+            let t_w = (-sigma * 1500.0).exp();
+            let exact = fr * edge * ((1.0 - trust) * fog_lin(sky, 1500.0) + trust * hit_already_fogged + t_w * sun)
+                + (1.0 - fr) * body_alpha * edge * fog_lin(lit, 1500.0)
+                + (1.0 - alpha) * refracted;
+            assert!((swapped - exact).abs().max_element() < 1e-5, "fr={fr} body={body_alpha} trust={trust}: {swapped} vs {exact}");
+        }
     }
 }
 

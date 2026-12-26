@@ -55,6 +55,7 @@ pub mod step_cores;
 pub mod swim;
 mod tapered_cylinder;
 pub mod terrain;
+pub mod trap_zones;
 pub mod vehicles;
 pub mod water;
 pub mod world;
@@ -67,9 +68,10 @@ pub use drawn::DRAWN_JUMP;
 pub use grab::{Grip, GripOn, HoldParams};
 pub use layers::LayerSet;
 pub use movement_mod::{
-    BlendOp, CapsuleSweepHit, CharacterModifiers, GroundInfo, LedgeHit, ModGrabError, ModGrabSpec,
-    ModLayer, ModLayerKey, RadialFalloff, RadialImpulseReport, ScalarLayers, TetherError,
-    TetherMode, TetherSpec, TetherState,
+    clamp_char_axis, clamp_char_horizontal, BlendOp, CapsuleSweepHit, CharacterModifiers,
+    GroundInfo, LedgeHit, ModGrabError, ModGrabSpec, ModLayer, ModLayerKey, RadialFalloff,
+    RadialImpulseReport, ScalarLayers, TetherError, TetherMode, TetherSpec, TetherState,
+    MAX_CHAR_SPEED,
 };
 pub use ragdoll::{BodyMode, ContactTally, MotorTarget, RagdollContacts, RagdollReport, RagdollStart, RigTouch};
 pub use placed::{ref_collision, ref_collision_with, ModelCollision, RefCollision, RefCollisionOptions};

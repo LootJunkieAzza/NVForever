@@ -60,6 +60,15 @@ mouse button bound to that control is held; with 2, even when disabled (the argu
 since xNVSE 6.4.9). With the JIP plugin it also reads a controller, assuming the default
 button layout [documented: IsControlPressed].
 
+NVForever: on the selected controller IsControlPressed reads the button or stick bound to
+the control in the player's own bindings, the default layout or not [design: a script that
+asks for Aim means the player's Aim], from the same reading as the control events
+([control-input-events.md](control-input-events.md)). A control closed by DisableControl or
+DisableButton reads 0 without `ignoreStatus` 2, as on the keyboard [hypothesis for
+DisableButton]. IsKeyPressed, GetKeyPress and the counts of keys and mouse buttons do not
+see the controller. Before #9280 it read the keyboard and mouse only, so a mod that polls
+Aim or Activate did nothing for a player on a controller.
+
 **GetControl** `GetControl controlCode[, controlType]`: the code bound to a control.
 `controlType` (xNVSE 6.4.6): 0 keyboard scancode (default), 1 mouse scancode, 2
 DirectInput joystick (partly supported), 3 controller button code [documented:
@@ -150,6 +159,30 @@ is called, `GetDeadZoneLS` defaults to `0.24` and `GetDeadZoneRS` defaults to `0
 staging copy, read-only, `w6d13_22_gamepad_controller_buttons_triggers_sticks_deadzones`
 (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`):
 `dz(0.24->0.35,0.27->0.40)`; no DLL or source consulted].
+
+## 3b. A menu's pad buttons and what scripts see (#9216)
+
+On a controller an open menu takes some buttons for its own keys
+(`engine/nvf-play/src/pad.rs` `menu_keys`): the Pip-Boy's LT and RT step its pages, the
+D-pad, A, B, the bumpers and the triggers move and choose in every menu, Start is Esc.
+What the original's scripts see of such a press is not known. NVForever's rule
+[hypothesis, #9216; observer check 9216-lt-paging-the-pipboy-and-aim]:
+
+- A button the open menu takes holds no game control: the control events
+  (`OnControlDown`/`OnControlUp`, `SetOnControlDownEventHandler`) do not see the control
+  bound to it (LT paging the Pip-Boy is no Aim), and nor does IsControlPressed, which
+  reads the controller from the same mask (§2, #9280) [hypothesis].
+- A button that is the menu's own (its menu file's or NVForever's page button; the
+  Pip-Boy's LT and RT, the container's LT and RT, a minigame's) also reads as up to the
+  controller functions: IsButtonPressed, GetPressedButtons, the trigger values and the
+  trigger and button handlers. The buttons every menu shares (D-pad, A, B, the triggers
+  as Page Up and Page Down) and NVForever's own pause menu leave these reads alone, so a
+  mod's menu (the Mods page) still reads its triggers.
+- On the keyboard and mouse, and while playing, nothing changes.
+
+The player's report behind it: paging the Pip-Boy with LT, with an aim-down-sights effects
+mod loaded, played the mod's scope fade (a fade from black) on the page change
+[observed: player report R-T293QMEP, #9216].
 
 ## 4. Session tests
 
