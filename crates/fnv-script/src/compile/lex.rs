@@ -221,6 +221,7 @@ pub fn lines(src: &str, long: &mut Vec<usize>) -> Vec<Line> {
 /// a logical operator or closing parenthesis. [observed: WordleHack.esm and
 /// wGames.esm] A parenthesized sum can continue with a leading plus sign
 /// and close on a separate line. Ignore parentheses inside string literals.
+/// [hypothesis] Other leading tokens (`-`, `*`, a bare word) still do not join.
 pub fn join_open_conditions(lines: Vec<Line>) -> Vec<Line> {
     let depth = |t: &str| {
         let mut quoted = false;
