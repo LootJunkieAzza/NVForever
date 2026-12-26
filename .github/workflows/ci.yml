@@ -424,6 +424,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # Its own key (#8817): the linker changes every package's fingerprint, not
+          # rust-cache's key, so main's cache would be restored and then be no use.
+          key: rust-lld
           workspaces: engine -> target
           # Only main saves (#8815): a pull request's cache is readable by no other pull request
           # and evicts main's from the repo's 10 GB; pull requests restore main's.
@@ -432,6 +435,10 @@ jobs:
         run: cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support -- script_cursor script_input::mcm_page_tests script_switches os_key_layout mem_status clipboard cjk_font full_screen_key pause::fos_import codemods::m3b_tests::codemod_ui_xml stewie_profile_controls
         working-directory: engine
         timeout-minutes: 75
+        # rust-lld (shipped with the toolchain) instead of MSVC's link.exe (#8817): `cargo
+        # quick` links with it locally, about 13 s less per link of nvforever.
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
 
   # Runs on docs-only pull requests too: the Python suites catch a renamed doc (#2000).
   tools:
