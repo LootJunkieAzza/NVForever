@@ -708,7 +708,7 @@ fn follow_stages(r: &mut Repl, sim: &mut nvf_play::sim::SimState, script: Option
 /// and nothing destroyed: the host tells all that is, in its world.
 fn take_over_destruction(rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) {
     rt.game.coop_host_destruction = true;
-    let own = nvf_play::script::with_world(rt, sim, |rt| rt.game.forget_destruction());
+    let own = nvf_play::script::with_world(rt, sim, |rt| rt.game.forget_destruction(FormId(GUEST_CREATED)));
     if !own.is_empty() {
         info!("replication: {} reference(s) this game had damaged or destroyed are whole until the host says otherwise", own.len());
     }

@@ -62,17 +62,17 @@ impl Game<'_> {
         script_destruction_stage(self, r) != was
     }
 
-    /// A co-op guest forgets every stage and every destroyed reference its own game holds
+    /// A guest forgets the host's stages and destroyed flags below its own number range
     /// (its own save's, or an earlier save's of the host): the host tells the ones of its
     /// world, all of the destroyed ones wherever they are, so one it does not tell is not
     /// destroyed there. A gas cloud left destroyed here could never be set alight again.
     /// Returns the references that were not whole.
-    pub fn forget_destruction(&mut self) -> Vec<FormId> {
-        let mut held: BTreeSet<FormId> = self.destruction_stages().into_keys().collect();
+    pub fn forget_destruction(&mut self, own: FormId) -> Vec<FormId> {
+        let mut held: BTreeSet<FormId> = self.destruction_stages().into_keys().filter(|&r| r < own).collect();
         for &r in &held {
             self.follow_destruction_stage(r, -1, false);
         }
-        for r in self.destroyed_refs() {
+        for r in self.destroyed_refs().into_iter().filter(|&r| r < own) {
             self.follow_host_destroyed(r, false);
             held.insert(r);
         }

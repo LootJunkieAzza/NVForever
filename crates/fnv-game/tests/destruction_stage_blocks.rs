@@ -277,9 +277,14 @@ fn a_guest_holds_the_hosts_stage_and_never_makes_its_own() {
     assert!(!guest.follow_destruction_stage(wreck, 9, true));
     let door = FormId(0x0013_3881);
     assert!(guest.follow_host_destroyed(wreck, true) && guest.follow_host_destroyed(door, true));
-    assert_eq!(guest.forget_destruction(), vec![wreck, door]);
-    assert!(guest.destruction_stages().is_empty() && guest.destroyed_refs().is_empty());
-    assert!(guest.forget_destruction().is_empty());
+    let own = FormId(0xFF80_0000);
+    guest.world.place_as(own, FormId(ACTI), Some(FormId(CELL)), [0.0; 3], [0.0; 3]).unwrap();
+    assert!(guest.follow_destruction_stage(own, 1, false));
+    assert!(guest.follow_host_destroyed(own, true));
+    assert_eq!(guest.forget_destruction(own), vec![wreck, door]);
+    assert_eq!(guest.destruction_stages().into_iter().collect::<Vec<_>>(), [(own, 1)]);
+    assert_eq!(guest.destroyed_refs().into_iter().collect::<Vec<_>>(), [own]);
+    assert!(guest.forget_destruction(own).is_empty());
 }
 
 /// Out of co-op nothing changes: the flag is off and the object is damaged here.
