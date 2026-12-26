@@ -517,6 +517,12 @@ type Looker = (
     Has<crate::furniture::OnFurniture>,
 );
 
+/// The `HeadTrack` value as the log gives it, rounded down: a value just under the
+/// threshold must not read as one that reached it.
+fn clip_value_text(value: Option<f32>) -> String {
+    value.map_or("none".to_string(), |v| format!("{:.0}", v.floor()))
+}
+
 /// Whether the playing clips' `HeadTrack` float decides if this actor's head tracks: a
 /// person, not on furniture, whose look was not set by a line being spoken. The others
 /// were not measured in the original and track as before [design: #9945].
@@ -628,7 +634,7 @@ pub(crate) fn track(
                     "head tracking: {}: its clip {} (HeadTrack {})",
                     name.map_or("an actor", |n| n.as_str()),
                     if keeps { "keeps the head" } else { "gives the head back" },
-                    value.map_or("none".to_string(), |v| format!("{v:.0}"))
+                    clip_value_text(value)
                 );
             }
         }
@@ -901,6 +907,15 @@ mod tests {
         assert!(!clip_decides(false, false, false), "a creature");
         assert!(!clip_decides(true, true, false), "on furniture");
         assert!(!clip_decides(true, false, true), "turned to whom it talks");
+    }
+
+    #[test]
+    fn a_clip_value_under_the_threshold_never_reads_as_it() {
+        use fnv_actor::head_look::HEAD_TRACK_OFF;
+        let off = format!("{HEAD_TRACK_OFF:.0}");
+        assert_eq!(clip_value_text(Some(HEAD_TRACK_OFF)), off);
+        assert_ne!(clip_value_text(Some(HEAD_TRACK_OFF - 0.01)), off);
+        assert_eq!(clip_value_text(None), "none");
     }
 
     #[test]
