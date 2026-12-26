@@ -592,7 +592,7 @@ fn is_authored(world: &fnv_sim::World, r: FormId, v: &Value) -> bool {
 }
 
 /// Whether reference `r` is in the area of a player at `place`, `feet`.
-fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
+pub(super) fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
     let (cell, pos) = match world.peek(r) {
         Some(s) => (s.cell, s.pos),
         None => match world.placed.get(r) {
@@ -3661,8 +3661,8 @@ mod tests {
         assert!(!live.retired_scene_bases.contains_key(&alias));
 
         let save = before.with_character_of(&live);
-        let bytes = serde_json::to_vec(&save).unwrap();
-        let restored = load(&serde_json::from_slice(&bytes).unwrap());
+        let bytes = fnv_game::snapshot_serde::snapshot_to_vec(&save).unwrap();
+        let restored = load(&fnv_game::snapshot_serde::snapshot_from_slice(&bytes).unwrap());
         assert!(restored.world.peek(id).is_none());
         assert_eq!(restored.world.deleted_base(id), Some(alias));
         assert_eq!(restored.checked_snapshot().unwrap().retired_scene_bases, save.retired_scene_bases);
@@ -3703,8 +3703,8 @@ mod tests {
         send_to_guest(&host, &mut sim, &[id, mine]);
         sim.forms.remove_runtime_base(alias);
         guest.world = sim.world;
-        let bytes = serde_json::to_vec(&guest.checked_snapshot().unwrap()).unwrap();
-        let saved: GameSnapshot = serde_json::from_slice(&bytes).unwrap();
+        let bytes = fnv_game::snapshot_serde::snapshot_to_vec(&guest.checked_snapshot().unwrap()).unwrap();
+        let saved: GameSnapshot = fnv_game::snapshot_serde::snapshot_from_slice(&bytes).unwrap();
         let back = load(&saved);
         assert_eq!(back.world.deleted_base(id), Some(alias));
         assert!(back.world.peek(id).is_none());

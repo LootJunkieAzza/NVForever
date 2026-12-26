@@ -68,6 +68,37 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxEnergyMultFurniture", Setting::Float(-0.10)),
     ("fSandboxEnergyMultIdleMarker", Setting::Float(0.05)),
     ("fSandboxEnergyMultWandering", Setting::Float(0.20)),
+    // Settings no master sets that the game's systems read (#9723) [observed: 2026-12-22, each
+    // refused a SetNumericGameSetting with FalloutNV.esm and its add-ons loaded]. The values are
+    // the ones each system already fell back to; docs/spec-notes/builtin-gmst-defaults.md, "The
+    // other systems' settings", names the note each comes from.
+    ("fMoveNoWeaponMult", Setting::Float(1.1)),
+    ("fPathingLargeActorRadius", Setting::Float(80.0)),
+    ("fAISocialRadiusToTriggerConversation", Setting::Float(1000.0)),
+    ("fJumpFallHeightMult", Setting::Float(0.0252)),
+    ("fItemConditionValueExp", Setting::Float(1.5)),
+    ("fRepairMax", Setting::Float(2.0)),
+    ("fRepairMin", Setting::Float(0.5)),
+    ("fRepairScavengeMult", Setting::Float(0.05)),
+    ("fPickPocketTargetSkillBase", Setting::Float(0.0)),
+    ("fPickPocketAmountBase", Setting::Float(0.0)),
+    ("fPickPocketMinChance", Setting::Float(5.0)),
+    ("fAITrespassWarningTimer", Setting::Float(5.0)),
+    ("fKarmaModKillingVeryEvilActor", Setting::Float(2.0)),
+    ("iCoolDownTimerSetting", Setting::Int(3)),
+    ("iMapMarkerRevealDistance", Setting::Int(1000)),
+    ("fSandboxSleepStartMin", Setting::Float(19.0)),
+    ("fSandboxSleepStartMax", Setting::Float(1.0)),
+    ("fSandboxSleepDurationMin", Setting::Float(6.0)),
+    ("fSandboxSleepDurationMax", Setting::Float(10.0)),
+    ("fSandboxBreakfastMin", Setting::Float(6.0)),
+    ("fSandboxBreakfastMax", Setting::Float(9.0)),
+    ("fSandboxLunchMin", Setting::Float(11.0)),
+    ("fSandboxLunchMax", Setting::Float(14.0)),
+    ("fSandboxDinnerMin", Setting::Float(17.0)),
+    ("fSandboxDinnerMax", Setting::Float(20.0)),
+    ("fSandboxMealDurationMin", Setting::Float(0.5)),
+    ("fSandboxMealDurationMax", Setting::Float(2.0)),
     // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm,
     // docs/spec-notes/combat-rules.md §17; 4 fWeaponConditionJam1..4 and 0
     // fWeaponConditionJam5..10 / fWeaponConditionReloadJam1..10 GMST records

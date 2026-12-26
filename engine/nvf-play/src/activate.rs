@@ -1124,12 +1124,15 @@ pub fn water_label(name: &str, h2o: Option<f64>) -> String {
 pub const HOLD_ACTIVATE: f32 = 0.5;
 
 /// Seconds between two sips from a water source (#5896) [hypothesis: the original paces
-/// drinking, about one sip a second; observer check 5896-drinking-pace].
+/// drinking, about one sip a second; observer check 5896-drinking-pace]. Where the drinking
+/// animation plays (about 2.4 s) it holds the player until it ends, and that sets the pace
+/// (#8582); this is the pace where none plays.
 pub const SIP_SECONDS: f32 = 1.0;
 
 /// The pace of drinking from water sources (#5896): a press drinks once, and no sooner
 /// than [`SIP_SECONDS`] after the last sip, so tapping faster drinks no faster; Activate
-/// held on the same water source drinks again every [`SIP_SECONDS`]. Before, every press
+/// held on the same water source drinks again every [`SIP_SECONDS`], or once the drinking
+/// animation has let the player go when that is later (#10051). Before, every press
 /// was a whole drink (presses 0.09 s apart in a report) and holding did nothing.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SipPace {
@@ -1139,8 +1142,14 @@ pub struct SipPace {
 
 impl SipPace {
     /// Whether the player drinks from `source` now: `pressed` Activate was pressed this
-    /// frame, `down` it is held; `now` in seconds. A sip taken is remembered.
-    pub fn sip(&mut self, source: u32, pressed: bool, down: bool, now: f32) -> bool {
+    /// frame, `down` it is held; `now` in seconds. A sip taken is remembered. While the
+    /// player's movement is `locked` (the last drink's animation, a script) nothing can be
+    /// activated: a held key asks for nothing, and a press goes on to be turned down with
+    /// the lock's reason, no sip.
+    pub fn sip(&mut self, source: u32, pressed: bool, down: bool, locked: bool, now: f32) -> bool {
+        if locked {
+            return pressed;
+        }
         let ready = self.last.is_none_or(|(_, at)| now - at >= SIP_SECONDS);
         let held_on = down && self.last.is_some_and(|(id, _)| id == source);
         let drink = ready && (pressed || held_on);
@@ -1148,6 +1157,13 @@ impl SipPace {
             self.last = Some((source, now));
         }
         drink
+    }
+
+    /// A script refused the drink (`ShowOff:OnPreActivate`): nothing was drunk, so there is
+    /// no sip to wait out and the hold does not ask again each second [design, #9280: a
+    /// mod that fills a bottle instead does so once a press].
+    pub fn refused(&mut self) {
+        self.last = None;
     }
 
     /// Activate let go or the crosshair off the water: a hold no longer goes on drinking.
@@ -1324,7 +1340,7 @@ pub(crate) fn activate(
             let down = input.pressed(crate::bindings::Control::Activate);
             let now = elapsed;
             let pressed = pressed_now;
-            pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), now);
+            pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), locks.as_deref().is_some_and(|l| l.movement), now);
             if pressed && !pressed_now {
                 debug!("activate 0x{:08X} {}: still drinking ({SIP_SECONDS} s a sip)", t.form_id, t.name);
             } else if pressed_now && !pressed {
@@ -1440,7 +1456,10 @@ pub(crate) fn activate(
         }
     }
     // Code Mods 0.2 Phase 2C: custom `[E]` activator prompts & programmatic dialogue roots.
-    if let Some(ref bridge2c) = p2c {
+    // A teammate keeps its companion wheel instead: E opens the wheel (its authored
+    // commands stay) and the wheel's Talk opens the dialogue root (#9728).
+    let wheel_first = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.has_companion_wheel(FormId(t.form_id)));
+    if let Some(bridge2c) = p2c.as_deref().filter(|_| !wheel_first) {
         let base_id = sim.base_of(t.form_id).map(|f| f.0);
         let guest_ref_id = bridge2c.resolve_bridge_ref(t.form_id);
         if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
@@ -1691,6 +1710,9 @@ pub(crate) fn activate(
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
+            if t.action == Action::Drink {
+                sips.refused();
+            }
             log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
             return;
         }
