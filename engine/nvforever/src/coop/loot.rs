@@ -72,6 +72,8 @@ pub(super) struct State {
     /// (the container or body and the moves), and the items picked up it told of and has no
     /// answer for ([`State::own_take_refused`]).
     own_takes: Vec<(u32, Vec<(u32, i32)>)>,
+    /// Even after the detailed receipt expires, a refusal before stock is still private.
+    expired_private: BTreeSet<u32>,
     pub own_picks: BTreeSet<u32>,
     /// Takes and puts applied by the host, and refused (both whole: a move applied in part
     /// counts in the first).
@@ -141,6 +143,7 @@ impl State {
         self.waiting = None;
         self.world = None;
         self.own_takes.clear();
+        self.expired_private.clear();
         self.own_picks.clear();
     }
 
@@ -157,6 +160,7 @@ impl State {
     pub fn host_restarted(&mut self) {
         self.guest.clear();
         self.own_takes.clear();
+        self.expired_private.clear();
         self.own_picks.clear();
     }
 
@@ -169,11 +173,12 @@ impl State {
         match l {
             Loot::Stock { reference, .. } | Loot::Refused { reference } => {
                 self.own_takes.retain(|(r, _)| r != reference);
+                self.expired_private.remove(reference);
                 false
             }
             Loot::Result { reference, moves } if moves.iter().all(|m| m.2 == 0) => {
                 let told = |(r, told): &(u32, Vec<(u32, i32)>)| r == reference && told.iter().copied().eq(moves.iter().map(|m| (m.0, m.1)));
-                let Some(i) = self.own_takes.iter().position(told) else { return false };
+                let Some(i) = self.own_takes.iter().position(told) else { return self.expired_private.contains(reference) };
                 self.own_takes.remove(i);
                 true
             }
@@ -316,7 +321,8 @@ fn story_takes(st: &mut State, taken: &ItemsTaken, story: &dyn Fn(FormId) -> boo
     let mut out = Vec::new();
     let mut send = |moves: Vec<wire::Move>| {
         if st.own_takes.len() >= OWN_TAKES_MAX {
-            st.own_takes.remove(0);
+            let (old, _) = st.own_takes.remove(0);
+            st.expired_private.insert(old);
         }
         st.own_takes.push((reference, moves.clone()));
         out.push(Loot::Request { reference, moves });
@@ -1020,6 +1026,24 @@ mod tests {
         assert_eq!(results_to(&refused, 0), vec![(STIMPAK, -2, 0)]);
         assert!(guest_tick(&mut gs, &mut guest, None, true, Some(CAN), menus(refused)).is_empty());
         assert_eq!(guest.world.item_count(FormId::PLAYER_REF, FormId(STIMPAK)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_private_refusal_after_receipt_eviction_cannot_spend_a_players_item() {
+        let (mut st, mut sim) = (State::default(), host_world());
+        let receipt = ItemsTaken { container: FormId(CAN), items: vec![(FormId(STIMPAK), 1)] };
+        let _ = story_takes(&mut st, &receipt, &|_| true);
+        for n in 0..OWN_TAKES_MAX {
+            let other = ItemsTaken { container: FormId(CAN + 1 + n as u32), items: receipt.items.clone() };
+            let _ = story_takes(&mut st, &other, &|_| true);
+        }
+        sim.world.add_item(FormId::PLAYER_REF, FormId(STIMPAK), 1).unwrap();
+        guest_reads(&mut st, &mut sim, Some(CAN));
+        let no = Loot::Result { reference: CAN, moves: vec![(STIMPAK, -1, 0)] };
+        guest_tick(&mut st, &mut sim, None, true, Some(CAN), menus(vec![(0, no.clone())]));
+        assert_eq!(sim.world.item_count(FormId::PLAYER_REF, FormId(STIMPAK)).unwrap(), 1);
+        assert!(!st.own_take_refused(&Loot::Stock { reference: CAN, last: true, items: vec![] }));
+        assert!(!st.own_take_refused(&no), "a later shared refusal still counts");
     }
 
     /// A guest's take from its own copy, told with the switch off and heard by a host whose
