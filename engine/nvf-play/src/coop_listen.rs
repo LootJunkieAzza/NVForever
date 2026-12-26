@@ -358,6 +358,12 @@ pub struct Listen {
 }
 
 impl Listen {
+    fn start_list(&mut self, actor: u32, list: u32) {
+        if self.sent.as_ref().is_some_and(|(v, _)| (v.actor, v.list) != (actor, list)) {
+            self.votes.clear();
+        }
+    }
+
     /// This player listens to someone now.
     pub fn listening(&self) -> bool {
         self.listening.is_some()
@@ -698,6 +704,7 @@ fn speak(real: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut script: 
     // The conversation as it stands after the choices were built again above: the first
     // view a new listener gets already has the boosted list (not the one before it).
     let Some(c) = g.dialogue.as_ref() else { return };
+    st.start_list(c.actor.0, c.lines);
     let view = view_of(g, c, &st.votes);
     let due = match &st.sent {
         Some((v, at)) => *v != view || now - at >= VIEW_EVERY,
@@ -1307,6 +1314,16 @@ mod tests {
         assert_eq!(back.choices.len(), MOST_CHOICES);
         assert_eq!(back.votes.len(), MOST_VOTES);
         assert!(back.choices[0].tag.len() <= MOST_TAG);
+    }
+
+    #[test]
+    fn a_repeatable_choice_needs_a_fresh_vote_on_the_next_list() {
+        let mut st = Listen { sent: Some((View { actor: 3, list: 7, ..Default::default() }, 0.0)), ..Default::default() };
+        st.votes.insert(2, (10, 11));
+        st.start_list(3, 7);
+        assert_eq!(st.votes.get(&2), Some(&(10, 11)));
+        st.start_list(3, 8);
+        assert!(st.votes.is_empty());
     }
 
     #[test]
