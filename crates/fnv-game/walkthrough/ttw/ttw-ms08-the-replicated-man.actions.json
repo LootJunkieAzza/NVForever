@@ -22,7 +22,7 @@
     {"op": "wait_talk"},
     {"op": "end_talk"},
     {"op": "get_quest", "quest": "MS08", "fields": ["stage", "done.10", "objective.10.displayed", "var.clue1"], "label": "milestone: MS08 10"},
-    {"op": "note", "text": "Clue 2: Doctor Preston in the Rivet City clinic (medical: facial surgery). Clue 3: Seagrave Holmes in the Rivet City market (technical). Clue 4: Doc Church in Megaton (medical); each person can give only a clue not already given by them [observed: the MS08*Clue lines' conditions]. The fourth clue sets stage 20 (Pinkerton). The clue-3 and clue-4 lines are Fallout 3 speech challenges; the engine does not roll them (always passes, dialogue.rs) [observed: code]."},
+    {"op": "note", "text": "Clue 2: Doctor Preston in the Rivet City clinic (medical: facial surgery). Clue 3: Seagrave Holmes in the Rivet City market (technical). Clue 4: Doc Church in Megaton (medical); each person can give only a clue not already given by them [observed: the MS08*Clue lines' conditions]. The fourth clue sets stage 20 (Pinkerton). The clue-3 and clue-4 lines are Fallout 3 speech challenges, which are rolled: with this seed Seagrave's fails (his SpeechChallengeFailure line), so the chain stops at stage 10 [observed: a run, 2026-12-26; the same before #3061]."},
     {"op": "move_player", "to": "DoctorPrestonRef"},
     {"op": "talk", "actor": "DoctorPrestonRef", "label": "preston greeting"},
     {"op": "choose", "topic": "MS08MedicalClue2", "label": "preston: clue 2"},

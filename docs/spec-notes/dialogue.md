@@ -618,8 +618,13 @@ for every topic with lines of more than one quest, not GREETING alone:
   with several quests are tried in another order; for 3 speakers the first line that names
   them, other conditions aside, is another quest's (Mr. House, Ranger Andy, one in
   GOODBYE). On TTW 79 of 167 topics and 45 speaker entries, most of them a quest
-  before its follow-up (MS08 before MS08Fin, MQ01 before MQ11). No line without conditions
-  whose quest has none either comes before another quest's of its priority in those topics.
+  before its follow-up (MS08 before MS08Fin, MQ01 before MQ11).
+- *Lines it hides* [observed: records]: where a repeatable line newly ahead asks for no more
+  than the line behind it, the data stops the earlier quest in time (a StopQuest in its own
+  or its follow-up's scripts), but for two: Bigsley's once-a-day line of DLC03WQ03
+  (0x0D0071D9, TTW, behind DLC03WQ's Random greetings) and Dennis Crocker's goodbye of
+  vFreeformTheStreet02 (0x0015C891, base game, behind VMS23's). By rule 2 the original does
+  not say them either while both quests run [hypothesis].
 
 Implementation: a stable sort of the stored order by quest priority, highest first, then by
 the quest's place in that list;
