@@ -304,6 +304,22 @@ fn a_pile_link_across_id_spaces_names_only_its_own_body() {
     assert_eq!(guest.ash_pile_source(later), None);
 }
 
+#[test]
+fn a_reset_does_not_remove_a_guest_pile_through_a_placed_actor() {
+    let f = fixture();
+    let mut guest = game(&f);
+    let own = FormId(0xFF80_0000);
+    guest.world.place_as(own, FormId(GOO), Some(FormId(CELL)), [0.0; 3], [0.0; 3]).unwrap();
+    guest.extra.entry(own).or_default().ash_pile_source = Some(RAIDER_REF);
+    guest.extra.entry(RAIDER_REF).or_default().ash_pile = Some(own);
+    assert!(guest.follow_critical_stage(RAIDER_REF, 4));
+    assert_eq!(guest.put_back_critical_marks(own), [RAIDER_REF]);
+    assert!(!guest.culled(RAIDER_REF));
+    assert!(!guest.world.peek(own).unwrap().deleted());
+    assert_eq!(guest.ash_pile_source(own), Some(RAIDER_REF));
+    assert_eq!(guest.extra[&RAIDER_REF].ash_pile, Some(own));
+}
+
 /// The host loaded a save from before the kill: its stream starts again and says nothing of
 /// the stage or the pile, so the guest puts both back first. When the host still has them
 /// (a lost link), they come again and hold as before.

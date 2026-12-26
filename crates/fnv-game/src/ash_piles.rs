@@ -183,9 +183,11 @@ impl Game<'_> {
         let marks: Vec<CriticalMark> = self.critical_marks().into_iter().filter(|m| m.reference < own).collect();
         for m in &marks {
             if m.stage != 0 {
-                self.follow_critical_stage(m.reference, 0);
+                // Clear the stage here. Only the pile's own entry below can authorize deletion.
+                self.script_looks.stop_all(m.reference);
+                self.change_critical_stage(m.reference, 0);
             }
-            // A pile whose actor was in no stage.
+            // This includes a pile whose actor was in no stage.
             if self.ash_pile_source(m.reference).is_some() {
                 if let Some(e) = m.source.and_then(|s| self.extra.get_mut(&s)).filter(|e| e.ash_pile == Some(m.reference)) {
                     e.ash_pile = None;
