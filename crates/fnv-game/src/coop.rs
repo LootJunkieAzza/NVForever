@@ -1035,6 +1035,9 @@ pub struct Character {
     /// (`crate::coop_questlines::QuestSync`): they go with it to every host.
     #[serde(skip_serializing_if = "crate::coop_questlines::QuestSync::is_empty", default)]
     pub quest_sync: crate::coop_questlines::QuestSync,
+    /// What it was paid of its hosts' awards (`crate::coop_rewards::CoopAwards`): with its XP.
+    #[serde(skip_serializing_if = "crate::coop_rewards::CoopAwards::is_empty", default)]
+    pub coop_awards: crate::coop_rewards::CoopAwards,
 }
 
 impl Character {
@@ -1062,6 +1065,7 @@ impl Character {
             character_id: p.character_id,
             claims: p.claims.clone(),
             quest_sync: p.quest_sync.clone(),
+            coop_awards: p.coop_awards.clone(),
         }
     }
 }
@@ -1092,6 +1096,7 @@ impl Character {
         p.character_id = self.character_id;
         p.claims = self.claims.clone();
         p.quest_sync = self.quest_sync.clone();
+        p.coop_awards = self.coop_awards.clone();
     }
 }
 
@@ -1226,6 +1231,7 @@ impl Game<'_> {
     /// The host's quest view and ended quests are forgotten: this game is no guest now.
     pub fn coop_forget_host_quests(&mut self) {
         self.guest_wrote.clear();
+        self.guest_tool_wrote.clear();
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
@@ -1268,9 +1274,10 @@ impl Game<'_> {
     }
 
     /// A guest's: the host's story for a script running as `inst`, when it reads the
-    /// host's ([`HostStory`]: a guest's game, a placed reference's script).
+    /// host's ([`HostStory`]: a guest's game, a placed reference's script, a quest weapon's
+    /// (`crate::coop_quest_tools`), or anything while [`Game::reads_host`]).
     pub fn host_story(&self, inst: Option<crate::game::InstKey>) -> Option<&HostStory> {
-        (self.coop_guest && matches!(inst, Some(crate::game::InstKey::Ref { .. }))).then_some(&self.coop_host_story)
+        (self.coop_guest && (self.reads_host || matches!(inst, Some(crate::game::InstKey::Ref { .. })) || self.guest_tool(inst))).then_some(&self.coop_host_story)
     }
 
     /// Player `slot` (2–4), when the game has one.
