@@ -382,7 +382,7 @@ pub struct SharedSaves {
     last_at: Option<f64>,
     /// The host's all-down watch: since when everyone is down, and when the reload was told.
     down_since: Option<f64>,
-    told_at: Option<f64>,
+    told_at: Option<(f64, PathBuf)>,
     loaded: bool,
     told_no_save: bool,
     /// A guest's watch while down alone: since when, and whether it loaded or said so.
@@ -456,6 +456,17 @@ impl SharedSaves {
 
     /// The host's watch, each frame: `all_down` now, at `now` (seconds).
     pub fn down(&mut self, all_down: bool, now: f64) -> DownStep {
+        // Guests can disappear or respawn as soon as they hear the order.
+        // Finish that same reload before considering a change of roster.
+        if let Some((t, path)) = &self.told_at {
+            if now - t < RELOAD_DELAY {
+                return DownStep::Wait;
+            }
+            let path = path.clone();
+            self.told_at = None;
+            self.loaded = true;
+            return DownStep::Load(path);
+        }
         if !all_down {
             self.down_since = None;
             self.told_at = None;
@@ -474,17 +485,8 @@ impl SharedSaves {
             self.told_no_save = true;
             return DownStep::NoSave;
         };
-        match self.told_at {
-            None => {
-                self.told_at = Some(now);
-                DownStep::TellReload
-            }
-            Some(t) if now - t >= RELOAD_DELAY => {
-                self.loaded = true;
-                DownStep::Load(path)
-            }
-            Some(_) => DownStep::Wait,
-        }
+        self.told_at = Some((now, path));
+        DownStep::TellReload
     }
 }
 
@@ -1641,6 +1643,18 @@ mod tests {
         assert_eq!(s.down(true, 20.0 + DOWN_HOLD + 0.1), DownStep::Wait, "the message goes out first");
         assert_eq!(s.down(true, 20.0 + DOWN_HOLD + RELOAD_DELAY), DownStep::Load(path("shared.nvs")));
         assert_eq!(s.down(true, 30.0), DownStep::Wait, "once");
+    }
+
+    #[test]
+    fn the_host_finishes_the_reload_it_announced_even_if_the_last_guest_leaves() {
+        let mut s = SharedSaves::default();
+        s.saved(&path("shared.nvs"), false, 0.0);
+        assert_eq!(s.down(true, 0.0), DownStep::Wait);
+        assert_eq!(s.down(true, DOWN_HOLD), DownStep::TellReload);
+        assert_eq!(s.down(false, DOWN_HOLD + 0.1), DownStep::Wait);
+        s.saved(&path("later.nvs"), false, DOWN_HOLD + 0.2);
+        assert_eq!(s.down(false, DOWN_HOLD + RELOAD_DELAY), DownStep::Load(path("shared.nvs")));
+        assert_eq!(s.down(false, DOWN_HOLD + 1.0), DownStep::Wait);
     }
 
     #[test]
