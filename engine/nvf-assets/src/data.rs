@@ -178,6 +178,14 @@ impl GameData {
 /// `metalarmor\farmor_em.dds`; [observed: `fnvtool bsa list` over every archive of a stock
 /// Steam install, #8611 and #6069]), so such a gap says nothing about the player's archive,
 /// and saying it would also use up the one note a damaged archive gets later in the run.
+///
+/// Nor is one any mod's mesh names (#9485): a mod's mesh or material asks for maps the mod
+/// did not ship (`metallamp01_m.dds`, `nv_noso_ranchhouse01_m.dds`), which a stock archive
+/// with that folder never held [observed: `fnvtool bsa list` over a stock install's
+/// `Fallout - Textures.bsa` and `Textures2.bsa`, #9485]. Such a texture gets only its
+/// per-file line. What is left is a texture no mesh named so far (a record's, an
+/// interface's), which the stock archives are expected to hold [hypothesis]. A list of the
+/// stock archives' files would tell more, but is the game's data and is not shipped.
 pub fn note_absent(data: &GameData, path: &str) -> Option<String> {
     note_lacking(data.vfs.archive_lacking(path)?, path)
 }
@@ -189,7 +197,8 @@ fn note_lacking(archive: &str, path: &str) -> Option<String> {
     }
     // A mesh path is never a texture's key (`texture_namers` keeps `textures\…` paths), so
     // only textures are passed over here.
-    if crate::texture_namers::named_by(path).base_only() {
+    let named = crate::texture_namers::named_by(path);
+    if named.base_only() || named.other {
         return None;
     }
     static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -293,7 +302,8 @@ mod tests {
 
     /// #8611: a texture only the base game's meshes name, missing from a stock archive that
     /// has its folder, does not draw the "Reinstall the archive" note, nor use up the one
-    /// note per archive; one a mod's mesh names, or that no mesh named (a record's), does.
+    /// note per archive; nor (#9485) does one a mod's mesh names; one no mesh named (a
+    /// record's) does.
     #[test]
     fn a_texture_only_base_meshes_name_does_not_blame_the_archive() {
         let base_only = "textures\\t8611\\memorial\\memorial01_em.dds";
@@ -303,9 +313,12 @@ mod tests {
         crate::texture_namers::note([mod_named], true);
         crate::texture_namers::note([mod_named], false);
         assert_eq!(note_lacking("Fallout - Textures.bsa", base_only), None, "the base game's own dangling name");
-        assert_eq!(note_lacking("Fallout - Textures.bsa", mod_named).as_deref(), Some("Fallout - Textures.bsa"), "not used up by the base-only gap");
-        assert_eq!(note_lacking("Fallout - Textures.bsa", unnamed), None, "once per archive");
-        assert_eq!(note_lacking("fallout - textures2.bsa", unnamed).as_deref(), Some("fallout - textures2.bsa"), "named by no mesh");
+        assert_eq!(note_lacking("Fallout - Textures.bsa", mod_named), None, "a mod's mesh names it (#9485)");
+        let mod_only = "textures\\t8611\\clutter\\metallamp01_m.dds";
+        crate::texture_namers::note([mod_only], false);
+        assert_eq!(note_lacking("Fallout - Textures.bsa", mod_only), None, "only a mod's mesh names it (#9485)");
+        assert_eq!(note_lacking("Fallout - Textures.bsa", unnamed).as_deref(), Some("Fallout - Textures.bsa"), "named by no mesh, not used up by the gaps above");
+        assert_eq!(note_lacking("Fallout - Textures.bsa", "textures\\t8611\\other.dds"), None, "once per archive");
         assert_eq!(note_lacking("Mod.bsa", mod_named), None, "not a base archive");
     }
 

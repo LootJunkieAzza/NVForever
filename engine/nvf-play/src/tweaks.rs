@@ -12,6 +12,7 @@
 //! made after the settings are read, and again for a loaded save); the engine's own
 //! modules read the rest from the resource.
 
+use fnv_extender::traits::*;
 use crate::script::ScriptState;
 use crate::settings::{add_choice_list, add_setting, choice_index, choice_of, choice_part, ChoiceList, Setting, Slider};
 use bevy::prelude::*;
@@ -44,12 +45,40 @@ const GAME_SOUND: &str = "(the game's own)";
 /// The plugins' interface sounds by Editor ID (those starting `UI`), sorted, after
 /// [`GAME_SOUND`]: what a sound list of the Tweaks tab offers.
 fn sound_names(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.get_resource::<crate::sfx::Sfx>().map(|s| s.forms.sounds.values().filter_map(|x| x.edid.clone()).filter(|e| e.starts_with("UI")).collect()).unwrap_or_default();
+    // The settings page asks for these several times a frame while it is open, and the
+    // walk over every SOUN costs about 0.35 ms: it is redone only when the sounds changed
+    // ([`UiSoundNames`]).
+    let sfx = w.get_resource_ref::<crate::sfx::Sfx>();
+    let changed = sfx.as_ref().map(|s| (s.last_changed().get(), s.forms.sounds.len()));
+    if let (Some(cache), Some(changed)) = (w.get_resource::<UiSoundNames>(), changed) {
+        if let Ok(mut kept) = cache.0.lock() {
+            if let Some((_, names)) = kept.as_ref().filter(|(at, _)| *at == changed) {
+                return names.clone();
+            }
+            let names = ui_sound_names(sfx.as_deref());
+            *kept = Some((changed, names.clone()));
+            return names;
+        }
+    }
+    ui_sound_names(sfx.as_deref())
+}
+
+/// [`sound_names`] worked out from the sounds as they are.
+fn ui_sound_names(sfx: Option<&crate::sfx::Sfx>) -> Vec<String> {
+    let mut v: Vec<String> = sfx.map(|s| s.forms.sounds.values().filter_map(|x| x.edid.clone()).filter(|e| e.starts_with("UI")).collect()).unwrap_or_default();
     v.sort();
     v.dedup();
     v.insert(0, GAME_SOUND.to_string());
     v
 }
+
+/// [`sound_names`] as last worked out, with the change tick of [`crate::sfx::Sfx`] and the
+/// number of its sounds it was worked out at.
+#[derive(Resource, Default)]
+struct UiSoundNames(std::sync::Mutex<Option<KeptSoundNames>>);
+
+/// (change tick, number of sounds) of [`crate::sfx::Sfx`], and the names worked out then.
+type KeptSoundNames = ((u32, usize), Vec<String>);
 
 /// A chosen name as kept: empty for [`GAME_SOUND`].
 fn sound_kept(name: &str) -> String {
@@ -75,14 +104,6 @@ pub struct TweakSettings {
     pub no_location_popup: bool,
     /// `bRemoveQuestObjectiveAddedText`: no list of new objectives on the HUD.
     pub no_objective_popup: bool,
-    /// `bDisableFastTravel`: fast travel is always refused.
-    pub disable_fast_travel: bool,
-    /// `bMidairFastTravel`: fast travel is not refused for being in the air.
-    pub midair_fast_travel: bool,
-    /// `bFastTravelWithEnemiesNearby`: fast travel is not refused for enemies nearby.
-    pub fast_travel_enemies_nearby: bool,
-    /// `bFastTravelOverencumbered`: fast travel is not refused for carrying too much.
-    pub fast_travel_overencumbered: bool,
     /// `bNoRedCrosshairOnEnemies`: the crosshair does not turn red over a hostile actor.
     pub no_red_crosshair: bool,
     /// `bHideEnemyMarkers`: hostile actors are not shown on the compass.
@@ -840,10 +861,6 @@ impl Default for TweakSettings {
             no_quest_failed_popup: false,
             no_location_popup: false,
             no_objective_popup: false,
-            disable_fast_travel: false,
-            midair_fast_travel: false,
-            fast_travel_enemies_nearby: false,
-            fast_travel_overencumbered: false,
             no_red_crosshair: false,
             hide_enemy_markers: false,
             no_combat_music: false,
@@ -1123,27 +1140,55 @@ pub fn tweaks(world: &World) -> TweakSettings {
     world.get_resource::<TweakSettings>().cloned().unwrap_or_default()
 }
 
+struct TweakSwitch {
+    key: &'static str,
+    label: &'static str,
+    note: &'static str,
+    get: fn(&World) -> bool,
+    set: fn(&mut World, bool),
+}
+
+#[inline(never)]
+fn get_tweak_bool(w: &World, read: fn(&TweakSettings) -> bool) -> bool {
+    w.get_resource::<TweakSettings>().is_some_and(read)
+}
+
+#[inline(never)]
+fn set_tweak_bool(w: &mut World, on: bool, write: fn(&mut TweakSettings, bool)) {
+    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+        write(&mut t, on);
+    }
+}
+
+#[inline(never)]
+fn add_tweak_switch(app: &mut App, s: &'static TweakSwitch) {
+    add_setting(
+        app,
+        Setting {
+            key: s.key,
+            group: GROUP,
+            label: s.label,
+            note: s.note,
+            switches: "",
+            get: s.get,
+            set: s.set,
+            slider: None,
+        },
+    );
+}
+
 /// An on/off row of the Tweaks tab for the field `$($f).+` of [`TweakSettings`].
 macro_rules! switch {
-    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {
-        add_setting(
-            $app,
-            Setting {
-                key: concat!("tweak-", $key),
-                group: GROUP,
-                label: $label,
-                note: $note,
-                switches: "",
-                get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.$($f).+),
-                set: |w, on| {
-                    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                        t.$($f).+ = on;
-                    }
-                },
-                slider: None,
-            },
-        )
-    };
+    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {{
+        const DEF: TweakSwitch = TweakSwitch {
+            key: concat!("tweak-", $key),
+            label: $label,
+            note: $note,
+            get: |w| get_tweak_bool(w, |t| t.$($f).+),
+            set: |w, on| set_tweak_bool(w, on, |t, v| t.$($f).+ = v),
+        };
+        add_tweak_switch($app, &DEF)
+    }};
 }
 
 /// The S.P.E.C.I.A.L. total of choice `i`, and back.
@@ -1279,6 +1324,7 @@ impl Plugin for TweaksPlugin {
         crate::save::add_save_hook(app, ITEM_PLACES_SAVE_HOOK);
         crate::save::add_save_hook(app, HIDE_HUD_SAVE_HOOK);
         app.init_resource::<TweakSettings>()
+            .init_resource::<UiSoundNames>()
             .init_resource::<ItemPlaces>()
             .add_systems(Startup, read_help_console_label)
             .add_systems(PostStartup, apply_modular_stewie_inis.before(crate::settings::apply_stored))
@@ -1346,10 +1392,10 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-location-popup", "No Location Banner", "Discovering a place puts up no banner; it is still marked on the map. (Stewie's Tweaks bNoLocationPopup)", no_location_popup);
         switch!(app, "no-objective-popup", "No Objective List", "New and completed quest objectives are not listed on the HUD. (Stewie's Tweaks bRemoveQuestObjectiveAddedText)", no_objective_popup);
         // ---- fast travel ----
-        switch!(app, "disable-fast-travel", "No Fast Travel", "Fast travel is always refused. (Stewie's Tweaks bDisableFastTravel)", disable_fast_travel);
-        switch!(app, "midair-fast-travel", "Fast Travel in the Air", "Being in the air does not stop fast travel. (Stewie's Tweaks bMidairFastTravel)", midair_fast_travel);
-        switch!(app, "fast-travel-enemies", "Fast Travel Near Enemies", "Enemies nearby do not stop fast travel. (Stewie's Tweaks bFastTravelWithEnemiesNearby)", fast_travel_enemies_nearby);
-        switch!(app, "fast-travel-encumbered", "Fast Travel Encumbered", "Carrying too much does not stop fast travel, as with Long Haul. (Stewie's Tweaks bFastTravelOverencumbered)", fast_travel_overencumbered);
+        switch!(app, "disable-fast-travel", "No Fast Travel", "Fast travel is always refused. (Stewie's Tweaks bDisableFastTravel)", game.disable_fast_travel);
+        switch!(app, "midair-fast-travel", "Fast Travel in the Air", "Being in the air does not stop fast travel. (Stewie's Tweaks bMidairFastTravel)", game.midair_fast_travel);
+        switch!(app, "fast-travel-enemies", "Fast Travel Near Enemies", "Enemies nearby do not stop fast travel. (Stewie's Tweaks bFastTravelWithEnemiesNearby)", game.fast_travel_enemies_nearby);
+        switch!(app, "fast-travel-encumbered", "Fast Travel Encumbered", "Carrying too much does not stop fast travel, as with Long Haul. (Stewie's Tweaks bFastTravelOverencumbered)", game.fast_travel_overencumbered);
         // ---- HUD ----
         switch!(app, "no-red-crosshair", "No Red Crosshair", "The crosshair keeps its colour over hostile actors. (Stewie's Tweaks bNoRedCrosshairOnEnemies)", no_red_crosshair);
         switch!(app, "hide-enemy-markers", "No Enemies on the Compass", "Hostile actors are left off the compass. (Stewie's Tweaks bHideEnemyMarkers)", hide_enemy_markers);
@@ -2228,7 +2274,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-companion-item-damage", "No Companion Item Damage", "The companions' weapons do not wear with use. (Stewie's Tweaks bNoCompanionItemDamage)", game.no_companion_item_damage);
         switch!(app, "modding-needs-skill", "Weapon Mods Need the Skill", "A weapon can be modded only by a player who meets its skill requirement. (Stewie's Tweaks bWeaponModdingSkillRequirement)", game.modding_needs_skill);
         switch!(app, "planting-needs-skill", "Planting Grenades Needs the Skill", "A grenade or mine placed in someone's pocket goes live only if the player meets its skill requirement. (Stewie's Tweaks bPlantingLiveGrenadesRequiresWeaponSkill)", game.planting_needs_skill);
-        switch!(app, "travel-costs-bottle", "Fast Travel Costs a Nuka-Cola", "Each fast travel takes a Nuka-Cola Quantum, Quartz or Victory, and is refused without one. (Stewie's Tweaks bFastTravelCostsSpecialNukaBottles)", game.travel_costs_bottle);
+        switch!(app, "travel-costs-bottle", "Fast Travel Costs a Bottle", "Each fast travel takes one of three rare bottled drinks, and is refused without one; the refusal names them. (Stewie's Tweaks bFastTravelCostsSpecialNukaBottles)", game.travel_costs_bottle);
         switch!(app, "jump-swims-up", "Jump Swims Upwards", "Holding Jump under water swims up, at the walking stroke's speed. (Stewie's Tweaks bJumpSwimsUpwards)", jump_swims_up);
         switch!(app, "armor-sinks", "Armour Causes Sinking", "Medium and heavy body armour pull the player down in water (heavy faster). (Stewie's Tweaks bArmorCausesSinking)", game.armor_sinks);
         switch!(app, "remember-pin-health", "Remember Bobby Pin Wear", "The bobby pin keeps its wear from one lock to the next, kept in the save. (Stewie's Tweaks bRememberBobbyPinHealth)", game.remember_pin_health);
@@ -3118,7 +3164,7 @@ fn keys(
             let tab = tab.unwrap_or(pip.tabs[page.index()]);
             pip.open_at = Some((page, tab));
             inventory.write(crate::menu::OpenInventory);
-            info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.title(), page.tabs()[tab]);
+            info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.log_title(), page.log_tab(tab));
         }
     }
     if input.just_pressed(Control::SmoothCamera) {
@@ -3183,7 +3229,7 @@ pub fn healing_barred(rt: &mut crate::script::Runtime, sim: &mut crate::sim::Sim
         return false;
     }
     let gains = crate::script::with_world(rt, sim, |rt| rt.game.aid_preview(fnv_sim::FormId::PLAYER_REF, item));
-    gains.iter().any(|&(av, amount)| amount > 0.0 && (av == fnv_game::actor_values::HEALTH || fnv_game::actor_values::LIMB_CONDITIONS.contains(&av)))
+    gains.iter().any(|&(av, amount)| amount > 0.0 && (av == fnv_game::actor_values::HEALTH || av == fnv_game::item_text::ALL_LIMBS || fnv_game::actor_values::LIMB_CONDITIONS.contains(&av)))
 }
 
 /// Apply recognized modular Stewie Tweaks overrides (`Data\NVSE\Plugins\Tweaks\INIs\*.ini`)
@@ -3210,10 +3256,6 @@ pub fn apply_modular_overrides_to_settings(overrides: &fnv_game::stewie_inis::St
     bool_tweak!("bNoQuestFailedPopup", no_quest_failed_popup);
     bool_tweak!("bNoLocationPopup", no_location_popup);
     bool_tweak!("bRemoveQuestObjectiveAddedText", no_objective_popup);
-    bool_tweak!("bDisableFastTravel", disable_fast_travel);
-    bool_tweak!("bMidairFastTravel", midair_fast_travel);
-    bool_tweak!("bFastTravelWithEnemiesNearby", fast_travel_enemies_nearby);
-    bool_tweak!("bFastTravelOverencumbered", fast_travel_overencumbered);
     bool_tweak!("bNoRedCrosshairOnEnemies", no_red_crosshair);
     bool_tweak!("bHideEnemyMarkers", hide_enemy_markers);
     bool_tweak!("bDisableCombatMusic", no_combat_music);
@@ -3631,7 +3673,7 @@ mod tests {
         assert_eq!(t.game, Tweaks::default());
         assert!(!t.game.npc_weapon_mods);
         assert_eq!(t.game.xp_multiplier, 1.0);
-        assert!(!t.no_karma_messages && !t.disable_fast_travel && !t.keep_chosen_ammo);
+        assert!(!t.no_karma_messages && !t.game.disable_fast_travel && !t.keep_chosen_ammo);
         assert!(!t.breath_activate && !t.jump_ap_danger_only && !t.jump_without_enough_ap);
         assert!(!t.game.sync_categories && t.game.prevent_switch_when_emptying_category);
         assert!(!t.game.no_lock_encounter_zone_levels);
@@ -4162,6 +4204,35 @@ mod tests {
         assert_eq!(app.world().resource::<TweakSettings>().discovered_sound, "UILockpickingCylinderSqueakA");
     }
 
+    #[test]
+    fn sound_list_names_are_kept_until_the_sounds_change() {
+        use fnv_combat::fx::{FxForms, Sound};
+        use fnv_sim::FormId;
+        let sound = |edid: &str| Sound { edid: Some(edid.to_string()), ..Default::default() };
+        let mut forms = FxForms::default();
+        forms.sounds.insert(FormId(0x10), sound("UIZeta"));
+        forms.sounds.insert(FormId(0x11), sound("UIAlpha"));
+        forms.sounds.insert(FormId(0x12), sound("NPCHumanFootstep"));
+        let mut app = App::new();
+        app.add_plugins(TweaksPlugin);
+        app.insert_resource(crate::sfx::Sfx::new(forms));
+        let want = |names: &[&str]| std::iter::once(GAME_SOUND).chain(names.iter().copied()).map(String::from).collect::<Vec<_>>();
+        assert_eq!(sound_names(app.world()), want(&["UIAlpha", "UIZeta"]));
+        assert_eq!(sound_names(app.world()), want(&["UIAlpha", "UIZeta"]), "kept");
+        assert_eq!(sound_names(app.world()), ui_sound_names(app.world().get_resource::<crate::sfx::Sfx>()), "the same as worked out afresh");
+
+        // A sound added in the same tick: the count tells.
+        app.world_mut().resource_mut::<crate::sfx::Sfx>().forms.sounds.insert(FormId(0x13), sound("UIMiddle"));
+        assert_eq!(sound_names(app.world()), want(&["UIAlpha", "UIMiddle", "UIZeta"]));
+        // One changed in a later tick: the tick tells.
+        app.world_mut().increment_change_tick();
+        app.world_mut().resource_mut::<crate::sfx::Sfx>().forms.sounds.insert(FormId(0x10), sound("UIOmega"));
+        assert_eq!(sound_names(app.world()), want(&["UIAlpha", "UIMiddle", "UIOmega"]));
+        // No sounds at all: only the game's own.
+        app.world_mut().remove_resource::<crate::sfx::Sfx>();
+        assert_eq!(sound_names(app.world()), want(&[]));
+    }
+
     /// Build a playing app with two carried weapons (`W1` equipped, `W2` carried) and
     /// bindings for `LastWeapon` (X) and `DropWeapon` (G).
     fn drink_tweak_app() -> (App, fnv_sim::FormId, fnv_sim::FormId) {
@@ -4221,6 +4292,7 @@ mod tests {
         app.insert_resource(IdleHold {
             added: None,
             frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+            ..Default::default()
         });
         control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::LastWeapon, true);
         app.update();
@@ -4264,6 +4336,7 @@ mod tests {
         app.insert_resource(IdleHold {
             added: None,
             frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+            ..Default::default()
         });
         control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::DropWeapon, true);
         app.update();
