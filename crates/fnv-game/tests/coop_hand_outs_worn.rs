@@ -318,19 +318,48 @@ fn gear_counts(g: &mut Game) -> (i32, i32, i32) {
 }
 
 #[test]
-fn a_second_stages_earned_cells_survive_the_return_of_the_loan() {
+fn a_loan_does_not_cancel_an_equal_unclaimed_hand_out() {
     let f = add_on();
     for load in [false, true] {
         let mut g = stripped_unsynced(&f);
         lend(&mut g, &f);
+        g.player.quest_sync.on = Some(true);
+        // This quest's unique items are allowed, but this stage was missed.
+        g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage: STAGE + 2, line: None });
+        let gift = Gift { batch: 2, item: LENT_CELLS, count: 25, quest: Some(ADD_ON_QUEST), stage: Some(STAGE + 1) };
+        assert_eq!(take(&mut g, &[gift]), [25]);
+        let mut g = if load { reloaded(&f, &g) } else { g };
+        assert_eq!(count(&mut g, LENT_CELLS), 50);
+        assert_eq!(g.coop_check_out(STRIP), 1);
+        assert_eq!(saved(&g).sim.refs[&ME].inventory.as_ref().unwrap().count(LENT_CELLS), 0);
+    }
+}
+
+#[test]
+fn a_second_stages_earned_cells_survive_the_return_of_the_loan() {
+    let f = add_on();
+    for (load, spend, exit) in [(false, 0, 0), (true, 0, 0), (false, 0, 1), (true, 0, 2), (true, 5, 0), (false, 5, 1), (true, 5, 2)] {
+        let mut g = stripped_unsynced(&f);
+        lend(&mut g, &f);
+        if spend > 0 {
+            g.world.remove_item(ME, LENT_CELLS, spend).unwrap();
+        }
         g.player.quest_sync.on = Some(true);
         let stage = STAGE + 1;
         g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage, line: None });
         let gift = Gift { batch: 2, item: LENT_CELLS, count: 7, quest: Some(ADD_ON_QUEST), stage: Some(stage) };
         assert_eq!(take(&mut g, &[gift]), [7]);
         let mut g = if load { reloaded(&f, &g) } else { g };
-        assert_eq!(count(&mut g, LENT_CELLS), 32);
-        assert_eq!(g.coop_check_out(STRIP), 1);
+        assert_eq!(count(&mut g, LENT_CELLS), 32 - spend);
+        match exit {
+            0 => assert_eq!(g.coop_check_out(STRIP), 1),
+            1 => assert_eq!(g.coop_check_out_on_leave(), (1, false)),
+            _ => {
+                g.coop_guest = false;
+                assert_eq!(g.coop_check_out_all(), 1);
+            }
+        }
+        assert_eq!(g.coop_check_out(STRIP), 0);
         assert_eq!(count(&mut g, LENT_CELLS), 7);
         assert_eq!(saved(&g).sim.refs[&ME].inventory.as_ref().unwrap().count(LENT_CELLS), 7);
     }
