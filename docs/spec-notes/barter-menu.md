@@ -192,6 +192,10 @@ screen's height):
   engine; not yet captured with a parity probe. Excluded from both player and merchant
   lists regardless of item value or Quest Item flag; keys remain listed in the Pip-Boy
   inventory (`Keyring` folder) and in container/pickpocket menus].
+- **What a script adds to a merchant's container** is offered though the container's cell
+  was never loaded: it joins the base's own stock (`vendor_added_stock_tests.rs`, #10010).
+  Quest items and keys in a merchant's stock are logged as barter opens, with the reason
+  they are not listed (`MenuModel::unlisted_stock`) [design].
 - **Restocking** on two days of the week [documented: "Merchant Restocking"] is the
   simulation's (`fnv-sim` merchant restock days), not the menu's.
 - **The menu's code** for `MenuMode` is 1053 [hypothesis: the GECK wiki's list as
