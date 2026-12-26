@@ -2364,6 +2364,11 @@ impl PlayerBody {
         self.body.as_ref().is_some_and(|b| b.third.animator.layers.iter().any(|l| l.tag == TAG_LAND && !l.finished()))
     }
 
+    /// In the air long enough for the jump loop (JIP's play-group event, `anim_state`).
+    pub fn falling(&self) -> bool {
+        self.motion.falling
+    }
+
     /// The rigs built with their animators and any held weapon's own idle/free material
     /// clip + elapsed clock (`actor_materials::pose_player`) [design].
     pub(crate) fn material_rigs(&self) -> Vec<MaterialRig<'_>> {

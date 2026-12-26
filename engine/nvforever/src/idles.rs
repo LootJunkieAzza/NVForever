@@ -1388,12 +1388,15 @@ pub fn drive(
     for h in &held {
         game.set_held_weapon(FormId(h.reference), Some(h.weapon));
     }
-    for (_, v, _, _, _, hold) in &actors {
-        if let Some(h) = hold {
-            // GetAnimAction's drawing and putting away: `anim_state.rs`.
-            game.set_weapon_out(FormId(v.0), h.anim.stage == Stage::Drawn);
+    // With the world in place: a change runs the draw and holster handlers (#10037).
+    with_world(game, &mut |game| {
+        for (_, v, _, _, _, hold) in &actors {
+            if let Some(h) = hold {
+                // GetAnimAction's drawing and putting away: `anim_state.rs`.
+                game.set_weapon_out(FormId(v.0), h.anim.stage == Stage::Drawn);
+            }
         }
-    }
+    });
     // Who is in a conversation, and their part in it (talking gestures).
     let talk_parts = game.talk_parts();
     // Scripts' StopIdle and ForceStopIdle (`fnv_extender::nvse_plugins`).

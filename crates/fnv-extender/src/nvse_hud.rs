@@ -104,6 +104,8 @@ impl NvseHudOwn for Game<'_> {
             let already_fired = self.showoff.unholster_pending.remove(&a).is_some();
             if !was && out && !already_fired {
                 self.showoff_on_weapon_unholster(a);
+            } else if was && !out {
+                self.showoff_on_weapon_holster(a);
             }
             self.extra.entry(a).or_default().weapon_out = out;
             if ask {
@@ -234,6 +236,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // [documented: holsters a weapon that is out] IsWeaponOut reads 0 in the same frame
         // [observed: controls1]; an actor SetWeaponOut 1 holds drawn draws again.
         "holsterweapon" => {
+            if g.extra.get(&who).is_some_and(|e| e.weapon_out) {
+                g.showoff_on_weapon_holster(who);
+            }
             g.extra.entry(who).or_default().weapon_out = false;
             g.showoff.unholster_pending.remove(&who);
             g.hud.weapon_due.remove(&who);

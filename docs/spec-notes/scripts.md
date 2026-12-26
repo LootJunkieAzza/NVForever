@@ -188,7 +188,9 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   of Project Nevada 2.5's and Unofficial Patch NVSE Plus 1.7.3's compiled scripts beside
   their source, each name with one code in every unit that has it]; 167 PipBoy, 178
   PipBoyChild [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum], matching
-  `schemas/fnv/gameplay.json`'s `AttackAnimation`).
+  `schemas/fnv/gameplay.json`'s `AttackAnimation`; 229 JumpLand, 236–239 JumpLoopForward,
+  Backward, Left and Right, 241–244 JumpLandForward, Backward, Left and Right
+  [documented: https://geckwiki.com/index.php?title=AnimGroups]).
 - **enum, form type**: GetIsObjectType's parameter, stored as an animation group is
   (xEdit's `ptFormType`). 27 Container [observed: Project Nevada - Core.esm 2.5,
   `obj.GetIsObjectType Container` compiled to `B1 11 04 00 01 00 1B 00`; no shipped unit

@@ -3202,8 +3202,20 @@ end
 #[test]
 fn idle_and_pipboy_anim_group_names_compile_with_expected_codes() {
     // DynamicIdle: see scripts.md section 2.4. PipBoy groups [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum].
+    // The jumps [documented: GECK wiki AnimGroups].
     let t = table();
-    for (group, code) in [("DynamicIdle", 1u16), ("Idle", 0), ("SpecialIdle", 2), ("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
+    for (group, code) in [
+        ("DynamicIdle", 1u16),
+        ("Idle", 0),
+        ("SpecialIdle", 2),
+        ("PipBoy", 167u16),
+        ("PipBoyChild", 178u16),
+        ("JumpLand", 229),
+        ("JumpLoopForward", 236),
+        ("JumpLoopRight", 239),
+        ("JumpLandForward", 241),
+        ("JumpLandRight", 244),
+    ] {
         let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
         assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
         assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);

@@ -3813,10 +3813,11 @@ fn arm_sway_turn(amp: f32, t: f32, period: f32) -> [f32; 2] {
 
 /// Tell the script runtime whether the player's weapon is out (`IsWeaponOut`): drawn and
 /// in hand, as the body reports it [documented: the value changes when the weapon is
-/// attached to the weapon node, catalogue notes of IsWeaponOut].
-fn weapon_state(anim: Res<WeaponAnim>, mut script: Option<ResMut<ScriptState>>) {
+/// attached to the weapon node, catalogue notes of IsWeaponOut]. With the world in place:
+/// a change runs the draw and holster handlers, which read the weapon equipped (#10037).
+fn weapon_state(anim: Res<WeaponAnim>, mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>) {
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        rt.game.set_weapon_out(FormId::PLAYER_REF, anim.ready);
+        with_world(rt, &mut sim, |rt| rt.game.set_weapon_out(FormId::PLAYER_REF, anim.ready));
     }
 }
 
@@ -3885,6 +3886,7 @@ pub fn bridge_player_anim_state(
         action,
         moving,
         group,
+        jump: prev.jump,
         iron_sights,
         throwing: prev.throwing,
         mine: prev.mine,
