@@ -7040,7 +7040,7 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     }
     r.crippled |= !blast_limbs(rt, sim, FormId::PLAYER_REF, info, blast, &r).is_empty();
     stats.player_damage += r.dealt as f32;
-    info!("combat: {by} hits the player for {:.1}, health {:.0}/{:.0}", r.dealt, r.health, r.max_health);
+    info!("combat: {by} hits the player for {:.1}, health {}/{:.0}", r.dealt, fnv_game::combat::health_text(r.health), r.max_health);
     if !r.immune && r.dealt > 0.0 {
         feedback.player_hurt.push((r.dealt as f32, r.max_health as f32));
     }
@@ -7604,14 +7604,14 @@ fn melee(
             }
             match r {
                 Some(r) => info!(
-                    "combat: {}{} hits {target} on {} for {:.1} (DT {:.0}{}), health {:.0}/{:.0}, knockback {push:.0}",
+                    "combat: {}{} hits {target} on {} for {:.1} (DT {:.0}{}), health {}/{:.0}, knockback {push:.0}",
                     w.edid.as_deref().unwrap_or("?"),
                     if power.is_some() { " power attack" } else { "" },
                     bp.as_ref().and_then(|b| b.name.as_deref()).unwrap_or("the body"),
                     r.dealt,
                     d.dt,
                     crit_note(&a, &d),
-                    r.health,
+                    fnv_game::combat::health_text(r.health),
                     r.max_health
                 ),
                 None => info!("combat: melee hit {target} for {:.1} (no script runtime: not applied)", d.dealt),
@@ -8145,7 +8145,7 @@ fn actor_attacks(
         }
         if b.target != FormId::PLAYER_REF {
             if let Some(r) = r {
-                info!("combat: {} strikes {} with {} for {:.1}, health {:.0}/{:.0}", b.attacker, b.target, w.edid.as_deref().unwrap_or("?"), r.dealt, r.health, r.max_health);
+                info!("combat: {} strikes {} with {} for {:.1}, health {}/{:.0}", b.attacker, b.target, w.edid.as_deref().unwrap_or("?"), r.dealt, fnv_game::combat::health_text(r.health), r.max_health);
             }
         }
     }
@@ -9160,11 +9160,11 @@ fn fly(
                     }
                 }
                 info!(
-                    "combat: blast {} on {target} at {:.0}: {:.1} health damage, health {:.0}/{:.0}{}",
+                    "combat: blast {} on {target} at {:.0}: {:.1} health damage, health {}/{:.0}{}",
                     x.edid.as_deref().unwrap_or("?"),
                     b.distance,
                     r.dealt,
-                    r.health,
+                    fnv_game::combat::health_text(r.health),
                     r.max_health,
                     if down { ", knocked down" } else if rolled { ", knockdown refused (No Knockdowns, or the player seated or talking)" } else { "" }
                 );
@@ -9577,12 +9577,12 @@ fn fly(
         }
         match r {
             Some(r) => info!(
-                "combat: hit {target} on {} for {:.1} (DT {:.0}{}), health {:.0}/{:.0}{}",
+                "combat: hit {target} on {} for {:.1} (DT {:.0}{}), health {}/{:.0}{}",
                 bp.as_ref().and_then(|b| b.name.as_deref()).unwrap_or("the body"),
                 r.dealt,
                 d.dt,
                 crit_note(&a, &d),
-                r.health,
+                fnv_game::combat::health_text(r.health),
                 r.max_health,
                 if r.immune { ", takes no damage" } else { "" }
             ),
