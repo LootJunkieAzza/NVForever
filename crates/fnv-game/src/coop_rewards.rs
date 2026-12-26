@@ -226,12 +226,18 @@ impl ChoicePay {
         self.ended.iter().any(|&(f, q, how)| q == quest && how == failed && f + CHOICE_KEPT >= frame)
     }
 
+    // A completed stage's payment belongs to that completion, even if an
+    // unrelated loose award gets here before its full reward.
+    fn matches_payment(ended: &[(u64, FormId, bool)], frame: u64, quest: FormId, source: Option<FormId>) -> bool {
+        let completed = |q| ended.iter().any(|&(f, id, failed)| !failed && id == q && f + CHOICE_KEPT >= frame);
+        source == Some(quest) || (!source.is_some_and(completed) && (quest == SCRIPT_XP || completed(quest)))
+    }
+
     /// Whether the choices paid something that comes off the host's reward for `quest`
     /// ([`Self::left`]): its early part waits for the full amount then.
     pub fn pays(&self, frame: u64, quest: FormId) -> bool {
         let kept = |f: u64| f + CHOICE_KEPT >= frame;
-        let ended = self.ended.iter().any(|e| kept(e.0) && e.1 == quest);
-        self.paid.iter().any(|p| kept(p.0) && (quest == SCRIPT_XP || ended || p.1 == Some(quest)))
+        self.paid.iter().any(|p| kept(p.0) && Self::matches_payment(&self.ended, frame, quest, p.1))
     }
 
     /// What is left of the host's reward for `quest` after what the choices paid already: their
@@ -239,9 +245,8 @@ impl ChoicePay {
     pub fn left(&mut self, frame: u64, quest: FormId, mut xp: f64, mut caps: i32) -> (f64, i32) {
         self.paid.retain(|p| p.0 + CHOICE_KEPT >= frame);
         self.ended.retain(|e| e.0 + CHOICE_KEPT >= frame);
-        let ended = self.ended.iter().any(|e| e.1 == quest);
         for (_, q, had_xp, had_caps) in &mut self.paid {
-            if quest == SCRIPT_XP || ended || *q == Some(quest) {
+            if Self::matches_payment(&self.ended, frame, quest, *q) {
                 let (x, c) = ((*had_xp).min(xp), (*had_caps).min(caps));
                 *had_xp -= x;
                 *had_caps -= c;
@@ -702,9 +707,18 @@ impl Game<'_> {
     /// ([`ChoicePay`]), which is used up only when the rest was given. The XP and caps given.
     fn take_coop_reward_less_choice(&mut self, quest: FormId, xp: f64, caps: i32, carry: f64) -> Result<(f64, i32), String> {
         let before = self.coop_rewards.choice.clone();
+        let offered = caps;
         let (xp, caps) = self.coop_rewards.choice.left(self.frame, quest, xp, caps);
         match self.take_coop_reward_part(xp, caps, carry) {
-            Ok((gained, _)) => Ok((gained, caps)),
+            Ok((gained, _)) => {
+                // The local stage's AddItem was logged as reversible story loot.
+                // The part that replaces actual shared pay belongs in the save.
+                let kept = offered - caps;
+                if kept > 0 {
+                    self.coop_story.record_items(&[(CAPS, Default::default(), kept)], &[]);
+                }
+                Ok((gained, caps))
+            }
             Err(e) => {
                 self.coop_rewards.choice = before;
                 Err(e)

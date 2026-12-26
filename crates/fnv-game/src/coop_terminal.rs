@@ -111,7 +111,7 @@ impl Game<'_> {
         let open = terminal::locked(self, reference) == 0
             || self.terminals.access.get(&reference) == Some(&Access::Hacked)
             || (password && terminal::password_note(self, base).is_some());
-        if !self.present(reference) || !open || !self.terminal_leads_to(base, menu) {
+        if !self.present(reference) || !open {
             return Err(Refusal::NotAvailable);
         }
         let unit = terminal::item(self, menu, item).and_then(|i| i.unit).ok_or(Refusal::NotAvailable)?;
@@ -129,7 +129,7 @@ impl Game<'_> {
         let known = self.party.traits.contains_key(&guest);
         let (ran, ..) = self.party_swap(guest, items, None, |g| {
             // The guest's notes are not known here: its game listed the item with them.
-            if !terminal::listed(g, reference, menu, item, true) {
+            if !g.terminal_leads_to(reference, base, menu) || !terminal::listed(g, reference, menu, item, true) {
                 return false;
             }
             g.emit(EventKind::ResultScript { unit: key.to_string(), on: Some(reference) });
@@ -192,13 +192,21 @@ impl Game<'_> {
     }
 
     /// Whether `menu` is terminal `base` or a sub menu its items lead to.
-    fn terminal_leads_to(&self, base: FormId, menu: FormId) -> bool {
+    fn terminal_leads_to(&mut self, reference: FormId, base: FormId, menu: FormId) -> bool {
         let (mut seen, mut todo) = (BTreeSet::from([base]), vec![base]);
         while let Some(t) = todo.pop() {
             if t == menu {
                 return true;
             }
-            todo.extend((0..terminal::item_count(self, t)).filter_map(|i| terminal::item(self, t, i)?.submenu).filter(|s| seen.insert(*s)));
+            for i in 0..terminal::item_count(self, t) {
+                let Some(link) = terminal::item(self, t, i) else { continue };
+                let Some(child) = link.submenu else { continue };
+                // A scripted parent may already have consumed its key on entry.
+                // For a plain link check its conditions with the guest standing in.
+                if link.unit.is_some() || terminal::listed(self, reference, t, i, true) {
+                    todo.push(child);
+                }
+            }
         }
         false
     }

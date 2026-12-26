@@ -240,6 +240,19 @@ fn a_far_guest_or_a_locked_terminal_is_refused() {
 }
 
 #[test]
+fn a_plain_link_to_a_submenu_must_be_listed_for_the_guest() {
+    let mut f = fixture();
+    let items = &mut f.data.terminals.get_mut(&FormId(TERM)).unwrap().items;
+    items[1].conditions = items[0].conditions.clone();
+    let mut g = game(&f, 100.0);
+    g.world.add_item(FormId::PLAYER_REF, FormId(PASS), 1).unwrap();
+    assert_eq!(g.coop_terminal_choose(1, None, &BTreeMap::new(), pick(SUB, 0)), Err(Refusal::NotAvailable));
+    assert!(locked(&g, R_DOOR2));
+    assert_eq!(g.coop_terminal_choose(1, None, &with_pass(), pick(SUB, 0)), Ok(()));
+    assert!(!locked(&g, R_DOOR2));
+}
+
+#[test]
 fn a_sub_menus_item_and_one_listed_by_the_guests_note_run() {
     let f = fixture();
     let none = BTreeMap::new();
@@ -365,6 +378,24 @@ fn a_guest_is_paid_once_for_the_stage_it_set() {
     // The next pay is whole again.
     g.take_coop_quest_reward(SCRIPT_XP, 15.0, 0).unwrap();
     assert_eq!(g.player.xp, xp + 55.0);
+}
+
+#[test]
+fn a_completion_keeps_its_caps_in_the_save_and_leaves_other_xp_alone() {
+    let f = fixture();
+    let mut g = guest(&f);
+    let xp = g.player.xp;
+    choose_stage(&mut g);
+    assert_eq!(g.take_coop_award(SCRIPT_XP, 71, 15.0, 0).unwrap(), Some((15.0, 0)));
+    let q = FormId(QUEST);
+    assert_eq!(g.take_coop_award(q, 72, 40.0, 25).unwrap(), Some((0.0, 0)));
+    assert_eq!(g.take_coop_award(q, 72, 40.0, 25).unwrap(), None);
+    assert_eq!(g.player.xp, xp + 55.0);
+    let mut save = g.snapshot();
+    g.coop_story_to_undo().undo_on(&mut save);
+    let inv = save.sim.refs[&FormId::PLAYER_REF].inventory.as_ref().unwrap();
+    assert_eq!(inv.count(FormId(CAPS)), 25);
+    assert_eq!(inv.count(FormId(GIFT)), 0, "unclaimed story item");
 }
 
 /// The same with a host that numbers its awards: only what the choice did not pay is given.

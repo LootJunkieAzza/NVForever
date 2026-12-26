@@ -482,6 +482,7 @@ struct Held {
     menu_pending: Option<u32>,
     /// The host: the guests' terminal choices to run, once it is not loading ([`host_terminals`]).
     terminals: Vec<TerminalAsk>,
+    last_terminal: HashMap<u8, u32>,
 }
 
 /// A guest's choice in a terminal, with what it carried then.
@@ -489,6 +490,7 @@ struct TerminalAsk {
     from: u8,
     at: Option<FormId>,
     items: std::collections::BTreeMap<FormId, i32>,
+    traits: fnv_game::coop_party::Traits,
     pick: TerminalPick,
 }
 
@@ -518,6 +520,7 @@ fn talks(
         g.party = Default::default();
         held.items.clear();
         held.terminals.clear();
+        held.last_terminal.clear();
         held.pending = None;
         held.menu_pending = None;
         return;
@@ -575,8 +578,15 @@ fn host_talks(g: &mut fnv_game::Game, tables: &mut Tables, party: bool, held: &m
     } else {
         g.party.menu.boxes.retain(|id, _| tables.names.contains_key(id));
     }
+    for id in std::mem::take(&mut tables.party_resets) {
+        held.items.remove(&id);
+        held.last_terminal.remove(&id);
+        held.terminals.retain(|t| t.from != id);
+        g.party.traits.remove(&id);
+    }
+    held.last_terminal.retain(|id, _| tables.names.contains_key(id));
     held.items.retain(|id, _| tables.names.contains_key(id));
-    held.terminals.retain(|t| tables.names.contains_key(&t.from));
+    held.terminals.retain(|t| tables.names.contains_key(&t.from) && tables.terminal_peers.contains(&t.from));
     g.party.traits.retain(|id, _| tables.names.contains_key(id));
     g.party.echo.retain(|id, _| tables.names.contains_key(id));
     // The lines of the guests' talks, heard in this world (`Game::party_echo_tick`).
@@ -651,9 +661,15 @@ fn host_talks(g: &mut fnv_game::Game, tables: &mut Tables, party: bool, held: &m
             }
             // The items that came with it are used up: the same message again finds none.
             Msg::Terminal { seq, reference, menu, item, password } => match held.items.remove(&from) {
-                Some((s, items, true)) if s == seq => {
+                Some((s, items, true)) if s == seq && tables.terminal_peers.contains(&from) => {
+                    let Some(traits) = g.party.traits.get(&from).cloned() else { continue };
+                    // The reliable stream is ordered. A replay can include the items too.
+                    if held.last_terminal.get(&from).is_some_and(|&last| seq.wrapping_sub(last) as i32 <= 0) {
+                        continue;
+                    }
+                    held.last_terminal.insert(from, seq);
                     let pick = TerminalPick { reference: FormId(reference), menu: FormId(menu), item: usize::from(item), password };
-                    held.terminals.push(TerminalAsk { from, at, items: items.into_iter().collect(), pick });
+                    held.terminals.push(TerminalAsk { from, at, traits, items: items.into_iter().collect(), pick });
                 }
                 _ => info!("co-op terminal: {}'s choice {seq} came without its items or a second time: not run", tables.name(from)),
             },
@@ -680,8 +696,11 @@ fn send_traits(g: &mut fnv_game::Game, tables: &mut Tables) {
 /// Run the guests' terminal choices in the played world, which `g` holds
 /// (`Game::coop_terminal_choose`).
 fn host_terminals(g: &mut fnv_game::Game, tables: &Tables, held: &mut Held) {
-    for TerminalAsk { from, at, items, pick } in std::mem::take(&mut held.terminals) {
+    for TerminalAsk { from, at, items, traits, pick } in std::mem::take(&mut held.terminals) {
+        let Some(current) = g.party.traits.get_mut(&from) else { continue };
+        let latest = std::mem::replace(current, traits);
         let ran = g.coop_terminal_choose(from, at, &items, pick);
+        g.party.traits.insert(from, latest);
         info!("co-op terminal: {} chose item {} of {} at {}: {ran:?}", tables.name(from), pick.item, g.data.name(pick.menu), pick.reference);
     }
 }
@@ -1068,15 +1087,38 @@ mod tests {
         // message again, or one without its items, does nothing. It has no answer.
         let choice = Msg::Terminal { seq: 4, reference: 0xB00, menu: 0x910, item: 2, password: true }.encode();
         tables.actions_out.clear();
+        let stats = |value| Msg::Stats { stats: vec![(fnv_game::actor_values::KARMA, value)], perks: vec![], reps: vec![] }.encode();
+        tables.actions_in.push((1, 0, game::PARTY, stats(20.0)));
+        tables.actions_in.push((1, 0, game::PARTY, Msg::Items { seq: 4, last: true, entries: vec![] }.encode()));
+        tables.actions_in.push((1, 0, game::PARTY, choice.clone()));
+        host_talks(&mut g, &mut tables, false, &mut held);
+        assert!(held.terminals.is_empty(), "no agreement");
+        tables.terminal_peers.push(1);
+        tables.actions_in.push((1, 0, game::PARTY, stats(20.0)));
         tables.actions_in.push((1, 0, game::PARTY, Msg::Items { seq: 4, last: true, entries: vec![(0xF, 10)] }.encode()));
         tables.actions_in.push((1, 0, game::PARTY, choice.clone()));
         tables.actions_in.push((1, 0, game::PARTY, choice.clone()));
+        tables.actions_in.push((1, 0, game::PARTY, stats(30.0)));
         host_talks(&mut g, &mut tables, false, &mut held);
         assert_eq!(held.terminals.len(), 1);
         let ask = &held.terminals[0];
         assert_eq!(ask.pick, TerminalPick { reference: FormId(0xB00), menu: FormId(0x910), item: 2, password: true });
         assert_eq!(ask.items.get(&FormId(0xF)), Some(&10));
+        assert_eq!(ask.traits.stats[&fnv_game::actor_values::KARMA], 20.0);
         host_terminals(&mut g, &tables, &mut held);
+        assert_eq!(g.party.traits[&1].stats[&fnv_game::actor_values::KARMA], 30.0);
+        for reset in [false, true] {
+            if reset {
+                tables.party_resets.insert(1);
+            }
+            tables.actions_in.push((1, 0, game::PARTY, stats(20.0)));
+            tables.actions_in.push((1, 0, game::PARTY, Msg::Items { seq: 4, last: true, entries: vec![] }.encode()));
+            tables.actions_in.push((1, 0, game::PARTY, choice.clone()));
+            host_talks(&mut g, &mut tables, true, &mut held);
+            assert_eq!(!held.terminals.is_empty(), reset, "only a new run may reuse the sequence");
+        }
+        tables.party_resets.insert(1);
+        host_talks(&mut g, &mut tables, false, &mut held);
         assert!(held.terminals.is_empty());
         tables.actions_in.push((1, 0, game::PARTY, choice));
         host_talks(&mut g, &mut tables, false, &mut held);

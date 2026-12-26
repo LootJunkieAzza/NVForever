@@ -527,6 +527,10 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
     if tables.terminals != terminals {
         tables.terminals = terminals;
     }
+    let terminal_peers: Vec<u8> = coop.peers.keys().copied().filter(|&id| host && link.supports_peer(id, nvf_coop::net::TERMINAL_CHOICE_FEATURE)).collect();
+    if tables.terminal_peers != terminal_peers {
+        tables.terminal_peers = terminal_peers;
+    }
     if tables.on != on || tables.me != me || tables.host != host || tables.names != names || tables.chat != chat || tables.chat_peers != chat_peers {
         (tables.on, tables.me, tables.host, tables.names, tables.chat, tables.chat_peers) = (on, me, host, names, chat, chat_peers);
     }
