@@ -1999,8 +1999,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // first call: a hit that two actors take in one frame runs "store the speed, slow
         // down, restore it later" twice, and the second run stored the first's slow speed as
         // the one to come back to; the world stayed at 10 % (NS "Melee - Hitstop Effects",
-        // the owner's log of 2026-12-13) [hypothesis: the speed a script reads is the one
-        // the frame began with; observed: gaps3, 1 outside a set].
+        // FadedLight's log of 2026-12-13) [hypothesis: held on observer check
+        // 9385-global-time-multiplier-same-frame — w6d10_20_global_time_mult_session_time_and_moon_phase_edges
+        // shows a single script reads back its own SetGlobalTimeMultiplier immediately
+        // (`tm(1.00,0.50,2.00)`); observed: gaps3, 1 outside a set].
         "getglobaltimemultiplier" => {
             let now = if g.ui.time_multiplier_frame == Some(g.frame) { g.ui.time_multiplier_before } else { g.ui.time_multiplier };
             XVal::Num(now.unwrap_or(1.0))

@@ -526,5 +526,8 @@ fn a_hitstop_run_twice_in_one_frame_still_gives_the_speed_back() {
     run(&mut g, "SetGlobalTimeMultiplier 0.5");
     g.tick();
     run(&mut g, r#"Player.AuxVarSetFlt "Seen" (GetGlobalTimeMultiplier)"#);
-    assert_eq!(g.ui.time_multiplier, Some(0.5));
+    assert_eq!(
+        g.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"Seen\")\nEnd", Default::default()),
+        Ok(fnv_script::vm::XVal::Num(0.5))
+    );
 }
