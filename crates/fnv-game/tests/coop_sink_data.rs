@@ -3,7 +3,7 @@
 //! - the unit (reference 0x0100E6F7, SCPT 0x0100F075) and the first light switch (reference
 //!   0x0100C8C3, SCPT 0x0100F073) keep "unlocked" in a variable of their own, set by the use
 //!   of a holotape that the finder has, and talk from their GameMode block;
-//! - a guest without the holotape reads the host's variable and gets the talk;
+//! - a guest without the holotape reads the host's variable and triggers a talk request;
 //! - the unit's store is within a guest's reach without Party mode: its greeting (INFO
 //!   0x01011DB1) offers a question (INFO 0x01011DB8) that offers the topic 0x01011D9C, whose
 //!   lines open the barter menu [observed: `fnvtool dialogue lines`].
@@ -13,7 +13,7 @@
 
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::coop::HostStory;
-use fnv_game::game::{ActMode, Game, GameConfig, InstKey};
+use fnv_game::game::{menus, ActMode, Game, GameConfig, InstKey};
 use fnv_game::trace::EventKind;
 use fnv_game::GameData;
 use fnv_script::vm::Value;
@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 const MASTERS: [&str; 2] = ["FalloutNV.esm", "OldWorldBlues.esm"];
 const UNIT: FormId = FormId(0x0100_E6F7);
 const UNIT_SCRIPT: FormId = FormId(0x0100_F075);
+/// The unit's vendor [documented: barter-menu.md §4, NPC_ in the two-master load order].
+const UNIT_VENDOR: FormId = FormId(0x0100_F061);
 const LIGHT: FormId = FormId(0x0100_C8C3);
 const LIGHT_SCRIPT: FormId = FormId(0x0100_F073);
 /// The appliances' dialogue quest and its script: whether they talk.
@@ -59,7 +61,7 @@ fn load(dir: &Path) -> Loaded {
 
 fn game(l: &Loaded, guest: bool) -> Game<'_> {
     let world = World::new(&l.forms, &l.refs, SimConfig::default());
-    let mut g = fnv_extender::new_game(&l.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&l.data, world, GameConfig { answer_ok_boxes: true, ..GameConfig::default() });
     g.new_game();
     g.coop_guest = guest;
     g.world_logic_off = guest;
@@ -83,17 +85,23 @@ fn hosts(l: &Loaded) -> HostStory {
     host.story_view()
 }
 
-/// The guest uses `r` by hand; whether its talk came within a few seconds.
-fn use_it(g: &mut Game, r: FormId) -> bool {
-    g.events.clear();
+/// The guest uses `r` by hand. Return the talk target on the tick that asks for it.
+fn use_it(g: &mut Game, r: FormId) -> Option<FormId> {
+    let mut from = g.events.len();
     g.activate(FormId::PLAYER_REF, r, ActMode::Hand).unwrap();
+    assert!(g.guest_own_refs.contains_key(&r), "the guest runs the device after hand use");
     for _ in 0..60 * 3 {
         g.tick();
+        for e in &g.events[from..] {
+            let EventKind::Activated { reference, by, outcome: Some(o) } = &e.kind else { continue };
+            if *reference == r && *by == FormId::PLAYER_REF && o["result"] == "talk" {
+                assert_eq!(e.frame, g.frame, "the request came from the delayed action");
+                return Some(serde_json::from_value(o["actor"].clone()).unwrap());
+            }
+        }
+        from = g.events.len();
     }
-    g.events.iter().any(|e| {
-        matches!(&e.kind, EventKind::Activated { reference, by, outcome: Some(o) }
-            if *reference == r && *by == FormId::PLAYER_REF && o["result"] == "talk")
-    })
+    None
 }
 
 #[test]
@@ -108,15 +116,15 @@ fn a_guest_uses_the_sinks_unit_and_light_switch_the_host_unlocked() {
         // Locked on the host too: no talk.
         let mut g = game(&l, true);
         g.coop_host_story = game(&l, false).story_view();
-        assert!(!use_it(&mut g, r), "{name}: locked for all");
+        assert_eq!(use_it(&mut g, r), None, "{name}: locked for all");
         // The guest's own save has it unlocked, the host's world has not: locked.
         let mut g = game(&l, true);
         g.store(InstKey::Ref { reference: r }, Some(script), ix(&l, script, name), Value::Num(1.0), "test", true);
         g.coop_host_story = game(&l, false).story_view();
-        assert!(!use_it(&mut g, r), "{name}: locked in the host's world");
+        assert_eq!(use_it(&mut g, r), None, "{name}: locked in the host's world");
         let mut g = game(&l, true);
         g.coop_host_story = story.clone();
-        assert!(use_it(&mut g, r), "{name}: the guest without the holotape gets the talk");
+        assert_eq!(use_it(&mut g, r), Some(r), "{name}: the guest without the holotape triggers a talk request");
         assert_eq!(g.var(InstKey::Ref { reference: r }, ix(&l, script, name)), Value::Num(0.0), "{name}: its own save's stays");
     }
 }
@@ -128,7 +136,13 @@ fn a_guest_reaches_the_units_store_without_party_mode() {
     let l = load(&dir);
     let mut g = game(&l, true);
     g.coop_host_story = hosts(&l);
-    g.start_dialogue(UNIT, None).expect("the unit's service talk opens");
+    let target = use_it(&mut g, UNIT).expect("the unit asked to talk after the guest used it");
+    assert_eq!(target, UNIT);
+    assert!(g.script_talks.contains(&target));
+    g.start_activated_dialogue(target).expect("the unit's service talk opens");
+    assert!(!g.script_talks.contains(&target));
+    let vendor = g.dialogue.as_ref().unwrap().actor;
+    assert_eq!(g.world.placed.get(vendor).unwrap().base, UNIT_VENDOR);
     for topic in [T_ASK, T_STORE] {
         for _ in 0..20_000 {
             if g.dialogue.as_ref().is_none_or(|c| !c.choices.is_empty()) {
@@ -138,8 +152,15 @@ fn a_guest_reaches_the_units_store_without_party_mode() {
         }
         let offered: Vec<FormId> = g.dialogue_choices().iter().map(|c| c.topic).collect();
         let at = offered.iter().position(|t| *t == topic).unwrap_or_else(|| panic!("{topic} is not offered: {offered:X?}"));
-        if topic == T_ASK {
-            g.choose(at).unwrap();
-        }
+        assert!(g.barter_requests.is_empty());
+        g.choose(at).unwrap();
     }
+    for _ in 0..20_000 {
+        if g.menu == Some(menus::BARTER) {
+            break;
+        }
+        g.tick();
+    }
+    assert_eq!(g.menu, Some(menus::BARTER));
+    assert!(matches!(&g.barter_requests[..], [request] if request.merchant == vendor));
 }

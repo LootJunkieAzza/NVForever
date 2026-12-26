@@ -743,6 +743,17 @@ impl<'a> Game<'a> {
         self.open_dialogue(actor, topic, false).map(|(info, _)| info)
     }
 
+    /// Open a player's talk activation. Consume the matching script request once
+    /// so the next hand activation uses the ordinary story gate again.
+    pub fn start_activated_dialogue(&mut self, actor: FormId) -> Result<(FormId, Option<u32>), String> {
+        if let Some(k) = self.script_talks.iter().position(|t| *t == actor) {
+            self.script_talks.remove(k);
+            self.start_script_dialogue(actor, None).map(|info| (info, None))
+        } else {
+            self.start_dialogue_with_serial(actor, None)
+        }
+    }
+
     /// The actor starts the conversation with the player: a force greet, by
     /// StartConversation or by its Dialogue package (not Say To). As
     /// [`Game::start_dialogue`], except that **a greeting with the Goodbye flag opens a

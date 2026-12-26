@@ -1149,6 +1149,26 @@ fn a_guest_at_a_talking_activator_asks_for_its_far_speaker_and_gets_the_talk() {
 }
 
 #[test]
+fn the_host_hears_a_guests_greeting_and_reply_at_the_intercom() {
+    let f = fixture_opts(Opts { intercom: true, ..Opts::default() });
+    let (mut host, guest, other) = host_with_two_guests(&f);
+    wire_intercom(&mut host);
+    host.world.get(clerk()).unwrap().cell = Some(FormId(CELL + 1));
+    let greeting = open(&mut host, guest, &[]);
+    assert_eq!(host.party_open(2, Some(other), &items(&[]), clerk()).then, Then::Refused(Refusal::Busy));
+    let at = choices(&greeting).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    let hear = |host: &mut Game, info| {
+        host.party_echo_tick();
+        let said = host.speech.iter().find(|s| s.info == FormId(info)).unwrap();
+        assert_eq!((said.speaker, said.target, said.place()), (clerk(), Some(guest), FormId(TACT_REF)));
+        assert!(said.end_ran, "the echo must not run the line's result again");
+    };
+    hear(&mut host, I_HELLO);
+    host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+    hear(&mut host, I_CHAT);
+}
+
+#[test]
 fn a_far_speaker_is_still_out_of_reach_away_from_its_activator() {
     let f = fixture_opts(Opts { trade: true, intercom: true, ..Opts::default() });
     let (mut host, stand_in) = host_with_guest(&f, 2000.0);

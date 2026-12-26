@@ -481,6 +481,8 @@ pub struct PartyState {
 pub struct Echo {
     /// The NPC that speaks (`Game::talker`).
     pub speaker: FormId,
+    /// The activator where the host hears the lines, if any.
+    pub through: Option<FormId>,
     /// The guest's actor in the host's world, whom the lines are said to.
     pub target: Option<FormId>,
     /// The lines (topic, info) still to say, in order.
@@ -1052,7 +1054,7 @@ impl Game<'_> {
         match started {
             r if conv.is_some() || (r.is_ok() && !lines.is_empty()) => {
                 let then = self.party_then(guest, conv, speaker);
-                self.party_echo(guest, speaker, at, &lines);
+                self.party_echo(guest, speaker, through, at, &lines);
                 Reply { lines, then, items: items_after }
             }
             r => {
@@ -1100,7 +1102,8 @@ impl Game<'_> {
     /// the line cannot be said now with the guest's items.
     pub fn party_pick(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, index: usize, info: FormId) -> Reply {
         let Some(talk) = self.party.talks.get(&guest).cloned() else { return Reply::refused(Refusal::NoTalk) };
-        let place = talk.conv.through.unwrap_or(talk.speaker);
+        let through = talk.conv.through;
+        let place = through.unwrap_or(talk.speaker);
         if let Err(why) = self.party_reach(guest, at, place, PICK_REACH) {
             self.party.talks.remove(&guest);
             return Reply::refused(why);
@@ -1144,7 +1147,7 @@ impl Game<'_> {
         match picked {
             Ok(()) => {
                 let then = self.party_then(guest, conv, talk.speaker);
-                self.party_echo(guest, talk.speaker, at, &lines);
+                self.party_echo(guest, talk.speaker, through, at, &lines);
                 Reply { lines, then, items: items_after }
             }
             Err(why) => Reply::refused(why),
@@ -1204,10 +1207,10 @@ impl Game<'_> {
 
     /// The host's world says guest `guest`'s reply `lines` after it, `speaker` to the guest's
     /// actor `target` (module notes); what was left of the one before is gone.
-    fn party_echo(&mut self, guest: u8, speaker: FormId, target: Option<FormId>, lines: &[(FormId, FormId)]) {
+    fn party_echo(&mut self, guest: u8, speaker: FormId, through: Option<FormId>, target: Option<FormId>, lines: &[(FormId, FormId)]) {
         self.party_echo_stop(guest);
         if !lines.is_empty() {
-            self.party.echo.insert(guest, Echo { speaker, target, queue: lines.iter().copied().collect(), saying: None });
+            self.party.echo.insert(guest, Echo { speaker, through, target, queue: lines.iter().copied().collect(), saying: None });
         }
     }
 
@@ -1236,8 +1239,8 @@ impl Game<'_> {
                 continue;
             };
             e.saying = Some(info);
-            let target = e.target;
-            self.say_line_heard(speaker, target, topic, info);
+            let (target, through) = (e.target, e.through);
+            self.say_line_heard(speaker, target, topic, info, through);
         }
     }
 

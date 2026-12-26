@@ -144,7 +144,9 @@ the player in GameMode, which opens their talk. A guest's game runs no world obj
 talk never came. [design, #9917] After the guest's own use, the script of a talking activator (base TACT)
 of that shape (`Compiled::game_mode_activates_itself`: `Activate` on itself, for the player or bare)
 runs in the guest's game for `PANEL_RUN` seconds, as a control panel's does. An ordinary activator, or a script that
-activates another reference this way, is not granted by this rule. Nor is a script that reads a box's button
+activates another reference this way, is not granted by this rule. An omitted flag and a literal
+zero both select the default action (`functions::refs::activate`). Other flags do not qualify.
+The rule also excludes a script that reads a box's button
 (GetButtonPressed): the Sink's other appliances have the shape too, but take the button in a MenuMode block, which a
 guest's game does not run. The jukebox (SCPT 0x0100D36B) would show its box again each time it is closed, and the
 Biological Research Station (SCPT 0x0100F05A) would enable plants in the guest's copy alone [observed: `fnvtool script

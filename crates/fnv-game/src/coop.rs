@@ -977,7 +977,7 @@ impl Game<'_> {
     ///   ([`StoryReads`]);
     /// - where the script itself wrote it in this game, until the host's value is another
     ///   than it was at that write: a guest's own unlock or switch stays, and a later
-    ///   change of the host's counts, for good ([`Game::coop_host_story_heard`]).
+    ///   change of the host's counts, for good ([`Game::coop_apply_story_pages`]).
     ///
     /// Else the host's counts, 0 too: the guest plays the host's world, so what only its own
     /// save had unlocked is locked here.
@@ -990,13 +990,15 @@ impl Game<'_> {
         (self.guest_wrote_own.get(&(run, index)) != Some(&host)).then_some(host)
     }
 
-    /// A guest's: a page of the host's story came into [`Game::coop_host_story`]. What this
-    /// game's own scripts wrote on a reference counts no more once the host's value is another
-    /// than at that write, also if it later goes back ([`Game::guest_hand_value`])
-    /// [design, #9917].
-    pub fn coop_host_story_heard(&mut self) {
-        let host = &self.coop_host_story.vars;
-        self.guest_wrote_own.retain(|at, then| host.get(at).is_none_or(|now| now == then));
+    /// Apply the pages a guest heard this frame in order. A change ends the guest's
+    /// own write even if the next page changes it back ([`Game::guest_hand_value`]).
+    /// The engine supplies the page reader [design, #9917].
+    pub fn coop_apply_story_pages<P>(&mut self, pages: impl IntoIterator<Item = P>, mut apply: impl FnMut(&mut Self, P)) {
+        for page in pages {
+            apply(self, page);
+            let host = &self.coop_host_story.vars;
+            self.guest_wrote_own.retain(|at, then| host.get(at).is_none_or(|now| now == then));
+        }
     }
 
     /// Whether this game still has anything of a host's quests or story, for one that is no guest

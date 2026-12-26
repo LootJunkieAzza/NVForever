@@ -205,7 +205,7 @@ impl Compiled {
     /// reference itself for the player: a call of `Activate` on no named reference, with
     /// the player as the activator or none (the reference's own action reference
     /// [documented: GECK wiki Activate], which outside OnActivate is whoever activated it last
-    /// [hypothesis: `crate::functions::refs::activate`]), and no flag to run OnActivate again
+    /// [hypothesis: `crate::functions::refs::activate`]), and an omitted or literal zero flag
     /// [documented: GECK wiki Activate]. A talking activator whose OnActivate shows a message
     /// talks this way once the message is closed [observed: `fnvtool script decompile`,
     /// OldWorldBlues.esm SCPT 0x0100F075]. No for a script that reads a box's button
@@ -224,12 +224,12 @@ impl Compiled {
         let mut found = false;
         self.program.walk_event(crate::game::event::GAME_MODE, &mut |st| {
             if let Stmt::Call { call } = st {
-                let by_player = match call.args.first() {
-                    None => true,
-                    Some(Arg::Ref(r)) => self.unit.slot(*r) == Some(RefSlot::Form(player)),
-                    Some(_) => false,
+                let by_player = match call.args.as_slice() {
+                    [] => true,
+                    [Arg::Ref(r)] | [Arg::Ref(r), Arg::Int(0) | Arg::Float(0.0)] => self.unit.slot(*r) == Some(RefSlot::Form(player)),
+                    _ => false,
                 };
-                found |= call.opcode == ACTIVATE && call.on.is_none() && by_player && call.args.len() <= 1;
+                found |= call.opcode == ACTIVATE && call.on.is_none() && by_player;
             }
         });
         found

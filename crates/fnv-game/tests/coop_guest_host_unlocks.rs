@@ -8,6 +8,7 @@ use crate::common::{group, record, sub, tes4, top, z};
 use fnv_esm::raw::Subrecord;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::coop::HostStory;
+use fnv_game::coop_services::PANEL_RUN;
 use fnv_game::game::{ActMode, Game, GameConfig, InstKey};
 use fnv_game::trace::EventKind;
 use fnv_game::GameData;
@@ -110,9 +111,9 @@ fn script(table: &FunctionTable, fid: u32, edid: &str, src: &str) -> Vec<u8> {
     record(b"SCPT", 0, fid, &out)
 }
 
-fn plugin(table: &FunctionTable) -> Vec<u8> {
+fn plugin(table: &FunctionTable, panel: &str) -> Vec<u8> {
     let scpt = [
-        script(table, PANEL_SCRIPT, "TPanelScript", PANEL_SRC),
+        script(table, PANEL_SCRIPT, "TPanelScript", panel),
         script(table, SWITCH_SCRIPT, "TSwitchScript", SWITCH_SRC),
         script(table, LIGHT_SCRIPT, "TLightScript", LIGHT_SRC),
         script(table, OTHER_SCRIPT, "TOtherScript", OTHER_SRC),
@@ -156,10 +157,14 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    with_panel(PANEL_SRC)
+}
+
+fn with_panel(panel: &str) -> Fixture {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
     let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     let table = FunctionTable::load(&p).unwrap();
-    let bytes = plugin(&table);
+    let bytes = plugin(&table, panel);
     let plugins = vec![Plugin::parse(&bytes, "Unlocks.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
@@ -253,27 +258,29 @@ fn a_guests_own_write_counts_until_the_hosts_value_changes() {
 fn a_host_value_that_changed_and_went_back_does_not_bring_the_guests_old_one_back() {
     let f = fixture();
     let on = (FormId(SWITCH_REF), ix(&f, SWITCH_SCRIPT, "on"));
-    let mut g = game(&f, true);
-    g.coop_host_story = hosts(&f, &[]);
-    g.coop_host_story_heard();
-    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
-    // A page that changes nothing leaves the guest's own.
-    g.coop_host_story_heard();
-    assert_eq!(var(&f, &g, SWITCH_REF, SWITCH_SCRIPT, "on"), 1.0);
-    // On and off again at the host, while the guest is not at the switch.
-    for v in [1.0, 0.0] {
+    let apply = |g: &mut Game, v| {
         g.coop_host_story.vars.insert(on, Value::Num(v));
-        g.coop_host_story_heard();
-    }
+    };
+    // A repeated page leaves the guest's own write in effect at the next use.
+    let mut g = wrote_on_the_switch(&f);
+    g.coop_apply_story_pages([0.0], apply);
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 1.0);
+    // The guest receives both changes in the same frame, before using the switch again.
+    let mut g = wrote_on_the_switch(&f);
+    g.coop_apply_story_pages([1.0, 0.0], apply);
     assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0, "off, as the host left it");
+    // The same two pages on separate frames have the same effect.
+    let mut g = wrote_on_the_switch(&f);
+    g.coop_apply_story_pages([1.0], apply);
+    g.coop_apply_story_pages([0.0], apply);
+    assert_eq!(use_it(&f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
 }
 
 /// A guest's game that wrote on the switch itself, against a host that has it off.
 fn wrote_on_the_switch(f: &Fixture) -> Game<'_> {
     let mut g = game(f, true);
     g.coop_host_story = hosts(f, &[]);
-    g.coop_host_story_heard();
-    use_it(f, &mut g, SWITCH_REF, SWITCH_SCRIPT);
+    assert_eq!(use_it(f, &mut g, SWITCH_REF, SWITCH_SCRIPT), 0.0);
     assert_eq!(var(f, &g, SWITCH_REF, SWITCH_SCRIPT, "on"), 1.0);
     g
 }
@@ -329,21 +336,49 @@ fn a_device_only_the_guests_own_save_unlocked_is_locked_in_the_hosts_world() {
     put(&f, &mut g, PANEL_REF, PANEL_SCRIPT, "unlocked", 1.0);
     g.coop_host_story = hosts(&f, &[]);
     assert_eq!(g.coop_host_story.vars.get(&(FormId(PANEL_REF), ix(&f, PANEL_SCRIPT, "unlocked"))), Some(&Value::Num(0.0)), "the host sends its 0");
-    assert_eq!(use_it(&f, &mut g, PANEL_REF, PANEL_SCRIPT), 0.0);
-    assert!(!talked(&mut g, PANEL_REF), "locked: no talk opens");
+    assert!(talk_frames(&mut g, PANEL_REF).is_empty(), "locked: no talk opens");
+    assert_eq!(var(&f, &g, PANEL_REF, PANEL_SCRIPT, "seen"), 0.0);
     assert_eq!(var(&f, &g, PANEL_REF, PANEL_SCRIPT, "unlocked"), 1.0, "its own save keeps its own");
 }
 
-/// Whether `r`'s default action, its talk, came for the player within a second.
-fn talked(g: &mut Game, r: u32) -> bool {
-    g.events.clear();
-    for _ in 0..60 {
+/// Every talk from this hand use through the first tick after the grant expires.
+fn talk_frames(g: &mut Game, r: u32) -> Vec<u64> {
+    let (start, from) = (g.frame, g.events.len());
+    g.activate(FormId::PLAYER_REF, FormId(r), ActMode::Hand).unwrap();
+    assert_eq!(g.guest_own_refs.get(&FormId(r)), Some(&PANEL_RUN));
+    let frames = (f64::from(PANEL_RUN) / g.cfg.frame_seconds).ceil() as usize;
+    for _ in 0..frames {
         g.tick();
     }
-    g.events.iter().any(|e| {
-        matches!(&e.kind, EventKind::Activated { reference, by, outcome: Some(o) }
-            if *reference == FormId(r) && *by == FormId::PLAYER_REF && o["result"] == "talk")
-    })
+    // The countdown uses f32 and can take one extra tick to reach zero.
+    if g.guest_own_refs.contains_key(&FormId(r)) {
+        g.tick();
+    }
+    assert!(!g.guest_own_refs.contains_key(&FormId(r)), "the grant expired");
+    g.tick();
+    g.events[from..].iter().filter_map(|e| match &e.kind {
+        EventKind::Activated { reference, by, outcome: Some(o) }
+            if *reference == FormId(r) && *by == FormId::PLAYER_REF && o["result"] == "talk" => Some(e.frame - start),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_zero_flag_runs_the_default_action_but_a_nonzero_or_variable_flag_gets_no_grant() {
+    let (before, after) = PANEL_SRC.rsplit_once("Activate player").unwrap();
+    for (flag, granted) in [("0", true), ("0.0", true), ("1", false), ("framesLeft", false)] {
+        let f = with_panel(&format!("{before}Activate player {flag}{after}"));
+        assert_eq!(f.data.script(FormId(PANEL_SCRIPT)).unwrap().game_mode_activates_itself(), granted, "flag {flag}");
+        let mut g = game(&f, true);
+        g.world_logic_off = true;
+        g.coop_host_story = hosts(&f, &[(PANEL_REF, PANEL_SCRIPT, "unlocked", 1.0)]);
+        if granted {
+            assert_eq!(talk_frames(&mut g, PANEL_REF), [3]);
+        } else {
+            g.activate(FormId::PLAYER_REF, FormId(PANEL_REF), ActMode::Hand).unwrap();
+            assert!(!g.guest_own_refs.contains_key(&FormId(PANEL_REF)), "flag {flag}");
+        }
+    }
 }
 
 #[test]
@@ -361,10 +396,9 @@ fn a_talking_activator_that_activates_itself_talks_to_the_guest_who_used_it() {
     };
     for (r, script) in [(PANEL_REF, PANEL_SCRIPT), (LIGHT_REF, LIGHT_SCRIPT)] {
         let mut g = guest();
-        g.activate(FormId::PLAYER_REF, FormId(r), ActMode::Hand).unwrap();
-        assert!(g.guest_own_refs.contains_key(&FormId(r)), "script 0x{script:X} runs here for a while");
-        assert!(talked(&mut g, r), "script 0x{script:X} opens its talk");
-        assert!(!talked(&mut g, r), "once");
+        let frames = talk_frames(&mut g, r);
+        assert_eq!(frames.len(), 1, "script 0x{script:X} talked on frames {frames:?}");
+        assert!(frames[0] <= 60, "the first talk came within a second");
     }
     // The same script on an ordinary activator, a talking one that activates another
     // reference, and one that asks with a box: the host's world's, as before.

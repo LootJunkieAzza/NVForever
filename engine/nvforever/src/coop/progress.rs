@@ -179,7 +179,7 @@ fn host_quest_notices(def: Option<&fnv_game::quest::QuestDef>, old: Option<&Host
 
 /// The items heard, taken: a guest's from the host, the host's from its guests (each
 /// passed the guard's rules).
-fn take_heard(coop: &mut Coop, p: &mut CoopProgress, now: std::time::Instant) {
+pub(super) fn take_heard(coop: &mut Coop, p: &mut CoopProgress, now: std::time::Instant) {
     let is_host = coop.is_host();
     if is_host {
         coop.progress.early_heard.clear();
@@ -228,7 +228,7 @@ fn take_heard(coop: &mut Coop, p: &mut CoopProgress, now: std::time::Instant) {
                 }
                 coop.progress.host_level = Some(l);
             }
-            Item::Story(entries) if !is_host => coop.story.heard.extend(entries),
+            Item::Story(entries) if !is_host => coop.story.heard.push(entries),
             // A host's kind on the host: the guard dropped it already.
             Item::Quest(_) | Item::Level(_) | Item::Story(_) => {}
         }
