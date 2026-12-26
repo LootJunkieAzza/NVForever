@@ -23,3 +23,8 @@ HonestHearts.esm and LonesomeRoad.esm list VHDLegionBattle first.
 
 Report who speaks in each. VHDLegionBattle in 1 and VDialogueVickyVance in 2: the last
 plugin's list counts, as we have it. VDialogueVickyVance in both: the master's list does.
+
+Tried on TTW without an answer (jobs p81b_first_or_last_list_ttw_3199 and
+p81d_first_or_last_list_by_line_3199: someone in two of Honest Hearts' tribes). The first
+opened no dialogue; in the second the control never said its own tribe's line, and the game
+crashed before the case itself. They count for neither side; the question stays open.

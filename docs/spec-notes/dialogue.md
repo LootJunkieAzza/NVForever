@@ -632,8 +632,12 @@ for every topic with lines of more than one quest, not GREETING alone:
   than the line behind it, the data stops the earlier quest in time (a StopQuest in its own
   or its follow-up's scripts), but for two: Bigsley's once-a-day line of DLC03WQ03
   (0x0D0071D9, TTW, behind DLC03WQ's Random greetings) and Dennis Crocker's goodbye of
-  vFreeformTheStreet02 (0x0015C891, base game, behind VMS23's). By rule 2 the original does
-  not say them either while both quests run [hypothesis].
+  vFreeformTheStreet02 (0x0015C891, base game, behind VMS23's). The original
+  hides Bigsley's too: with DLC03WQ running it says that quest's general lines, six talks of
+  six over three game days, then 0x0D0071D9 at the next talk once DLC03WQ is stopped
+  [observed: job p81e_bigsley_opening_line_3199, TTW 3.4; a copy of him placed in
+  Goodsprings, DLC03WQ at stage 0, where in play it would be at 2; the general lines have no
+  stage condition]. Crocker's is by rule 2 [hypothesis; not run].
 
 Implementation: a stable sort of the stored order by quest priority, highest first, then by
 the quest's place in that list;
