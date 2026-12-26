@@ -1419,11 +1419,11 @@ impl ParticleSystemDef {
         let rate = self.sequences.iter().map(|s| s.rate.max(keyed(&s.rate_keys))).fold(self.rate.max(keyed(&self.rate_keys)), f32::max);
         let life = v.life.max(0.02);
         let alive = (rate * life).min(self.max as f32);
-        if !(alive > 1.0) {
+        if alive.is_nan() || alive <= 1.0 {
             return 1.0;
         }
         // A fixed seed: every load comes to the same.
-        let mut seed = 0x1005_2u32;
+        let mut seed = 0x0001_0052u32;
         let mut rand = move || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as f32 / (1 << 24) as f32
