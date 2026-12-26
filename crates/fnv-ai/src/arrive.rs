@@ -158,6 +158,8 @@ impl Ai {
             let cell = goal::cell_of_place(game.world.placed, &to);
             let _ = game.set_actor_place(actor, cell, to.pos, heading);
             walks += 1;
+            // At its first package's place: a walk there (a sandbox's) is an ordinary one.
+            self.starting = None;
             let patrol = match &a.goal {
                 Some(Goal::Route(r)) => Some((r.repeatable, r.points.len())),
                 _ => None,
@@ -195,26 +197,48 @@ impl Ai {
     /// out into Big Town within the distance his homecoming package 0x0602907E asks for, was
     /// home at once and so counted as rescued (#10008). [observed: an unloaded actor was at
     /// its new package's place in the sample the package began, ai-observer.md §7;
-    /// hypothesis: that it is so for the first package too.] Later packages are walked as
-    /// before (Malcolm Holmes, [`crate::process`]). Only once the engine has told the loaded
-    /// area ([`Ai::set_loaded`]). Returns whether it was put there.
+    /// hypothesis: that it is so for the first package too.] A locked door on the way does
+    /// not matter, as nobody walks it: Red (0x06025252) belongs behind one, as a captive
+    /// [design]. Later packages are walked as before (Malcolm Holmes, [`crate::process`]).
+    ///
+    /// The loaded area ([`Ai::set_loaded`]) decides, not the process level: the engine hands
+    /// an actor over and updates it in one frame, and sorts it into its level in the next.
+    /// Returns whether it was put there.
     pub(crate) fn start_at_place(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId) -> bool {
         let Some(a) = self.agents.get_mut(&actor) else { return false };
         if !std::mem::take(&mut a.unstarted) {
             return false;
         }
         let at = Place { space: a.walker.space, pos: a.walker.feet };
-        // Seen before or put somewhere by a script, or walking when a save was made: it goes
-        // on from there.
+        let Some(loaded) = self.loaded().cloned() else { return false };
+        let unseen = |p: Place| !loaded.holds(p.space, p.pos);
+        // Put somewhere by a script, or on its way when a save was made: it goes on from
+        // there.
         let placed = game.world.placed.get(actor).is_some_and(|p| {
             p.cell.is_some_and(|c| goal::space_of_cell(game.world.placed, c) == at.space) && goal::dist(p.pos, at.pos) <= self.cfg.arrive
         });
-        if self.is_high(actor) || !placed || self.script_moved.contains_key(&actor) {
+        // "No Low Level Processing": nothing out of the loaded area.
+        if !unseen(at) || !placed || self.script_moved.contains_key(&actor) || game.no_low_level_processing(actor) {
             return false;
         }
-        let Some(loaded) = self.loaded().cloned() else { return false };
-        let unseen = |p: Place| !loaded.holds(p.space, p.pos);
-        let Some(arr) = self.arrive_unseen(game, nav, actor, &unseen, &unseen) else { return false };
+        let logged = self.events.len();
+        self.starting = Some(actor);
+        let arrival = self.arrive_unseen(game, nav, actor, &unseen, &unseen);
+        self.starting = None;
+        let Some(arr) = arrival else {
+            // It walks after all (its way ends in sight): planned again, locked doors
+            // closed to it as ever, and the way just looked for is not told.
+            let a = self.agents.get_mut(&actor).expect("listed");
+            if a.activity == Activity::Travelling {
+                a.walker.follower = None;
+                a.activity = Activity::None;
+                (a.package, a.goal, a.sandbox, a.talk) = (None, None, None, None);
+                if let Some(i) = self.events[logged..].iter().rposition(|e| matches!(e.event, AiEvent::Package { .. })) {
+                    self.events.truncate(logged + i);
+                }
+            }
+            return false;
+        };
         self.process_stats.started_there += 1;
         self.log(game, actor, AiEvent::StartedThere { package: arr.package, from: arr.from, to: arr.to });
         true

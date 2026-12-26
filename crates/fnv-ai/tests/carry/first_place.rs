@@ -57,12 +57,23 @@ fn streets() -> NavGraph {
     g
 }
 
-/// The actor in its house, `loaded` around the player, out of the high process.
-fn unseen<'a>(f: &'a Fixture, loaded: Space) -> Sim<'a> {
+/// The actor in its house, `loaded` around the player, not updated yet.
+fn handed_over<'a>(f: &'a Fixture, loaded: Space) -> Sim<'a> {
     let mut s = sim(f, &[R_TRAVEL]);
     s.nav = streets();
     s.ai.set_loaded(Some(fnv_ai::LoadedArea { space: loaded, cells: Default::default() }));
-    assert!(s.ai.set_level(&s.game, ACTOR, fnv_ai::ProcessLevel::Low));
+    s
+}
+
+/// As the engine does it (`residents.rs`): the frame that hands the actor over tells the
+/// loaded area and updates it, still in the high process; the next frame sorts it into its
+/// level (the game run of #10008 found the rule never applied when the level came first).
+fn unseen<'a>(f: &'a Fixture, loaded: Space) -> Sim<'a> {
+    let mut s = handed_over(f, loaded);
+    s.run(0.5);
+    if loaded != A {
+        assert!(s.ai.set_level(&s.game, ACTOR, fnv_ai::ProcessLevel::Low));
+    }
     s
 }
 
@@ -90,7 +101,8 @@ fn an_actor_never_seen_is_at_its_first_packages_place_and_not_on_the_way() {
 #[test]
 fn a_wait_before_its_first_update_puts_it_there_too() {
     let f = two_packages();
-    let mut s = unseen(&f, B);
+    let mut s = handed_over(&f, B);
+    assert!(s.ai.set_level(&s.game, ACTOR, fnv_ai::ProcessLevel::Low));
     s.ai.pass_time(&mut s.game, &s.nav, 120.0, 0.5);
     let w = &s.ai.agents[&ACTOR].walker;
     assert_eq!((w.space, w.travelled), (C, 0.0), "{:?}", s.events(R_TRAVEL));
@@ -125,4 +137,37 @@ fn one_away_from_where_it_was_placed_walks_on() {
     let ev = s.events(R_TRAVEL);
     assert!(!ev.iter().any(|e| matches!(e, AiEvent::StartedThere { .. })), "{ev:?}");
     assert!(ev.iter().any(|e| matches!(e, AiEvent::Trip { .. })), "{ev:?}");
+}
+
+/// A locked door on the way (Red, a captive behind one): it is there all the same. It is as
+/// closed as ever to a walk, one that is walked because it ends in sight.
+#[test]
+fn a_locked_door_does_not_keep_it_from_its_first_place() {
+    let f = two_packages();
+    let locked = |s: &mut Sim| s.nav.set_door_lock(DOOR_OUT, Some(DoorLock { level: 255, key: None }));
+    let mut s = handed_over(&f, B);
+    locked(&mut s);
+    s.run(0.5);
+    let ev = s.events(R_TRAVEL);
+    assert_eq!(s.ai.agents[&ACTOR].walker.space, C, "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, AiEvent::Unreachable { .. })), "{ev:?}");
+
+    let mut s = handed_over(&f, C);
+    locked(&mut s);
+    s.run(5.0);
+    let ev = s.events(R_TRAVEL);
+    assert_eq!(s.ai.agents[&ACTOR].walker.space, A, "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Unreachable { package, .. } if *package == TO_STATION)), "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, AiEvent::Trip { .. })), "the way through the lock is not told: {ev:?}");
+}
+
+/// The walk of one whose way ends in sight is told once.
+#[test]
+fn a_walk_into_sight_is_told_once() {
+    let f = two_packages();
+    let mut s = handed_over(&f, C);
+    s.run(1.0);
+    let ev = s.events(R_TRAVEL);
+    assert_eq!(ev.iter().filter(|e| matches!(e, AiEvent::Trip { .. })).count(), 1, "{ev:?}");
+    assert_eq!(ev.iter().filter(|e| matches!(e, AiEvent::Package { .. })).count(), 1, "{ev:?}");
 }

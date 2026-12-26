@@ -1,7 +1,7 @@
 [[scenario]]
 name = "ttw-shorty-starts-in-the-station"
 source = "[hypothesis] issue #10008, docs/spec-notes/packages.md §8.1: Shorty (ShortyREF 0x0A028029) and Red (RedRef 0x0A025252), placed in houses of Big Town, are at their first package's place in the police station without walking through the town, where Shorty's homecoming package MS01ShortyToBigTown (0x0A02907E) passed and ended his quest"
-note = "Never run (no game data where it was written). Needs Tale of Two Wastelands' masters in the Data folder (skipped otherwise). The player is put at Big Town's marker 0x0A02AB9D by a script's MoveTo, as if walked there: no loading screen's arrival places the residents (packages.md §8). The first low-process update of an actor behind a door comes within 120 s"
+note = "Failed at 270c027dd8 (the rule missed the first update, and a locked door closed Red's way); not run since the fix of both. Needs Tale of Two Wastelands' masters in the Data folder (skipped otherwise). The player is put at Big Town's marker 0x0A02AB9D by a script's MoveTo, as if walked there: no loading screen's arrival places the residents (packages.md §8). Both lines are expected at an actor's first update, as the world loads"
 areas = ["ai", "packages", "quests"]
 paths = ["crates/fnv-ai/src/arrive.rs", "crates/fnv-ai/src/process.rs"]
 data_files = ["Fallout3.esm", "BrokenSteel.esm", "TaleOfTwoWastelands.esm", "YUPTTW.esm"]

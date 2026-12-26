@@ -1742,7 +1742,11 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   actor's first update of all, when it is out of the loaded area and stands where it was
   placed, puts it at its package's place by §8's rules, if neither end of the walk is in the
   loaded area (`fnv_ai::Ai::start_at_place`; log "starts at the place of ..., out of sight").
-  The way between may cross the loaded area: it is not walked. A walk that starts or ends in
+  The way between may cross the loaded area: it is not walked, so a locked door on it does
+  not matter either [design]: Red (0x06025252) belongs behind one, and without this she
+  stayed in her clinic at work [observed in NVForever, TTW run on pull request 10104]. A walk
+  that is really walked finds locked doors closed as ever. The loaded area decides, not the
+  process level, as an actor's first update comes before it is sorted into one. A walk that starts or ends in
   the loaded area, one of an actor that is somewhere else (a save made on its way, a script's
   MoveTo) and every later package are walked as before.
 - **What a player may notice**: people indoors whose first package takes them to another

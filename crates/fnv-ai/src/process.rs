@@ -69,7 +69,7 @@
 //!   wait location keeps its actor there [hypothesis: Ringo stays in the gas station].
 //!
 //! An actor's first update of all, out of the loaded area and where it was placed, does not
-//! walk it: it is put at its package's place ([`Ai::start_at_place`]).
+//! walk it, whatever its level: it is put at its package's place ([`Ai::start_at_place`]).
 //!
 //! An actor whose base has "No Low Level Processing" gets no update at all out of the
 //! loaded area, not even for hours passed in the Wait menu.
