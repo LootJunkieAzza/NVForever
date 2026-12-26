@@ -1388,6 +1388,15 @@ fn take_linear_colors(material: &mut NifMaterial) {
     material.extension.emissive_rule.z = 0.0;
 }
 
+/// Mark a blended system's material as one whose squares lie on one another, so that the
+/// shader scales their colour for a stack, not for a single sheet
+/// (`crate::nif_material::stacked_colour_scale`, #10052).
+fn blend_as_stack(material: &mut NifMaterial) {
+    if material.base.alpha_mode == AlphaMode::Blend {
+        material.extension.emissive_rule.z = -1.0;
+    }
+}
+
 impl ModelCtx<'_> {
     /// The particle systems of the file at `path` (read on first use; a failure is
     /// remembered).
@@ -1459,6 +1468,7 @@ impl ModelCtx<'_> {
             // Its soft distance is set once its emitter's radius is read (below).
             let (mut material, _missing) = shape_material(&props, &mut template, &mut self.textures, &self.data, &mut self.images, self.formats.as_deref());
             take_linear_colors(&mut material);
+            blend_as_stack(&mut material);
             let data = ps.block_ref("data").and_then(|r| dec.get(r));
             let mut def = ParticleSystemDef {
                 name: ps.text("name").unwrap_or_default().to_string(),
@@ -1866,6 +1876,18 @@ impl ModelCtx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_blended_systems_are_marked_as_stacks() {
+        for (mode, mark) in [(AlphaMode::Blend, -1.0), (AlphaMode::Add, 0.0), (AlphaMode::Mask(0.5), 0.0)] {
+            let mut material = NifMaterial::default();
+            material.base.alpha_mode = mode;
+            crate::nif_spawn::unlit_vertex_colors(&mut material);
+            take_linear_colors(&mut material);
+            blend_as_stack(&mut material);
+            assert_eq!(material.extension.emissive_rule.z, mark, "{mode:?}");
+        }
+    }
 
     #[test]
     fn particle_colours_are_made_linear_once() {

@@ -105,6 +105,16 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   Converted once, as the mesh is built: the material leaves the shader's own conversion of
   unlit vertex colours off (`nvf_assets::particles` `take_linear_colors`). Since #2435 both
   ran, and the dirt dust's 0.27 drew as 0.06: a black cloud at noon [observed].
+- **Blended squares in a stack** (#10052). That second conversion had hidden another fault:
+  the colour factor of blended unlit shapes was fitted for a single sheet and darkens a
+  stack of thin squares; systems have a factor of their own now (nif.md §6 "Alpha blend of
+  unlit shapes"). It changes the colour of the cloud, not how much it hides.
+  Open: how much it hides. A pistol shot into dirt gives birth here to 22 squares of dust
+  and 52 flecks (from the emitters' rates over the impact's effect duration); that dust
+  covers about 95 % of what is behind it where all the squares overlap, whatever the blend,
+  and the original's frames show about 30 %, with 2 or 3 flecks [observed, one shot]. The
+  original may give birth to fewer [hypothesis, not proven]: observer check
+  10052-particles-per-shot.
 
 ## 3. Engine
 

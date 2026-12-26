@@ -917,6 +917,26 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   changed; every other lit alpha blend, glass and not glass alone, since #5910 (next
   entry). Open: no frame
   was measured against the game's yet.
+
+  **A particle system's squares lie on one another**, and √alpha was fitted for one sheet
+  (#10052). In display values a stack of n layers of one colour comes to colour × (1 − (1 −
+  alpha)^n) + what is behind × (1 − alpha)^n, so a deep stack comes to the colour itself;
+  with √alpha on every layer it comes to colour × √alpha, about a third of the linear
+  colour at alpha 0.1. So a blended system's colour is scaled by alpha^0.1 instead (p = 1.1;
+  `stacked_colour_scale`, `NifSurface::emissive_rule` z = -1, set by
+  `nvf_assets::particles`) [hypothesis, fitted]. Root mean square error against the
+  display-value blend by number of layers (same kind of grid):
+
+  | layers | p = 1 | p = 1.1 | p = 1.5 |
+  |---|---|---|---|
+  | 1 | 0.054 | 0.047 | 0.035 |
+  | 4 | 0.050 | 0.040 | 0.066 |
+  | 8 | 0.045 | 0.037 | 0.093 |
+  | 16 | 0.039 | 0.037 | 0.122 |
+  | 32 | 0.031 | 0.040 | 0.151 |
+
+  One factor cannot suit a lone square and a deep stack both; a single sheet (mist, smoke
+  wisps) keeps √alpha. Additive systems are not touched.
 - **Alpha blend of lit glass** (#5910, player report: the Prospector Saloon's drinking
   glasses and a "broken pane" read milky). The glasses on the bar are `DrinkingGlass02`
   (`clutter\junk\drinkingglass01.nif`, e.g. 0x00107CBF) [observed: `fnvtool world refs`]:
