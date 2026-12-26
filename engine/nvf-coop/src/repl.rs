@@ -957,7 +957,7 @@ pub enum Effect {
     /// A checkpoint took the host's player's items of form type `code` (40: weapons) into
     /// `container`, all but those in form list `except` (0: none) (a Strip casino's
     /// weapon check). Only guests that agreed to checks take part. `back` ends the party.
-    Checkpoint { container: u32, code: i32, except: u32, back: bool },
+    Checkpoint { cell: u32, container: u32, code: i32, except: u32, back: bool },
     /// The host's verdict at a door: this guest was heard coming into interior `cell`, whose
     /// weapon check keeps its takings in `container`, while the host's player was not there nor
     /// on its way: the guest's game hands over its own weapons as that check's guard would
@@ -1042,8 +1042,9 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(5);
                 rec.extend_from_slice(&on.to_le_bytes());
             }
-            Effect::Checkpoint { container, code, except, back } => {
+            Effect::Checkpoint { cell, container, code, except, back } => {
                 rec.push(6);
+                rec.extend_from_slice(&cell.to_le_bytes());
                 rec.extend_from_slice(&container.to_le_bytes());
                 rec.extend_from_slice(&code.to_le_bytes());
                 rec.extend_from_slice(&except.to_le_bytes());
@@ -1153,7 +1154,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             3 => Effect::Rules { friendly_fire: r.u8()? != 0 },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
-            6 => Effect::Checkpoint { container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
+            6 => Effect::Checkpoint { cell: r.u32()?, container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
             12 => Effect::Games { extra: r.u8()? != 0 },
@@ -1835,8 +1836,8 @@ mod tests {
             Effect::Anim { on: 0x00AB_C002, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },
-            Effect::Checkpoint { container: 0x0012_795C, code: 40, except: 0x0012_9876, back: false },
-            Effect::Checkpoint { container: 0x0012_795C, code: -1, except: 0, back: true },
+            Effect::Checkpoint { cell: 0x10, container: 0x0012_795C, code: 40, except: 0x0012_9876, back: false },
+            Effect::Checkpoint { cell: 0x10, container: 0x0012_795C, code: -1, except: 0, back: true },
             Effect::DoorCheck { container: 0x0012_7D84, cell: 0x0010_D2D4 },
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
             Effect::Sync { serial: 7, done: false },

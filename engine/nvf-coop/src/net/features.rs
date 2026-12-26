@@ -217,6 +217,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_peers_with_the_same_locker_selection_agree() {
+        let current = Offer::default();
+        assert!(current.select(&current).unwrap().has(WEAPON_CHECK));
+        for revision in 1..=3 {
+            let mut old = current.clone();
+            old.features.iter_mut().find(|f| f.id == WEAPON_CHECK).unwrap().revision = revision;
+            assert!(!current.select(&old).unwrap().has(WEAPON_CHECK));
+            assert!(!old.select(&current).unwrap().has(WEAPON_CHECK));
+        }
+    }
+
+    #[test]
     fn every_local_feature_has_a_name() {
         for feature in LOCAL {
             assert!(feature_name(feature.id).is_some_and(|name| !name.trim().is_empty()), "unnamed feature {}", feature.id);

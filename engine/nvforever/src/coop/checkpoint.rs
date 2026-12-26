@@ -91,6 +91,11 @@ pub(super) enum Held {
     Outdoors,
 }
 
+/// A delayed deposit belongs only to the interior where the party formed.
+pub(super) fn accept_part(here: Option<u32>, cell: u32, code: i32, back: bool) -> bool {
+    back || (here == Some(cell) && fnv_game::coop::is_typed_weapon_check(code))
+}
+
 /// The checks of the casinos, kept while their members hold something.
 #[derive(Debug, Default)]
 pub(super) struct Parties(pub Vec<Party>);
@@ -102,8 +107,9 @@ impl Parties {
         if !fnv_game::coop::is_typed_weapon_check(code) {
             return Vec::new();
         }
+        let Place::Interior(cell) = place else { return Vec::new() };
         let members: BTreeSet<u8> = guests.iter().filter(|(_, p)| *p == place).map(|(id, _)| *id).collect();
-        let out = members.iter().map(|&id| (id, Effect::Checkpoint { container, code, except, back: false })).collect();
+        let out = members.iter().map(|&id| (id, Effect::Checkpoint { cell, container, code, except, back: false })).collect();
         self.0.retain(|p| !(p.container == container && p.code == code && p.except == except && p.members.is_empty()));
         self.0.push(Party { container, code, except, at: now, place, members });
         out
@@ -117,9 +123,10 @@ impl Parties {
             if now - party.at > PARTY_WINDOW {
                 continue;
             }
+            let Place::Interior(cell) = party.place else { continue };
             for &(id, place) in guests {
                 if place == party.place && party.members.insert(id) {
-                    out.push((id, Effect::Checkpoint { container: party.container, code: party.code, except: party.except, back: false }));
+                    out.push((id, Effect::Checkpoint { cell, container: party.container, code: party.code, except: party.except, back: false }));
                 }
             }
         }
@@ -149,7 +156,7 @@ impl Parties {
             if p.container != container {
                 return true;
             }
-            out.extend(p.members.iter().map(|&id| (id, Effect::Checkpoint { container, code: -1, except: 0, back: true })));
+            out.extend(p.members.iter().map(|&id| (id, Effect::Checkpoint { cell: 0, container, code: -1, except: 0, back: true })));
             false
         });
         out
@@ -555,7 +562,7 @@ mod tests {
     #[test]
     fn a_refused_check_goes_again_before_a_later_one_and_holds_up_no_other_guest() {
         let door = Effect::DoorCheck { container: BOX, cell: 0x10 };
-        let back = Effect::Checkpoint { container: BOX, code: -1, except: 0, back: true };
+        let back = Effect::Checkpoint { cell: 0, container: BOX, code: -1, except: 0, back: true };
         let mut pending = PendingChecks::default();
         pending.push(1, door.clone());
         pending.push(2, door.clone());
@@ -618,7 +625,12 @@ mod tests {
         let mut p = Parties::default();
         let sent = p.check(100.0, CASINO, BOX, 40, 0x40, &[(1, CASINO), (2, STREET), (3, CASINO)]);
         assert_eq!(ids(&sent), vec![1, 3], "the two in the casino, the one outside not");
-        assert!(sent.iter().all(|(_, e)| matches!(e, Effect::Checkpoint { container: BOX, code: 40, back: false, .. })));
+        assert!(sent.iter().all(|(_, e)| matches!(e, Effect::Checkpoint { cell: 0x10, container: BOX, code: 40, back: false, .. })));
+        assert!(accept_part(Some(0x10), 0x10, 40, false));
+        assert!(!accept_part(Some(0x20), 0x10, 40, false));
+        assert!(!accept_part(None, 0x10, 40, false));
+        assert!(!accept_part(Some(0x10), 0x10, -1, false));
+        assert!(accept_part(Some(0x20), 0, -1, true));
     }
 
     #[test]
