@@ -41,8 +41,8 @@ Base values for a new character with every attribute at 5, from `fnvtool actor v
 | Hit Points | `fAVDHealthEnduranceOffset` 0, `fAVDHealthEnduranceMult` 20, `fAVDHealthLevelMult` 5 | 200 (100 + END × 20 + (level − 1) × 5 with Base Health 100) | matches (same value at every level) |
 | Melee Damage | `fAVDMeleeDamageStrengthMult` 0.5, `…Offset` 0 | 2.5 | matches |
 | Unarmed Damage | `fAVDUnarmedDamageBase` 0.5, `…Mult` 0.05 | 0.5 + 0.05 × Unarmed | matches |
-| Poison Resistance | none | 20 | [hypothesis]: observer check 9672-poison-and-rad-resistance |
-| Rad Resistance | none | 8 | [hypothesis], as above |
+| Poison Resistance | none | 20 | matches [observed: actor-values.md §4] |
+| Rad Resistance | none | 8 | matches, as above |
 | Skill Rate | `iLevelUp…` present but unused [documented] | GECK wiki form | see section 6 |
 | Perk Rate | `iLevelsPerPerk` absent, default 2 [documented] | 2, 4, 6 … | matches |
 | Implant Limit | — | Dr. Usanagi's dialogue and scripts (data) | not checked: runs through the dialogue conditions; no engine rule |
