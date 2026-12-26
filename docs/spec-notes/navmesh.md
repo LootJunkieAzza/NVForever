@@ -501,9 +501,28 @@ of reach and he turned round. Cut by the collision, both places are open and he 
 march through to its last gate [observed: our game, 2026-12-26]. Whether an
 obstacle placed enabled cuts at all is still judged by the object bounds, as surveyed.
 The models are read once, as the graph is built at the game's start (12 of 238 obstacles
-of Tale of Two Wastelands cut less; 15 to 19 ms [observed: our game, 2026-12-26]). Not known: whether the original cuts by the collision, which layers
-count, and whether a wreck still cuts (observer check 9535-what-an-obstacle-cuts); the
-shape itself is not used, only a box round it.
+of Tale of Two Wastelands cut less; 15 to 19 ms [observed: our game, 2026-12-26]).
+
+**Known difference: the original cuts less than this box** (issue #9535) [observed: the
+original, base game, 2026-12-26, capture p85a_obstacle_cut_9535: 0x000AC3AE put on
+McCarran's runway by PlaceAtMe, NPCs sent past it by Travel packages; one vertibird, one
+place and heading, one or two walks each]:
+
+- A walk 500 units to the side of its middle, under a rotor, goes straight on: the object
+  bounds (626) are not what cuts.
+- Walks to a place behind it, beyond it to the side or under it pass 250 to 300 units from
+  its middle, 110 to 150 inside the box round its collision (408): that box is not what
+  cuts either. What the original follows is not known: the collision near the ground, the
+  shape itself, or whole triangles it touches [hypothesis, all three].
+- A place on the cut ground is walked towards, not set aside: the NPC goes round, in
+  underneath from behind, stands 132 units short of the marker for about 2 s, goes out and
+  comes in again; its Travel package had not ended after 16 s. Here a package whose place
+  cannot be reached is set aside.
+- One placed by PlaceAtMe cuts without having been disabled first, and cuts the same after
+  Disable and Enable.
+
+Not known: whether a wreck still cuts, and how Liberty Prime passes the vertibirds of his
+march (observer check 9535-what-an-obstacle-cuts).
 
 **Bounds wider than a cell cut nothing** (issue #2846) [engine choice: `MAX_SIDE`, 4,096
 units along the model's x or y, scaled]. Such bounds hold an animated activator's whole

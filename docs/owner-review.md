@@ -1177,7 +1177,7 @@ the bullet and note the ruling in the spec it links to.
 - **An actor whose direct way is cut walks any distance round (#9535).** [design, #9535] In
   Tale of Two Wastelands a quest actor set out on 208,000 units for a place 10,800 away.
   That case is settled: the walk was the wrong one, taken because parked vertibirds cut the
-  ground of the right one by their rotor tips; they now cut by what is solid of them
+  ground of the right one by their rotor tips; they now cut by a box round what is solid
   ([navmesh.md §4c](spec-notes/navmesh.md)). Nothing refuses a walk like it today;
   the log names what cuts the direct way. *Rule otherwise
   on:* where an obstacle that comes and goes, or a closed door, cuts a direct way at most a
