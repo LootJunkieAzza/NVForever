@@ -873,6 +873,26 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
   (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
   probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
+- [hypothesis] The pointer takes a `<hotrect>` that omits `<target>` entirely too, when
+  it asks for the pointer: it has a `clicksound`, a `mouseoversound` or `draggable`,
+  traits that work only on a target [documented: Target]. [observed: The Mod
+  Configuration Menu 1.5 (Nexus mod 42507), `menus/prefabs/MCM/Scale.xml`] Its slider
+  window's Accept, Cancel and Default buttons are hotrects with a click sound and no
+  `<target>`, and the window reads each button's `clicked`; its meters' drag bars are
+  `draggable` hotrects with none. Nothing in the mod's files or its plugin's scripts
+  sets their `target`, yet the published mod's slider window is worked with the mouse in
+  the original: the hypothesis is that the original makes such a hotrect a target. Such
+  a hotrect takes the click itself; its children stay as they are, since a hotrect makes
+  its children targets only when its `target` is true [documented: Hotrect]. [design]
+  Only hotrects that ask for the pointer: a box that only lays out its children, or one
+  a menu's own code works (the hacking cursor, which has only an `id`; the SPECIAL
+  book's page), stays out of the pointer's way, and `wheelable` alone does not count,
+  since nothing here reads it and the lists that have it are worked by their menus' own
+  code. [observed: `fnvtool ui tree` over the vanilla menu files with the loose MCM,
+  lStewieAl's Tweaks and JIP LN menu files, 2026-12-15; 50 of 55 files gave a tree] 85
+  of the 663 hotrects have no `target`; 16 of those are shown and have a size, and 13 of
+  these are made for input (an `id`, a click sound or `wheelable`). Explicit
+  `<target>0</target>` and hidden hotrects still take no pointer (#9345).
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
