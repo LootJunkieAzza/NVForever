@@ -376,6 +376,17 @@ pub struct RefExtra {
     /// Saves from before the slot held a list (`packages`); its last entry is read.
     #[serde(skip_serializing_if = "Option::is_none", default, alias = "packages", deserialize_with = "one_script_package")]
     pub script_package: Option<FormId>,
+    /// The script package the actor does not take its fight's end from
+    /// ([`Game::passes_over_script_package`], #9952): its conditions failed when it was
+    /// given, or when the fight's StartCombat came. It counts only while it is still
+    /// [`Self::script_package`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub script_package_passed_over: Option<FormId>,
+    /// The script package the actor already had when a StartCombat found it out of combat:
+    /// it does not end that fight (`Game::runs_out_of_its_fight`, #10064). Cleared when a
+    /// script gives it a package again.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub script_package_before_fight: Option<FormId>,
     /// A seat the actor is sent to, over what its package says: it walks to that
     /// furniture and sits on it until this is cleared, then takes up its package again
     /// (`fnv_ai`). Set for the arm-wrestling opponent (`crate::armwrestle_table`) [design].
@@ -2838,6 +2849,12 @@ pub struct Game<'a> {
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
     pub coop_hostile: BTreeSet<FormId>,
+    /// A co-op guest's: what the host's actors know of this player (who fights it, who
+    /// searches for it, who has it Detected), as the host last said it
+    /// (`crate::coop_sneak`, #8176): this game's actors' AI is off and they detect no
+    /// one, so its sneak word and sneak attacks read this ([`Game::player_sneak_seen`]).
+    /// None: nothing heard lately. Set by the co-op layer; not saved.
+    pub coop_sneak: Option<crate::coop_sneak::SneakSeen>,
     /// A co-op replication guest's: the host's actors whose verdict ([`Game::coop_hostile`]
     /// or not) the host has sent. For these the host's verdict is the guest's view
     /// ([`Game::would_attack_player_in_view`], #8264).
@@ -3065,6 +3082,14 @@ pub struct Game<'a> {
     /// itself here, with what the host's value was then: the guest's own value is read
     /// while the host's is still that ([`Game::guest_hand_value`]). Not saved.
     pub(crate) guest_wrote_own: BTreeMap<(FormId, u16), Value>,
+    /// A co-op guest's: the (quest, variable) pairs its own quest weapon wrote, which are this
+    /// player's own from then on (`crate::coop_quest_tools`). Not saved.
+    pub(crate) guest_tool_wrote: BTreeSet<(FormId, u16)>,
+    /// A co-op guest's: scripts and conditions read the story as the host has it now, whatever
+    /// asks ([`Game::with_host_reads`]). Not saved.
+    pub(crate) reads_host: bool,
+    /// Seconds since a guest last looked at the quests' supplies ([`Game::guest_supplies`]).
+    pub(crate) supply_since: f64,
     /// On a guest: the host's character name, for "Wait for <host>".
     pub coop_host_name: Option<String>,
     /// On a co-op host: what its scripts gave the player around each completed quest, for
@@ -3336,6 +3361,9 @@ pub struct Game<'a> {
     /// The trades (ShowBarterMenu) the begin script of the line being said asked for: they
     /// open when the line is over ([`Game::open_held_barter`]). Not saved.
     pub(crate) barter_after_line: Vec<BarterRequest>,
+    /// The companions' inventories (OpenTeammateContainer) that line asked for, the same way
+    /// ([`Game::open_held_container`]). Not saved.
+    pub(crate) container_after_line: Vec<FormId>,
     /// A force greet (`StartConversation player`) asked for by that end script, as
     /// (speaker, topic): it starts after the line's Add Topics
     /// ([`Game::hold_force_greet`]). Both are set and put back by each `end_line`, so
@@ -4799,6 +4827,7 @@ impl<'a> Game<'a> {
             party: Default::default(),
             coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
+            coop_sneak: None,
             coop_verdicts: BTreeSet::new(),
             coop_vitals: BTreeMap::new(),
             coop_deaths_taken_back: BTreeMap::new(),
@@ -4860,6 +4889,9 @@ impl<'a> Game<'a> {
             guest_wrote: BTreeSet::new(),
             guest_hand_run: None,
             guest_wrote_own: BTreeMap::new(),
+            guest_tool_wrote: BTreeSet::new(),
+            reads_host: false,
+            supply_since: 0.0,
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             coop_rewards_taken: crate::coop_rewards::TakenRewards::default(),
@@ -4939,6 +4971,7 @@ impl<'a> Game<'a> {
             line_after_menu: None,
             line_beginning: false,
             barter_after_line: Vec::new(),
+            container_after_line: Vec::new(),
             farewell_then: None,
             farewell_said: None,
             voice: None,
@@ -5729,6 +5762,12 @@ impl<'a> Game<'a> {
                 (false, None)
             }
         }
+    }
+
+    /// Run `body`, a part of quest script `unit`, as quest instance `key`
+    /// (`crate::coop_quest_tools::Supply`).
+    pub(crate) fn run_supply(&mut self, unit: &'a Compiled, body: &'a [Stmt], key: InstKey, ctx: RunCtx) {
+        self.exec(unit, body, Locals::Instance(key), ctx);
     }
 
     /// Run a result script (quest stage, dialogue, package, terminal): the top-level
@@ -7542,6 +7581,16 @@ impl<'a> Game<'a> {
             self.coop_replay_hold.remove(&q);
         }
         if opened {
+            // A quest's supply is each player's own to ask for (`crate::coop_quest_tools`).
+            let data = self.data;
+            match key {
+                InstKey::Quest { quest } if self.story_quest(quest) => {
+                    for s in data.quest_tools().supplies.iter().filter(|s| s.quest == quest) {
+                        self.coop_rewards.not_handed_out(&s.items);
+                    }
+                }
+                _ => {}
+            }
             self.coop_rewards.close_script();
         }
         self.other.jip14.item_running = before;
@@ -8023,7 +8072,7 @@ impl<'a> Game<'a> {
                 continue;
             }
             self.pending_onload.retain(|&x| x != r);
-            if (world_logic || r == FormId::PLAYER_REF) && self.present(r) && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) {
+            if (world_logic || r == FormId::PLAYER_REF || self.guest_tool_loads(r)) && self.present(r) && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) {
                 self.ref_event(r, event::ON_LOAD, None, None);
             }
         }
@@ -8061,6 +8110,8 @@ impl<'a> Game<'a> {
         // does not stop the world ([`Game::world_runs_in_menu`]) the menu's own MenuMode pass
         // runs as well, as it does under a menu in a single-player game.
         self.run_frame_blocks(in_menu, dt, world_logic, true);
+        // What the story's quests supply each player with (`crate::coop_quest_tools`).
+        self.guest_supplies(dt);
         if self.world_runs_in_menu && self.in_menu() {
             self.run_frame_blocks(true, dt, world_logic, false);
         }
@@ -9099,6 +9150,7 @@ impl<'a> Game<'a> {
             if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
+            crate::functions::ui::open_next_char_menu(self);
             return Some(m);
         }
         if m == menus::BOOK {
@@ -9109,6 +9161,7 @@ impl<'a> Game<'a> {
             if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
+            crate::functions::ui::open_next_char_menu(self);
             return Some(m);
         }
         if m == menus::MESSAGE && answer_box && !self.boxes.is_empty() {
@@ -9139,6 +9192,8 @@ impl<'a> Game<'a> {
             // A synchronous menu-close handler may already have opened it.
             self.show_tutorial(tutorial);
         }
+        // A request of the character menu that waited for this one (#9265).
+        crate::functions::ui::open_next_char_menu(self);
         Some(m)
     }
 
@@ -9170,6 +9225,7 @@ impl<'a> Game<'a> {
         }
         match code {
             menus::BARTER => drop(&mut self.barter_requests),
+            menus::CONTAINER => drop(&mut self.teammate_containers),
             crate::crafting::RECIPE_MENU => drop(&mut self.recipe_requests),
             crate::repair::REPAIR_SERVICES_MENU => drop(&mut self.repair_requests),
             crate::roulette::MENU_CODE => drop(&mut self.roulette_requests),
@@ -13046,6 +13102,9 @@ impl Host for Exec<'_, '_> {
                 Locals::Temp(m) => m.get(&index).copied().unwrap_or_default(),
                 Locals::Shared(slot) => self.game.lambda_captures.get(*slot).and_then(Option::as_ref).and_then(|c| c.vars.get(&index)).copied().unwrap_or_default(),
                 Locals::Console => self.game.console_locals.values.get(&index).copied().unwrap_or_default(),
+                // A quest's own variable in a supply a guest asks of the host's quest
+                // (`crate::coop_quest_tools`).
+                Locals::Instance(k @ InstKey::Quest { quest }) if self.game.reads_host => self.game.host_quest_var(Some(*k), *quest, index).unwrap_or_else(|| self.game.var(*k, index)),
                 Locals::Instance(k) => match self.game.guest_hand_value(k, index) {
                     Some(v) => v,
                     None => self.game.var(*k, index),
@@ -13061,7 +13120,12 @@ impl Host for Exec<'_, '_> {
                 // a quest's variable, or another placed reference's.
                 if let Locals::Instance(own) = &self.locals {
                     let on = match (key, own) {
-                        (InstKey::Quest { quest }, _) => Some(quest),
+                        (InstKey::Quest { quest }, _) => {
+                            if let Some(v) = self.game.host_quest_var(Some(*own), quest, index) {
+                                return Ok(v);
+                            }
+                            None
+                        }
                         // Not where this reference's own script wrote the pair.
                         (InstKey::Ref { reference }, InstKey::Ref { reference: me }) if reference != *me && !self.game.guest_wrote.contains(&(*me, reference, index)) => Some(reference),
                         _ => None,
@@ -13139,6 +13203,12 @@ impl Host for Exec<'_, '_> {
                 // that script, not the host's.
                 if let (true, InstKey::Ref { reference }, Locals::Instance(InstKey::Ref { reference: me })) = (self.game.coop_guest, key, &self.locals) {
                     self.game.guest_wrote.insert((*me, reference, index));
+                }
+                // What its quest weapon writes in a quest is this player's own.
+                if let (true, InstKey::Quest { quest }, Locals::Instance(own)) = (self.game.coop_guest, key, &self.locals) {
+                    if self.game.guest_tool(Some(*own)) {
+                        self.game.guest_tool_wrote.insert((quest, index));
+                    }
                 }
                 let value = self.game.var(key, index);
                 let name = self.game.var_name(Some(script), index);
