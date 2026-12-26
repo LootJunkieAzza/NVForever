@@ -64,7 +64,7 @@ fn a_speaker_hears_the_player_at_its_radius_and_not_past_it() {
         let s = g.world.get(FormId::PLAYER_REF).unwrap();
         s.cell = Some(FormId(CELL));
         s.pos = [from[0] + by[0], from[1] + by[1], from[2] + by[2]];
-        g.tick(1.0 / 60.0);
+        g.tick();
         g.ref_var_named(FormId(r), "near").unwrap() == 1.0
     };
     // Walking in along x and out again: the same edge both ways.
