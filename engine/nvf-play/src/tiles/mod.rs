@@ -951,6 +951,7 @@ fn write(
     mut start_names: Local<mods::KeptNames>,
     native_cfg: Option<Res<crate::pause::mods_native::NativeMcmConfig>>,
     mut legacy_mods_avail: Option<ResMut<crate::pause::mods_native::LegacyModsAvailable>>,
+    mut hud_windows: Local<Option<(u64, u64)>>,
 ) {
     let Some(rt) = script.rt.as_mut() else { return };
     let before = counts_on().then(|| rt.game.ui_tree.trait_write_counts());
@@ -962,6 +963,7 @@ fn write(
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
+        layout::mark_hud_clip_windows(&mut rt.game.ui_tree, &mut hud_windows);
         hud_follows(&mut rt.game);
         // Menu expressions can read Globals even when the HUD writes are deferred.
         if rt.game.ui_files.is_some() {

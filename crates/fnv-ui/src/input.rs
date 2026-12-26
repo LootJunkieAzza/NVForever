@@ -133,6 +133,8 @@ pub const OUTSIDE_CLIP: &str = "_NVFOutsideClip";
 /// only tiles under it with a true `clips`, not the unclipped tiles beside them [design: an
 /// engine-written mark, in no game file; Modern Minimap's HUD window has `clipwindow` 1 for
 /// its turned `clips` map pictures and padded unclipped background, `tiles::modern_minimap`].
+/// Every `clipwindow` of the HUD gets it (nvf-play's `tiles::layout::mark_hud_clip_windows`)
+/// [observed: menu-xml.md §3.1.1, the rule in the original's `hud_main_menu.xml`].
 pub const CLIP_WINDOW_BY_CLIPS: &str = "_NVFClipWindowByClips";
 
 /// Whether `tile` is a `clipwindow` marked [`CLIP_WINDOW_BY_CLIPS`], so it crops only `clips`
