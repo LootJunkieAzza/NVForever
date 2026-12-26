@@ -965,7 +965,8 @@ fn save_as(world: &mut World, r: &SaveRequest, ends: bool) -> Result<(), String>
             taken = undone.items;
             // The markers this game found by walking near them since it was kept (#7744).
             let found_here = world.get_resource::<crate::pipboy::data::DataState>().map(|d| d.found_since_kept().clone()).unwrap_or_default();
-            let e = guest_engine(&solo.engine, &engine, &mut now.player, &found_here);
+            let mut e = guest_engine(&solo.engine, &engine, &mut now.player, &found_here);
+            guest_loot::protect_visit(&mut e, world, solo);
             (solo.game.clone().with_character_of(&now), e)
         }
         None => (game, engine),

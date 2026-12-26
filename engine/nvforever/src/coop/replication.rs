@@ -4196,6 +4196,23 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_request_is_not_a_private_take_on_the_switch_frame() {
+        use nvf_play::save::GuestLoot;
+        let mut app = private_visit(serde_json::json!({"visits": {}}), true, false, false, true);
+        let w = app.world_mut();
+        w.resource_mut::<nvf_play::sim::SimState>().world.set_deleted(FormId(PLATE), true).unwrap();
+        w.write_message(nvf_play::RefChanged::picked_up(PLATE, FormId::PLAYER_REF.0));
+        w.resource_mut::<GuestLoot>().submitted_pickup(PLATE);
+        w.resource_mut::<nvf_play::lobby_settings::LobbySettings>().set_host(Some(vec![("shared-loot".into(), "0".into())]));
+        app.update();
+        assert!(save_visit(&app)["visits"].get("peer").is_none());
+        // A later private pickup of the same reference still counts.
+        app.world_mut().write_message(nvf_play::RefChanged::picked_up(PLATE, FormId::PLAYER_REF.0));
+        app.update();
+        assert_eq!(save_visit(&app)["visits"]["peer"]["loose"], serde_json::json!([FormId(PLATE)]));
+    }
+
+    #[test]
     fn switching_off_sharing_keeps_the_current_copy() {
         let mut app = private_visit(empty_safe(0, serde_json::json!({})), false, false, false, true);
         app.world_mut().resource_mut::<nvf_play::lobby_settings::LobbySettings>().set_host(Some(vec![("shared-loot".into(), "0".into())]));

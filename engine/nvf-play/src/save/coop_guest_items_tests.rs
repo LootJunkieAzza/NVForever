@@ -126,6 +126,39 @@ fn visit(world: &mut World, host: &str) -> Schedule {
     frame
 }
 
+#[test]
+fn flags_set_after_pickup_survive_story_undo_as_source_protection() {
+    let dir = std::env::temp_dir().join(format!("nvf-late-flags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut world = run(&dir, None);
+    on_game(&mut world, |g| g.world.add_item(BOX, ROUNDS, 3).unwrap());
+    let mut frame = visit(&mut world, "peer");
+    on_game(&mut world, |g| {
+        g.world.activate(ME, LOOSE).unwrap();
+        g.world.transfer(BOX, ME, ROUNDS, 3).unwrap();
+    });
+    world.write_message(RefChanged::picked_up(LOOSE.0, ME.0));
+    world.write_message(ItemsTaken { container: BOX, items: vec![(ROUNDS, 3)] });
+    frame.run(&mut world);
+    on_game(&mut world, |g| {
+        g.world.set_quest_object(JUNK, true);
+        g.world.set_quest_object(ROUNDS, true);
+        g.coop_story.record_items(&[], &[(JUNK, Extra::default(), 1), (ROUNDS, Extra::default(), 3)]);
+    });
+    save_now(&mut world, &SaveRequest { name: String::new(), kind: SaveKind::Auto }).unwrap();
+    let u = world.resource_mut::<SaveWrites>().waiting.pop().unwrap();
+    fnv_save::write(&u.path, &u.header, &[], &u.body.to_bytes(), true).unwrap();
+    drop(world);
+    let mut next = run(&dir, Some(&u.path));
+    assert!(carried(&mut next).iter().all(|(id, _, _)| *id != JUNK && *id != ROUNDS));
+    visit(&mut next, "peer");
+    on_game(&mut next, |g| {
+        assert!(!g.world.get(LOOSE).unwrap().deleted());
+        assert_eq!(g.world.item_count(BOX, ROUNDS), Ok(3));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Each new run has only the preceding save file to go on (#6098).
 fn round_trip(case: &str, quest: bool) -> World {
     let dir = std::env::temp_dir().join(format!("nvf-loot-{case}-{}", std::process::id()));

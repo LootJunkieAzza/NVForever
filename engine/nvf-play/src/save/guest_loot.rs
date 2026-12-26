@@ -158,14 +158,24 @@ impl Takes {
 
 #[derive(Resource, Default, serde::Serialize, serde::Deserialize)]
 pub struct GuestLoot {
+    // The host can disconnect before the leave autosave.
+    #[serde(skip)]
+    last_private_host: Option<String>,
     visits: BTreeMap<String, Takes>,
     #[serde(skip)]
     private: Option<bool>,
     #[serde(skip)]
     awaiting_clock: bool,
+    #[serde(skip)]
+    submitted: BTreeSet<u32>,
 }
 
 impl GuestLoot {
+    /// The earlier shared-loot reader already claimed this receipt.
+    pub fn submitted_pickup(&mut self, reference: u32) {
+        self.submitted.insert(reference);
+    }
+
     pub(super) fn save(&self, engine: &mut EngineSnapshot) {
         if !self.visits.is_empty() {
             engine.extra.insert(KEY.into(), serde_json::json!(self));
@@ -247,6 +257,24 @@ impl GuestLoot {
     }
 }
 
+/// A script may mark an item after the pickup reader ran. Apply the
+/// protection to the outgoing visit only, before the live flags disappear.
+pub(super) fn protect_visit(engine: &mut EngineSnapshot, world: &World, solo: &Solo) {
+    let (Some(loot), Some(sim)) = (world.get_resource::<GuestLoot>(), world.get_resource::<SimState>()) else { return };
+    let Some(host) = loot.last_private_host.as_deref() else { return };
+    let Some(visit) = engine.extra.get_mut(KEY).and_then(|v| v.get_mut("visits")).and_then(|v| v.get_mut(host)) else { return };
+    let Ok(mut takes) = serde_json::from_value::<Takes>(visit.clone()) else { return };
+    takes.loose.retain(|&id| !sim.refs.get(id).is_some_and(|p| temporary_quest(sim, solo, p.base)));
+    for entry in takes.containers.values_mut() {
+        for (&item, limit) in &mut entry.least {
+            if temporary_quest(sim, solo, item) {
+                *limit = None;
+            }
+        }
+    }
+    *visit = serde_json::json!(takes);
+}
+
 fn placed_item(sim: &SimState, id: FormId) -> bool {
     !id.is_dynamic() && sim.refs.get(id).is_some_and(|p| sim.forms.item(p.base).is_some()) && !sim.world.peek(id).is_some_and(|s| s.player_drop)
 }
@@ -278,6 +306,7 @@ pub fn remember_guest_loot(
     mut changes: ParamSet<(MessageReader<RefChanged>, MessageWriter<RefChanged>)>,
     mut taken: MessageReader<ItemsTaken>,
 ) {
+    let submitted = std::mem::take(&mut loot.submitted);
     let mode = lobby.as_deref().and_then(LobbySettings::host).and_then(|rows| rows.get("shared-loot")).map(String::as_str);
     let host = progress.host_key.as_deref().or(progress.loot_peer.as_deref()).unwrap_or("direct");
     let base = solo.as_deref().and_then(|s| s.0.as_deref()).filter(|_| progress.role == Role::Guest && sim.is_some());
@@ -302,6 +331,9 @@ pub fn remember_guest_loot(
         taken.clear();
         return;
     };
+    if loot.last_private_host.as_deref() != Some(host) {
+        loot.last_private_host = Some(host.to_owned());
+    }
     // Read the IDs where the simulation actually removed the inventories.
     // A take from a new roll in this frame starts a new history.
     let sim = &mut *sim;
@@ -332,6 +364,9 @@ pub fn remember_guest_loot(
         loot.awaiting_clock = day.is_none();
     }
     for c in changes.p0().read() {
+        if submitted.contains(&c.form_id) {
+            continue;
+        }
         let id = FormId(c.form_id);
         if c.taker == Some(FormId::PLAYER_REF.0) && !c.restored && !c.bought && placed_item(sim, id) && sim.world.peek(id).is_some_and(|s| s.deleted()) {
             let Some(takes) = loot.visit(host) else { continue };
