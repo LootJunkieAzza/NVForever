@@ -2997,6 +2997,12 @@ fn take_events(
             Event::Restarted { id } => {
                 coop.restart_peer(id, &mut fighters);
                 coop.new_runs.push(id);
+                // The same player in its slot, so no "joined": split screen's player 2 after a
+                // pick or a load, a guest whose game started again (#10062).
+                if is_host {
+                    let name = coop.peers.get(&id).map_or_else(|| label(id, ""), |p| label(id, &p.name));
+                    info!("co-op: {name} came back: its game started again, the same player");
+                }
             }
             // The host crashed and hosts again: its new run is in no match either.
             Event::HostNewRun => {
