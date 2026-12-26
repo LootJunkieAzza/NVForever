@@ -282,6 +282,14 @@ conditions are run on.
   (Tabitha's `CreatureUniqueTabitha` for her Black Mountain lines; the station has no
   voice type), else the station's [observed: `fnvtool voice line`]; a line with neither lasts its
   fitted text length in silence. Length from the Ogg headers (voice.md §5).
+- MP3 length [design, #10087]. When the Ogg and WAV header reader cannot give a
+  length and the path ends in `.mp3` (ignoring case), use a nonzero duration from the
+  playback decoder if it has one. Otherwise count the decoded samples as before.
+  This keeps the same file selection and per-path cache. The reported duration can
+  be an estimate. Check the end of variable-bitrate tracks against the decoded length.
+  [documented: `crates/fnv-voice/src/length.rs`, `sound_info`, and
+  [Rodio 0.22.2](https://docs.rs/rodio/0.22.2/src/rodio/decoder/symphonia.rs.html#107-112),
+  which takes the duration from the time base and frame count when available.]
 - Loudness [design]: the song SOUN's static attenuation (12.33 dB for the RNV songs
   looked at); DJ voice files at full level. By distance: the station's radio template,
   else the receiver's, else 150 / 1800 units (AMLRadio's), as `sfx::distance_gain`
