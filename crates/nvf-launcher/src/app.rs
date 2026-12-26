@@ -16,7 +16,7 @@ use crate::update::{self, Msg, Phase};
 
 mod mods_warning;
 mod parts;
-mod pictures;
+pub(crate) mod pictures;
 pub(crate) mod scan;
 mod themes;
 pub use parts::default_icon;
@@ -604,8 +604,10 @@ pub struct App {
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark, intro,
     /// nightly-pick).
     shot: Option<(PathBuf, u32)>,
-    /// Frames the shot waited for a background picture.
+    /// Frames the shot waited for a background picture or code-mod sources/pictures.
     shot_wait: u32,
+    /// When the shot first started waiting on background pictures or code-mod loading.
+    shot_started: Option<std::time::Instant>,
     /// The first-launch introduction while it is open (src/intro.rs, #6624).
     intro: Option<intro::Tour>,
 }
@@ -1216,6 +1218,7 @@ impl App {
             bench_uploads: HashMap::new(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
             shot_wait: 0,
+            shot_started: None,
             intro: None,
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
@@ -2287,14 +2290,21 @@ impl App {
         let loading = self.pictures.loading();
         let sources = self.page == Page::CodeMods && self.code_mods.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        // A background picture must be drawn before the shot; one that never loads fails it.
-        if loading {
+        // A background picture or code-mod source/picture must settle before the shot; one that
+        // never loads fails it once both the frame cap and wall-clock deadline have elapsed.
+        if loading || sources {
+            let started = *self.shot_started.get_or_insert_with(std::time::Instant::now);
             self.shot_wait += 1;
-            if self.shot_wait > 1200 {
-                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+            if self.shot_wait > 1200 && started.elapsed() > std::time::Duration::from_secs(45) {
+                let reason = if loading {
+                    "the background picture did not load"
+                } else {
+                    "the code-mod sources or pictures did not load"
+                };
+                eprintln!("launcher: screenshot {}: {reason}", path.display());
                 std::process::exit(3);
             }
-        } else if self.news_rx.is_none() && !sources {
+        } else if self.news_rx.is_none() {
             *frames += 1;
         }
         if *frames == 20 {
