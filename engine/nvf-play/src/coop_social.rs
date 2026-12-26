@@ -319,7 +319,7 @@ impl Plugin for CoopSocialPlugin {
             .add_systems(Update, input.in_set(PlaySet::Input).after(crate::weapon_wheel::WheelRead).after(crate::flashlight::menu_key).before(crate::control::read_controls))
             .add_systems(Update, hold.in_set(crate::player::MoveStep::SocialHold).after(crate::control::enforce_locks))
             .add_systems(Update, target.in_set(PlaySet::Activation).after(crate::activate::find_target).before(crate::activate::activate))
-            .add_systems(Update, (talk, duel_step, trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
+            .add_systems(Update, (talk, duel_step.after(crate::menu::MenuCommands), trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
             .add_systems(Update, trade_screen.in_set(PlaySet::Ui).after(crate::menu::MenuSystems).after(trade_step))
             .add_systems(Last, report);
         draw::build(app);
@@ -678,7 +678,7 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
         }
         Kind::Trade => {
             s.stats.trades += 1;
-            let book = Trade::new(with, nonce);
+            let book = Trade::new(with, nonce).numbered_from(nvf_coop::net::new_token() as u32);
             out.push((with, book.browse()));
             let puppet = mate(mates, with).map_or(0, |m| m.reference);
             s.trade = Some(TradeUi { book, name, puppet, opened: false, event: None, closing: None, last_stock: f32::MIN });
@@ -1431,6 +1431,25 @@ mod tests {
 
     const GUN: u32 = 0x0001_4EA9;
     const GUN_MOD: u32 = 0x0001_4EAA;
+
+    /// A guest's load starts its invitations' count again while the host still knows the
+    /// deals of before: two trades under one nonce do not number their buys alike.
+    #[test]
+    fn a_trade_after_a_load_does_not_reuse_the_deals_of_the_one_before() {
+        let first_deal = || {
+            let mut s = Social::default();
+            start(&mut s, 1, Kind::Trade, 1 << 12 | 1, true, &SocialMates::default(), 0.0, &mut Vec::new());
+            let mut book = s.trade.expect("the trade is open").book;
+            book.asks.push(trade::Ask { item: GUN, units: Default::default(), count: 1, state: trade::AskState::Priced(10), deal: 0, got: Vec::new() });
+            match book.buy(0, 10) {
+                Ok((_, Msg::TradeBuy { deal, .. })) => deal,
+                other => panic!("no buy: {other:?}"),
+            }
+        };
+        // Four runs: all alike by chance once in 2^96.
+        let deals = [first_deal(), first_deal(), first_deal(), first_deal()];
+        assert!(deals.iter().any(|d| *d != deals[0]), "{deals:?}");
+    }
 
     /// A world that knows one weapon, with a first mod slot, and the two players' inventories
     /// are made by the tests.
