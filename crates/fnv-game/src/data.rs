@@ -24,6 +24,8 @@ pub struct Compiled {
     pub program: Program,
     /// Undecodable pieces (none in the shipped masters).
     pub raw: usize,
+    /// Pieces read from the script extender's own byte forms (`fnv_script::decode::xnvse`).
+    pub nvse: usize,
     /// [`ScriptUnit::key`], built once in [`Compiled::new`] (#1389).
     key: Arc<str>,
     /// Whether this unit is enabled for attached quest/object/effect execution and
@@ -44,7 +46,7 @@ impl Compiled {
     /// for #1389]. Such a change would have to build a new `Compiled`.
     pub fn new(unit: ScriptUnit, program: Program, raw: usize) -> Self {
         let key: Arc<str> = Arc::from(unit.key());
-        Compiled { unit, program, raw, key, enabled: true }
+        Compiled { unit, program, raw, nvse: 0, key, enabled: true }
     }
 
     /// `<plugin>|<owner label>` ([`ScriptUnit::key`]).
@@ -2422,7 +2424,9 @@ impl GameData {
             .map(|unit| {
                 let dec = decode_unit(&unit, &d.table);
                 let raw = dec.report.raw_total();
-                Compiled::new(unit, dec.program, raw)
+                let mut c = Compiled::new(unit, dec.program, raw);
+                c.nvse = dec.report.nvse;
+                c
             })
             .collect();
         clock.lap(&format!("{unit_count} units decoded"));
@@ -2778,6 +2782,7 @@ impl GameData {
             }
         }
         d.units = units;
+        crate::source_compile::log_unread(&d.units, &d.table);
         clock.lap("source compile results put in");
         for stages in d.need_stages.values_mut() {
             stages.sort_by_key(|s| (s.threshold, s.stage));
