@@ -1815,6 +1815,8 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.package_invalidated = false;
     }
     e.script_package = Some(p);
+    // Judged before its begin script runs.
+    g.weigh_script_package(r);
     if g.hold_for_talk(r, Some(p)) {
         // The speaker of a co-op conversation takes it up once the conversation closes,
         // begun afresh then (#7046).
