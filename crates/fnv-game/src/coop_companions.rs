@@ -674,7 +674,7 @@ impl Game<'_> {
 
     /// Take what guest `leader` says of its character ([`Traits::told`]).
     pub fn coop_set_traits(&mut self, leader: CharacterId, stats: &[(u16, f32)], perks: &[(FormId, u8)]) {
-        let t = Traits::told(stats, perks, |p| self.data.perks.get(&p).map(|d| d.ranks));
+        let t = Traits::told(stats, perks, |p| self.data.perk(p).map(|d| d.ranks));
         self.coop_party.set_traits(leader, t);
     }
 

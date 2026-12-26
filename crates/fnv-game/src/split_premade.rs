@@ -5,9 +5,11 @@
 //! one trait and no other perk, its name, and what a new character carries on leaving Doc
 //! Mitchell's house ([`start_kit`]).
 //!
-//! The premades are data ([`PREMADES`], by editor IDs for the traits); the names and
-//! builds are [design]. Players can't make new ones
-//! [design].
+//! The premades are data a code mod hands over ([`Premade`], by editor ID for the trait;
+//! Code Mods 0.4 `split-premades-v04`, #9735): the engine has none of its own, and with
+//! no mod registering any, player 2 has only player 1's current character to pick.
+//! [`well_formed`] is what a premade must be to be taken. What a premade starts with,
+//! and where, is the engine's, as it follows the game's own opening (below).
 //!
 //! What is replaced is what [`GameSnapshot::with_character_of`] carries as the character:
 //! the player's actor (its inventory and S.P.E.C.I.A.L.), its extra state (actor value
@@ -31,7 +33,7 @@
 //! - it is out of character creation, and holds no control locks, menu or conversation
 //!   from player 1's game.
 
-use crate::actor_values::{self as av, ENERGY_WEAPONS, EXPLOSIVES, GUNS, LOCKPICK, MELEE_WEAPONS, REPAIR, SCIENCE, SNEAK, SPEECH, SURVIVAL, UNARMED};
+use crate::actor_values::{self as av, ENERGY_WEAPONS, EXPLOSIVES, GUNS, LOCKPICK, MELEE_WEAPONS, UNARMED};
 use crate::coop::Character;
 use crate::game::{GameSnapshot, RefExtra};
 use crate::quest::{ObjectiveState, STAGE_COMPLETE};
@@ -43,31 +45,20 @@ use rand_chacha::rand_core::SeedableRng;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One premade character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Premade {
-    pub name: &'static str,
+    pub name: String,
     /// Strength … Luck; they add up to [`crate::chargen::SPECIAL_POINTS`].
     pub special: [i32; 7],
     /// The tagged skills (actor value codes).
     pub tags: [u16; 3],
-    /// The trait's perk, by editor ID.
-    pub trait_edid: &'static str,
+    /// The trait's perk, by editor ID; `None`: no trait.
+    pub trait_edid: Option<String>,
 }
 
-/// The four, in the picker's order [design]. The traits' editor IDs
-/// [observed: FalloutNV.esm PERK records TriggerDiscipline, HeavyHanded,
-/// GoodNatured and SmallFrame, named "Trigger Discipline", "Heavy Handed", "Good Natured", "Small Frame"].
-pub const PREMADES: [Premade; 4] = [
-    Premade { name: "Ranger", special: [5, 7, 5, 4, 5, 8, 6], tags: [GUNS, SNEAK, SURVIVAL], trait_edid: "TriggerDiscipline" },
-    Premade { name: "Bruiser", special: [8, 5, 8, 3, 4, 6, 6], tags: [MELEE_WEAPONS, UNARMED, REPAIR], trait_edid: "HeavyHanded" },
-    Premade { name: "Talker", special: [4, 5, 5, 8, 8, 5, 5], tags: [SPEECH, SCIENCE, ENERGY_WEAPONS], trait_edid: "GoodNatured" },
-    Premade { name: "Scout", special: [4, 6, 5, 4, 6, 7, 8], tags: [SNEAK, EXPLOSIVES, LOCKPICK], trait_edid: "SmallFrame" },
-];
-
-/// The premade named `name` (any case), with its place in [`PREMADES`].
-pub fn by_name(name: &str) -> Option<(usize, &'static Premade)> {
-    PREMADES.iter().enumerate().find(|(_, p)| p.name.eq_ignore_ascii_case(name.trim()))
-}
+/// The most premades taken, and the longest name (bytes).
+pub const MAX_PREMADES: usize = 8;
+pub const MAX_NAME_BYTES: usize = 24;
 
 /// One line of the start kit: an item or a leveled item list, by editor ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +124,7 @@ pub struct Resolved {
     pub items: Vec<(FormId, i32, Extra)>,
     pub note: Option<FormId>,
     /// Editor IDs the load order has no form for (left out).
-    pub missing: Vec<&'static str>,
+    pub missing: Vec<String>,
 }
 
 /// The level leveled lists are rolled at: the premade's, 1.
@@ -145,14 +136,14 @@ const LEVEL: u16 = 1;
 /// condition) [observed: as `functions::items::add_item` does].
 pub fn resolve(p: &Premade, edid: impl Fn(&str) -> Option<FormId>, forms: &FormStore, seed: u64) -> Resolved {
     let mut missing = Vec::new();
-    let mut find = |e: &'static str| {
+    let mut find = |e: &str| {
         let f = edid(e);
         if f.is_none() {
-            missing.push(e);
+            missing.push(e.to_owned());
         }
         f
     };
-    let trait_perk = find(p.trait_edid);
+    let trait_perk = p.trait_edid.as_deref().and_then(&mut find);
     let note = find(COURIER_NOTE);
     let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
     let mut items = Vec::new();
@@ -290,11 +281,18 @@ pub fn premade_snapshot(base: &GameSnapshot, p: &Premade, r: &Resolved, opening:
     s
 }
 
-/// Whether `p`'s tags are three different skills and its S.P.E.C.I.A.L. adds up as the
-/// character creator's does.
+/// Whether `name` may name a premade: it becomes part of a save's file name, so letters,
+/// digits, spaces and hyphens only, not empty, at most [`MAX_NAME_BYTES`] bytes.
+pub fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.trim() == name && name.len() <= MAX_NAME_BYTES && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
+}
+
+/// Whether `p` has a name a save may carry ([`valid_name`]), three different skills as
+/// tags and a S.P.E.C.I.A.L. that adds up as the character creator's does.
 pub fn well_formed(p: &Premade) -> bool {
     let tags: BTreeSet<u16> = p.tags.iter().copied().collect();
-    tags.len() == crate::chargen::TAG_COUNT
+    valid_name(&p.name)
+        && tags.len() == crate::chargen::TAG_COUNT
         && tags.iter().all(|t| av::SKILLS.contains(t) && *t != av::BIG_GUNS)
         && p.special.iter().sum::<i32>() == crate::chargen::SPECIAL_POINTS
         && p.special.iter().all(|v| (crate::chargen::SPECIAL_MIN..=crate::chargen::SPECIAL_MAX).contains(v))
@@ -303,6 +301,7 @@ pub fn well_formed(p: &Premade) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor_values::{REPAIR, SCIENCE, SNEAK, SPEECH, SURVIVAL};
     use crate::common::*;
     use crate::{game::GameConfig, Game, GameData};
     use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -311,30 +310,48 @@ mod tests {
     use fnv_sim::{RefTable, SimConfig, World};
     use std::collections::HashMap;
 
+    /// Four premades as a mod would hand them over, for these tests: one tagged for
+    /// guns, one for melee and unarmed, one for energy weapons, one for explosives and
+    /// lockpicking.
+    fn premades() -> [Premade; 4] {
+        let p = |name: &str, special: [i32; 7], tags: [u16; 3], t: Option<&str>| Premade { name: name.into(), special, tags, trait_edid: t.map(str::to_owned) };
+        [
+            p("Test One", [5, 7, 5, 4, 5, 8, 6], [GUNS, SNEAK, SURVIVAL], Some("TriggerDiscipline")),
+            p("Test Two", [8, 5, 8, 3, 4, 6, 6], [MELEE_WEAPONS, UNARMED, REPAIR], Some("HeavyHanded")),
+            p("Test Three", [4, 5, 5, 8, 8, 5, 5], [SPEECH, SCIENCE, ENERGY_WEAPONS], None),
+            p("Test-4", [4, 6, 5, 4, 6, 7, 8], [SNEAK, EXPLOSIVES, LOCKPICK], Some("SmallFrame")),
+        ]
+    }
+
     #[test]
-    fn the_four_premades_are_well_formed_and_named_apart() {
-        assert!(PREMADES.iter().all(well_formed));
-        let names: BTreeSet<_> = PREMADES.iter().map(|p| p.name.to_lowercase()).collect();
-        assert_eq!(names.len(), 4);
-        assert_eq!(by_name("talker").map(|(i, _)| i), Some(2));
-        assert_eq!(by_name("Courier"), None);
+    fn a_premade_is_taken_only_when_it_is_well_formed() {
+        assert!(premades().iter().all(well_formed));
+        let base = premades()[0].clone();
+        assert!(!well_formed(&Premade { special: [10, 10, 10, 10, 10, 10, 10], ..base.clone() }), "too many points");
+        assert!(!well_formed(&Premade { special: [0, 7, 5, 4, 5, 8, 11], ..base.clone() }), "a value out of range");
+        assert!(!well_formed(&Premade { tags: [GUNS, GUNS, SNEAK], ..base.clone() }), "a skill tagged twice");
+        assert!(!well_formed(&Premade { tags: [GUNS, SNEAK, av::STRENGTH], ..base.clone() }), "a tag that is no skill");
+        for bad in ["", " lead", "trail ", "a/b", "..", "ünï", "x".repeat(25).as_str()] {
+            assert!(!well_formed(&Premade { name: bad.into(), ..base.clone() }), "{bad:?} cannot name a save");
+        }
+        assert!(well_formed(&Premade { trait_edid: None, ..base }), "a premade may have no trait");
     }
 
     #[test]
     fn the_kit_follows_the_tags_as_doc_mitchells_script_does() {
         let edids = |k: Vec<KitLine>| k.iter().map(|l| (l.edid, l.count)).collect::<Vec<_>>();
         // Ranger: Guns, no Lockpick, no melee: the 9mm with 60 rounds, 6 bobby pins.
-        let r = edids(start_kit(&PREMADES[0].tags));
+        let r = edids(start_kit(&premades()[0].tags));
         assert!(r.contains(&("CondNV9mmPistolLoot", 1)) && r.contains(&("Ammo9mm75", 60)) && r.contains(&("Lockpick", 6)));
         assert!(!r.iter().any(|(e, _)| e.starts_with("CondNVStraight") || e.starts_with("CondNVBoxing")));
         // Bruiser: no gun skill: the 9mm with 30 rounds; Melee Weapons wins over Unarmed.
-        let b = edids(start_kit(&PREMADES[1].tags));
+        let b = edids(start_kit(&premades()[1].tags));
         assert!(b.contains(&("Ammo9mm75", 30)) && b.contains(&("CondNVStraightRazorRaider", 1)) && !b.iter().any(|(e, _)| *e == "CondNVBoxingGloveLoot"));
         // Talker: Energy Weapons: the laser pistol and 25 cells.
-        let t = edids(start_kit(&PREMADES[2].tags));
+        let t = edids(start_kit(&premades()[2].tags));
         assert!(t.contains(&("CondLaserPistolLoot", 1)) && t.contains(&("AmmoSmallEnergyCell75", 25)) && !t.iter().any(|(e, _)| e.contains("9mm")));
         // Scout: Explosives and Lockpick: dynamite, 12 bobby pins, no gun.
-        let s = edids(start_kit(&PREMADES[3].tags));
+        let s = edids(start_kit(&premades()[3].tags));
         assert!(s.contains(&("LootNVDynamite75", 8)) && s.contains(&("Lockpick", 12)) && !s.iter().any(|(e, _)| e.contains("Pistol")));
         for k in [&r, &b, &t, &s] {
             for e in ["PipBoy", "PipBoyGlove", "VaultSuit21"] {
@@ -342,7 +359,7 @@ mod tests {
             }
             assert!(k.contains(&("Stimpak", 4)) && k.contains(&("Caps001", 18)));
         }
-        assert!(start_kit(&PREMADES[0].tags).iter().filter(|l| l.equip).map(|l| l.edid).eq(["PipBoy", "PipBoyGlove", "VaultSuit21"]));
+        assert!(start_kit(&premades()[0].tags).iter().filter(|l| l.equip).map(|l| l.edid).eq(["PipBoy", "PipBoyGlove", "VaultSuit21"]));
     }
 
     fn base(id: u32, sig: &[u8; 4], data: BaseData) -> BaseForm {
@@ -372,7 +389,7 @@ mod tests {
     #[test]
     fn the_kit_resolves_through_the_load_order() {
         let (forms, ids) = kit_forms();
-        let r = resolve(&PREMADES[0], |e| ids.get(e).copied(), &forms, 7);
+        let r = resolve(&premades()[0], |e| ids.get(e).copied(), &forms, 7);
         assert_eq!(r.trait_perk, Some(ids["TriggerDiscipline"]));
         assert_eq!(r.note, Some(ids[COURIER_NOTE]));
         assert!(r.missing.is_empty(), "{:?}", r.missing);
@@ -389,9 +406,9 @@ mod tests {
         assert!(!pistol.2.equipped);
         assert!(r.items.iter().any(|(i, _, x)| *i == ids["VaultSuit21"] && x.equipped));
         // The same seed rolls the same kit.
-        assert_eq!(resolve(&PREMADES[0], |e| ids.get(e).copied(), &forms, 7), r);
+        assert_eq!(resolve(&premades()[0], |e| ids.get(e).copied(), &forms, 7), r);
         // A form the load order lacks is left out and named.
-        let without = resolve(&PREMADES[0], |e| if e == "VaultSuit21" { None } else { ids.get(e).copied() }, &forms, 7);
+        let without = resolve(&premades()[0], |e| if e == "VaultSuit21" { None } else { ids.get(e).copied() }, &forms, 7);
         assert_eq!(without.missing, ["VaultSuit21"]);
     }
 
@@ -442,7 +459,7 @@ mod tests {
         let p1_place = (snap.sim.refs[&me].cell, snap.sim.refs[&me].pos);
         snap.time = 1234.0;
         let r = Resolved { trait_perk: Some(FormId(1)), note: Some(FormId(2)), items: vec![(FormId(3), 1, Extra { equipped: true, ..Default::default() })], missing: vec![] };
-        let out = premade_snapshot(&snap, &PREMADES[0], &r, &Opening::default());
+        let out = premade_snapshot(&snap, &premades()[0], &r, &Opening::default());
         let actor = &out.sim.refs[&me];
         assert_eq!((actor.cell, actor.pos), p1_place, "player 1's place");
         let inv = actor.inventory.as_ref().unwrap();
@@ -454,7 +471,7 @@ mod tests {
         assert!(x.av_damage.is_empty() && x.spells.is_empty() && !x.abilities_given);
         assert_eq!(x.factions.get(&FormId(0x55)), Some(&1), "the world's faction ranks stay");
         let pl = &out.player;
-        assert_eq!(pl.name.as_deref(), Some("Ranger"));
+        assert_eq!(pl.name.as_deref(), Some("Test One"));
         assert_eq!((pl.level, pl.xp), (Some(1), 0.0));
         assert_eq!(pl.perks, BTreeMap::from([(FormId(1), 1)]));
         assert_eq!(pl.tag_skills, BTreeSet::from([GUNS, SNEAK, SURVIVAL]));
@@ -512,7 +529,7 @@ mod tests {
         q.stages_done = BTreeSet::from([0, 55]);
         let outside = Outside { cell: FormId(0x0010_4000), world: Some(FormId(0xDA726)), pos: [-73162.9, 1312.4, 8686.4], rot: [0.0, 0.0, 1.2708] };
         let r = Resolved { trait_perk: None, note: None, items: vec![], missing: vec![] };
-        let out = premade_snapshot(&snap, &PREMADES[1], &r, &Opening { outside: Some(outside), done: Some(done.clone()) });
+        let out = premade_snapshot(&snap, &premades()[1], &r, &Opening { outside: Some(outside), done: Some(done.clone()) });
         let actor = &out.sim.refs[&me];
         assert_eq!((actor.cell, actor.pos, actor.rot), (Some(outside.cell), outside.pos, outside.rot));
         let q = &out.quests[&done.quest];
@@ -540,7 +557,7 @@ mod tests {
 
         let snap = g.snapshot();
         let r = Resolved { trait_perk: None, note: None, items: vec![], missing: vec![] };
-        let out = premade_snapshot(&snap, &PREMADES[0], &r, &Opening { outside: None, done: Some(done) });
+        let out = premade_snapshot(&snap, &premades()[0], &r, &Opening { outside: None, done: Some(done) });
         assert_eq!(out.player.controls_disabled, [false; 7]);
         assert!(out.player.controls_disabled_by.is_none());
         assert!(out.player.controls_holds.is_empty());

@@ -981,7 +981,7 @@ impl Game<'_> {
             t.stats.insert(code, v);
         }
         for &(perk, rank) in perks.iter().take(PERKS_MAX) {
-            if let Some(def) = self.data.perks.get(&perk) {
+            if let Some(def) = self.data.perk(perk) {
                 if (1..=def.ranks.max(1)).contains(&rank) {
                     t.perks.insert(perk, rank);
                 }

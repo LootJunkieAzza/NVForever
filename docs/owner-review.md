@@ -1352,14 +1352,35 @@ NVForever's own compiler. Hooks for ESP scripts are a third option.
 
 Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is built.
 
-- **How the first-party mod ships and starts (#6540, step 3).** Proposed: its files are
-  built into the game and written to the home's `codemods` folder at start, it is on
-  with its permissions accepted without the prompt, and the launcher and the Code Mods
-  page list it and turn it off like any mod. Rule otherwise (a folder in the release
-  archive, or the prompt shown once) and the step changes shape, not size.
+- **Ruled 2026-12-23 (owner, in session): the co-op perks leave the engine like the
+  minigames and extras.** Healing Hands and Quack Surgeon become a code mod in the
+  official source (`LootJunkieAzza/NVForever-Codemods`), installed and turned on by the
+  player; nothing is built into the game and co-op does not rely on them. This replaces
+  #6540's "ships with NVForever and is on by default" and the 2026-12-07 note that the
+  two perks' bonuses stay inside the engine's revive: the engine's revive is a plain
+  Stimpak revive, and what the perks add is the mod's to do.
+- **Ruled 2026-12-23 (owner, in session): one code mod for all of it.** The perks, the
+  minigames and the extras (#6538 Part 2's rows) go into a single code mod in the
+  official source, the perks first and each other row as its API lands; a row is a
+  switch in that mod's settings, so one can be off without the others.
+- **Decided in the session without you (2026-12-23); rule otherwise and they change:**
+  - *The mod's licence is GPL-3.0-or-later*, as NVForever's, because its rules, words
+    and translations came out of the engine (it had been MIT OR Apache-2.0, copied from
+    the `hello` example).
+  - *With no mod registering premades, split screen's player 2 has only "Current
+    character"* (#9755): the engine keeps no default of its own.
+  - *The engine's own campfire code is not taken out yet* (#9732): the mod's part has
+    not been run in a game, and the smoke scenario `campfire-light-vanilla` also checks
+    created lights and flames, so it has to be reworked with game data first.
+  - *A mod's language files live under its `assets/lang/`* (#9754), so that no
+    packaging tool had to change.
+  - *Perk ids between co-op players are still sent as numbers* (#6540): two players
+    with the same mods in the same order agree; with different mod sets a registered
+    perk may be dropped on the other side. Sending them by (mod id, key) changes the
+    co-op wire and is not done.
 - **New API areas the other rows need** (AGENTS.md: a new capability domain needs your
-  word). A prompt with a second action beside the original one (campfire, #9732); the
-  cursor's position and models from the game's files as light visuals and hand props
+  word). A prompt with a second action beside the original one (campfire, #9732: built,
+  #9751); the cursor's position and models from the game's files as light visuals and hand props
   (darts, pool, fillet, #9733); created references under a key that is the same on
   every co-op machine, the player knocked out, an NPC seated on a given chair (arm
   wrestling, drinking contest, #7405); where grass grows, the grass burn map and an
