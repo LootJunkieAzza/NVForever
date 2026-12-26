@@ -1733,7 +1733,7 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   up before, they were those of the place left, and nobody behind the new place's doors
   was put anywhere: the two day guards of Camp McCarran's monorail (0x000FC20A, 0x000FC20C),
   placed in CampMCTermInt01 with posts beside the monorail door of CampMCTermInt02
-  [observed: FalloutNV.esm], set off on a walk of about 9,000 units as the player came in
+  [observed: FalloutNV.esm, read with fnvtool], set off on a walk of about 9,000 units as the player came in
   [observed: our runs].
 - **A co-op guest away from the host** (#9464) [design]: the host runs that place, so the
   host gives the guest's arrival (joining there, a load door, another worldspace, or a move
