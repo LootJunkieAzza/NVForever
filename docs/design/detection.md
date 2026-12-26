@@ -333,7 +333,9 @@ Silent (100 / 50 / 10), as a shot's.
   2026-12-26, #9445; the player sneaking, one unaware hostile facing away]: the value of
   the detection rises by **2** × the weapon's level × fSneakSoundsMult × the falloff of
   §2 (ratio 1.98 to 2.07 against one level), so a Loud shot counts as 200 and a Normal one
-  as 100. **Ours counts the level once.** Whether the shot and its report are heard as two
+  as 100. **Ours counts the same**: the shot is an action sound, and fSneakActionMult (2.0)
+  doubles it (§2), so its level is not doubled again (#10122; locked by the test
+  `a_shot_adds_what_it_adds_in_the_original`). Whether the shot and its report are heard as two
   sounds, or the level is doubled, the readings do not tell.
   - Outdoors the reach is 5,000 and indoors 2,500: indoors Normal +60 / +7 / 0 and Loud
     +112 / +12 / 0 at 1,000 / 2,000 / 3,000 units.
