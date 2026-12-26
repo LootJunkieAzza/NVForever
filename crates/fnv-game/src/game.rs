@@ -2508,6 +2508,9 @@ pub struct Game<'a> {
     /// `AGGRESSION` and `CONFIDENCE`), folded over live vanilla state at read time
     /// so saved state and later vanilla writes remain intact [design].
     pub codemod_av_layers: BTreeMap<(FormId, u16), Vec<crate::code_mod::AvLayer>>,
+    /// The actors code mods hold down ([`Game::set_codemod_hold`]) and whether each was
+    /// unconscious before. Not part of a save: [`Game::snapshot`] writes what was.
+    pub(crate) codemod_holds: BTreeMap<FormId, bool>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -2791,6 +2794,10 @@ pub struct Game<'a> {
     /// The settings row "Light campfires" (`crate::campfire`): while it is off,
     /// [`Game::light_campfire`] does nothing. Off by default; the engine sets it.
     pub light_campfires: bool,
+    /// The premade characters code mods registered for split screen, beside the engine's
+    /// four (`crate::split_premade::offered`, Code Mods 0.4 `split-premades-v04`). Not
+    /// part of a save: the mods register them again each session.
+    pub split_premades: Vec<crate::split_premade::Premade>,
     /// What scripts asked of the engine's combat (`crate::combat::CombatRequest`), for
     /// the engine to take.
     pub combat_requests: Vec<crate::combat::CombatRequest>,
@@ -4823,6 +4830,7 @@ impl<'a> Game<'a> {
             codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
             code_mods_may_attach: false,
+            codemod_holds: BTreeMap::new(),
             codemod_av_temporary: BTreeMap::new(),
             codemod_av_layers: BTreeMap::new(),
             ext: Default::default(),
@@ -4953,6 +4961,7 @@ impl<'a> Game<'a> {
             difficulty_request: None,
             tweaks,
             light_campfires: false,
+            split_premades: Vec::new(),
             combat_requests: Vec::new(),
             fire_waiting: Vec::new(),
             pending_scripted_kills: Vec::new(),
@@ -12406,7 +12415,7 @@ impl<'a> Game<'a> {
                     InstKey::Ref { reference } | InstKey::Item { holder: reference, .. } => !self.world.is_transient_reference(reference),
                     _ => true,
                 }).map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id) && !self.world.spent_explosion(**id)).map(|(&id, e)| (id, e.clone())).collect(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id) && !self.world.spent_explosion(**id)).map(|(&id, e)| (id, self.extra_without_codemod_hold(id, e))).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),

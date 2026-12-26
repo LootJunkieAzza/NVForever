@@ -1253,7 +1253,7 @@ impl Game<'_> {
         if !self.is_coop_actor(player) {
             return 0;
         }
-        let kept: BTreeSet<FormId> = perks.iter().map(|&p| FormId(p)).filter(|p| self.data.perks.contains_key(p)).collect();
+        let kept: BTreeSet<FormId> = perks.iter().map(|&p| FormId(p)).filter(|p| self.data.is_perk(*p)).collect();
         let n = kept.len();
         self.coop_player_perks.insert(player, kept);
         n

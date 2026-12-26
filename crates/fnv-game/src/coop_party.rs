@@ -981,7 +981,7 @@ impl Game<'_> {
             t.stats.insert(code, v);
         }
         for &(perk, rank) in perks.iter().take(PERKS_MAX) {
-            if let Some(def) = self.data.perks.get(&perk) {
+            if let Some(def) = self.data.perk(perk) {
                 if (1..=def.ranks.max(1)).contains(&rank) {
                     t.perks.insert(perk, rank);
                 }
@@ -1425,7 +1425,7 @@ impl Game<'_> {
             self.change_karma(c.karma.clamp(-span, span), "a result script the host ran for this game's character");
         }
         for &(perk, rank) in c.perks.iter().take(PERKS_MAX) {
-            let Some(max) = self.data.perks.get(&perk).map(|d| d.ranks.max(1)) else { continue };
+            let Some(max) = self.data.perk(perk).map(|d| d.ranks.max(1)) else { continue };
             let rank = rank.min(max);
             if rank > 0 && c.source.is_some_and(|s| !self.player.claims.perk_arrived(s, perk, rank)) {
                 continue;

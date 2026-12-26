@@ -229,6 +229,36 @@ pub fn menu_name(code: u16) -> String {
 }
 
 impl Game<'_> {
+    /// Hold `actor` down for the code mods (`actor-control-v04.set-held-down`, #7405), as
+    /// SetUnconscious holds one, or end the hold. What it was before comes back at the
+    /// end, and it is what a save made meanwhile holds, so no save keeps an actor down
+    /// for a mod that is gone. A script's SetUnconscious on the actor meanwhile has the
+    /// last word: it ends the hold ([`Self::forget_codemod_hold`]).
+    pub fn set_codemod_hold(&mut self, actor: FormId, held: bool) {
+        if held {
+            let e = self.extra.entry(actor).or_default();
+            let was = std::mem::replace(&mut e.unconscious, true);
+            self.codemod_holds.entry(actor).or_insert(was);
+        } else if let Some(was) = self.codemod_holds.remove(&actor) {
+            self.extra.entry(actor).or_default().unconscious = was;
+        }
+    }
+
+    pub(crate) fn forget_codemod_hold(&mut self, actor: FormId) {
+        self.codemod_holds.remove(&actor);
+    }
+
+    /// `e` as a save holds it: without what a code mod's hold set.
+    pub(crate) fn extra_without_codemod_hold(&self, id: FormId, e: &crate::game::RefExtra) -> crate::game::RefExtra {
+        let mut e = e.clone();
+        if let Some(&was) = self.codemod_holds.get(&id) {
+            e.unconscious = was;
+        }
+        e
+    }
+}
+
+impl Game<'_> {
     pub fn queue_code_mod_event(&mut self, event: Event) {
         if let Some(state) = &mut self.code_mod_events {
             state.queue(event);
@@ -597,6 +627,38 @@ End
         assert_eq!(g.aggression_of(actor), 0.0);
         g.end_detection_round();
         assert!(!g.would_attack(actor, player));
+    }
+
+    /// `set_codemod_hold`: what the actor was comes back, a save made meanwhile holds what
+    /// was, and a script's own SetUnconscious meanwhile stays.
+    #[test]
+    fn a_codemod_hold_ends_as_it_began_and_is_in_no_save() {
+        use crate::game::{GameConfig, RunCtx};
+        let f = actor_fixture();
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, fnv_sim::SimConfig::default()), GameConfig { strict: true, ..Default::default() });
+        let npc = LAYER_NPC_REF;
+        let down = |g: &Game| g.extra.get(&npc).is_some_and(|e| e.unconscious);
+        let saved = |g: &Game| g.snapshot().extra.iter().any(|(id, e)| *id == npc && e.unconscious);
+        g.set_codemod_hold(npc, true);
+        g.set_codemod_hold(npc, true);
+        assert!(down(&g) && !saved(&g), "held, and no save keeps it");
+        g.set_codemod_hold(npc, false);
+        assert!(!down(&g));
+        // One the game itself had unconscious stays so.
+        let set = |g: &mut Game, flag: f64| {
+            g.run_query(&format!("Begin Function {{ }}\nSetUnconscious {flag}\nEnd\n"), RunCtx { self_ref: Some(npc), ..Default::default() }).unwrap();
+        };
+        set(&mut g, 1.0);
+        g.set_codemod_hold(npc, true);
+        assert!(saved(&g));
+        g.set_codemod_hold(npc, false);
+        assert!(down(&g), "the game's own state is back");
+        set(&mut g, 0.0);
+        // A script's call during a hold has the last word.
+        g.set_codemod_hold(npc, true);
+        set(&mut g, 1.0);
+        g.set_codemod_hold(npc, false);
+        assert!(down(&g) && saved(&g));
     }
 
     #[test]
