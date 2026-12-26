@@ -1,6 +1,7 @@
 //! The page's storefront (#8187): a grid of cards, and one mod's details in its place.
 
 use super::*;
+use crate::theme;
 use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
 use eframe::egui::{text::LayoutJob, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
@@ -517,7 +518,7 @@ impl Browser {
     /// The selected mod in the grid's place, with the way back.
     pub(super) fn details(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let (repo, id) = self.selected.clone()?;
-        if ui.button("Back").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Back")).clicked() {
             self.back_to = self.selected.take().map(|key| (key, false));
             self.rollback = None;
             ui.ctx().request_repaint();
@@ -670,7 +671,7 @@ impl Browser {
             } else {
                 return;
             };
-            let button = egui::Button::new(RichText::new(label).color(theme::p().on_gold))
+            let button = theme::button(theme::Kind::Own, RichText::new(label).color(theme::p().on_gold))
                 .fill(theme::p().gold);
             if ui
                 .add_enabled(can_change && reviewed.compatible() && offline.is_none(), button)
@@ -735,9 +736,10 @@ impl Browser {
                             .unwrap_or("Choose an earlier version…"),
                     )
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.rollback, None, "Current release");
+                        theme::selectable_value(ui, &mut self.rollback, None, "Current release");
                         for old in releases().filter(history) {
-                            ui.selectable_value(
+                            theme::selectable_value(
+                                ui,
                                 &mut self.rollback,
                                 Some(old.info.version.clone()),
                                 &old.info.version,
@@ -755,13 +757,13 @@ impl Browser {
                     "Pin installed version"
                 };
                 if ui
-                    .add_enabled(can_change, egui::Button::new(pin_label))
+                    .add_enabled(can_change, theme::button(theme::Kind::Regular, pin_label))
                     .clicked()
                 {
                     action = Some(Action::Pin(id.clone(), receipt.clone(), !receipt.pinned));
                 }
                 if ui
-                    .add_enabled(can_change, egui::Button::new("Uninstall…"))
+                    .add_enabled(can_change, theme::button(theme::Kind::Regular, "Uninstall…"))
                     .clicked()
                 {
                     self.confirmation = Some(Confirm::Uninstall(id.clone(), receipt.clone()));
@@ -804,7 +806,7 @@ impl Browser {
             if !package.required.is_empty() {
                 ui.strong("Required code mods");
                 for requirement in &package.required {
-                    ui.label(format!("{} ({})", requirement.id, requirement.version));
+                    required_mod(ui, &requirement.id, &requirement.version);
                 }
             }
         }
@@ -824,7 +826,7 @@ fn switch_button(
 ) {
     ui.label(if on { "On" } else { "Off" });
     let label = if on { "Turn off" } else { "Turn on" };
-    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+    if ui.add_enabled(enabled, theme::button(theme::Kind::Regular, label)).clicked() {
         *asked = Some((id.to_owned(), !on));
     }
 }
@@ -925,7 +927,7 @@ fn draw_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding.y = 1.0;
                 let label = if on { "Turn off" } else { "Turn on" };
-                if ui.add_enabled(can_change, egui::Button::new(label)).clicked() {
+                if ui.add_enabled(can_change, theme::button(theme::Kind::Regular, label)).clicked() {
                     *asked = Some((id.to_owned(), !on));
                 }
                 ui.label(RichText::new(if on { "On" } else { "Off" }).color(if on {
@@ -1004,6 +1006,15 @@ pub(super) fn permission_list(
     }
 }
 
+/// A required code mod and its version rule in words (#8692); the rule as written on hover,
+/// none for a blank one (no empty tooltip).
+fn required_mod(ui: &mut egui::Ui, id: &str, rule: &str) {
+    let label = ui.label(version::needed_mod(id, rule));
+    if !rule.trim().is_empty() {
+        label.on_hover_text(rule);
+    }
+}
+
 fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local, added: &BTreeSet<String>) {
     ui.label(format!(
         "{} · {} · API {}",
@@ -1029,7 +1040,7 @@ fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local, added: &
     if !release.requires.is_empty() {
         ui.strong("Required code mods");
         for requirement in &release.requires {
-            ui.label(format!("{} ({})", requirement.id, requirement.version));
+            required_mod(ui, &requirement.id, &requirement.version);
         }
     }
     if !release.plugins.is_empty() {

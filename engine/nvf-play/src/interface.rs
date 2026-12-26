@@ -1441,6 +1441,19 @@ pub fn set_marked(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, x: f32
     set_scaled_bitmap_line(p, face, line, x, base, 1.0, color, mark);
 }
 
+/// Draw only the outline-fallback glyphs with an additional contrast halo.
+pub(crate) fn set_marked_with_fallback_halo(
+    p: &mut ChildSpawnerCommands,
+    face: &Face,
+    line: &Line,
+    x: f32,
+    base: f32,
+    color: Color,
+    mark: impl Bundle + Clone,
+) {
+    set_bitmap_line(p, face, line, x, base, 1.0, color, mark, true);
+}
+
 type RedrawLine = Box<dyn Fn(&mut ChildSpawnerCommands) + Send + Sync>;
 
 #[derive(Component)]
@@ -1473,14 +1486,29 @@ pub(crate) fn set_scaled_bitmap_line(
     color: Color,
     mark: impl Bundle + Clone,
 ) {
+    set_bitmap_line(p, face, line, x, base, scale, color, mark, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_bitmap_line(
+    p: &mut ChildSpawnerCommands,
+    face: &Face,
+    line: &Line,
+    x: f32,
+    base: f32,
+    scale: f32,
+    color: Color,
+    mark: impl Bundle + Clone,
+    fallback_halo: bool,
+) {
     if !needs_cjk_line(face, line) {
-        draw_marked(p, face, line, x, base, scale, color, mark);
+        draw_marked(p, face, line, x, base, scale, color, mark, false);
         return;
     }
     let advance: Vec<_> = line.glyphs.iter().map(|g| face.font.glyph_of(g.ch).advance()).collect();
     let unit_scale = unit_scale();
     let mut anchor = p.spawn(at(0.0, 0.0, 0.0, 0.0));
-    anchor.with_children(|p| draw_marked(p, face, line, x, base, scale, color, mark.clone()));
+    anchor.with_children(|p| draw_marked(p, face, line, x, base, scale, color, mark.clone(), fallback_halo));
     let face = face.clone();
     let line = line.clone();
     anchor.insert(CjkLine(Box::new(move |p| {
@@ -1492,12 +1520,21 @@ pub(crate) fn set_scaled_bitmap_line(
             delta += face.font.glyph_of(glyph.ch).advance() - old_advance;
         }
         line.width += delta;
-        draw_marked(p, &face, &line, x, base, scale, color, mark.clone());
+        draw_marked(p, &face, &line, x, base, scale, color, mark.clone(), fallback_halo);
     })));
 }
 
 pub(crate) fn needs_cjk_line(face: &Face, line: &Line) -> bool {
     crate::cjk_font::enabled() && line.glyphs.iter().any(|g| face.font.needs_cjk_fallback(g.ch))
+}
+
+/// Whether an outline font draws a letter of the line, the face having no picture for it.
+pub(crate) fn needs_outline_line(face: &Face, line: &Line) -> bool {
+    line.glyphs.iter().any(|g| outline(face, g).is_some()) || needs_cjk_line(face, line)
+}
+
+fn outline(face: &Face, placed: &fnv_font::Placed) -> Option<(crate::cjk_font::GlyphKey, std::sync::Arc<crate::cjk_font::Raster>)> {
+    crate::cjk_font::lookup(face.font.placed_outline(placed)?, face.font.size, face.font.bold_outlines())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1510,23 +1547,31 @@ fn draw_marked(
     scale: f32,
     color: Color,
     mark: impl Bundle + Clone,
+    fallback_halo: bool,
 ) {
+    // The layer is first among the line's children so neighbouring halos cannot
+    // darken primary or fallback ink. It is removed together with the line.
+    let halo_layer = |p: &mut ChildSpawnerCommands| {
+        fallback_halo.then(|| p.spawn((at(0.0, 0.0, 0.0, 0.0), Pickable::IGNORE)).id())
+    };
     if face.image.is_some() && face.vector.is_none() {
         // [observed: #1221] Snap the shared baseline once, keeping each glyph's
         // fractional texture box.
         p.spawn(line_anchor(base)).with_children(|p| {
+            let halo = halo_layer(p);
             for placed in &line.glyphs {
-                set_glyph(p, face, placed, x + placed.x * scale, 0.0, scale, color, mark.clone());
+                set_bitmap_glyph(p, face, placed, x + placed.x * scale, 0.0, scale, color, mark.clone(), halo);
             }
         });
         return;
     }
-    if !needs_cjk_line(face, line) {
+    if !needs_outline_line(face, line) {
         set_bevy_line(p, face, line.text_spaced(&face.font), x, base, color, mark);
         return;
     }
     // Keep Bevy's original shaping for consecutive primary glyphs. The fallback
     // images start at the same measured offsets and baseline as those text runs.
+    let halo = halo_layer(p);
     let mut run = Line::default();
     let mut start = 0.0;
     let flush = |p: &mut ChildSpawnerCommands, run: &mut Line, start: f32| {
@@ -1547,12 +1592,13 @@ fn draw_marked(
     let shift = face.vector.as_ref().map_or(0.0, |v| v.shift);
     for &placed in &line.glyphs {
         let mut native = placed;
+        if let Some((key, glyph)) = outline(face, &placed) {
+            flush(p, &mut run, start);
+            let place = face.font.outline_place(placed.ch, glyph.metrics);
+            set_cjk_glyph(p, key, glyph, place, x + shift + placed.x, base, 1.0, color, mark.clone(), halo);
+            continue;
+        }
         if face.font.needs_cjk_fallback(placed.ch) {
-            if let Some((key, glyph)) = crate::cjk_font::lookup(placed.ch, face.font.size) {
-                flush(p, &mut run, start);
-                set_cjk_glyph(p, key, glyph, x + shift + placed.x, base, 1.0, color, mark.clone());
-                continue;
-            }
             native.ch = '?';
         }
         if run.glyphs.is_empty() {
@@ -1624,7 +1670,7 @@ pub fn dark_ink(color: Color) -> bool {
 }
 
 /// Draw one bitmap glyph starting at `x` and standing on `base`. Its offsets and ink
-/// are in the face's units multiplied by `scale`. A missing CJK glyph can use an outline
+/// are in the face's units multiplied by `scale`. A missing glyph can use an outline
 /// atlas entry with precisely the metrics used in layout.
 #[allow(clippy::too_many_arguments)]
 pub fn set_glyph(
@@ -1637,11 +1683,25 @@ pub fn set_glyph(
     color: Color,
     mark: impl Bundle,
 ) {
-    if face.font.needs_cjk_fallback(placed.ch) {
-        if let Some((key, glyph)) = crate::cjk_font::lookup(placed.ch, face.font.size) {
-            set_cjk_glyph(p, key, glyph, x, base, scale, color, mark);
-            return;
-        }
+    set_bitmap_glyph(p, face, placed, x, base, scale, color, mark, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_bitmap_glyph(
+    p: &mut ChildSpawnerCommands,
+    face: &Face,
+    placed: &fnv_font::Placed,
+    x: f32,
+    base: f32,
+    scale: f32,
+    color: Color,
+    mark: impl Bundle,
+    halo: Option<Entity>,
+) {
+    if let Some((key, glyph)) = outline(face, placed) {
+        let place = face.font.outline_place(placed.ch, glyph.metrics);
+        set_cjk_glyph(p, key, glyph, place, x, base, scale, color, mark, halo);
+        return;
     }
     let Some((image, size)) = &face.image else {
         return;
@@ -1681,24 +1741,30 @@ fn set_cjk_glyph(
     p: &mut ChildSpawnerCommands,
     key: crate::cjk_font::GlyphKey,
     raster: std::sync::Arc<crate::cjk_font::Raster>,
+    g: fnv_font::Glyph,
     x: f32,
     base: f32,
     scale: f32,
     color: Color,
     mark: impl Bundle,
+    halo: Option<Entity>,
 ) {
-    let g = raster.metrics;
     if !g.drawn() {
         return;
     }
+    let (left, top, width, height) = (
+        x + g.before * scale,
+        base - g.ascent * scale,
+        g.width * scale,
+        g.height * scale,
+    );
+    let halo = halo.map(|parent| {
+        let pad = crate::cjk_font::halo_padding() * scale;
+        (parent, at(left - pad, top - pad, width + 2.0 * pad, height + 2.0 * pad))
+    });
     let entity = p
         .spawn((
-            at(
-                x + g.before * scale,
-                base - g.ascent * scale,
-                g.width * scale,
-                g.height * scale,
-            ),
+            at(left, top, width, height),
             LayoutConfig {
                 use_rounding: false,
             },
@@ -1707,11 +1773,42 @@ fn set_cjk_glyph(
         .id();
     p.commands().queue(move |world: &mut World| {
         if let Some(image) = crate::cjk_font::image_node(world, key, &raster, color) {
-            if let Ok(mut entity) = world.get_entity_mut(entity) {
-                entity.insert(image);
+            let Ok(mut ink) = world.get_entity_mut(entity) else { return };
+            ink.insert(image);
+            let Some((parent, node)) = halo.filter(|(e, _)| world.get_entity(*e).is_ok()) else { return };
+            if let Some(image) = crate::cjk_font::halo_node(world, key, &raster, fallback_halo_color(color)) {
+                world.spawn((
+                    ChildOf(parent),
+                    node,
+                    LayoutConfig { use_rounding: false },
+                    Pickable::IGNORE,
+                    image,
+                    FallbackHalo(entity),
+                ));
             }
         }
     });
+}
+
+#[derive(Component)]
+pub(crate) struct FallbackHalo(Entity);
+
+fn fallback_halo_color(ink: Color) -> Color {
+    Color::BLACK.with_alpha(if dark_ink(ink) { 0.0 } else { 0.8 * ink.alpha() })
+}
+
+/// Sync contrast with the actual glyph image after the menus have applied their fades
+/// and palette. Halos do not themselves take a menu's Ink/Part recolour marker.
+pub(crate) fn fallback_halo_follows_ink(
+    inks: Query<&ImageNode, Without<FallbackHalo>>,
+    mut halos: Query<(&FallbackHalo, &mut ImageNode)>,
+) {
+    for (halo, mut image) in &mut halos {
+        let color = inks.get(halo.0).map_or(Color::NONE, |ink| fallback_halo_color(ink.color));
+        if image.color != color {
+            image.color = color;
+        }
+    }
 }
 
 /// Where a picture lies in an atlas texture: the atlas's file name and the picture's

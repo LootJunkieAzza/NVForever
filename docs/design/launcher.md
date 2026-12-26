@@ -13,7 +13,8 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
 
 On a Windows laptop with an NVIDIA GPU beside the integrated one (Optimus), the launcher
 asks to run on the NVIDIA GPU, as the game does (#7986): `nvforever-launcher.exe` exports
-`NvOptimusEnablement = 1` (`src/main.rs`, exported by `build.rs`) [documented: NVIDIA
+`NvOptimusEnablement = 1` (`src/main.rs`, exported by `build.rs`; `nvforever.exe` the same
+and AMD's `AmdPowerXpressRequestHighPerformance` since #9135, `engine/nvforever/build.rs`) [documented: NVIDIA
 GameWorks, "NVIDIA Optimus", driver release 302 and later]. Its window is OpenGL, and an
 integrated GPU's OpenGL driver can draw nothing: on a Radeon 780M with AMD Software 26.11.2
 the window stayed white, and so did a bare WGL window [observed: 2026-12-13]. With a second
@@ -28,7 +29,7 @@ Graphics, the launcher on High performance [design].
   notes). The last list is kept in the home's cache folder (`launcher-news.json`) for offline
   starts. "Fetch news" (`[Launcher] News=0/1`) turns every request off.
 - **Settings**: the game's own menu, never a copy that can drift [design: owner 2026-11-16]:
-  four of the game's tabs, **Gameplay, Display, Graphics and Tweaks** (`src/catalog.rs`
+  the game's tabs **Gameplay, Display, Graphics, Co-op and Tweaks** (`src/catalog.rs`
   `LAUNCHER_TABS`; Audio, Controls, NVF Features and Debug are set in the game only, owner
   2026-11-16), with the same categories and rows in the same order, the Tweaks tab's
   groups too (as "Group › Category" headings). The game writes its page beside the INI at every start
@@ -60,7 +61,10 @@ Graphics, the launcher on High performance [design].
   `rt-ignore-known-crash` where it may apply, the rows not greyed
   (`nvf_settings_layout::known_crash::hint_applies`: a Windows build not under Wine, the key
   off, the card the game will use AMD's). The launcher lists cards by PCI IDs and cannot tell
-  integrated from discrete, so the line also shows for a lone discrete AMD card; a choice that is an action, not a value (Download DLSS… on
+  integrated from discrete, so the line also shows for a lone discrete AMD card. Blend meshes
+  into ground has a line of its own in the same way (#8607, `known_crash::mesh_blend`), shown for
+  the cards its rule lists by device ID; the launcher does not know the driver's version, so the
+  line names the versions; a choice that is an action, not a value (Download DLSS… on
   the Upscaler row), is not in it. A row whose INI value the game's row takes is drawn from the
   game's row before the launcher's own lists (`src/display.rs`), which stay for the rows the INI
   keeps by another word than the choice's name (Display sync `variable`, Language `en`, …). Before the game has written one (a first start, a game
@@ -100,6 +104,10 @@ Graphics, the launcher on High performance [design].
   landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
   (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
+  [design] The unfinished-manager warning remembers the skipped build in the home
+  `NVForever.ini` under `[Launcher]`, separately in `ModsWarningSkippedStable` and
+  `ModsWarningSkippedNightly`. To undo a skip, remove that key or set it to `0`
+  before restarting the launcher. There is no settings row.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
   game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
@@ -330,7 +338,10 @@ Graphics, the launcher on High performance [design].
   the process, one reads its stderr to the end (so the game never blocks on the pipe), and
   the window only polls, never waits. A game that ended for a lost graphics device (the
   engine's own log lines for it, or a crash report it wrote since the start) is said as a
-  graphics driver error, in our own words. A program the game started that keeps the pipe
+  graphics driver error, in our own words; one that crashed inside an overlay another program
+  put into it (ReShade, RivaTuner, GPU Tweak III) names it and says what to do (#9767); one that
+  ended with `0xC0000006` says that a file could not be read back from the disk and to check
+  the drive (#9936). A program the game started that keeps the pipe
   open delays the end by at most 2 s. While only the game runs the window is not woken
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
@@ -444,7 +455,10 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   the archive and the list to this project is their address: both must be files of that very
   release of this repository, named as the asset is
   (`https://github.com/LootJunkieAzza/NVForever/releases/download/<tag>/<asset name>`,
-  `update::fetchable`), or the update is refused.
+  `update::fetchable`), or the update is refused. The same address under `Forever-Engine/NVForever`
+  is taken too: the repository is to move to that organisation (#9647), and GitHub then
+  redirects the release list but names the files in it under the new owner
+  [observed: spf13/hugo, now gohugoio/hugo, 2026-12-22].
 - **Staging.** `<cache>/updates/<tag>/` in NVForever's cache folder (`EngineHome::cache`, the
   local data folder on Windows): `<archive>.part` while it downloads, the archive once checked
   (a second Update now with a checked archive there skips the download), `unpacked/`. The
@@ -541,6 +555,39 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
 - **Crates.** `zip` 9 (MIT; deflate only, no AES/bzip2/lzma/zstd), `tar` 0.4 (MIT/Apache-2.0,
   no xattr), `flate2` on zlib-rs and `sha2`, both already in the workspace; `cargo deny`
   passes.
+
+## Add Source links (#8454)
+
+[design] At startup the installed desktop launcher registers `nvforever://` for
+the current user in the background. Windows uses the URL Protocol marker under
+`HKCU\Software\Classes\nvforever`. Linux installs a hidden desktop entry in
+the XDG user applications directory and asks xdg-mime to select it. Matching
+values and files stay untouched. Registration failure never blocks startup.
+
+[design] Channel switches preserve `--add-source`. The first launcher holds a
+file lock in the home and checks its inbox once a second. Other invocations atomically queue validated repository names. The
+receiver validates again and requests focus for one confirmation at a time.
+A link alone neither saves a source nor fetches its catalog. The OS releases
+the lock on exit, including after a crash.
+
+[design] Release the lock before a channel switch, rollback or update restart
+and reclaim it if spawning fails. Defer delivery during manual source entry.
+Reject symlinks and Windows reparse points at the inbox, lock and message paths.
+Scan in filename order, skipping non-files and discarding malformed messages
+or messages larger than 512 bytes so later links can still reach the user.
+
+[design] Only absolute Windows executable paths without percent placeholders,
+trailing backslashes, quotes or control characters qualify. Request registry
+query and set access only. On Linux, if the desktop entry is unchanged, query
+the scheme default before setting it. Neither command inherits terminal I/O.
+
+[documented: Microsoft, Registering an Application to a URI Scheme,
+https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa767914(v=vs.85)]
+The Windows open command quotes both the executable and `%1`.
+[documented: freedesktop.org Desktop Entry Specification 1.5, The Exec key,
+https://specifications.freedesktop.org/desktop-entry-spec/latest/exec-variables.html]
+The Linux entry escapes the quoted executable for both parsing layers and
+passes one URL with `%u`.
 
 ## Not yet
 

@@ -18,6 +18,7 @@
 //!   then [observed: hud.md §14.3]), the area is hidden and its clock stands still
 //!   [design], so a message is not used up behind a menu ([`held`], issue #1239).
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, at, bc_supported, file_name, plain_font, set_text, u, Face, Picture, Pictures, Set};
 use crate::message_menu::MessagePanel;
 use crate::script_events::Note;
@@ -926,5 +927,56 @@ End)"#;
         app.update();
         assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetModLocalData \"after_msg\")"), 2.0);
         assert_eq!(app.world().resource::<CornerMessages>().total(), 2);
+    }
+
+    /// #9217: an engine message (a critical hit, pushed straight onto the queue) reaches
+    /// ShowOff's corner-message handlers once, with its text, icon and time; a script's
+    /// MessageEx, which `fnv-game` told its handlers of itself, is not told twice.
+    #[test]
+    fn engine_corner_messages_fire_the_scripts_handlers_once() {
+        use crate::script::ScriptState;
+
+        let mut app = run_scripts_test_app();
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let rt = script.rt.as_mut().unwrap();
+            let handler = r#"SetShowOffOnCornerMessageEventHandler 1 (Begin Function {string_var text, int kind, string_var icon, string_var sound, float seconds}
+SetModLocalData "heard" ((GetModLocalData "heard") + 1)
+SetModLocalData "text" text
+SetModLocalData "icon" icon
+SetModLocalData "seconds" seconds
+End)"#;
+            rt.game.run_source(handler, fnv_game::game::RunCtx::default()).unwrap();
+        }
+        app.world_mut().resource_mut::<CornerMessages>().push(Note {
+            text: "Critical hit on Radroach's torso".into(),
+            icon: Some("interface\\icons\\pain.dds".into()),
+            seconds: Some(3.5),
+            ..Note::default()
+        });
+        for _ in 0..4 {
+            app.update();
+        }
+        let string = |app: &mut App, key: &str| {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let rt = script.rt.as_mut().unwrap();
+            match rt.game.run_query(&format!("Begin Function {{}}\nSetFunctionValue (GetModLocalData \"{key}\")\nEnd\n"), fnv_game::game::RunCtx::default()).unwrap() {
+                fnv_script::vm::XVal::Str(s) => s,
+                other => panic!("{key}: {other:?}"),
+            }
+        };
+        assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetModLocalData \"heard\")"), 1.0, "one message, one call");
+        assert_eq!(string(&mut app, "text"), "Critical hit on Radroach's torso");
+        assert_eq!(string(&mut app, "icon"), "interface\\icons\\pain.dds");
+        assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetModLocalData \"seconds\")"), 3.5);
+
+        // A script's own corner message: one call, not one from fnv-game and one from here.
+        run_query_num(app.world_mut(), "MessageEx \"Script line\"\nSetFunctionValue 0");
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetModLocalData \"heard\")"), 2.0);
+        assert_eq!(string(&mut app, "text"), "Script line");
+        assert!(app.world_mut().resource_mut::<CornerMessages>().take_announced().is_empty());
     }
 }

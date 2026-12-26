@@ -38,6 +38,32 @@ the bullet and note the ruling in the spec it links to.
   ordinary blow; (c) leave it, if the original is the same. Observer check 253 asks the
   original. Until you rule, nothing changes
   ([combat rules](spec-notes/combat-rules.md), "Knockback").
+- **How often should creatures and melee fighters strike (#9452, #6083)?** Measured in the
+  original against a player standing still [observed: campaign `creature_blows`,
+  2026-12-24]: a mole rat every 3.4 s, a gecko 2.6 s, a radscorpion 2.4 s, a super mutant
+  with a sledge 2.2 s, a deathclaw 1.6 s, with uneven pauses. Ours: 1.2, 0.7, 1.5, 1.2 and
+  1.5 s. Each blow does the same damage as in the original, so a mole rat hurts you 2.4
+  times and a gecko 2.6 times as fast. Options: (a) the original's pace per creature; (b) the
+  recovery after a run of blows in PR #7297, whose mutant struck every 2.2 to 2.4 s;
+  (c) leave it. Until you rule, nothing changes ([combat rules](spec-notes/combat-rules.md)
+  §10.2).
+- **Should hits on a foe already fighting you stop being sneak criticals for 10 s after it
+  last detected you (#9215)?** Your rule of 2026-10-25, "all unseen hits from a sneaking
+  player are criticals", stands and nothing about it changed: a foe that turns its back in
+  the middle of a fight takes a sneak critical, and the sneak word goes by detection. What
+  is new [design; player reports R-QQ6LZA5M, R-FA2WX82G]: for those 10 s
+  (`awareness::TARGET_HOLD`) a fighter still knows of its foe, turns back to where it last
+  knew it to be, and goes on firing at one in its plain view that it does not detect (a
+  Stealth Boy, the dark; #9213). What the original does with such a hit is observer check
+  9215-fighter-that-turns-its-back ([alert](design/alert.md) §2).
+- **Should a cloaked foe who does not sneak start and hold a fight (#10085)?** Ours: being
+  detected under a cloak starts no fight, and a foe that keeps quiet is lost 10 s after its
+  last shot (#9149, #9881, #9213; from player reports and captures with a Stealth Boy).
+  [observed: #9907, det_11 and det_12] In 48 of 48 later trials (Chameleon 75, set on the
+  player or an NPC by script) a hostile attacked such a target, and the cloak alone ended no
+  fight within 28 s; only with sneaking did it hide them. The two sets of captures
+  contradict each other, and why is not known; both sides are on the issue. Until you rule,
+  nothing changes ([detection](design/detection.md) §9).
 - **Automatic device switching (#2200).** [design, #2200] Switch the saved two-device
   choice on fresh use, default ON with a Controls/INI opt-out; ignore only the switching
   press edge, preserve all releases, and require the old device idle at frame start with
@@ -55,6 +81,19 @@ the bullet and note the ruling in the spec it links to.
   interval is observer check 221. Ruling otherwise: back to 1 ÷ Attack Shots/Sec for
   NPCs (`fnv_combat::attack::npc_clip_timing`)
   ([combat-rules section 4.1](spec-notes/combat-rules.md)).
+- **Linux: every sound 70 ms later, for no pops through short stalls (#8618).** [design,
+  #8618] On Linux and the Steam Deck the sound buffer is now twice as long: a stall of the
+  sound thread under about 85 ms should no longer pop (before: about 43 ms; measured with a
+  stand-in device, not yet on a Deck). The price is that every
+  sound there, shots and menu clicks too, is heard 70 ms later on average (162 ms after its
+  start instead of 92, 93 ms more at most), and that quick shots start on a coarser beat (a
+  sound can start every 85 to 128 ms, before every 43 to 85). Mouths wait the 70 ms with
+  the voice; the opening film's picture does not. Windows and macOS are unchanged. The
+  size tried in between (3072 frames) still popped at 50 ms. Ruling otherwise: back to the old size (`alsa_frames`
+  returns `None`) and the pops of the reports stay. Not built, and yours to ask for: a
+  real-time priority for the sound thread on Linux, which might let the buffer be short
+  again, or a Sound tab row for its length
+  (`engine/nvf-play/src/audio_out.rs`, "The buffer on Linux").
 - **Pip-Boy pages from their menu files by default (#2215).** [design, #2215] An absent
   `[UI] TileMenus` selects StatsMenu, InventoryMenu, RepairMenu, ItemModMenu, MapMenu and
   QuantityMenu, keeping the hand-built fallback for missing or cut-down files. An empty
@@ -98,7 +137,9 @@ the bullet and note the ruling in the spec it links to.
    - A fighter in cover hides from whoever shoots at it but fires at its own target.
    - Combat barks: only the 5–30 s timer, no group cooldown (a pack of dogs all yelp).
 4. **Melee with a crippled arm.** Uses the game formula's numbers: 40 % less damage
-   with a fully crippled arm, 20 % at half. Your notes said −10 % / −5 %. Which one?
+   with a fully crippled arm, 20 % at half. Your notes said −10 % / −5 %; those came from
+   a fan wiki, which is no longer a source (#9672), so the formula stays unless the original
+   shows otherwise (observer check 9672-crippled-limbs-beyond-the-help). Agreed?
    ([crippled-limbs](spec-notes/crippled-limbs.md))
 5. **Crippled arms and head, the player's side.** Aim sways in a figure-eight: 1.5° with
    one crippled arm, 3° with both, every 2.5 s. A crippled head adds 0.2 spread on top of
@@ -160,7 +201,8 @@ the bullet and note the ruling in the spec it links to.
     at once, unhurt, whatever the odds; before, it fled only once hurt and its threat
     ratios said so, and it still fought whoever attacked it. The GECK wiki says a coward
     "will always flee from combat"; from the very start is our reading, not seen in the
-    original (observer check 180 asks about the Silver Rush customer this was found on).
+    original (observer check 180: the Silver Rush customer this was found on leaves his
+    fight by the package his script gives him, which does not settle it).
     It changes every Cowardly actor in every fight. Should cowards still fight back when
     cornered, or wait until hurt? ([combat-ai §12](design/combat-ai.md))
 85. **Faction allies of the player take up fights against the player (#2794).** An actor
@@ -329,9 +371,9 @@ the bullet and note the ruling in the spec it links to.
     and its tweak waits. (`engine/nvf-play/src/key_repeat.rs`, `shake.rs`)
 66. **A grenade indicator on the HUD (#1891).** NVForever had none; it now draws the
     menu files' own explosive indicator for every live grenade whose blast would reach
-    you, on the grenade or on the view's edge pointing at it, for everyone. Where the
-    original puts it is a guess (observer check 190). The Tweaks tab's Hide Grenade
-    Indicator turns it off. (`engine/nvf-play/src/grenade_indicator.rs`)
+    you, for everyone. It stays round the crosshair and turns to point at the grenade
+    (your word, 2026-12-22, #9664); how near a grenade must be is a guess (observer check
+    190). The Tweaks tab's Hide Grenade Indicator turns it off. (`engine/nvf-play/src/grenade_indicator.rs`)
 67. **An idle vanity camera (#1891).** After 120 s with no input (the master's
     `fVanityModeAutoDelay`), the camera goes to third person and slowly circles you (a
     turn in about 42 s, our number); any input ends it and the view stays third person,
@@ -354,8 +396,7 @@ the bullet and note the ruling in the spec it links to.
     pop-up is only known from a mod's readme). The Tweaks tab's Map Marker Added Names
     the Place adds the name. (`engine/nvf-play/src/marker_added.rs`)
 83. **Hardcore need messages (#1891).** In Hardcore, a dehydration or sleep stage changing
-    now shows the masters' own line ("Your dehydration level has increased." and the
-    rest), for everyone; which change says which is our reading (observer check 194). The
+    now shows the masters' own line (the MESG of that stage), for everyone; which change says which is our reading (observer check 194). The
     Tweaks tab can turn each off. (`crates/fnv-game/src/needs.rs`)
 73. **World borders (#1891).** A region flagged Border Region now keeps the player inside
     its areas: step past and you are put back with the masters' "You cannot proceed in
@@ -371,8 +412,37 @@ the bullet and note the ruling in the spec it links to.
     share of the distance, or the old stop at the distance?
     ([actor-behaviour §5.1](design/actor-behaviour.md), `FOLLOW_STOP_INSET`)
 
+- **In the Pip-Boy, the container and the barter menu a controller's B closes; only Start
+  pauses over them (#8986, #8995).** [design] Esc on the keyboard and Start open the pause
+  menu over them, as you asked. B presses Esc in every menu, so it would have paused too;
+  it stays the back button that closes them. Rule otherwise and B pauses as Esc does
+  ([pipboy.md §6](spec-notes/pipboy.md), [barter-menu.md §5](spec-notes/barter-menu.md)).
+- **Save from the pause menu over a barter saves the world without the trade (#8995).**
+  [design] Items put up are the menu's alone until Accept, so the save has them where they
+  were, as if never put up; after Continue the trade is still put together in the menu.
+  Over a barter in a conversation Save is refused, as in any conversation. "How many?"
+  over the container and barter menus is now cancelled by E (or B), as Esc pauses over it
+  ([barter-menu.md §5, §7](spec-notes/barter-menu.md)).
+
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Honest Hearts' arrival in co-op ends itself after 30 s if Jed has not greeted
+  (#9673).** [design] A temporary stand-in, in co-op only: the game asks him to choose
+  again after 8 s, and at 30 s sets the stage his greeting sets, which gives the controls
+  back and skips his opening lines. Why he did not greet is not known; the log now names
+  what he does and what could hold him, and the guard goes when that is fixed. One hold is
+  our own rule: a story NPC's greeting waits until every player is near, with no limit,
+  also while a scene has the host's controls. Rule that such a wait ends after a while and
+  a guest far off or still loading misses the lines; rule the guard out and a stall needs
+  the console. ([shared progress §6](design/coop-shared-progress.md),
+  `crates/fnv-game/src/story_guards.rs`)
+
+- **Disarming a mine you put down yourself gives no XP, Mines Disarmed or challenge
+  progress (#9239).** [hypothesis; player report R-PX6P2Z7Q] Placing a Bottlecap Mine,
+  disarming it and picking it up again farmed XP and the Disarming Personality challenge.
+  Mines an NPC or a plugin placed still give all three. Ruling otherwise: drop the placer
+  check in `Game::run_default_activation`. Observer check 9239-own-mine-disarm-xp asks the
+  original ([experience §2](spec-notes/experience.md)).
 - **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
   (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
   is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
@@ -387,9 +457,10 @@ the bullet and note the ruling in the spec it links to.
   at 300 units/s; not again for 3 s; put on the marker, or 64 units beside it when taken.
   A Guard that continues during combat, a creature that cannot open doors, a fleeing or
   Alert/Lost actor stays behind. Rule otherwise and the delay, the reach or who is
-  eligible changes; e.g. only melee fighters, or no follower past a short reach. Across a
-  seamless door (the NVF row) fighters still stay behind, as smoke `seamless-door-chase`
-  holds: should they follow there too?
+  eligible changes; e.g. only melee fighters, or no follower past a short reach. Seamless
+  doors (the NVF row) now follow the same pursuit rule as classic load doors (moving the
+  pursuer out of the staged place into the current place, cancelling immediately if you
+  step back before it crosses).
   ([combat-door-pursuit.md](spec-notes/combat-door-pursuit.md) §2).
 - **A save made inside a trigger does not enter the trigger again on load (#7353).**
   [design] Ours keeps who is inside each trigger with the save
@@ -442,6 +513,15 @@ the bullet and note the ruling in the spec it links to.
   (b) a Neutral NPC already fighting the player when it dies is no murder, whoever
   started the fight, which keeps the cost for shooting bystanders; (c) Neutral kills give
   no karma at all, as HelpKarma's rule reads. Until you rule, (a) stays
+  ([crime-karma §4](spec-notes/crime-karma.md)).
+- **Karma now stops at −1000 and +1000, and an older save's karma drops to that (#9148).**
+  The original stops there [observed: `RewardKarma`, probe `w6d8_29`]; ours had no limit, so
+  long games hold more (a player's report: 3852.5). [design] Such a save comes to the limit
+  once, just after it is loaded, with a log line and no message on screen. Players will see
+  their karma number drop; the title and alignment stay, since Very Good starts at 750.
+  A mod that widens the limits keeps the karma. Choices: (a) keep it; (b) also say it in a
+  corner message; (c) leave the saved number until the next karma change, which would then
+  cut it and show as karma lost. Until you rule, (a) stays
   ([crime-karma §4](spec-notes/crime-karma.md)).
 - **Chinese and other multi-byte game text, and a bundled font (#1443 step 4).** [design,
   #1443] NVForever's own words have a Simplified Chinese file (`lang/zh.toml`) and the
@@ -891,8 +971,7 @@ the bullet and note the ruling in the spec it links to.
     troopers, then the big beam. Observer check 164 asks the original's timing.
     ([use-weapon §2](design/use-weapon.md))
 76. **A line's group condition on the speaker wins over its fixed speaker (#2548).**
-    Cottonwood Cove's "Halt! What business have you in Cottonwood Cove, outsider?"
-    (0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
+    Cottonwood Cove's challenge to an outsider (INFO 0x0013AC97) names the AAM explorer as its fixed speaker but tests the explorers'
     faction, which all four explorers are in; the other three force-greeted the player
     with the generic "Move along." and could never be shown the Mark of Caesar. Ours
     now: a condition on the speaker naming a group (faction, class, race, voice type,
@@ -926,10 +1005,10 @@ the bullet and note the ruling in the spec it links to.
     still die in some case outside Hardcore, say which. Observer check 165 asks the
     original. ([unconscious §2.2a](spec-notes/unconscious.md))
 82. **Anders can be cut down only after Diane's errand (#2472).** In FalloutNV.esm the
-    choice "Let's get you down from there." is reached only through "Are you Anders?
-    Jack and Diane sent me…", a topic that is not top-level and is learnt only from
+    choice to cut him down (AndersFree) is reached only through the one that names Jack
+    and Diane (AndersJackandDiane), a topic that is not top-level and is learnt only from
     Diane's two lines at Red Rock Canyon (taking her errand in VMS46, or a VMS45 line).
-    Before that he offers "Who did this to you?" and the drugs topic, as your log shows;
+    Before that he offers AndersCross and the drugs topic, as your log shows;
     no condition tests a Great Khans' quest stage, and no script or activator frees him
     any other way. Ours follows the data and is unchanged; after her errand the choice is
     offered, frees him and he leaves the cross. You remember freeing him at any stage: if
@@ -1072,6 +1151,49 @@ the bullet and note the ruling in the spec it links to.
   the game's Settings page) from the same table, `nvf_settings_layout::mod_overlap`;
   ruling against keeps the warnings.
 
+- **Blend meshes into ground is refused on RX 7000 and 9000 cards (#8607).** [design, #8607] A
+  stopgap: under Windows with AMD's driver 26.10.44 to 26.12.1 the row does nothing on RDNA3 and
+  RDNA4 cards, because the graphics device was lost there. *Rule otherwise on:* (1) the newest
+  driver: the next one is admitted until a loss is seen on it; an open end would refuse it too,
+  and every later one, until someone tests. (2) Players on FSR: two such runs lasted hours with
+  the blend on (#9542), and they lose it as well unless they set the key. (3) The key: it is the
+  ray-traced rows' `rt-ignore-known-crash`, so on a Radeon 780M it admits both.
+  (4) Surface weather (#8632), left out of the shaders under the same rule: its loss was seen on
+  an RX 9070 XT alone, so the rule could name that card only.
+  [graphics-enhanced](design/graphics-enhanced.md) §3.14 "The known-crash rule".
+
+- **Quick Loot on a scripted body: its OnActivate block runs at the first take, once per
+  showing of the list (#9700).** [design, #9700] A body or container whose OnActivate block
+  always reaches a bare `Activate` (Primm's residents) now gets its list. Chosen: looking
+  runs nothing; the first take of each showing runs the block as E would, without the menu;
+  later takes from the same list do not run it again. *Rule otherwise on:* (1) every take
+  runs it (as the extender's events do, #9036): a block that shows a message or counts would
+  do so per item; (2) showing the list runs it (the nearest to "E was pressed"): a quest
+  could then move on by looking at a body. (3) The rule is narrow: `Activate` on a condition
+  only still keeps its prompt, since that block may refuse the search; widening it would
+  show lists a script meant to keep shut ([quick-loot.md](design/quick-loot.md) §2).
+
+- **An actor whose direct way is cut walks any distance round (#9535).** [design, #9535] In
+  Tale of Two Wastelands a quest actor set out on 208,000 units for a place 10,800 away.
+  What cuts his direct way is a vertibird that comes and goes, 0x0A07FC3B [observed: fnvtool nav path, 2026-12-24]. Nothing refuses such a walk today;
+  the log now names what cuts the direct way. *Rule otherwise
+  on:* where an obstacle that comes and goes, or a closed door, cuts a direct way at most a
+  quarter as long, the actor goes up to it and waits there until it opens, then goes on. Its
+  effect on ordinary travel: none where nothing of that kind is on the direct way, so long
+  walks round mountains, rivers and walls stay; but an actor would then wait for ever at an
+  obstacle no script ever takes away, where today it arrives late. Not known: whether a
+  script takes this vertibird away while he would wait. Recommended: check that before
+  ruling. [navmesh](design/navmesh.md) §3.
+
+- **A quest target on another map: its marker stands at the door out (#9772).** [design,
+  #9772] With a Mojave quest looked at from Zion, the original's World Map puts the marker
+  at the target's own coordinates as if they lay in Zion [observed: a capture of
+  2026-12-24]: a spot where nothing is. Chosen: the marker stands at the door that starts
+  the way there, where the compass points. The dotted way is drawn as the original draws it,
+  jumps through doors included. *Rule otherwise* to match the original exactly: the marker
+  goes to the target's own coordinates by setting `MARK_THE_DOOR_OUT` to false in
+  `engine/nvf-play/src/pipboy/data.rs`, one line ([pipboy.md §5.3](spec-notes/pipboy.md)).
+
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
 
@@ -1153,11 +1275,16 @@ by runtime-compiled queries (tools/capture/jip_probes.py), results in the jip-* 
 - **xNVSE choices made while you were away (branch claude/ext-compiler, 2026-10-26).**
   *Check* any you would rather have differently:
   - The base-form setters (SetWeapon…, SetWeight, SetBaseItemValue, SetName …) change
-    what the getters read for the session only. Combat, the menus and saves keep the
-    record's values. Whether the original saves them was not observed.
+    what the getters read for the session only; saves keep the record's values. The weapon
+    stats among them reach combat and the Pip-Boy's weapon card since #2272
+    (docs/spec-notes/weapon-stat-bridge.md). Whether the original saves them was not
+    observed.
   - DisableKey/DisableControl hide a key from the player's controls (the engine's
     ControlInput) and from IsKeyPressed. GetControl of an unbound control gives 255
     (the INI's "none"). Neither is observed.
+  - Armour's DT, DR, full health and slots set by scripts reach combat, the Pip-Boy and the
+    repair menu, for the session only (docs/spec-notes/armor-stat-bridge.md, #2272), unlike
+    what the first entry of this list says of the other setters.
   - The delayed calls count game seconds, which stop while a menu is open, so a
     CallAfterSeconds with runWhen 1 does not count down in a menu. The page says
     the time counts there too.
@@ -1220,6 +1347,24 @@ Not a gameplay decision, and not needed before phase M5. The script host (an aut
 route with no compiler) runs either Lua or GECK/xNVSE-style script compiled by
 NVForever's own compiler. Hooks for ESP scripts are a third option.
 [code-mods](design/code-mods.md) §12.1, §17 item 8.
+
+## Code mods: what moving NVForever's own content needs from you (2026-12-23)
+
+Asked under #6538 Part 2 (your ruling of 2026-12-22, #9668). Nothing below is built.
+
+- **How the first-party mod ships and starts (#6540, step 3).** Proposed: its files are
+  built into the game and written to the home's `codemods` folder at start, it is on
+  with its permissions accepted without the prompt, and the launcher and the Code Mods
+  page list it and turn it off like any mod. Rule otherwise (a folder in the release
+  archive, or the prompt shown once) and the step changes shape, not size.
+- **New API areas the other rows need** (AGENTS.md: a new capability domain needs your
+  word). A prompt with a second action beside the original one (campfire, #9732); the
+  cursor's position and models from the game's files as light visuals and hand props
+  (darts, pool, fillet, #9733); created references under a key that is the same on
+  every co-op machine, the player knocked out, an NPC seated on a given chair (arm
+  wrestling, drinking contest, #7405); where grass grows, the grass burn map and an
+  explosion event (grass fires, #9734); premade characters handed over as data
+  (#9735). Say which of these you want built and each gets its design first.
 
 ## Launcher: the mod list on the game's command line (2026-12-10)
 

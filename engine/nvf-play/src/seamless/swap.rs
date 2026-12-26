@@ -11,7 +11,8 @@
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
 //!    door's deferred activation (`Game::complete_door_crossing`: the door's arrival, the cell
-//!    entered, the teammates and followers brought along) unless it did already (a door a
+//!    entered, the teammates and followers brought along, and pursuing fighters noted) unless
+//!    it did already (a door a
 //!    script activated, `Crossing::completed`), and the script runtime takes the cell as
 //!    entered (`Runtime::crossed_into`), so it is not entered twice; a conversation whose
 //!    speaker stays in the place left ends ([`speaker_left_behind`]), as nobody there can be
@@ -58,7 +59,7 @@ type Swapping = (
     Option<ResMut<'static, StagedPhys>>,
     (ResMut<'static, Player>, ResMut<'static, PlayerControl>, ResMut<'static, PlayerSeat>, ResMut<'static, Location>),
     (ResMut<'static, SimState>, Option<ResMut<'static, ScriptState>>),
-    Query<'static, 'static, &'static mut Transform, With<PlayerCamera>>,
+    Query<'static, 'static, (&'static mut Transform, &'static mut GlobalTransform, Has<ChildOf>), With<PlayerCamera>>,
 );
 
 /// The play side of a crossing (module notes).
@@ -94,8 +95,15 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     player.body_eye = player.body_eye.map(|e| cut.point(e));
     player.body_view = player.body_view.map(|q| Quat::from_rotation_z(cut.yaw) * q);
     control.crosshair = control.crosshair.map(|c| carried(&cut, c));
-    for mut t in &mut cams {
+    for (mut t, mut global, parented) in &mut cams {
         carry_camera(&cut, &mut t);
+        // The world streamer and imposters read the camera in Update, before
+        // PostUpdate propagates transforms. On a cut outside they would pick
+        // cells and regions using the interior's coordinates for one frame.
+        // The player's camera is a root. Leave any parented camera to Bevy.
+        if !parented {
+            *global = GlobalTransform::from(*t);
+        }
     }
     // 3. The place.
     *location = swap.to;
@@ -322,6 +330,23 @@ mod tests {
         assert_eq!(stage_events(&app), vec![StageEvent::Restaged(back)]);
     }
 
+    #[test]
+    fn a_cut_moves_the_root_camera_for_streaming_in_the_same_update() {
+        let link = saloon();
+        let mut app = app(link);
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.update();
+        let before = camera(&mut app).translation;
+        // Check when streaming runs, not after Bevy catches up in PostUpdate.
+        app.add_systems(Update, (move |cams: Query<(&Transform, &GlobalTransform), With<PlayerCamera>>| {
+            let (local, global) = cams.single().unwrap();
+            assert_ne!(local.translation, before);
+            assert_eq!(*global, GlobalTransform::from(*local));
+        }).after(apply_swap));
+        app.world_mut().write_message(crossing(&link));
+        app.update();
+    }
+
     /// #5771: a crossing of a door that is not the staged one (staging moved on meanwhile)
     /// moves nothing: the player, the camera, the place, the simulation's player and the
     /// crossings counted stay, and the staged place with them.
@@ -342,5 +367,72 @@ mod tests {
         let staged = app.world().resource::<Staged>().place.expect("still staged");
         assert_eq!((staged.link, staged.phase), (link, Phase::Ready));
         assert!(stage_events(&app).is_empty());
+    }
+
+    /// #5580 / #5771: a seamless crossing through `apply_swap` completes the door activation
+    /// and notes fighters pursuing the player near the door; stepping straight back through
+    /// the partner door before the pursuit is due cancels it immediately.
+    #[test]
+    fn a_seamless_crossing_notes_a_pursuer_and_stepping_back_cancels_it() {
+        use fnv_game::awareness::{Awareness, State, Target};
+        use fnv_game::detection::Band;
+
+        let link = saloon();
+        let pursuer = FormId(0x30);
+        let mut refs = fnv_sim::RefTable::default();
+        refs.cell_world.insert(FormId(STREET), FormId(OUTSIDE.world));
+        for d in doors(&link) {
+            refs.refs.insert(d.id, d);
+        }
+        refs.refs.insert(
+            pursuer,
+            PlacedRef {
+                sig: *b"ACHR",
+                cell: Some(FormId(STREET)),
+                stored_in: Some(FormId(STREET)),
+                pos: [120.0, 230.0, 0.0],
+                ..crate::sim::placed_ref(pursuer.0)
+            },
+        );
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+        let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        {
+            let me = sim.world.get(FormId::PLAYER_REF).expect("the player's reference");
+            (me.cell, me.pos) = (Some(FormId(STREET)), FEET);
+        }
+        let mut script = ScriptState::over_no_plugins();
+        let mut aw = Awareness { state: State::Combat, ..Default::default() };
+        aw.targets.insert(
+            FormId::PLAYER_REF,
+            Target { band: Band::Detected, value: 100.0, at: FEET, detected: Some(0.0), hidden_since: None },
+        );
+        script.rt.as_mut().unwrap().game.awareness.actors.insert(pursuer, aw);
+
+        let mut app = app(link);
+        app.insert_resource(sim);
+        app.insert_resource(script);
+
+        // Cross into the saloon: pursuer outside is noted.
+        app.world_mut().write_message(crossing(&link));
+        app.update();
+        let noted = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.door_pursuit(pursuer);
+        assert_eq!(noted, Some(FormId(link.door)), "pursuer outside is noted at the seamless crossing");
+
+        // Step straight back outside through the partner door before the pursuit delay elapses.
+        let back = app.world().resource::<Staged>().place.expect("street restaged").link;
+        app.world_mut().write_message(PlaceSwap {
+            from: SALOON,
+            to: OUTSIDE,
+            door: back.door,
+            partner: back.partner,
+            cell: back.cell,
+            feet: back.arrival.0,
+            heading_deg: back.arrival.1,
+            mode: super::super::SwapMode::Cut,
+        });
+        app.update();
+        let after_back = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.door_pursuit(pursuer);
+        assert_eq!(after_back, None, "stepping back into the staged place cancels the pending pursuit immediately");
     }
 }

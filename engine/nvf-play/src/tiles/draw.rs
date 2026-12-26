@@ -252,9 +252,33 @@ pub struct TileFonts {
     /// ui_shape)` so unchanged frames avoid walking `HUDMainMenu` and save loads never alias
     /// stale `TileId`s [design].
     widths_last_gen: Option<(u64, u64, u64, usize)>,
-    unmeasured_cache: Option<(u64, u64, Vec<TileId>)>,
+    unmeasured_cache: Option<UnmeasuredTexts>,
     globals_widths: GlobalsWidths,
 }
+
+/// `fnv_game::ui_hud::unmeasured_texts` of one tree and shape, without the notices' copies.
+struct UnmeasuredTexts {
+    ui_instance: u64,
+    shape: u64,
+    tiles: Vec<TileId>,
+    /// Those inside a copy of a HUD template ([`in_hud_copy`]); a stock HUD has none.
+    copied: std::collections::HashSet<TileId>,
+}
+
+/// Whether a text stands inside a copy the engine made of one of the HUD's templates (not
+/// the copy itself): a mod that replaces `hudtemplates.xml` may make a text template a rect
+/// with texts of its own under it (Vanilla UI Plus, hud.md §14.6, #8916).
+fn in_hud_copy(ui: &Ui, id: TileId) -> bool {
+    let tile = ui.tile(id);
+    tile.origin == Origin::Code
+        && std::iter::successors(tile.parent, |&parent| ui.tile(parent).parent).any(|above| ui.tile(above).get("_NVFHudTemplate").is_some())
+}
+
+/// The most times a frame measures the texts inside HUD copies again because a size it wrote
+/// changed another's wrap width: Vanilla UI Plus's name takes four (a hidden copy's width, a
+/// second's height at a share of it, the name's own height, and one that finds nothing to
+/// write) [design].
+const COPY_PASSES: usize = 6;
 
 struct ModTextMeasurement {
     ui_instance: u64,
@@ -454,7 +478,32 @@ impl FontKit<'_> {
             fnv_game::ui_hud::write_text_widths(ui, &*measure);
         }
         self.write_mod_widths(ui, false);
+        self.settle_copy_texts(ui);
         self.fonts.widths_last_gen = Some(self.widths_key(ui));
+    }
+
+    /// Measure the texts inside the HUD's template copies ([`in_hud_copy`]) from the strings
+    /// just written until their sizes stand still, so a prompt's name is wrapped and placed
+    /// right in the frame it changes. Nothing without such texts (the stock HUD).
+    pub(crate) fn settle_copy_texts(&mut self, ui: &mut Ui) {
+        if self.fonts.widths_last_gen == Some(self.widths_key(ui)) || self.unmeasured(ui).copied.is_empty() {
+            return;
+        }
+        ui.update_values();
+        self.settle_texts(ui, COPY_PASSES);
+    }
+
+    /// Measure the injected texts and those inside HUD copies, and work the tree out again,
+    /// up to `passes` times or until a measure writes nothing new.
+    fn settle_texts(&mut self, ui: &mut Ui, passes: usize) {
+        for _ in 0..passes {
+            let generation = ui.value_gen();
+            self.write_mod_widths(ui, true);
+            if ui.value_gen() == generation {
+                break;
+            }
+            ui.update_values();
+        }
     }
 
     fn widths_key(&self, ui: &Ui) -> (u64, u64, u64, usize) {
@@ -464,43 +513,47 @@ impl FontKit<'_> {
     /// Settle scripted traits before checking injected HUD sizing for this draw.
     pub(crate) fn settle_after_scripts(&mut self, ui: &mut Ui) {
         ui.update();
-        if self.fonts.widths_last_gen == Some(self.widths_key(ui))
-            || !ui.menu(HUD_MENU).is_some_and(|menu| ui.has_mod_added_tiles(menu))
-        {
+        if self.fonts.widths_last_gen == Some(self.widths_key(ui)) {
             return;
         }
-        let generation = ui.value_gen();
-        self.write_mod_widths(ui, true);
-        if ui.value_gen() != generation {
-            ui.update_values();
+        if !self.unmeasured(ui).copied.is_empty() {
+            self.settle_texts(ui, COPY_PASSES);
+        } else if ui.menu(HUD_MENU).is_some_and(|menu| ui.has_mod_added_tiles(menu)) {
+            self.settle_texts(ui, 1);
         }
     }
 
+    /// The HUD's texts [`FontKit::write_mod_widths`] measures, kept while the tree's shape
+    /// stays.
+    fn unmeasured(&mut self, ui: &Ui) -> &UnmeasuredTexts {
+        let (ui_instance, shape) = (ui.instance_id(), ui.shape());
+        if self.fonts.unmeasured_cache.as_ref().is_none_or(|c| c.ui_instance != ui_instance || c.shape != shape) {
+            // The notices' copies have their own measure (`write_notice_widths`).
+            let notices: std::collections::HashSet<TileId> = super::notices::texts(ui).into_iter().collect();
+            let tiles: Vec<TileId> = fnv_game::ui_hud::unmeasured_texts(ui).into_iter().filter(|t| !notices.contains(t)).collect();
+            let present: std::collections::HashSet<TileId> = tiles.iter().copied().collect();
+            self.fonts.mod_widths.retain(|id, _| present.contains(id));
+            let copied = tiles.iter().copied().filter(|&t| in_hud_copy(ui, t)).collect();
+            self.fonts.unmeasured_cache = Some(UnmeasuredTexts { ui_instance, shape, tiles, copied });
+        }
+        self.fonts.unmeasured_cache.as_ref().expect("just made")
+    }
+
     /// The widths of the text tiles mods add to the HUD (`fnv_game::ui_hud::unmeasured_texts`),
-    /// measured in their own font and wrap. Eligible injected text and runtime rows also
-    /// publish intrinsic height for XML expressions. The original sets every text tile's
+    /// measured in their own font and wrap. Eligible injected text, runtime rows and the
+    /// texts inside HUD copies ([`in_hud_copy`]) also publish intrinsic height for XML
+    /// expressions. `late`: only injected texts and those inside copies. The original sets every text tile's
     /// `width` to its measured size. A mod that centres a text by its own width read 0 here,
     /// so MAPMO's HUD clock (x = (dial
     /// width − text width) / 2 from its place) ran off the right edge of the view
     /// [observed 2026-11-21 in FadedLight's Nuclear Sunset fork, #4493].
-    fn write_mod_widths(&mut self, ui: &mut Ui, injected_only: bool) {
+    fn write_mod_widths(&mut self, ui: &mut Ui, late: bool) {
         let instance_id = ui.instance_id();
-        let shape = ui.shape();
-        let tiles = match self.fonts.unmeasured_cache.as_ref() {
-            Some((id, s, cached)) if *id == instance_id && *s == shape => cached.clone(),
-            _ => {
-                // The notices' copies have their own measure (`write_notice_widths`).
-                let notices: std::collections::HashSet<TileId> = super::notices::texts(ui).into_iter().collect();
-                let list: Vec<TileId> = fnv_game::ui_hud::unmeasured_texts(ui).into_iter().filter(|t| !notices.contains(t)).collect();
-                let present: std::collections::HashSet<TileId> = list.iter().copied().collect();
-                self.fonts.mod_widths.retain(|id, _| present.contains(id));
-                self.fonts.unmeasured_cache = Some((instance_id, shape, list.clone()));
-                list
-            }
-        };
-        for tile in tiles {
+        let texts = self.unmeasured(ui);
+        let tiles: Vec<(TileId, bool)> = texts.tiles.iter().map(|t| (*t, texts.copied.contains(t))).collect();
+        for (tile, copied) in tiles {
             let t = ui.tile(tile);
-            if injected_only && t.origin != Origin::Injected {
+            if late && !copied && t.origin != Origin::Injected {
                 continue;
             }
             let Some(string) = t.get("string").map(Value::text) else { continue };
@@ -512,6 +565,7 @@ impl FontKit<'_> {
             let measures_height = match t.origin {
                 Origin::Template => t.parent.is_some_and(clips),
                 Origin::Injected => !std::iter::successors(t.parent, |&parent| ui.tile(parent).parent).any(clips),
+                Origin::Code => copied && !std::iter::successors(t.parent, |&parent| ui.tile(parent).parent).any(clips),
                 _ => false,
             };
             let previous = self.fonts.mod_widths.get(&tile)
@@ -641,6 +695,8 @@ impl FontKit<'_> {
         let mut last = std::mem::take(&mut self.fonts.notice_widths);
         super::notices::write_widths(ui, &mut last, &|font, text, wrap| self.face(font).map_or(0.0, |f| measure(&f.font, self.font_number(font), text, wrap).0));
         self.fonts.notice_widths = last;
+        // A subtitle's copy may hold texts of its own, whose words have just changed.
+        self.settle_copy_texts(ui);
     }
 
     /// The measure of a menu's texts drawn from tiles (T15a, `super::menus`), its text
@@ -752,7 +808,7 @@ pub enum Look {
     /// At the font's own size, whatever the tile's `zoom` ([`layout::Text::zoom`]), times
     /// `scale`: 1.0 unless the engine marked the tile for zoom scaling
     /// (`layout::text_scale`, marked mod tiles only).
-    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment, scale: f32 },
+    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment, scale: f32, fallback_halo: bool },
     /// A `nif` tile's model, playing its `animation` (`super::model`), with the whole menu
     /// drawn only. Where it stands in its sequence is read by `super::model::animate`, so
     /// the piece stays the same as it plays.
@@ -898,7 +954,7 @@ pub fn text_lines(font: &Font, number: u8, string: &str, wrap: Option<f64>, alig
 /// ([`text_base`]); none for a piece that is not a text.
 pub fn piece_lines(piece: &Piece, font: &Font) -> Vec<(fnv_font::Line, f32, f32)> {
     match &piece.look {
-        Look::Text { string, font: number, wrap, alignment, scale } => {
+        Look::Text { string, font: number, wrap, alignment, scale, .. } => {
             if !scale.is_finite() || *scale <= 0.0 {
                 return Vec::new();
             }
@@ -1029,6 +1085,8 @@ pub(super) fn base_colour(ui: &Ui, id: TileId, own: [f32; 3]) -> [f32; 3] {
 }
 
 #[cfg(test)]
+mod prompt_crime_colour_tests;
+#[cfg(test)]
 mod systemcolor_inheritance_tests;
 #[cfg(test)]
 mod sneak_word_colour_tests;
@@ -1097,7 +1155,7 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
             Look::Picture { name: image.filename.trim().to_string(), source, fit }
         }
         Kind::Text(text) if !text.string.is_empty() => {
-            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment, scale: layout::text_scale(ui, item.tile, measure) as f32 }
+            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment, scale: layout::text_scale(ui, item.tile, measure) as f32, fallback_halo: whole && fallback_halo_tile(ui, item.tile) }
         }
         // A model with the whole menu drawn (T12 leftovers, `super::model`); the mods'
         // nif tiles with the switch off are not drawn, as in T5 [design].
@@ -1480,6 +1538,7 @@ pub(crate) struct Drawn {
     /// Fast-path cache key for `hud()` when UI tree values/shape, fonts, runtime images,
     /// ITR texture transforms, and scale are all unchanged (compass strip heading updates
     /// separately via `scroll()`) [design].
+    hidden_parts: [bool; 6],
     hud_cache: Option<HudCacheKey>,
     /// True when the last `paint()` deferred a `texmod::shift_in_place` bake to the next
     /// frame, preventing `hud()` from skipping the retry [design].
@@ -1608,9 +1667,32 @@ pub fn piece_crop(piece: &Piece) -> (f64, f64) {
     piece.crop.unwrap_or((0.0, 0.0))
 }
 
+/// Only the built-in speech line and code-written HUD notices get extra contrast.
+fn fallback_halo_tile(ui: &Ui, id: TileId) -> bool {
+    let tile = ui.tile(id);
+    let Some(parent) = tile.parent.map(|p| ui.tile(p)) else { return false };
+    if !matches!(tile.origin, fnv_ui::Origin::Code) {
+        // The one speaking-line tile, not the companion name or response choices.
+        return super::dialog_menu::LINE.rsplit('/').next()
+            .is_some_and(|line| tile.name.eq_ignore_ascii_case(line))
+            && ui.path_of(id).eq_ignore_ascii_case(super::dialog_menu::LINE);
+    }
+    let Some(menu) = parent.parent.map(|m| ui.tile(m)) else { return false };
+    if !menu.name.eq_ignore_ascii_case(HUD_MENU) {
+        return false;
+    }
+    if parent.name.eq_ignore_ascii_case("Subtitles") {
+        return tile.get(super::notices::ROLE).is_some_and(|v| v.text() == "text");
+    }
+    parent.name.eq_ignore_ascii_case("QuestReminder")
+        && tile.get(super::notices::QUEST_CONTRAST).is_some_and(Value::truthy)
+}
+
 /// What setting a piece out reads besides the piece.
 struct Ctx<'a> {
     fonts: &'a TileFonts,
+    /// Whether this target is the window rather than a menu texture.
+    screen: bool,
     /// The texts in [`TileFonts::sharp`] ([`Target::sharp`]).
     sharp: bool,
     /// The PlayStation button pictures, drawn in a hint's place [design, #1829].
@@ -1748,7 +1830,7 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
             })
         }
         Look::Model { .. } => Some(model::spawn(p, node, piece.tile, model?, colour)),
-        Look::Text { string, font, wrap, alignment, scale } => {
+        Look::Text { string, font, wrap, alignment, scale, fallback_halo } => {
             let factor = ctx.text_scale * scale;
             if !factor.is_finite() || factor < 0.01 {
                 return None;
@@ -1769,10 +1851,14 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
                             Alignment::Center => (width as f32 - w) / 2.0,
                             Alignment::Right => width as f32 - w,
                         };
-                        crate::pad::set_hint_marked(t, face, string, x, text_base_for(*font, &face.font), colour, ctx.glyphs, Ink::Drawn);
+                        crate::pad::set_hint_marked_contrast(t, face, string, x, text_base_for(*font, &face.font), colour, ctx.glyphs, Ink::Drawn, ctx.screen && *fallback_halo);
                     } else {
                         for (line, x, base) in text_lines(&face.font, *font, string, wrap, *alignment, width) {
-                            set_marked(t, face, &line, x, base, colour, Ink::Drawn);
+                            if ctx.screen && *fallback_halo {
+                                interface::set_marked_with_fallback_halo(t, face, &line, x, base, colour, Ink::Drawn);
+                            } else {
+                                set_marked(t, face, &line, x, base, colour, Ink::Drawn);
+                            }
                         }
                     }
                 })
@@ -1803,6 +1889,7 @@ fn origins(ui: &Ui, menu: TileId) -> (usize, usize) {
 
 #[derive(SystemParam)]
 pub(crate) struct View<'w, 's> {
+    render_fx: Option<Res<'w, crate::codemod_p3c::Phase3cBridge>>,
     menus: Option<Res<'w, TileMenus>>,
     readability: Option<Res<'w, crate::menu_readability::MenuReadability>>,
     hud: Option<Res<'w, HudView>>,
@@ -2471,17 +2558,24 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
     let files = script.rt.as_ref().and_then(|rt| rt.game.ui_files.as_deref());
     let ui = script.rt.as_ref().filter(|rt| rt.game.ui_files.is_some()).map(|rt| &rt.game.ui_tree);
     let menu = ui.and_then(|ui| ui.menu(HUD_MENU).map(|m| (ui, m)));
+    // `screen()` is a menu's now and the HUD is on screen still: its last pieces stay.
+    if script.rt.as_ref().is_some_and(|rt| super::hud_held(view.menus.as_deref().copied().unwrap_or_default(), &rt.game)) {
+        return;
+    }
     let itr_rev = script.rt.as_ref().map_or(0, |rt| rt.game.other.itr.tile_tex_revision());
     let glyphs_key = glyphs.state_key();
     let hud_key = menu.map(|(ui, m)| {
         HudCacheKey::build(ui, m, whole, t15, itr_rev, kit.fonts.faces.len(), crate::cjk_font::revision(), kit.runtime.as_deref(), glyphs_key, scale)
     });
-    if hud_key.is_some() && !drawn.tex_waiting && drawn.hud_cache == hud_key {
+    let hidden = ["hp", "ap", "ammo", "compass", "sneak", "crosshair"]
+        .map(|part| view.render_fx.as_deref().is_some_and(|b| b.hud_hidden(part)));
+    let filtered = hidden.contains(&true);
+    if drawn.hidden_parts == hidden && hud_key.is_some() && !drawn.tex_waiting && drawn.hud_cache == hud_key {
         return;
     }
     // With the tile HUD off and no mod tiles in the HUD (the default game), nothing to
     // walk or lay out (`fnv_ui::Ui::has_mod_added_tiles`, a kept count) [design: #938].
-    let (pieces, roots) = match menu {
+    let (mut pieces, roots) = match menu {
         Some((ui, menu)) if whole || ui.has_mod_added_tiles(menu) => {
             kit.ensure_xfonts();
             // The fonts of the visible text tiles drawn, read before measuring.
@@ -2513,6 +2607,24 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
         }
         _ => (Vec::new(), 0),
     };
+    if let Some(ui) = ui.filter(|_| filtered && whole) {
+        pieces.retain(|piece| {
+            let path = ui.path_of(piece.tile);
+            let local = path.strip_prefix("HUDMainMenu/").unwrap_or(&path);
+            let part = match local {
+                s if s.starts_with("AmmoTypeLabel") || s.starts_with("ActionPoints/justify_right_text:1") => 2,
+                s if s.starts_with("SneakMeter") => 4,
+                s if s.starts_with("ReticleCenter") => 5,
+                s if s.starts_with("ActionPoints/meter:1") || s.starts_with("ActionPoints/justify_right_text:2") => 1,
+                _ => match crate::hud_readability::tile_part(&path) {
+                    Some(crate::hud_readability::Part::Health) => 0,
+                    Some(crate::hud_readability::Part::Compass) => 3,
+                    _ => return true,
+                },
+            };
+            !hidden[part]
+        });
+    }
     // The whole menu's pieces come and go with the HUD's states; only the mods' count is
     // told then [design].
     let counts = (roots, if whole { 0 } else { pieces.len() });
@@ -2545,6 +2657,7 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
             }
         }
     }
+    drawn.hidden_parts = hidden;
     drawn.hud_cache = menu.map(|(ui, m)| {
         HudCacheKey::build(ui, m, whole, t15, itr_rev, kit.fonts.faces.len(), crate::cjk_font::revision(), kit.runtime.as_deref(), glyphs_key, scale)
     });
@@ -2866,7 +2979,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
         if target.sharp {
             kit.ensure_sharp();
         }
-        let ctx = Ctx { fonts: &kit.fonts, sharp: target.sharp, glyphs, scale, heading, text_scale: target.text_scale };
+        let ctx = Ctx { fonts: &kit.fonts, screen: target.canvas.is_none(), sharp: target.sharp, glyphs, scale, heading, text_scale: target.text_scale };
         for (i, picture, baked, strip, model) in made {
             let piece = &pieces[i];
             let key = keys[i];
@@ -2928,6 +3041,10 @@ mod hud_text_measure_tests;
 #[cfg(test)]
 #[path = "draw/mod_text_height_tests.rs"]
 mod mod_text_height_tests;
+
+#[cfg(test)]
+#[path = "draw/copy_text_height_tests.rs"]
+mod copy_text_height_tests;
 
 #[cfg(test)]
 #[path = "draw/prompt_name_height_tests.rs"]
@@ -3240,7 +3357,7 @@ mod tests {
         let hud = interface::hud_rgb().map(|c| f32::from(c) / 255.0);
         assert_eq!(drawn[1].look, Look::Picture { name: "solid.dds".into(), source: Source::Shared, fit: Fit::Stretch });
         assert_eq!(drawn[1].colour[..3], hud);
-        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0 });
+        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0, fallback_halo: false });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
         // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
         // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
@@ -3317,7 +3434,7 @@ mod tests {
         assert_eq!(names, ["Back", "Clip", "Zero", "Front"]);
         assert_eq!(drawn[3].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
         assert_eq!(drawn[1].clip, None);
-        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0 });
+        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
     }
 
     #[test]
@@ -3328,7 +3445,7 @@ mod tests {
         for bad_scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let piece = Piece {
                 tile,
-                look: Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: bad_scale },
+                look: Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: bad_scale, fallback_halo: false },
                 rect: TileRect { left: 0.0, top: 0.0, width: 100.0, height: 20.0 },
                 clip: None,
                 colour: [1.0; 4],

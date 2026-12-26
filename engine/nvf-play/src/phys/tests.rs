@@ -2,6 +2,7 @@
 //! must come out the same whatever order the loader finishes cells in, the same as
 //! loading every cell on the main thread, and the same on every run.
 
+use fnv_extender::traits::*;
 use super::*;
 use fnv_collide::{CollisionObject, Iso, Motion, Shape};
 use fnv_phys::{CharacterInput, PreparedRef, PreparedTerrain, RefPose};
@@ -892,6 +893,45 @@ fn a_script_moved_fixed_reference_collides_at_its_new_pose() {
     assert_eq!(p.refs_built, built + 1);
 }
 
+/// JIP's ClampToGround (#9198): a fixed box raised 200 units by a script is put back on
+/// the terrain below it, past its own collision; the queue is empty afterwards and the
+/// box's collision follows it down. A request for a reference outside the loaded cells
+/// leaves it where it is, and is dropped too.
+#[test]
+fn clamp_to_ground_drops_a_raised_box_onto_the_ground_below_it() {
+    let d = play_data();
+    let id = fake_ref(0, 0, 1);
+    let placed = [300.0 + 600.0, 1500.0 + 900.0, 60.0];
+    let terrain = 0.01 * placed[0] + 0.005 * placed[1];
+    let mut sim = sim_with_placed(id, placed, [0.0, 0.0, 0.4]);
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // Raised 200 units, its collision with it: the ray starts inside its own box.
+    let raised = [placed[0], placed[1], placed[2] + 200.0];
+    sim.world.get(FormId(id)).expect("placed").pos = raised;
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - raised[2]).abs() < 1e-2);
+    // A box in a square that is not loaded, as another request.
+    let far = fake_ref(5, 5, 1);
+    let mut script = crate::script::ScriptState::over_plugins(&[]);
+    let rt = script.rt.as_mut().expect("runtime");
+    crate::script::with_world(rt, &mut sim, |rt| {
+        rt.game.jippp.clamp.extend([FormId(id), FormId(far)]);
+        crate::script::apply_clamps(&mut rt.game, &mut p, d.index);
+        assert!(rt.game.take_clamp_requests().is_empty(), "the queue is taken");
+        assert!(rt.game.turned.contains(&FormId(id)), "moved as SetPos moves it");
+    });
+    let now = sim.world.peek(FormId(id)).expect("placed").pos;
+    assert_eq!((now[0], now[1]), (raised[0], raised[1]));
+    assert!((now[2] - terrain).abs() < 1.0, "on the terrain at {terrain}: {now:?}");
+    // Its collision follows (the RefRepose the script frame sends for `turned`).
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - now[2]).abs() < 1e-2);
+    // Not loaded: left alone.
+    let out = [5.0 * CELL_SIZE + 900.0, 5.0 * CELL_SIZE + 2400.0, 500.0];
+    assert_eq!(p.clamp_ground(d.index, far, out, None), Err(ClampMiss::NotLoaded));
+}
+
 /// A script that turns a fixed reference a little every frame (Rotate, 10 degrees a
 /// second at 60 frames a second) does not build its collision again every frame: only
 /// when it strays [`super::REPOSE_NOW_ANGLE`] from its build, and once when it rests.
@@ -1234,6 +1274,44 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert_eq!(p.npc_spot(7, [at[0] + 5.0, at[1], at[2]]), Err(NpcSpotRefused::NoRoom));
 }
 
+/// #9290: a creature drawn larger than its character is not to stand where only the
+/// character fits; an actor of a person's size is not looked at.
+#[test]
+fn a_body_drawn_larger_than_its_character_needs_room_of_its_own() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let ground = p.terrain_z(start[0], start[1]).expect("terrain");
+    assert!(p.add_npc(7, [start[0], start[1], ground + 1.0]));
+    // A person-sized character standing 10 units off: in the way of any body put here, so
+    // an actor that is looked at gets a no.
+    let at = [start[0], start[1], ground];
+    p.place_player([at[0] + 10.0, at[1], at[2] + 1.0], 48.0, 400.0);
+    assert_eq!(p.npc_spot(7, at), Err(NpcSpotRefused::NoRoom));
+    assert!(p.drawn_body_fits(7, at), "not measured: not refused");
+    p.actor_heights.insert(7, 120.0);
+    p.actor_block_radii.insert(7, 15.0);
+    assert!(p.drawn_body_fits(7, at), "no larger than its character: not refused");
+    p.actor_heights.insert(7, 150.0);
+    assert!(!p.drawn_body_fits(7, at), "taller");
+    p.actor_heights.insert(7, 100.0);
+    p.actor_block_radii.insert(7, 35.0);
+    assert!(!p.drawn_body_fits(7, at), "wider");
+    p.actor_heights.insert(7, 150.0);
+    let open = [start[0] + 300.0, start[1], p.terrain_z(start[0] + 300.0, start[1]).expect("terrain")];
+    assert!(p.drawn_body_fits(7, open), "in the open");
+    // Its own size counts: a roof 140 over the ground at the spot lets the character under.
+    let low = [start[0] - 300.0, start[1], p.terrain_z(start[0] - 300.0, start[1]).expect("terrain")];
+    assert!(p.world.add_static_box(0x900, [low[0], low[1], low[2] + 160.0], [100.0, 100.0, 20.0]));
+    assert!(p.npc_spot(7, low).is_ok(), "the character fits under the roof");
+    assert!(!p.drawn_body_fits(7, low), "its body does not");
+    assert!(p.drawn_body_fits(7, [open[0], open[1], open[2] + 1000.0]), "no ground there: not told");
+    assert!(p.drawn_body_fits(7, [CELL_SIZE - 10.0, start[1], 50.0]), "not loaded: not told");
+    assert!(p.drawn_body_fits(8, at), "no character: not told");
+}
+
 /// #5397: adding an actor read the drawn ground under it with a ray after the character had
 /// joined the world, and that ray rebuilt the whole broad and narrow phase for a ground it
 /// leaves characters out of. The ray now comes first, and the body sits where it did.
@@ -1433,6 +1511,10 @@ fn an_actor_standing_on_the_landscape_follows(make: fn(&Job) -> Prepared) {
     // A navmesh height 6 units over the stored ground: 6 over the smoothed.
     let drawn = p.standing_drawn_feet(1, [x, y, stored + 6.0], true);
     assert!((drawn[2] - (smooth + 6.0)).abs() < 1e-3, "{drawn:?}");
+    // A navmesh height 27 units under the stored ground (a coarse triangle across a
+    // slope, #8354): on the smoothed ground, not in it.
+    let drawn = p.standing_drawn_feet(1, [x, y, stored - 27.0], true);
+    assert!((drawn[2] - smooth).abs() < 1e-3, "{drawn:?}, ground {smooth}");
     // At furniture: where its feet are.
     assert_eq!(p.standing_drawn_feet(1, [x, y, stored], false), [x, y, stored]);
     // Far above the ground (on something the collision does not know): where its feet are.
@@ -1934,4 +2016,116 @@ fn standing_drawn_yields_only_actors_drawn_this_frame() {
     // Next frame: an actor not marked again drops out of `standing_drawn`.
     p.begin_standing_drawn();
     assert_eq!(p.standing_drawn().count(), 0);
+}
+
+#[test]
+fn script_velocity_merges_axes_clamps_overlays_and_ignores_non_finite() {
+    let mut sv = ScriptVelocity::default();
+    assert!(sv.is_empty());
+
+    // Merge X, Y, Z across separate calls in the same frame.
+    assert!(sv.merge([Some(210.0), None, None]));
+    assert!(sv.merge([None, Some(-140.0), None]));
+    assert!(sv.merge([None, None, Some(320.0)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+    assert_eq!(sv.horizontal(), [Some(210.0), Some(-140.0)]);
+
+    // Non-finite inputs are ignored and do not overwrite valid axes.
+    assert!(!sv.merge([Some(f32::NAN), Some(f32::INFINITY), Some(f32::NEG_INFINITY)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+
+    // Overlay preserves unset axes from base and overrides set axes (0-step visibility).
+    assert_eq!(sv.overlay([10.0, 20.0, 30.0]), [210.0, -140.0, 320.0]);
+    assert_eq!(sv.vertical(), Some(320.0));
+
+    // Dropping the horizontal axes (VATS holds the player) keeps the vertical one.
+    let mut held = sv;
+    assert!(held.drop_horizontal());
+    assert_eq!(held.axes, [None, None, Some(320.0)]);
+    assert!(!held.drop_horizontal(), "none left to drop");
+
+    // Clamping: single axis clamps to MAX_CHAR_SPEED, diagonal overlay clamps hypot.
+    assert!(sv.merge([Some(90_000.0), Some(4000.0), Some(-90_000.0)]));
+    assert_eq!(sv.axes[0], Some(fnv_phys::MAX_CHAR_SPEED));
+    assert_eq!(sv.axes[2], Some(-fnv_phys::MAX_CHAR_SPEED));
+    let overlaid = sv.overlay([0.0; 3]);
+    assert!((overlaid[0].hypot(overlaid[1]) - fnv_phys::MAX_CHAR_SPEED).abs() < 1.0, "{overlaid:?}");
+    assert_eq!(overlaid[2], -fnv_phys::MAX_CHAR_SPEED);
+
+    sv.clear();
+    assert!(sv.is_empty());
+}
+
+#[test]
+fn phys_state_apply_script_velocity_overlay_and_reset() {
+    let mut p = PhysState::default();
+    // Before characters exist, queries return None and apply returns false.
+    assert_eq!(p.player_velocity(), None);
+    assert!(!p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(100.0), None, None]));
+
+    let mut ch = p.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 10.0]);
+    ch.velocity = [50.0, -25.0];
+    ch.vertical_speed = 12.0;
+    p.player = Some(ch);
+
+    let npc_id = 0x7701;
+    let mut npc_ch = p.world.add_character(npc_id, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+    npc_ch.velocity = [15.0, 20.0];
+    npc_ch.vertical_speed = -5.0;
+    let standing_height = npc_ch.params.height;
+    p.npcs.insert(
+        npc_id,
+        NpcBody {
+            prev_feet: npc_ch.feet,
+            ch: npc_ch,
+            velocity: [0.0; 2],
+            script_vel: ScriptVelocity::default(),
+            jump: false,
+            sink: 0.0,
+            lift: Default::default(),
+            standing_height,
+            sneak_crouch: false,
+        },
+    );
+
+    assert_eq!(p.player_velocity(), Some([50.0, -25.0, 12.0]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(220.0), None, None]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [None, Some(80.0), Some(290.0)]));
+    assert_eq!(p.player_velocity(), Some([220.0, 80.0, 290.0]));
+
+    assert!(p.apply_script_velocity(npc_id, [None, Some(-90.0), None]));
+    assert_eq!(p.npc_velocity(npc_id), Some([15.0, -90.0, -5.0]));
+    assert!(!p.apply_script_velocity(0x7799, [Some(10.0), None, None]));
+
+    // place_player / arrive_player / reset clear pending player script velocity.
+    p.place_player([0.0, 0.0, 10.0], 10.0, 10.0);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.arrive_player([0.0, 0.0, 10.0]);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.reset(Space::Exterior);
+    assert!(p.player_script_vel.is_empty());
+}
+
+/// #9267 (additional finding 1): a script's move of the player is not a landing on another
+/// actor: `arrive_player`'s ray leaves other actors' capsules and hit volumes out, so a
+/// `SetPos` into a creature's body leaves the player at the asked place instead of on top
+/// of it (and a ghosted or `tcl` actor never holds the player up).
+#[test]
+fn arrive_player_ignores_other_actors() {
+    let mut p = PhysState::default();
+    let npc = 0x7701;
+    let ch = p.world.add_character(npc, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+    let top = ch.feet[2] + ch.params.height;
+    let asked = [100.0, 0.0, top - 20.0];
+    // The bare arrival rule over the same world does find the capsule: the fixture holds
+    // what the player's arrival leaves out.
+    let plain = p.world.arrival(asked, &fnv_phys::CharacterParams::default(), &fnv_phys::Filter { exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() });
+    assert!(plain.support.is_some_and(|h| matches!(h.owner, fnv_phys::Owner::Character { id } if id == npc)), "the fixture: the ray finds the NPC's capsule: {plain:?}");
+    let a = p.arrive_player(asked);
+    assert!(a.support.is_none(), "actors are no floor for a script's move: {a:?}");
+    assert_eq!(a.feet, asked, "the player stays where the script put them");
 }

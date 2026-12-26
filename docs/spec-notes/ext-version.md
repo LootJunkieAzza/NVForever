@@ -185,7 +185,7 @@ low.
   the dll is present, just in engine"]: Tale of Two Wastelands' start-up checks
   (`TTWGenericHandlerScript`, TTW 3.4) show a "missing" message for Stewie's Tweaks
   below 941 and for `IsPluginInstalled ttw_nvse` 0, while NVForever runs the functions
-  TTW calls from both (`TTW_*`, StewieGetValue, `fnv_game::nvse_small`). Neither plugin
+  TTW calls from both (`TTW_*`, StewieGetValue, `fnv_extender::nvse_small`). Neither plugin
   is on the owner's install, so neither version was read: 941 was the lowest TTW accepts,
   and TTW never asks ttw_nvse's. Most of Stewie's tweaks were not built initially
   (ext-small.md); Stewie's was promoted to `945` on 2026-11-23 (#3179), to `960` on
@@ -249,7 +249,12 @@ low.
     `itr230.meta.installed` and `itr230.meta.version` ask `IsPluginInstalled` and
     `GetPluginVersion "itr-nvse"`), run 2026-12-04 in FNV 1.4.0.525 + xNVSE 6.4.9 with
     ITR NVSE 2.3.0, recorded in ext-itr.md as "`itr-nvse` 20300 (2.3.0)"; the raw rows
-    are not in the repository, observer check 9040-itr-plugin-version]. Reported because
+    are not in the repository, observer check 9040-itr-plugin-version]. The DLL in the
+    owner's install answers **20203** under `"itr-nvse"` (also `"ITR-NVSE"`; `"ITR NVSE"`,
+    `"ITR"` read 0 / -1), and nvse.log has it register `itr-nvse; version 20203`
+    [observed: capture job o48a_itr_corner_and_version_9040_9041, 2026-12-20]: whether that
+    DLL is 2.3.0 is not known (no version resource), so 20300 stands on the operator
+    report alone. Reported because
     what mods use of ITR is built: all 126 ITR rows of the function catalogue reach a
     handler (`crates/fnv-game/data/extender_registry.tsv`) and its events are dispatched
     (ext-itr.md; `ITR:OnCornerMessage` since #9041). Not built: the v1.1.0 duration

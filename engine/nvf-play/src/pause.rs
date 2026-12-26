@@ -40,9 +40,20 @@
 //! `load_and_save_menus.xml` `save_delete_text`, shown with a controller; design: the key,
 //! the question and its place]. Log `pause menu: delete <name>?`, `pause menu: deleted
 //! <path>`, `pause menu: delete cancelled`.
+//! **Renaming a save** (#9049; docs/design/save-load.md §6.1.2): R (Y on a controller, or a
+//! click on "Rename  R)" under Delete) puts the chosen save's name in a box on its row,
+//! with "Rename  Enter)" and "Cancel  Esc)" right of the thumbnail. Typing edits it
+//! (letters, digits, spaces, '-' and '_'; Backspace the last, Delete all of it); with a
+//! controller the D-pad's Up and Down step the last character through those, Right adds
+//! one, Left removes one, X clears. Enter (A) or a click renames it through
+//! `fnv_save::rename` and lists the saves again on it; a name refused (another save's, a
+//! rolling slot's, none) says why there and keeps the box; Esc (B) or a click on Cancel
+//! keeps the old name [design: the original has no rename; the keys, the words and the
+//! place are NVForever's]. Log `pause menu: rename <name>?`, `pause menu: renamed <old>
+//! to <new>`, `pause menu: rename refused: <why>`, `pause menu: rename cancelled`.
 //!
 //! **The settings page** (#1953; docs/design/settings-page.md) lists the rows of
-//! [`crate::settings`] and the controls of `crate::bindings` in eight standard tabs, the original's
+//! [`crate::settings`] and the controls of `crate::bindings` in nine standard tabs, the original's
 //! four categories first: Gameplay, Display, Audio, Controls, then Graphics, NVF Features,
 //! Tweaks and Debug. Code Mods follows Debug when packages are discovered
 //! (`crate::settings_layout` says each row's tab and category; a row it does
@@ -169,7 +180,7 @@
 //! choose; Enter, Space or a click on a row make it wait for its new key ("Press a
 //! key..."; [`Listening`]): the next key or mouse button pressed is bound
 //! (`crate::bindings::rebind`: a control that had it gets the old one), Esc cancels.
-//! Delete clears the row's key; Defaults puts back the game's keys. Each change acts at
+//! Delete clears the row's key and mouse button; Defaults puts back the game's keys. Each change acts at
 //! once and is kept in `[Controls]` of `NVForever.ini`. Its first row, Input
 //! Device, switches between the keyboard and mouse and a controller (`crate::pad`);
 //! with Controller chosen the list shows and rebinds each control's controller button
@@ -251,7 +262,8 @@
 //! `defaults` (the settings page's Defaults), `wheel-down`, `wheel-up` (a notch of the
 //! mouse wheel on the settings page or the Controls tab),
 //! `keep` and `revert` (the keep question's answers),
-//! `quit` (the question), `delete`, `yes` and `no` (the load page's delete question),
+//! `quit` (the question), `delete`, `yes` and `no` (the load page's delete question;
+//! `rename` opens its rename prompt, where `yes` and `no` answer and `type:` types),
 //! `mods` (the Mods page, when the column has its entry: [`ModsEntry`]),
 //! `shot` (a screenshot `pause_<page>.png` in the working folder); on the settings page
 //! `heading-down`, `heading-up` (Page Down, Page Up), `tab-down`, `tab-up` (Tab, F1),
@@ -269,17 +281,21 @@
 //! `release` (the left mouse button) [design: #1953].
 
 mod codemod_settings;
+pub mod mods_native;
+mod save_rename;
 mod touch;
 pub use touch::SettingsTouch;
 
 use crate::interface::{bc_supported, u, Face};
 use crate::menu_shapes::{Dir, Kind};
+use crate::save_words;
 use crate::settings::{add_choice_list, add_setting, Setting, Settings};
 use crate::settings_layout::{ResolvedLayout, CONTROLS_TAB};
 use crate::settings_view::{ControlRow, Folding, Found, RailItem, RowId, SettingsFocus, SettingsLayout, SettingsScope, ViewEntry, Visibility, NO_ROW_SOUND, SEARCH};
 use fnv_util::words::{tr, tr_str, trf};
 
 mod fos_import;
+pub mod left_out_notice;
 pub mod restart_prompt;
 use crate::start_menu::{color, highlight_colors, text as sm_text, Faces, Shade, BASE, COLUMN, ITEM, LINE, RIGHT, SUB_RIGHT, SUB_WIDTH};
 use crate::{PlaySet, PlayState};
@@ -723,6 +739,70 @@ fn fire(due: &mut Vec<f32>, now: f32) -> bool {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paused(pub bool);
 
+/// The menu the pause menu is open over: the Pip-Boy (#8986), the container or the barter
+/// menu (#8995); owner requests: Esc in them pauses (`crate::pipboy::esc_pauses`,
+/// `crate::menu::esc_pauses`) [design]. The menu stays open under the pause menu as it was
+/// (the Pip-Boy's page, tab and selection; the item menus' list, selected row, scroll and
+/// "How many?"), and Continue goes back to it:
+/// - `Full`, `Container`, `Barter`: the paused Pip-Boy (Tab) and the container and barter
+///   menus. They hold `PlayState::Menu` already, so the pause menu leaves the state as it is
+///   and resumes by closing itself only ([`release_resume`]); leaving the state would close
+///   the menu (`crate::menu::close_menu` on leaving `Menu`).
+/// - `Live`: the live Pip-Boy (`crate::pipboy::glance`), up while the game goes on: the pause
+///   menu holds the game (`Menu`) and it waits up meanwhile; `BackToLive` while Continue
+///   goes back to `Playing`, so the inventory it shows is kept (`crate::menu::close_menu`).
+/// - `BarterTalk`, `ContainerTalk`: a barter menu or a companion's inventory over a
+///   conversation (`PlayState::Dialogue`, `crate::menu`'s notes): the pause menu holds `Menu`
+///   as over any conversation; `BackToTalk` while Continue goes back to `Dialogue`, so the
+///   menu is kept (`crate::menu::close_menu`).
+///
+/// Anything else leaving the pause menu (a load, the main menu) closes the menu with it, as
+/// a load closes any menu. Logged: `pause menu: open over the Pip-Boy (full|live), <page>
+/// <tab>`, `pause menu: back to the Pip-Boy (full|live), <page> <tab>`, and for the item
+/// menus `pause menu: open over the container|barter menu, <where>` and `pause menu: back to
+/// the container|barter menu, <where>` (`crate::menu::model::MenuModel::at`).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverMenu {
+    #[default]
+    No,
+    Full,
+    Live,
+    BackToLive,
+    Container,
+    Barter,
+    BarterTalk,
+    ContainerTalk,
+    BackToTalk,
+}
+
+impl OverMenu {
+    /// The live Pip-Boy waits under the pause menu, or is being gone back to.
+    pub fn live(self) -> bool {
+        matches!(self, OverMenu::Live | OverMenu::BackToLive)
+    }
+
+    /// Whether the scripts' open menu `code` is the one waiting under the pause menu: it
+    /// holds no save up (`crate::save::not_now`) and is not written into one.
+    pub fn holds(self, code: u16) -> bool {
+        match self {
+            OverMenu::No => false,
+            OverMenu::Full | OverMenu::Live | OverMenu::BackToLive => fnv_game::game::menus::is_pipboy(code),
+            OverMenu::Container | OverMenu::ContainerTalk => code == crate::script::MENU_CONTAINER,
+            OverMenu::Barter | OverMenu::BarterTalk => code == crate::script::MENU_BARTER,
+            OverMenu::BackToTalk => matches!(code, crate::script::MENU_CONTAINER | crate::script::MENU_BARTER),
+        }
+    }
+
+    /// The item menu's name for the log, `None` for the Pip-Boy and nothing.
+    fn item_menu(self) -> Option<&'static str> {
+        match self {
+            OverMenu::Container | OverMenu::ContainerTalk => Some("container"),
+            OverMenu::Barter | OverMenu::BarterTalk => Some("barter"),
+            _ => None,
+        }
+    }
+}
+
 /// A form of nvforever's own is up over the pause menu (the hand report,
 /// nvforever's `reports/form.rs`, player-reports.md §3.3): the pause menu takes no key or
 /// click while it is, and a text field has the keyboard ([`crate::bindings::KeyboardCapture`]).
@@ -887,7 +967,7 @@ impl LoadList {
         self.thumb = None;
         self.pending_thumb = None;
         self.thumb_cache.clear();
-        let names: Vec<String> = self.saves.iter().take(8).map(|(p, h)| format!("{:?} ({})", stem(p), kind_name(h.kind))).collect();
+        let names: Vec<String> = self.saves.iter().take(8).map(|(p, h)| format!("{:?} ({})", stem(p), save_words::kind_logged(h.kind))).collect();
         info!("pause menu: load page: {} save(s), newest first: {}", self.saves.len(), names.join(", "));
     }
 
@@ -1024,15 +1104,6 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-fn kind_name(k: SaveKind) -> &'static str {
-    match k {
-        SaveKind::Manual => "manual",
-        SaveKind::Quick => "quick",
-        SaveKind::Auto => "auto",
-        SaveKind::System => "system",
-    }
-}
-
 /// Delete a save: its file, which holds the header, the thumbnail and the game
 /// (`fnv_save`; docs/design/save-load.md §6.1), and the `.bak` a quick or auto slot keeps
 /// of the one before. Only files of the saves' own extension are removed.
@@ -1055,27 +1126,6 @@ pub fn new_save_name(cfg: &crate::save::SaveConfig) -> String {
 fn next_save_name<'a>(stems: impl IntoIterator<Item = &'a str>) -> String {
     let n = stems.into_iter().filter_map(|s| s.strip_prefix("Save ")).filter_map(|n| n.parse::<u32>().ok()).max().unwrap_or(0);
     format!("Save {}", n + 1)
-}
-
-/// Play time as hours and minutes.
-fn play_time(seconds: f64) -> String {
-    let m = (seconds.max(0.0) / 60.0) as u64;
-    if m < 60 {
-        format!("{m} min")
-    } else {
-        format!("{} h {:02} min", m / 60, m % 60)
-    }
-}
-
-/// How long ago a save was made (real time).
-fn saved_ago(saved_unix: u64, now_unix: u64) -> String {
-    let s = now_unix.saturating_sub(saved_unix);
-    match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", s / 60),
-        3600..86400 => format!("{} h ago", s / 3600),
-        _ => format!("{} days ago", s / 86400),
-    }
 }
 
 #[derive(Component)]
@@ -1126,6 +1176,10 @@ enum PauseButton {
     Delete,
     /// An answer of the delete question: yes or no.
     DeleteAnswer(bool),
+    /// The load page's "Rename  R)".
+    Rename,
+    /// An answer of the rename prompt: rename (true) or cancel.
+    RenameAnswer(bool),
     /// An answer of the newer-build question before loading: load (true) or cancel.
     LoadAnswer(bool),
     /// An answer of the save page's overwrite question: yes or no.
@@ -1398,7 +1452,7 @@ const VALUE_PAD: f32 = 6.0;
 const METER_MIN: f32 = 100.0;
 /// The settings page's rows' top: higher than the column's (360 with the pause menu's
 /// five entries), where nine rows and the note under them ran off the bottom [design:
-/// #1210]. The rail starts there too: Search, Changed and the eight standard tabs are ten lines
+/// #1210]. The rail starts there too: Search, Changed and the nine standard tabs are eleven lines
 /// [design: #1953, the menu overhaul].
 const OPTIONS_TOP: f32 = 120.0;
 /// The search's line over the rows [design: #1953; the heading links were there before the
@@ -1808,6 +1862,8 @@ pub struct PauseView {
     keep_selected: usize,
     /// The load page asks whether to delete the save at this row.
     delete_ask: Option<usize>,
+    /// The load page's rename prompt (module notes).
+    rename: Option<save_rename::RenameAsk>,
     /// The load page asks whether to load the save at this row, which a newer build or save
     /// format made, and says why (`fnv_save::SaveHeader::load_warning`; a nightly's,
     /// docs/design/nightly-channel.md §6; a newer release's or format's, #7912).
@@ -1862,7 +1918,7 @@ impl PauseView {
     /// [design, #2403] Read-only logical progress for the reports watchdog. Excludes
     /// hover, dragging and render caches; the caller hashes this without sending text.
     pub fn progress(&self) -> impl std::fmt::Debug + '_ {
-        (self.main_selected, self.confirm, self.scroll, self.scope, self.focus, self.keep_selected, self.delete_ask, self.load_ask.as_ref().map(|a| a.0), self.overwrite_ask, self.dropdown, &self.search.query)
+        (self.main_selected, self.confirm, self.scroll, self.scope, self.focus, self.keep_selected, self.delete_ask, self.rename.as_ref().map(|r| (r.row, r.text.len())), self.load_ask.as_ref().map(|a| a.0), self.overwrite_ask, self.dropdown, &self.search.query)
     }
 
     /// The settings page's window's lines: as set this frame ([`PauseView::set_lines`]), else
@@ -1898,7 +1954,7 @@ impl PauseView {
     /// column's start, so the last column may be part-filled and every line reachable (#7958).
     fn window_last(&self, len: usize) -> usize {
         let (lines, cols) = (self.lines(), self.columns());
-        if cols > 1 { column_last(len, lines, lines / cols) } else { len.saturating_sub(lines) }
+        crate::settings_view::last_first(len, lines, if cols > 1 { lines / cols } else { lines })
     }
 
     /// The settings page's scale from the menu's (`base`): smaller in Advanced's columns.
@@ -2093,6 +2149,8 @@ struct Drawn {
     keep: Option<(&'static str, u32, usize)>,
     /// The load page's delete question: the row it asks about.
     delete_ask: Option<usize>,
+    /// The load page's rename prompt.
+    rename: Option<save_rename::RenameAsk>,
     /// The load page's newer-build question: the row it asks about and the warning.
     load_ask: Option<(usize, String)>,
     /// The save page's overwrite question: the manual save index and whether Yes is focused.
@@ -2275,9 +2333,15 @@ impl Window {
 
     /// The first row shown with the marker's middle at `y` down the track (0 its top, 1
     /// its bottom); with no room for the marker to move, `y` as a part of the list.
+    #[cfg(test)]
     fn first_at(self, rows: usize, y: f32) -> usize {
+        self.first_at_upto(rows, y, rows.saturating_sub(self.shown))
+    }
+
+    /// [`Window::first_at`] onto `0..=last`: the list's own last first row, which in columns
+    /// is [`sv::last_first`], past `rows - shown` (#8312, peer review on #8315).
+    fn first_at_upto(self, rows: usize, y: f32, last: usize) -> usize {
         let Some((_, h)) = self.marker(rows, 0) else { return 0 };
-        let last = rows - self.shown;
         let track = self.track().max(0.0);
         let travel = track - h;
         let at = if travel > 0.0 { (y * track - h / 2.0) / travel } else { y };
@@ -2405,6 +2469,10 @@ impl Plugin for PausePlugin {
         app.add_systems(PostUpdate, crate::interface::glow_follows_ink.before(bevy::ui::UiSystems::Layout));
         app.add_systems(PostUpdate, crate::vector_font::follow_sharp_texts.before(bevy::ui::UiSystems::Prepare));
         app.add_observer(draw_boxed);
+        let native_mcm_cfg = mods_native::NativeMcmConfig::for_run(crate::test_aid::Unattended::from_env().0);
+        if !app.world().contains_resource::<mods_native::NativeMcmConfig>() {
+            app.insert_resource(native_mcm_cfg);
+        }
         app.init_resource::<Paused>()
             .init_resource::<PageRequest>()
             .init_resource::<Page>()
@@ -2423,9 +2491,28 @@ impl Plugin for PausePlugin {
             .init_resource::<FormTextInput>()
             .init_resource::<ReportEntry>()
             .init_resource::<ModsEntry>()
+            .init_resource::<mods_native::LegacyModsAvailable>()
+            .init_resource::<mods_native::NativeMcmState>()
             .init_resource::<crate::tiles::mods::ModsPage>()
+            .add_systems(
+                Update,
+                (
+                    mods_native::sync_native_mcm
+                        .after(crate::tiles::TilesWriteSet)
+                        .after(PlaySet::Scripts)
+                        .before(PlaySet::Ui),
+                    mods_native::native_mods_input_system
+                        .after(mods_native::sync_native_mcm)
+                        .before(PlaySet::Ui)
+                        .before(choose),
+                    mods_native::draw_native_mods_overlay
+                        .after(mods_native::native_mods_input_system)
+                        .in_set(PlaySet::Ui),
+                ),
+            )
             .add_message::<MainMenuRequest>()
             .init_resource::<MenuPause>()
+            .init_resource::<OverMenu>()
             .init_resource::<crate::coop_hold::CoopHold>()
             .init_resource::<PlayClock>()
             .init_resource::<crate::graphics_resume::GraphicsResume>()
@@ -2441,15 +2528,26 @@ impl Plugin for PausePlugin {
             .add_systems(
                 Update,
                 // Esc pauses a conversation too; resuming goes back to it (`crate::dialogue`).
-                // Over a conversation, a barter menu takes Esc for itself (`crate::menu`).
+                // In the Pip-Boy, full or live, and in the container and barter menus (over a
+                // conversation too), Esc pauses over it ([`OverMenu`]); after the pause menu's
+                // keys, so the Esc that opens it is not also its Back.
                 (
-                    open.run_if(in_state(PlayState::Playing).or_else(in_state(PlayState::Dialogue)).and_then(crate::menu::no_menu)),
+                    open.run_if(
+                        in_state(PlayState::Playing)
+                            .or_else(in_state(PlayState::Dialogue))
+                            .and_then(crate::menu::no_menu)
+                            .or_else(crate::pipboy::esc_pauses.and_then(crate::pipboy::takes_keys))
+                            .or_else(crate::menu::esc_pauses),
+                    )
+                    .after(choose),
                     (crate::settings_view::update_hidden_rows, choose.run_if(no_form), finish_resume, show_status, draw).chain().run_if(in_state(PlayState::Menu)),
                 )
                     .in_set(PlaySet::Ui),
             )
-            .add_systems(OnExit(PlayState::Menu), close);
+            // After the menus' close, which keeps the live Pip-Boy going back to the game.
+            .add_systems(OnExit(PlayState::Menu), close.after(crate::menu::close_menu));
         restart_prompt::add(app);
+        left_out_notice::add(app);
         add_setting(
             app,
             Setting {
@@ -2551,7 +2649,11 @@ fn right_entry_look(p: &mut ChildSpawnerCommands, face: &Face, label: &str, node
                 let fill = if look == BoxLook::Outline { Color::NONE } else { fill };
                 bt.spawn((crate::menu_shapes::filling(), Pickable::IGNORE)).with_children(|c| crate::menu_shapes::framed(c, line, fill, LINE));
             }
-            crate::pad::set_hint(bt, face, label, bw - w - pad, crate::start_menu::entry_base(face), color(shade), glyphs);
+            // A label too long for its place is drawn smaller, not over what is left of it
+            // [design: "Umbenennen  R)" beside a save's picture, #9920].
+            let fit = ((bw - 2.0 * pad) / w.max(1.0)).min(1.0);
+            let _units = crate::interface::units_at(crate::interface::unit_scale() * fit);
+            crate::pad::set_hint(bt, face, label, (bw - pad) / fit - w, crate::start_menu::entry_base(face) / fit, color(shade), glyphs);
         });
     });
 }
@@ -3285,7 +3387,7 @@ fn row_note(list: &[Setting], id: RowId, d: &Drawn) -> String {
         ControlRow::Binding(c, _) if d.listening == Some(c) && controller => format!("Press, hold or double-tap a button for {}, or hold one and press another for a combo. Start cancels.", label(c)),
         ControlRow::Binding(c, _) if d.listening == Some(c) => format!("Press the new key or mouse button for {}. Esc cancels.", label(c)),
         ControlRow::Binding(c, _) if controller => format!("A or a click: bind a controller button to {} as a press, hold, double tap or combo (a control that had it gets the old one). X or Delete clears it.", label(c)),
-        ControlRow::Binding(c, _) => format!("Enter or a click: bind a new key or mouse button to {} (a control that had it gets the old one). Delete clears its key.", label(c)),
+        ControlRow::Binding(c, _) => format!("Enter or a click: bind a new key or mouse button to {} (a control that had it gets the old one). Delete clears both.", label(c)),
     }
 }
 
@@ -3906,29 +4008,36 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
 /// when not all of them fit.
 /// The newer-build question's last line, under the warning.
 const LOAD_ASK: &str = "Load it anyway?";
+/// Under the rename prompt's answers: how the name is edited [design: our own words].
+const RENAME_NOTE: &str = "Type the save's new name: letters, digits, spaces, - and _.";
+const RENAME_PAD_NOTE: &str = "D-pad Up and Down change the last letter, Right adds one, Left removes one.";
+
+/// The name in the rename prompt's box, kept as text too (tests read it).
+#[derive(Component)]
+struct RenameText;
 
 fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: &LoadList, selected: usize, glyphs: &crate::pad::PadGlyphs) {
     let f = &look.faces;
     let panel = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, LOAD_WIDTH, height);
-    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some() || d.load_ask.is_some(), glyphs) {
+    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some() || d.rename.is_some() || d.load_ask.is_some(), glyphs) {
         return;
     }
     let frame = from_right(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0, DETAILS_TOP - THUMB_DRAWN.y - 10.0, THUMB_DRAWN.x, THUMB_DRAWN.y);
     let load_ask = d.load_ask.as_ref().filter(|(r, _)| *r == selected).map(|(_, w)| w.as_str());
     if let Some(warning) = load_ask {
         // The newer-build question in the thumbnail's place (docs/design/nightly-channel.md §6).
-        root.spawn((DetailLine, Text::new(format!("{warning} {LOAD_ASK}")), Node { display: Display::None, ..default() }));
+        root.spawn((DetailLine, Text::new(format!("{warning} {}", tr(LOAD_ASK))), Node { display: Display::None, ..default() }));
         root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.8)))).with_children(|t| {
-            sm_text(t, &f.small, "Made by a newer build", 10.0, 25.0, color(Shade::Bright));
+            sm_text(t, &f.small, tr("Made by a newer build"), 10.0, 25.0, color(Shade::Bright));
             let lines = note_wrapped(&f.small.font, warning, THUMB_DRAWN.x - 20.0);
             for (i, line) in lines.iter().take(6).enumerate() {
                 crate::interface::set_line(t, &f.small, line, 10.0, 52.0 + i as f32 * 25.0, color(Shade::Bright));
             }
-            sm_text(t, &f.small, LOAD_ASK, 10.0, 227.0, color(Shade::Bright));
+            sm_text(t, &f.small, tr(LOAD_ASK), 10.0, 227.0, color(Shade::Bright));
         });
     } else if !d.load_codemod_warnings.is_empty() {
         root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.8)))).with_children(|t| {
-            sm_text(t, &f.small, "Code mod warnings", 10.0, 25.0, color(Shade::Bright));
+            sm_text(t, &f.small, tr("Code mod warnings"), 10.0, 25.0, color(Shade::Bright));
             let lines: Vec<_> = d.load_codemod_warnings.iter()
                 .flat_map(|warning| note_wrapped(&f.small.font, warning, THUMB_DRAWN.x - 20.0))
                 .collect();
@@ -3937,34 +4046,28 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
                 crate::interface::set_line(t, &f.small, line, 10.0, 52.0 + i as f32 * 25.0, color(Shade::Bright));
             }
             if lines.len() > shown {
-                sm_text(t, &f.small, "More code mod warnings in the log after loading", 10.0, 227.0, color(Shade::Dim));
+                sm_text(t, &f.small, tr("More code mod warnings in the log after loading"), 10.0, 227.0, color(Shade::Dim));
             }
         });
     // The import status uses the thumbnail's space until the player moves on.
-    } else if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
+    } else if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none() && d.rename.is_none()) {
         status.draw_in_thumbnail(root, &f.small, frame);
     } else if !list.saves.is_empty() {
         if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
             root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
         } else {
-            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("No picture"), 20.0, 40.0, color(Shade::Dim)));
         }
     }
     if list.saves.is_empty() {
-        root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, "No saves yet.", 10.0, BASE, color(Shade::Dim)));
+        root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, tr("No saves yet."), 10.0, BASE, color(Shade::Dim)));
         return;
     }
     let n = list.saves.len();
     let first = crate::menu::model::keep_in_view(d.scroll, selected, n, LOAD_ROWS);
     if let Some((path, h)) = list.saves.get(selected) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
-        let lines = [
-            format!("{}, level {}", h.player_name, h.level),
-            format!("{place}, {}", crate::save::game_date(h)),
-            format!("Played {}", play_time(h.play_seconds)),
-            format!("{}: saved {} ({})", stem(path), saved_ago(h.saved_unix, now), kind_name(h.kind)),
-        ];
+        let lines = save_words::details(&stem(path), h, now);
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
             root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
@@ -3977,19 +4080,40 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
     let top = DETAILS_TOP - THUMB_DRAWN.y - 10.0;
     if load_ask.is_some() {
         let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY, KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
-        right_entry(root, &f.small, &format!("Load  {yes}"), side(top, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::LoadAnswer(true), glyphs);
-        right_entry(root, &f.small, &format!("Cancel  {no}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::LoadAnswer(false), glyphs);
+        right_entry(root, &f.small, &format!("{}  {yes}", tr("Load")), side(top, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::LoadAnswer(true), glyphs);
+        right_entry(root, &f.small, &format!("{}  {no}", tr("Cancel")), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::LoadAnswer(false), glyphs);
+    } else if let Some(ask) = d.rename.as_ref().filter(|r| r.row == selected) {
+        // The rename prompt's answers, then why a name was refused or, with a controller,
+        // how the D-pad edits it (module notes).
+        let (yes, no) = (crate::pad::hint(&[KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::Escape], crate::pad::PAUSE_AT));
+        right_entry(root, &f.small, &format!("{}  {yes}", tr("Rename")), side(top, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::RenameAnswer(true), glyphs);
+        right_entry(root, &f.small, &format!("{}  {no}", tr("Cancel")), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::RenameAnswer(false), glyphs);
+        let pad = crate::pad::labels() != crate::pad::Labels::Keys;
+        let (note, shade) = match &ask.error {
+            Some(e) => (e.as_str(), Shade::Bright),
+            None if pad => (tr(RENAME_PAD_NOTE), Shade::Dim),
+            None => (tr(RENAME_NOTE), Shade::Dim),
+        };
+        root.spawn((DetailLine, Text::new(note.to_string()), Node { display: Display::None, ..default() }));
+        root.spawn(side(top + 2.0 * ITEM + 10.0, THUMB_DRAWN.y - 2.0 * ITEM - 10.0)).with_children(|t| {
+            for (i, line) in note_wrapped(&f.small.font, note, DELETE_WIDTH - 10.0).iter().take(6).enumerate() {
+                crate::interface::set_line(t, &f.small, line, 0.0, 20.0 + i as f32 * 25.0, color(shade));
+            }
+        });
     } else { match d.delete_ask.filter(|r| *r == selected) {
-        None => right_entry(root, &f.small, &format!("Delete  {}", crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs),
+        None => {
+            right_entry(root, &f.small, &format!("{}  {}", tr("Delete"), crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs);
+            right_entry(root, &f.small, &format!("{}  {}", tr("Rename"), crate::pad::hint(&[KeyCode::KeyR, KeyCode::F6], crate::pad::PAUSE_AT)), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Rename, glyphs);
+        }
         Some(_) => {
-            root.spawn((DetailLine, Text::new("Delete this save?"), Node { display: Display::None, ..default() }));
+            root.spawn((DetailLine, Text::new(tr("Delete this save?")), Node { display: Display::None, ..default() }));
             root.spawn(side(top, ITEM)).with_children(|t| {
-                let w = f.small.font.width("Delete this save?");
-                sm_text(t, &f.small, "Delete this save?", DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
+                let w = f.small.font.width(tr("Delete this save?"));
+                sm_text(t, &f.small, tr("Delete this save?"), DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
             });
             let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY, KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
-            right_entry(root, &f.small, &format!("Yes  {yes}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::DeleteAnswer(true), glyphs);
-            right_entry(root, &f.small, &format!("No  {no}"), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::DeleteAnswer(false), glyphs);
+            right_entry(root, &f.small, &trf("Yes  {yes}", &[("yes", &yes)]), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::DeleteAnswer(true), glyphs);
+            right_entry(root, &f.small, &trf("No  {no}", &[("no", &no)]), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::DeleteAnswer(false), glyphs);
         }
     } }
     // With the scroll bar the rows leave room for it at their right.
@@ -3999,9 +4123,17 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
     for (row, (i, (path, h))) in list.saves.iter().enumerate().skip(first).take(LOAD_ROWS).enumerate() {
         let node = from_right(RIGHT + COLUMN + LOAD_WIDTH - width, LOAD_TOP + row as f32 * ITEM, width, ITEM);
         root.spawn((Button, PauseButton::LoadRow(i), boxed(node, i == selected))).with_children(|r| {
-            let date = format!("{}  {}", kind_name(h.kind), crate::save::game_date(h));
+            let date = format!("{}  {}", save_words::kind(h.kind), crate::save::game_date(h));
             let date_left = width - f.small.font.width(&date) - 14.0;
-            let name = fit_text(|s| f.entry.font.width(s), &stem(path), date_left - 24.0);
+            // The row being renamed shows the name typed, with the mark after it.
+            let shown = match d.rename.as_ref().filter(|r| r.row == i) {
+                Some(ask) => format!("{}{CARET}", ask.text),
+                None => stem(path),
+            };
+            if d.rename.as_ref().is_some_and(|r| r.row == i) {
+                r.spawn((RenameText, Text::new(shown.clone()), Node { display: Display::None, ..default() }));
+            }
+            let name = fit_text(|s| f.entry.font.width(s), &shown, date_left - 24.0);
             sm_text(r, &f.entry, &name, 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
             sm_text(r, &f.small, &date, date_left, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
         });
@@ -4025,40 +4157,35 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
                 root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
             }
             None => {
-                root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+                root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("No picture"), 20.0, 40.0, color(Shade::Dim)));
             }
         }
         if let Some((path, h)) = list.saves.get(save_idx) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
-            let lines = [
-                format!("{}, level {}", h.player_name, h.level),
-                format!("{place}, {}", crate::save::game_date(h)),
-                format!("Played {}", play_time(h.play_seconds)),
-                format!("{}: saved {} ({})", stem(path), saved_ago(h.saved_unix, now), kind_name(h.kind)),
-            ];
+            let lines = save_words::details(&stem(path), h, now);
             for (i, line) in lines.iter().enumerate() {
                 let face = if i == 0 { &f.entry } else { &f.small };
                 root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
-                root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, line, 10.0, 30.0, color(Shade::Bright)));
+                let words = fit_text(|s| face.font.width(s), line, LOAD_WIDTH - 20.0);
+                root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, &words, 10.0, 30.0, color(Shade::Bright)));
             }
         }
         // Overwrite confirmation, right of the thumbnail when asked for this save.
         if let Some((_, yes_focus)) = d.overwrite_ask.filter(|(r, _)| *r == save_idx) {
             let side = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, DELETE_WIDTH, height);
             let top = DETAILS_TOP - THUMB_DRAWN.y - 10.0;
-            root.spawn((DetailLine, Text::new("Overwrite this save?"), Node { display: Display::None, ..default() }));
+            root.spawn((DetailLine, Text::new(tr("Overwrite this save?")), Node { display: Display::None, ..default() }));
             root.spawn(side(top, ITEM)).with_children(|t| {
-                let w = f.small.font.width("Overwrite save?");
-                sm_text(t, &f.small, "Overwrite save?", DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
+                let w = f.small.font.width(tr("Overwrite save?"));
+                sm_text(t, &f.small, tr("Overwrite save?"), DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
             });
             let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
-            right_entry(root, &f.small, &format!("Yes  {yes}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, yes_focus, PauseButton::OverwriteAnswer(true), glyphs);
-            right_entry(root, &f.small, &format!("No  {no}"), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, !yes_focus, PauseButton::OverwriteAnswer(false), glyphs);
+            right_entry(root, &f.small, &trf("Yes  {yes}", &[("yes", &yes)]), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, yes_focus, PauseButton::OverwriteAnswer(true), glyphs);
+            right_entry(root, &f.small, &trf("No  {no}", &[("no", &no)]), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, !yes_focus, PauseButton::OverwriteAnswer(false), glyphs);
         }
     } else {
-        root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "New save", 20.0, 40.0, color(Shade::Dim)));
-        let lines = ["New Save".to_string(), format!("Creates slot \"{next_name}\"")];
+        root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("New save"), 20.0, 40.0, color(Shade::Dim)));
+        let lines = [tr("New Save").to_string(), trf("Creates slot \"{next_name}\"", &[("next_name", &next_name)])];
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
             root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
@@ -4072,12 +4199,12 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         let node = from_right(RIGHT + COLUMN + LOAD_WIDTH - width, LOAD_TOP + row as f32 * ITEM, width, ITEM);
         root.spawn((Button, PauseButton::SaveRow(idx), boxed(node, idx == selected))).with_children(|r| {
             if idx == 0 {
-                sm_text(r, &f.entry, "New Save", 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
+                sm_text(r, &f.entry, tr("New Save"), 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
                 let w = f.small.font.width(next_name);
                 sm_text(r, &f.small, next_name, width - w - 14.0, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
             } else if let Some((path, h)) = list.saves.get(idx - 1) {
                 sm_text(r, &f.entry, &stem(path), 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
-                let date = format!("{}  {}", kind_name(h.kind), crate::save::game_date(h));
+                let date = format!("{}  {}", save_words::kind(h.kind), crate::save::game_date(h));
                 let w = f.small.font.width(&date);
                 sm_text(r, &f.small, &date, width - w - 14.0, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
             }
@@ -4089,7 +4216,7 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
 /// `SaveConfig::path_of`, and `SaveRequest` with `SaveKind::Manual`).
 fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
     if let Err(e) = fnv_save::check_manual_name(&name) {
-        menu.status.line = format!("Cannot save: {e}");
+        menu.status.line = trf("Cannot save: {e}", &[("e", &e)]);
         return;
     }
     if overwrite {
@@ -4100,10 +4227,10 @@ fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
     match menu.cfg.path_of(&name) {
         Ok(path) => {
             menu.status.waiting_for = Some(path);
-            menu.status.line = format!("Saving \"{name}\"...");
+            menu.status.line = trf("Saving \"{name}\"...", &[("name", &name)]);
             menu.saves.write(crate::save::SaveRequest { name, kind: SaveKind::Manual });
         }
-        Err(e) => menu.status.line = format!("Cannot save: {e}"),
+        Err(e) => menu.status.line = trf("Cannot save: {e}", &[("e", &e)]),
     }
 }
 
@@ -4119,6 +4246,9 @@ type PauseOpenBlocks<'w> = (
     Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
 );
 
+/// The play state and the menu a pause menu opens over ([`OverMenu`]).
+type PauseOpenUnder<'w> = (Option<Res<'w, State<PlayState>>>, MenuUnder<'w>, Option<ResMut<'w, OverMenu>>);
+
 #[allow(clippy::too_many_arguments)]
 fn open(
     keys: crate::pad::ActionButtons<KeyCode>,
@@ -4133,12 +4263,13 @@ fn open(
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
     form: Option<Res<FormOver>>,
     (photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
+    (state, under, over): PauseOpenUnder<'_>,
 ) {
     let keys = keys.snapshot();
     // The stage's clock: nothing is due before it starts (`AidTime::stage_secs`).
     let by_aid = fire(&mut aid.open, time.stage_secs().unwrap_or(f32::NEG_INFINITY));
     // ShowOff's ShowPauseMenu: each new ask opens the menu, on the page its mode names
-    // (1 load, 3 settings; the others the main page) (`fnv_game::nvse_showoff5`).
+    // (1 load, 3 settings; the others the main page) (`fnv_extender::nvse_showoff5`).
     let asked = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.game.showoff.b5.pause_asks, rt.game.showoff.b5.pause_mode));
     let by_script = match asked {
         Some((n, mode)) if n != *seen => {
@@ -4178,16 +4309,60 @@ fn open(
         info!("test aid NVF_PLAY_TEST_PAUSE: Esc");
     }
     info!("pause menu: open");
+    let talking = state.as_ref().is_some_and(|s| *s.get() == PlayState::Dialogue);
+    let over_now = under.over(talking);
+    if let Some(mut over) = over {
+        over.set_if_neq(over_now);
+    }
+    match (over_now, under.pip.as_deref(), over_now.item_menu()) {
+        (OverMenu::Full, Some(pip), _) => info!("pause menu: open over the Pip-Boy (full), {}", pipboy_at(pip)),
+        (OverMenu::Live, Some(pip), _) => info!("pause menu: open over the Pip-Boy (live), {}", pipboy_at(pip)),
+        (_, _, Some(name)) => info!("pause menu: open over the {name} menu, {}", under.active.as_ref().and_then(|a| a.0.as_ref()).map(|m| m.at()).unwrap_or_default()),
+        _ => {}
+    }
     paused.0 = true;
     *page = Page::Main;
     view.main_selected = 0;
     view.confirm = None;
     view.delete_ask = None;
+    view.rename = None;
     view.load_ask = None;
     view.overwrite_ask = None;
     view.scroll = 0;
     *status = PauseStatus::default();
-    next.set(PlayState::Menu);
+    // The full Pip-Boy holds `Menu` already: going into it again would close the Pip-Boy.
+    if state.is_none_or(|s| *s.get() != PlayState::Menu) {
+        next.set(PlayState::Menu);
+    }
+}
+
+/// The Pip-Boy's page and tab, for the log ("ITEMS Weapons").
+fn pipboy_at(pip: &crate::pipboy::PipBoy) -> String {
+    pip.page.log_name(pip.tab())
+}
+
+/// The menu open under a pause menu opening now ([`OverMenu`]): the Pip-Boy, or the
+/// container or barter menu.
+#[derive(bevy::ecs::system::SystemParam)]
+struct MenuUnder<'w> {
+    active: Option<Res<'w, crate::menu::ActiveMenu>>,
+    pip: Option<Res<'w, crate::pipboy::PipBoy>>,
+}
+
+impl MenuUnder<'_> {
+    /// `talking`: the game is in a conversation (`PlayState::Dialogue`), which a barter menu
+    /// or a companion's inventory can be open over.
+    fn over(&self, talking: bool) -> OverMenu {
+        use crate::menu::model::Mode;
+        match (self.active.as_ref().and_then(|a| a.0.as_ref()).map(|m| m.mode), self.pip.as_deref()) {
+            (Some(Mode::Inventory), Some(pip)) if pip.opening() => if pip.live { OverMenu::Live } else { OverMenu::Full },
+            (Some(Mode::Container(_)), _) if talking => OverMenu::ContainerTalk,
+            (Some(Mode::Container(_)), _) => OverMenu::Container,
+            (Some(Mode::Barter(_)), _) if talking => OverMenu::BarterTalk,
+            (Some(Mode::Barter(_)), _) => OverMenu::Barter,
+            _ => OverMenu::No,
+        }
+    }
 }
 
 /// Inserted when the player pressed Back on the Load Game page (not when the page went to
@@ -4286,6 +4461,21 @@ struct ControlState {
     hold_time: f32,
     double_tap: f32,
     combo_window: f32,
+}
+
+/// The first row shown with the scroll bar's track touched or dragged at `y` ([`Window::first_at`])
+/// for a list of `rows` whose last first row is `last`: in `cols` columns of `per` lines onto
+/// the nearest column's start, so a pointer held still keeps the window still (#8312, peer
+/// review on #8315; `settle_columns` rounds by the way the window moved, which swings
+/// between two column starts frame after frame while the pointer stays).
+fn track_first(w: Window, rows: usize, y: f32, last: usize, cols: usize, per: usize) -> usize {
+    let at = w.first_at_upto(rows, y, last);
+    if cols > 1 {
+        let per = per.max(1);
+        ((at + per / 2) / per * per).min(last)
+    } else {
+        at
+    }
 }
 
 /// Whether row `id` takes A and D as Left and Right (a slider, a list; a switch takes the
@@ -4473,7 +4663,7 @@ fn act_on_row(id: RowId, action: RowAction, settings: &Settings, launch: Option<
                 info!("controls: {} waits for its new {what}", crate::bindings::Bindings::name(k));
             }
             (ControlRow::Binding(k, _), Clear) => {
-                commands.queue(move |world: &mut World| crate::bindings::clear_key(world, k));
+                commands.queue(move |world: &mut World| crate::bindings::clear_binding(world, k));
                 sounds.write(flipped);
             }
             (ControlRow::Invert, Activate | Step(_)) => {
@@ -4932,9 +5122,12 @@ fn collect_search_keys(
 ) {
     let keys = keys.snapshot();
     let events: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
-    let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v|
-        v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || v.typed.is_some() || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
-    );
+    // The settings page's search or typed value, or the load page's rename prompt (module notes).
+    let open = paused.is_some_and(|p| p.0) && page.zip(view).is_some_and(|(p, v)| match *p {
+        Page::Settings { .. } => v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || v.typed.is_some() || (v.scope == codemod_settings::SCOPE && v.code_mods.editing()),
+        Page::Load { .. } => v.rename.is_some(),
+        _ => false,
+    });
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
     // A live tool's text field (nvforever's visual preset editor) or the character creator's
@@ -5207,6 +5400,7 @@ fn choose(
             menu.list.open(menu.cfg.dir.as_deref());
             view.scroll = 0;
             view.delete_ask = None;
+            view.rename = None;
             view.load_ask = None;
         } else if matches!(p, Page::Save { .. }) {
             menu.list.open_save(&menu.cfg);
@@ -5239,6 +5433,7 @@ fn choose(
         view.confirm = None;
         view.dropdown = None;
         view.delete_ask = None;
+        view.rename = None;
         view.load_ask = None;
         view.overwrite_ask = None;
         if !resume.pending() {
@@ -5725,7 +5920,7 @@ fn choose(
     let on_save = matches!(*page, Page::Save { .. });
     let load_selection_before = if let Page::Load { selected } = *page { Some(selected) } else { None };
     let on_load = load_selection_before.is_some();
-    let import_actions = on_load && view.delete_ask.is_none() && view.load_ask.is_none();
+    let import_actions = on_load && view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none();
     let in_window = |b: &PauseButton| match b {
         PauseButton::SaveRow(i) => on_save && LOAD_WINDOW.holds(save_first, *i),
         PauseButton::LoadRow(i) => on_load && menu.list.import.originals.is_none() && LOAD_WINDOW.holds(load_first, *i),
@@ -5761,7 +5956,7 @@ fn choose(
                     *focus = *yes;
                 }
             }
-            (PointerState::Hovered, PauseButton::LoadRow(i), Page::Load { selected }) if moved && view.delete_ask.is_none() && view.load_ask.is_none() => *selected = *i,
+            (PointerState::Hovered, PauseButton::LoadRow(i), Page::Load { selected }) if moved && view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() => *selected = *i,
             (PointerState::Hovered, PauseButton::Column(i), Page::Main) if moved && view.confirm.is_none() && !under_main && !pause_overlay => view.main_selected = *i,
             (PointerState::Hovered, PauseButton::Confirm(i), Page::Main) if moved && view.confirm.is_some() => view.confirm = Some(*i),
             _ => {}
@@ -5889,7 +6084,7 @@ fn choose(
     }
     view.dropdown = None;
     if let Page::Load { selected } = &mut *page {
-        let import_took_input = view.delete_ask.is_none() && view.load_ask.is_none() && fos_import::choose(
+        let import_took_input = view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() && fos_import::choose(
             &mut menu, &mut view, selected, clicked, &pressed, &act, &import_context, &mut commands, tab_back,
         );
         if import_took_input {
@@ -5927,6 +6122,7 @@ fn choose(
             *page = Page::Main;
             view.overwrite_ask = None;
             view.delete_ask = None;
+            view.rename = None;
             view.load_ask = None;
             view.scroll = 0;
             view.main_selected = i;
@@ -6103,6 +6299,7 @@ fn choose(
                     menu.list.open(menu.cfg.dir.as_deref());
                     view.scroll = 0;
                     view.delete_ask = None;
+                    view.rename = None;
                     view.load_ask = None;
                     *page = Page::Load { selected: 0 };
                 }
@@ -6608,6 +6805,65 @@ fn choose(
                 None => {}
             }
         }
+        Page::Load { selected } if view.rename.is_some() => {
+            // The rename prompt has the keys (module notes): the typed text from the
+            // keyboard's messages, the rest from the keys' state (a controller's buttons
+            // press keys there, `crate::pad::menu_keys`).
+            let mut ask = view.rename.take().unwrap_or_default();
+            for k in typed_in.as_ref().map_or(&[][..], |t| t.0.as_slice()) {
+                match k {
+                    SearchKey::Text(t) => ask.type_text(t),
+                    SearchKey::Backspace => ask.backspace(),
+                    SearchKey::Enter | SearchKey::Escape => {}
+                }
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) || act("up") {
+                ask.step(-1);
+            } else if keys.just_pressed(KeyCode::ArrowDown) || act("down") {
+                ask.step(1);
+            } else if keys.just_pressed(KeyCode::ArrowRight) {
+                ask.add();
+            } else if keys.just_pressed(KeyCode::ArrowLeft) {
+                ask.backspace();
+            } else if keys.just_pressed(KeyCode::Delete) {
+                ask.clear();
+            }
+            let yes = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || clicked == Some(PauseButton::RenameAnswer(true)) || act("yes");
+            let no = keys.just_pressed(KeyCode::Escape) || clicked == Some(PauseButton::RenameAnswer(false)) || clicked == Some(PauseButton::Back) || act("no") || act("back");
+            let save = menu.list.saves.get(ask.row).map(|(p, _)| p.clone());
+            match save {
+                None => info!("pause menu: rename cancelled"),
+                Some(_) if no => {
+                    info!("pause menu: rename cancelled");
+                    sounds.write(UiSound { menu: UiMenu::Pause, event: UiEvent::Back });
+                }
+                Some(path) if yes => match fnv_save::rename(&path, ask.name()) {
+                    Ok(new) => {
+                        info!("pause menu: renamed {} to {}", stem(&path), stem(&new));
+                        // The extender's rename events, the old name's pair and then the new name's
+                        // (#9155). The same name entered again renames nothing and sends nothing.
+                        if new != path {
+                            let new = new.clone();
+                            commands.queue(move |world: &mut World| {
+                                let n = crate::save::save_file_events(world, "RenameGame", "RenameGameName", &path)
+                                    + crate::save::save_file_events(world, "RenameNewGame", "RenameNewGameName", &new);
+                                info!("scripts: RenameGame, RenameGameName, RenameNewGame, RenameNewGameName ({n} handlers ran)");
+                            });
+                        }
+                        sounds.write(UiSound { menu: UiMenu::Pause, event: UiEvent::Picked });
+                        menu.list.open(menu.cfg.dir.as_deref());
+                        *selected = menu.list.saves.iter().position(|(p, _)| *p == new).unwrap_or(*selected).min(menu.list.saves.len().saturating_sub(1));
+                    }
+                    Err(e) => {
+                        let why = save_rename::refusal(&e);
+                        info!("pause menu: rename refused: {why} ({e})");
+                        ask.error = Some(tr(why).into());
+                        view.rename = Some(ask);
+                    }
+                },
+                Some(_) => view.rename = Some(ask),
+            }
+        }
         Page::Load { selected } if view.delete_ask.is_some() => {
             // The delete question has the keys (module notes).
             let yes = keys.any_just_pressed([KeyCode::KeyY, KeyCode::Enter, KeyCode::NumpadEnter]) || clicked == Some(PauseButton::DeleteAnswer(true)) || act("yes");
@@ -6616,7 +6872,14 @@ fn choose(
                 let row = view.delete_ask.take().unwrap_or(*selected);
                 if let Some((path, _)) = menu.list.saves.get(row).cloned() {
                     match delete_save(&path) {
-                        Ok(()) => info!("pause menu: deleted {}", path.display()),
+                        Ok(()) => {
+                            info!("pause menu: deleted {}", path.display());
+                            // The extender's DeleteGame and DeleteGameName, once the file is gone (#9155).
+                            commands.queue(move |world: &mut World| {
+                                let n = crate::save::save_file_events(world, "DeleteGame", "DeleteGameName", &path);
+                                info!("scripts: DeleteGame, DeleteGameName ({n} handlers ran)");
+                            });
+                        }
                         Err(e) => warn!("pause menu: could not delete {}: {e}", path.display()),
                     }
                     menu.list.open(menu.cfg.dir.as_deref());
@@ -6624,6 +6887,7 @@ fn choose(
                 }
             } else if no {
                 view.delete_ask = None;
+                view.rename = None;
                 info!("pause menu: delete cancelled");
             }
         }
@@ -6652,6 +6916,11 @@ fn choose(
                 view.delete_ask = Some(*selected);
                 menu.list.import.status = None;
                 info!("pause menu: delete {}?", menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default());
+            } else if (keys.any_just_pressed([KeyCode::KeyR, KeyCode::F6]) || clicked == Some(PauseButton::Rename) || act("rename")) && *selected < rows {
+                let name = menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default();
+                info!("pause menu: rename {name}?");
+                view.rename = Some(save_rename::RenameAsk::new(*selected, &name));
+                menu.list.import.status = None;
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
@@ -6711,7 +6980,7 @@ fn choose(
             view.scroll = crate::menu::model::keep_in_view(view.scroll, selected, 1 + menu.list.saves.len(), LOAD_ROWS);
             None
         }
-        Page::Load { .. } if view.delete_ask.is_none() && view.load_ask.is_none() => Some((menu.list.saves.len(), LOAD_WINDOW)),
+        Page::Load { .. } if view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() => Some((menu.list.saves.len(), LOAD_WINDOW)),
         Page::Load { selected } => {
             view.scroll = crate::menu::model::keep_in_view(view.scroll, selected, menu.list.saves.len(), LOAD_ROWS);
             None
@@ -6737,22 +7006,23 @@ fn choose(
         if cols > 1 {
             by *= per as i64;
         }
-        let last = if cols > 1 { column_last(n, w.shown, per) } else { n.saturating_sub(w.shown) };
+        let last = if cols > 1 { sv::last_first(n, w.shown, per) } else { n.saturating_sub(w.shown) };
         let mut first = view.scroll.min(last);
         let mut scrolled = by != 0;
         if let Some(next) = touch_action.first {
             by = next as i64 - first as i64;
             scrolled = true;
         }
+        let on_track = |y: f32| track_first(w, n, y, last, cols, per);
         if let Some(track_y) = touch_action.track {
-            first = w.first_at(n, track_y);
+            first = on_track(track_y);
             by = 0;
             scrolled = true;
         }
         if view.bar_dragging {
             if mouse.pressed(MouseButton::Left) {
                 if let Some(p) = meters.iter().find(|(b, _)| **b == PauseButton::ScrollTrack).and_then(|(_, at)| at.normalized) {
-                    first = w.first_at(n, p.y + 0.5);
+                    first = on_track(p.y + 0.5);
                     scrolled = true;
                 }
             } else {
@@ -6769,13 +7039,7 @@ fn choose(
                 view.followed = *selected;
             }
             Page::Settings { selected } => {
-                let kept = sv::window_first(&rows, first, *selected, view.followed, w.shown);
-                // In columns the last window may run past the list's end (its last column
-                // part-filled): `window_first` would pull it back to a full window and the
-                // part-filled column out of reach (#7958). Kept while the choice is in it.
-                let past_end = cols > 1 && first > kept && kept == n.saturating_sub(w.shown);
-                let at = selected.and_then(|id| sv::slot_of(&rows, id));
-                first = if past_end && at.is_none_or(|k| sv::drawn_slots(&rows, first, w.shown).contains(&k)) { first } else { kept };
+                first = sv::window_first_in(&rows, first, *selected, view.followed, w.shown, per);
                 view.followed = *selected;
             }
             Page::Save { selected } | Page::Load { selected } if scrolled => *selected = (*selected).clamp(first, (first + w.shown).min(n) - 1),
@@ -6976,8 +7240,8 @@ fn show_status(mut done: MessageReader<crate::save::SaveDone>, mut status: ResMu
         }
         status.waiting_for = None;
         status.line = match &d.result {
-            Ok(()) => format!("Saved \"{}\"", stem(&d.path)),
-            Err(e) => format!("Save failed: {e}"),
+            Ok(()) => trf("Saved \"{name}\"", &[("name", &stem(&d.path))]),
+            Err(e) => trf("Save failed: {e}", &[("e", &e)]),
         };
     }
 }
@@ -7029,14 +7293,11 @@ fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) ->
     view.set_lines(settings_scale);
     let lines = view.lines();
     let at = sel.and_then(|id| sv::slot_of(&entries, id));
-    // In columns the window may end past the list (its last column part-filled, #7958).
+    // In columns the window moves a column at a time, so a row keeps its column (#7674), and
+    // may start past the last full window, on the last column's start (#8312).
     let cols = view.columns();
-    let first = view.scroll.min(view.window_last(entries.len()));
-    view.scroll = if at.is_some_and(|k| !sv::drawn_slots(&entries, first, lines).contains(&k)) { sv::follow(&entries, first, at, lines) } else { first };
-    // In columns the window moves a column at a time, so a row keeps its column (#7674).
-    if cols > 1 {
-        view.scroll = settle_columns(view.scroll, view.settled, at, lines / cols, lines, entries.len());
-    }
+    let per = if cols > 1 { (lines / cols).max(1) } else { lines.max(1) };
+    view.scroll = settings_first(&entries, view.scroll, view.settled, at, lines, per);
     view.settled = view.scroll;
     if view.dropdown.is_some_and(|o| sv::slot_of(&entries, list_row_id(o.row)).is_none()) {
         view.dropdown = None;
@@ -7054,6 +7315,21 @@ fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) ->
         *world.resource_mut::<Page>() = Page::Settings { selected: sel };
     }
     (sel, entries, rail)
+}
+
+/// The settings page's first line this frame (`settings_now`), from the window's `scroll` and
+/// where it last settled (`settled`), with the chosen line `at`, `lines` shown in columns of
+/// `per` (`per` equal to `lines`: one list). The window follows the choice when it is not
+/// drawn; in columns it then settles on a column's start [`settle_columns`]. Every step takes
+/// [`crate::settings_view::last_first`] as the window's last start, so a window there stays (#8312).
+fn settings_first(entries: &[crate::settings_view::ViewEntry], scroll: usize, settled: usize, at: Option<usize>, lines: usize, per: usize) -> usize {
+    let first = scroll.min(crate::settings_view::last_first(entries.len(), lines, per));
+    let first = if at.is_some_and(|k| !crate::settings_view::drawn_slots(entries, first, lines).contains(&k)) { crate::settings_view::follow_in(entries, first, at, lines, per) } else { first };
+    if per < lines.max(1) {
+        settle_columns(first, settled, at, per, lines, entries.len())
+    } else {
+        first
+    }
 }
 
 /// The first line of a window of `lines` lines in columns of `per` (#7674): `first` moved to
@@ -7075,15 +7351,7 @@ fn settle_columns(first: usize, before: usize, at: Option<usize>, per: usize, li
             first = ((k / per + 1) * per).saturating_sub(lines);
         }
     }
-    first.min(column_last(len, lines, per))
-}
-
-/// The last first line of a window of `lines` lines in columns of `per` over a list of `len`:
-/// a column's start, so the window's last column may be part-filled and every line reachable
-/// (#7958).
-fn column_last(len: usize, lines: usize, per: usize) -> usize {
-    let per = per.max(1);
-    len.saturating_sub(lines).div_ceil(per) * per
+    first.min(crate::settings_view::last_first(len, lines, per))
 }
 
 /// What the page shows now.
@@ -7273,6 +7541,7 @@ fn drawn_now(world: &mut World) -> Drawn {
         dropdown: view.dropdown.filter(|_| matches!(page, Page::Settings { .. })),
         keep,
         delete_ask: view.delete_ask.filter(|_| matches!(page, Page::Load { .. })),
+        rename: view.rename.clone().filter(|_| matches!(page, Page::Load { .. })),
         load_ask: view.load_ask.clone().filter(|_| matches!(page, Page::Load { .. })),
         overwrite_ask: view.overwrite_ask.filter(|_| matches!(page, Page::Save { .. })),
         new_save_name: matches!(page, Page::Save { .. }).then(|| world.resource::<LoadList>().next_name.clone()),
@@ -7443,7 +7712,9 @@ fn check_page_text(world: &mut World, f: &Faces) {
             warn!("settings: note of `{}` over the budget: {reason}", s.key);
         }
     }
-    info!("settings: {} notes checked, {bad} over the budget ({} characters, two lines)", list.len(), crate::settings::NOTE_BUDGET);
+    // The language measured, so a check run per language (settings-note-budget-languages, #9471)
+    // can tell its lines apart.
+    info!("settings: {} notes checked, {bad} over the budget ({} characters, two lines; language {})", list.len(), crate::settings::NOTE_BUDGET, fnv_util::words::language());
 }
 
 /// The settings list's place, logged when it changes (a new window size, a translated rail):
@@ -7500,13 +7771,35 @@ fn draw(world: &mut World) {
         });
     });
     world.flush();
-    world.resource_mut::<PauseView>().drawn = Some(now);
+    // What the first page's column shows, said when it changes: a pause menu that drew no
+    // entry (#6798) looked the same in the log as one that did (#7901).
+    let before = world.resource_mut::<PauseView>().drawn.replace(now);
+    let now = world.resource::<PauseView>().drawn.clone();
+    if let Some(now) = now.filter(|n| n.page == Page::Main && !n.under_main) {
+        let same = before.is_some_and(|b| b.page == Page::Main && !b.under_main && b.column == now.column && b.pause_overlay == now.pause_overlay);
+        if !same {
+            let mut drawn: Vec<usize> = world.query::<&PauseButton>().iter(world).filter_map(|b| if let PauseButton::Column(i) = b { Some(*i) } else { None }).collect();
+            drawn.sort_unstable();
+            info!("{}", column_line(&drawn.iter().filter_map(|&i| now.column.get(i)).map(|c| c.0.as_ref()).collect::<Vec<_>>()));
+        }
+    }
+}
+
+/// The log's line of the entries the pause menu's column draws.
+fn column_line(entries: &[&str]) -> String {
+    match entries {
+        [] => "pause menu: the column draws no entry".to_string(),
+        e => format!("pause menu: the column draws {}", e.join(", ")),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Page>, mut list: ResMut<LoadList>, mut view: ResMut<PauseView>, mut listening: ResMut<Listening>, roots: Query<Entity, With<PauseRoot>>, mut resume: ResMut<crate::graphics_resume::GraphicsResume>) {
+fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Page>, mut list: ResMut<LoadList>, mut view: ResMut<PauseView>, mut listening: ResMut<Listening>, roots: Query<Entity, With<PauseRoot>>, (mut resume, over): (ResMut<crate::graphics_resume::GraphicsResume>, Option<ResMut<OverMenu>>)) {
     resume.reset();
     paused.0 = false;
+    if let Some(mut over) = over {
+        over.set_if_neq(OverMenu::No);
+    }
     *page = Page::Main;
     listening.0 = None;
     view.scope = SettingsScope::default();
@@ -7517,6 +7810,7 @@ fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Pa
     view.drawn = None;
     view.confirm = None;
     view.delete_ask = None;
+    view.rename = None;
     view.load_ask = None;
     view.overwrite_ask = None;
     view.dragging = None;
@@ -7571,6 +7865,7 @@ pub fn close_pause(world: &mut World) {
     if let Some(mut view) = world.get_resource_mut::<PauseView>() {
         view.confirm = None;
         view.delete_ask = None;
+        view.rename = None;
         view.load_ask = None;
         view.overwrite_ask = None;
     }
@@ -7601,6 +7896,48 @@ fn cancel_resume(world: &mut World) {
 
 fn release_resume(world: &mut World) {
     info!("pause menu: resume");
+    let over = world.get_resource::<OverMenu>().copied().unwrap_or_default();
+    let menu_open = world.get_resource::<crate::menu::ActiveMenu>().is_some_and(|a| a.0.is_some());
+    // The press that resumed is not also the menu's (a controller's B puts it away; Esc
+    // would pause over the container or barter menu again).
+    if over != OverMenu::No {
+        if let Some(mut taken) = world.get_resource_mut::<crate::pipboy::KeysTaken>() {
+            taken.take();
+        }
+    }
+    let at = world.get_resource::<crate::pipboy::PipBoy>().map(pipboy_at).unwrap_or_default();
+    match over {
+        // The full Pip-Boy keeps `Menu`: the pause menu closes itself only ([`OverMenu`]).
+        OverMenu::Full if menu_open && *world.resource::<State<PlayState>>().get() == PlayState::Menu => {
+            info!("pause menu: back to the Pip-Boy (full), {at}");
+            if let Err(e) = world.run_system_cached(close) {
+                warn!("pause menu: cannot close: {e}");
+            }
+            return;
+        }
+        OverMenu::Live if menu_open => {
+            info!("pause menu: back to the Pip-Boy (live), {at}");
+            *world.resource_mut::<OverMenu>() = OverMenu::BackToLive;
+        }
+        // The container and barter menus keep `Menu` as the full Pip-Boy does.
+        OverMenu::Container | OverMenu::Barter if menu_open && *world.resource::<State<PlayState>>().get() == PlayState::Menu => {
+            let at = world.resource::<crate::menu::ActiveMenu>().0.as_ref().map(|m| m.at()).unwrap_or_default();
+            info!("pause menu: back to the {} menu, {at}", over.item_menu().unwrap_or_default());
+            if let Err(e) = world.run_system_cached(close) {
+                warn!("pause menu: cannot close: {e}");
+            }
+            return;
+        }
+        // Either over a conversation: back to `Dialogue`, the menu kept on the way.
+        OverMenu::BarterTalk | OverMenu::ContainerTalk if menu_open => {
+            let at = world.resource::<crate::menu::ActiveMenu>().0.as_ref().map(|m| m.at()).unwrap_or_default();
+            info!("pause menu: back to the {} menu, {at}", over.item_menu().unwrap_or_default());
+            *world.resource_mut::<OverMenu>() = OverMenu::BackToTalk;
+            world.resource_mut::<NextState<PlayState>>().set(PlayState::Dialogue);
+            return;
+        }
+        _ => {}
+    }
     world.resource_mut::<NextState<PlayState>>().set(PlayState::Playing);
 }
 
@@ -7633,6 +7970,18 @@ fn finish_resume(world: &mut World) {
 /// The Mods page's nine past blank pages, one test each (#7901).
 #[cfg(test)]
 mod mods_page_regressions;
+
+/// The mod of the Mods page's smoke scenarios (`tools/smoke/fixtures/mods-page-home`), headless.
+#[cfg(test)]
+mod mods_page_smoke_fixture;
+
+/// The pause menu over the Pip-Boy (#8986).
+#[cfg(test)]
+mod pipboy_tests;
+
+/// The pause menu over the container and barter menus (#8995).
+#[cfg(test)]
+mod menu_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8021,15 +8370,91 @@ mod tests {
         assert_eq!(settle_columns(0, 0, None, 10, 20, 5), 0, "a short list stays at its start");
     }
 
+    /// #8312: at the foot of a list whose length is not a whole number of columns, the window
+    /// stays on the last column's start frame after frame, as the wheel, the scroll bar and the
+    /// keys put it there; before, one step clamped it to the last full window and the next
+    /// rounded it on to the next column's start, so it flickered between the two.
+    #[test]
+    fn columns_stay_put_at_the_foot_of_the_list() {
+        use crate::settings_view::{last_first, window_first_in};
+        // Two columns of ten lines over 55 rows: the last start is 40 (rows 40-54, the second
+        // column part empty), past the last full window's 35.
+        let (lines, per) = (20, 10);
+        let e: Vec<ViewEntry> = (0..55).map(|i| ViewEntry::Row(RowId::Setting(i))).collect();
+        assert_eq!(last_first(e.len(), lines, per), 40);
+        assert_eq!(last_first(e.len(), lines, lines), 35, "one list: the last full window");
+        assert_eq!(last_first(50, lines, per), 30, "a whole number of columns: the last full window");
+        assert_eq!(last_first(5, lines, per), 0);
+        for at in [None, Some(54), Some(45), Some(40)] {
+            let selected = at.map(RowId::Setting);
+            let (mut scroll, mut settled) = (40, 40);
+            for frame in 0..6 {
+                // The input system's frame (nothing scrolled), then the page's.
+                scroll = window_first_in(&e, scroll, selected, selected, lines, per);
+                scroll = settings_first(&e, scroll, settled, at, lines, per);
+                settled = scroll;
+                assert_eq!(scroll, 40, "choice {at:?}, frame {frame}");
+            }
+        }
+        // Keys down to the last row from the top: on to the last column's start and kept there.
+        let (mut scroll, mut settled) = (0, 0);
+        let mut seen = Vec::new();
+        for k in 0..55usize {
+            let sel = Some(RowId::Setting(k));
+            for _ in 0..2 {
+                scroll = window_first_in(&e, scroll, sel, sel, lines, per);
+                scroll = settings_first(&e, scroll, settled, Some(k), lines, per);
+                settled = scroll;
+                assert!(scroll.is_multiple_of(per) && (scroll..scroll + lines).contains(&k), "row {k}: window from {scroll}");
+            }
+            seen.push(scroll);
+        }
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "the window only moves down: {seen:?}");
+        assert_eq!(seen.last(), Some(&40));
+        // One list: unchanged, the last full window.
+        let at = Some(54);
+        assert_eq!(settings_first(&e, 40, 40, at, lines, lines), 35);
+    }
+
+    /// Peer review on #8315: the scroll bar's marker held still in columns keeps the window
+    /// still. Held at the track's foot it lands on the last column's start (40 for 55 rows in
+    /// two columns of ten), not on `rows - shown` (35), which `settle_columns` rounded to 30
+    /// and 40 by turns; held part-way down it stays on one column's start.
+    #[test]
+    fn a_held_scroll_bar_in_columns_keeps_the_window_still() {
+        let (n, lines, cols, per) = (55, 20, 2, 10);
+        let w = settings_window_in(lines, cols, OPTION_ROW);
+        let last = crate::settings_view::last_first(n, lines, per);
+        assert_eq!(w.first_at_upto(n, 1.0, last), 40, "the foot of the track: the last start");
+        for y in [1.0, 0.9, 0.5, 0.31, 0.3, 0.29, 0.0] {
+            let mut seen = Vec::new();
+            for start in [0, 40] {
+                let mut scroll = start;
+                for _ in 0..4 {
+                    let first = settle_columns(track_first(w, n, y, last, cols, per), scroll, None, per, lines, n);
+                    scroll = first;
+                    seen.push(scroll);
+                }
+            }
+            assert!(seen.windows(2).all(|p| p[0] == p[1]), "held at {y}: {seen:?}");
+            assert!(seen[0].is_multiple_of(per) && seen[0] <= last, "held at {y}: {seen:?}");
+        }
+        assert_eq!(track_first(w, n, 1.0, last, cols, per), 40);
+        assert_eq!(track_first(w, n, 0.0, last, cols, per), 0);
+        // One list: as before, the last full window.
+        let one = settings_window_in(lines, 1, OPTION_ROW);
+        assert_eq!(track_first(one, n, 1.0, n - lines, 1, lines), 35);
+    }
+
     /// #7958: a list that ends part-way down a column: the window scrolls on to show that last
     /// column (past the list's end), never stops a whole window from the end with its lines
     /// out of reach, and stays there with the choice in it.
     #[test]
     fn columns_reach_a_part_filled_last_column() {
         // 45 lines in two columns of ten: the last window starts at 30, lines 31-45 shown.
-        assert_eq!(column_last(45, 20, 10), 30);
-        assert_eq!(column_last(50, 20, 10), 30);
-        assert_eq!(column_last(15, 20, 10), 0);
+        assert_eq!(crate::settings_view::last_first(45, 20, 10), 30);
+        assert_eq!(crate::settings_view::last_first(50, 20, 10), 30);
+        assert_eq!(crate::settings_view::last_first(15, 20, 10), 0);
         assert_eq!(settle_columns(25, 20, None, 10, 20, 45), 30, "down to the end: on to the last column");
         assert_eq!(settle_columns(30, 30, Some(44), 10, 20, 45), 30, "kept there with the choice in it");
         assert_eq!(settle_columns(25, 30, Some(44), 10, 20, 45), 30, "a window pulled back to a full one goes on again");
@@ -9672,16 +10097,6 @@ mod tests {
     }
 
     #[test]
-    fn the_load_page_says_times_plainly() {
-        assert_eq!(play_time(59.0), "0 min");
-        assert_eq!(play_time(3.0 * 3600.0 + 7.0 * 60.0), "3 h 07 min");
-        assert_eq!(saved_ago(1000, 1030), "just now");
-        assert_eq!(saved_ago(1000, 1000 + 5 * 60), "5 min ago");
-        assert_eq!(saved_ago(1000, 1000 + 2 * 86400), "2 days ago");
-        assert_eq!(saved_ago(2000, 1000), "just now");
-    }
-
-    #[test]
     fn the_load_page_lists_the_saves_and_shows_the_chosen_one() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>().init_resource::<crate::pad::PadGlyphs>();
@@ -10335,6 +10750,182 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
         assert!(app.world().resource::<LoadList>().import.status.is_none());
+    }
+
+    /// R puts the chosen save's name in the rename prompt; a name another save has is
+    /// refused there with why, Esc keeps the old name, and Enter on a free one renames the
+    /// file and lists the saves again on it (#9049; save-load.md §6.1.2).
+    #[test]
+    fn the_load_page_renames_a_save_and_refuses_a_name_in_use() {
+        let dir = std::env::temp_dir().join(format!("nvf-pause-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, body) in [("Save 1", b"one"), ("Save 2", b"two")] {
+            fnv_save::write(&fnv_save::path_of(&dir, name).unwrap(), &SaveHeader::new(SaveKind::Manual), b"", body, false).unwrap();
+        }
+        let mut app = resume_app();
+        app.insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone()))).init_resource::<SearchKeys>();
+        let typed = |app: &mut App, keys: Vec<SearchKey>| {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            app.world_mut().resource_mut::<SearchKeys>().0 = keys;
+            app.update();
+            app.world_mut().resource_mut::<SearchKeys>().0.clear();
+        };
+        let ask = |app: &App| app.world().resource::<PauseView>().rename.clone();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        let row = app.world().resource::<LoadList>().saves.iter().position(|(p, _)| stem(p) == "Save 1").unwrap();
+        while *app.world().resource::<Page>() != (Page::Load { selected: row }) {
+            press_only(&mut app, if row == 0 { KeyCode::ArrowUp } else { KeyCode::ArrowDown });
+            app.update();
+        }
+
+        // Esc keeps the old name.
+        press_only(&mut app, KeyCode::KeyR);
+        app.update();
+        assert_eq!(ask(&app).map(|a| (a.row, a.text)), Some((row, "Save 1".to_string())));
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+        assert_eq!(ask(&app), None);
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: row }, "Esc leaves the prompt, not the page");
+
+        // Another save's name is refused, with why; the prompt stays.
+        press_only(&mut app, KeyCode::KeyR);
+        app.update();
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(ask(&app).unwrap().text, "", "Delete clears the name");
+        typed(&mut app, vec![SearchKey::Text("Save 2".into())]);
+        press_only(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(ask(&app).and_then(|a| a.error).as_deref(), Some("Another save has that name."));
+        assert!(fnv_save::path_of(&dir, "Save 1").unwrap().exists());
+
+        // A controller's D-pad edits the last character: Down steps "2" to "3".
+        press_only(&mut app, KeyCode::ArrowDown);
+        app.update();
+        assert_eq!(ask(&app).map(|a| (a.text, a.error)), Some(("Save 3".to_string(), None)));
+        typed(&mut app, vec![SearchKey::Backspace, SearchKey::Text("Kept".into())]);
+        press_only(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(ask(&app), None);
+        let list = app.world().resource::<LoadList>();
+        let names: Vec<String> = list.saves.iter().map(|(p, _)| stem(p)).collect();
+        let Page::Load { selected } = *app.world().resource::<Page>() else { panic!("still on the load page") };
+        assert_eq!(names[selected], "Save Kept", "the list is read again and keeps the save chosen");
+        assert!(names.contains(&"Save 2".to_string()) && !names.contains(&"Save 1".to_string()));
+        assert_eq!(fnv_save::read(&fnv_save::path_of(&dir, "Save Kept").unwrap()).unwrap().body, b"one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #9155: deleting a save from the load page fires the extender's DeleteGame with the
+    /// file's full path and DeleteGameName with its name in the saves folder, each with the
+    /// name's length, once the file is gone.
+    #[test]
+    fn deleting_a_save_fires_delete_game_and_delete_game_name() {
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        let play = play_over(&[top(b"NPC_", &record(b"NPC_", 0, 7, &[sub(b"EDID", b"Player\0".to_vec())]))]);
+        let dir = std::env::temp_dir().join(format!("nvf-delete-events-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Save 3.nvfsave");
+        std::fs::write(&path, b"a save to delete").unwrap();
+        let mut scripts = crate::script::ScriptState::over_plugins(play.lo.plugins);
+        let game = &mut scripts.rt.as_mut().unwrap().game;
+        for (event, key) in [("DeleteGame", "full"), ("DeleteGameName", "relative")] {
+            game.run_source(&format!("SetEventHandler \"{event}\" (begin function {{string_var sName, int iLen}}\nSetModLocalData \"del.{key}\" sName\nSetModLocalData \"del.{key}.len\" iLen\nend)"), Default::default()).unwrap();
+        }
+        let sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
+        let mut app = resume_app();
+        app.insert_resource(play).insert_resource(sim).insert_resource(scripts)
+            .insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone())));
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        app.world_mut().resource_mut::<LoadList>().saves = vec![(path.clone(), SaveHeader::new(SaveKind::Manual))];
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
+        press_only(&mut app, KeyCode::KeyY);
+        app.update();
+        assert!(!path.exists(), "the save is deleted");
+        let query = |app: &mut App, key: &str| app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game
+            .run_query(&format!("Begin Function {{ }}\nSetFunctionValue (GetModLocalData \"{key}\")\nEnd\n"), Default::default()).unwrap();
+        use fnv_script::vm::XVal;
+        let full = path.to_string_lossy().into_owned();
+        assert_eq!(query(&mut app, "del.full"), XVal::Str(full.clone()));
+        assert_eq!(query(&mut app, "del.full.len"), XVal::Num(full.chars().count() as f64));
+        assert_eq!(query(&mut app, "del.relative"), XVal::Str("Save 3.nvfsave".into()));
+        assert_eq!(query(&mut app, "del.relative.len"), XVal::Num(14.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #9155: renaming a save from the load page fires the extender's RenameGame and
+    /// RenameGameName with the old name, then RenameNewGame and RenameNewGameName with the
+    /// new one, once each; a refused name and the same name again fire nothing.
+    #[test]
+    fn renaming_a_save_fires_the_rename_events_with_the_old_and_the_new_name() {
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let play = play_over(&[top(b"NPC_", &record(b"NPC_", 0, 7, &[sub(b"EDID", b"Player\0".to_vec())]))]);
+        let dir = temp_save_dir("rename-events");
+        for name in ["Save 1", "Save 2"] {
+            fnv_save::write(&fnv_save::path_of(&dir, name).unwrap(), &SaveHeader::new(SaveKind::Manual), b"", b"body", false).unwrap();
+        }
+        let (old, new) = (fnv_save::path_of(&dir, "Save 1").unwrap(), fnv_save::path_of(&dir, "Save Kept").unwrap());
+        let mut scripts = crate::script::ScriptState::over_plugins(play.lo.plugins);
+        let game = &mut scripts.rt.as_mut().unwrap().game;
+        game.run_source("SetModLocalData \"ren.order\" 0", Default::default()).unwrap();
+        // Each handler adds its digit to the order, so 1234 is each of them once, in that order.
+        for (digit, event) in [(1, "RenameGame"), (2, "RenameGameName"), (3, "RenameNewGame"), (4, "RenameNewGameName")] {
+            game.run_source(&format!("SetEventHandler \"{event}\" (begin function {{string_var sName, int iLen}}\nSetModLocalData \"ren.{event}\" sName\nSetModLocalData \"ren.{event}.len\" iLen\nSetModLocalData \"ren.order\" ((GetModLocalData \"ren.order\") * 10 + {digit})\nend)"), Default::default()).unwrap();
+        }
+        let sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
+        let mut app = resume_app();
+        app.insert_resource(play).insert_resource(sim).insert_resource(scripts)
+            .insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone()))).init_resource::<SearchKeys>();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        app.world_mut().resource_mut::<LoadList>().saves = vec![(old.clone(), SaveHeader::new(SaveKind::Manual))];
+        // R, the name typed over the old one, Enter.
+        let rename_to = |app: &mut App, name: &str| {
+            for key in [KeyCode::KeyR, KeyCode::Delete] {
+                press_only(app, key);
+                app.update();
+            }
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            app.world_mut().resource_mut::<SearchKeys>().0 = vec![SearchKey::Text(name.into())];
+            app.update();
+            app.world_mut().resource_mut::<SearchKeys>().0.clear();
+            press_only(app, KeyCode::Enter);
+            app.update();
+        };
+        let query = |app: &mut App, key: &str| app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game
+            .run_query(&format!("Begin Function {{ }}\nSetFunctionValue (GetModLocalData \"ren.{key}\")\nEnd\n"), Default::default()).unwrap();
+
+        rename_to(&mut app, "Save 2");
+        assert!(app.world().resource::<PauseView>().rename.as_ref().is_some_and(|a| a.error.is_some()), "a name in use is refused");
+        assert_eq!(query(&mut app, "order"), XVal::Num(0.0), "a refused rename fires nothing");
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+
+        rename_to(&mut app, "Save 1");
+        assert!(app.world().resource::<PauseView>().rename.is_none() && old.exists(), "the same name is accepted");
+        assert_eq!(query(&mut app, "order"), XVal::Num(0.0), "the same name again fires nothing");
+
+        // The list was read again, with both saves, and the renamed one is still chosen.
+        let row = app.world().resource::<LoadList>().saves.iter().position(|(p, _)| *p == old).unwrap();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: row });
+        rename_to(&mut app, "Save Kept");
+        assert!(!old.exists() && new.exists(), "the save is renamed");
+        assert_eq!(query(&mut app, "order"), XVal::Num(1234.0));
+        for (event, name) in [
+            ("RenameGame", old.to_string_lossy().into_owned()),
+            ("RenameGameName", "Save 1.nvfsave".to_string()),
+            ("RenameNewGame", new.to_string_lossy().into_owned()),
+            ("RenameNewGameName", "Save Kept.nvfsave".to_string()),
+        ] {
+            assert_eq!(query(&mut app, &format!("{event}.len")), XVal::Num(name.chars().count() as f64), "{event}");
+            assert_eq!(query(&mut app, event), XVal::Str(name), "{event}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stable build asks before loading a save a newer nightly made, says why, and loads
