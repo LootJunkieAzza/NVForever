@@ -321,6 +321,7 @@ pub(super) fn throw_fallen(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTr
             acts.throw = acts.throw.filter(|(_, at)| *at >= now);
             continue;
         }
+        acts.lies.began(now);
         let Some(k) = g.extra.get_mut(id).and_then(|e| e.knocked_out.as_mut()) else { continue };
         if let Some((v, _)) = acts.throw.take().filter(|(_, at)| now - at < WAIT) {
             k.shove = Some(v);
@@ -354,6 +355,7 @@ pub(super) fn throw_lying(g: &mut fnv_game::Game, npcs: &mut HashMap<u32, NpcTra
         let again = t.acts.threw == Some(k.at) || time - k.at >= f64::from(WAIT);
         if again {
             k.shove = Some(v);
+            t.acts.lies.restart(true, now);
         } else if !body(r, Some(v)) {
             continue;
         }

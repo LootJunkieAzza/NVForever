@@ -3,7 +3,7 @@
 //! and even the same throw gives them similar falls, not the same one.
 //!
 //! - **The host** ([`lies_out`]) tells where the ragdoll's first body (a person's pelvis) is
-//!   and how it and the chest are turned ([`Lie`]): ten times a second as it falls, then as
+//!   and how it and the chest are turned ([`Lie`]): aiming for 10 Hz as it falls, then as
 //!   a state while it rests ([`Told`]), and once more as it gets up.
 //! - **A guest** ([`lies_in`]) steers its own ragdoll there as it falls
 //!   (`fnv_phys::PhysWorld::steer_ragdoll`), the limbs left free. A body that lies in sight
@@ -260,28 +260,74 @@ pub(super) struct Heard {
     kept: VecDeque<(f32, Trunk)>,
     newest: Option<Lie>,
     /// Its count: the host counts each NPC's places.
-    count: u16,
+    count: Option<u16>,
+    /// After a rise or another push a whole pose may belong to the fall before.
+    again: bool,
 }
 
 impl Heard {
     pub fn told(&mut self, lie: &Lie, count: u16, now: f32) {
+        if self.newest.is_none() && self.count == Some(count) {
+            return; // A repeat of the state we just retired.
+        }
         let mut at = now;
         if let Some(&(last, _)) = self.kept.back() {
-            if now - last > HOLD {
+            if now - last > HOLD || (!lie.at_rest && self.newest.is_some_and(|l| l.at_rest)) {
                 // The fall before, or a rest it was roused from.
                 self.kept.clear();
             } else {
                 // One late and the next with it: apart as they were told, or the body would
                 // seem twice as fast. Never far ahead of when it came.
-                let n = match count.wrapping_sub(self.count) {
+                let n = match count.wrapping_sub(self.count.unwrap_or(count)) {
                     n @ 1..=2 => f32::from(n),
                     _ => 1.0,
                 };
-                at = now.max((last + n * APART).min(now + EVERY)).max(last + EVERY * 0.5);
+                at = now.max(last + n * APART);
+                if at > now + EVERY {
+                    // Slide the burst back together, preserving the speeds between samples.
+                    let excess = at - (now + EVERY);
+                    for (t, _) in &mut self.kept {
+                        *t -= excess;
+                    }
+                    at = now + EVERY;
+                }
             }
         }
-        (self.newest, self.count) = (Some(*lie), count);
+        (self.newest, self.count) = (Some(*lie), Some(count));
         keep(&mut self.kept, at, Trunk::told(lie));
+    }
+
+    /// A rise ends the fall. On another push the new motion can beat the throw here.
+    pub fn restart(&mut self, pushed: bool, now: f32) {
+        self.again = true;
+        if pushed && self.kept.back().is_some_and(|(at, _)| now - at <= HOLD) && self.lies(0.0, now).is_none() {
+            return;
+        }
+        self.kept.clear();
+        self.newest = None;
+    }
+
+    /// No fall number travels with a whole pose. After a rise or shove, use the resting
+    /// pelvis to identify it. An older host that never sent this tag has only whole poses.
+    pub fn accepts(&self, pelvis: Option<&nvf_coop::repl::PoseBone>, now: f32) -> bool {
+        if !self.again || self.count.is_none() {
+            return true;
+        }
+        // The cached pose and the fixed ragdoll can differ by a round trip through physics.
+        let Some((_, trunk, lie)) = self.newest(0.0, now) else { return false };
+        lie.at_rest && pelvis.is_some_and(|&pelvis| trunk.near(&Trunk::told(&Lie { pelvis, ..*lie })))
+    }
+
+    pub fn may_arrive_early(&self) -> bool {
+        !self.again
+    }
+
+    /// A final get-up sample may have followed the standing state. It cannot confirm
+    /// the next fall. Keep movement that came just ahead of the knockdown.
+    pub fn began(&mut self, now: f32) {
+        if self.again && self.newest.is_some_and(|l| l.at_rest) && self.kept.back().is_some_and(|(at, _)| *at < now) {
+            self.restart(false, now);
+        }
     }
 
     /// The newest word of the fall that began at `since`, unless there was none for
@@ -351,12 +397,18 @@ pub(super) struct Fall {
 }
 
 impl Fall {
+    pub fn pushed(&mut self) {
+        self.own.clear();
+        self.unseen = None;
+        self.steered = false;
+    }
+
     /// Whether the body may be put at the host's place now, as one at rest told whole is
     /// (`replication::corpses_in`): one that fell in sight here (`fell_here`), or was moved
     /// before, only while nobody sees where it lies or where it goes.
     fn may_move(&mut self, fell_here: bool, seen: impl FnOnce() -> bool, looted: bool, now: f32) -> bool {
         if !fell_here && !self.laid {
-            return true;
+            return !looted;
         }
         let ok;
         (ok, self.unseen) = may_lay(seen(), looted, self.unseen, now);
@@ -457,8 +509,8 @@ pub(super) fn lies_in(mut coop: ResMut<Coop>, mut ragdolls: ResMut<Ragdolls>, mu
             );
         }
         // The next fall is not steered to where this one lay.
-        if let Some(t) = npcs.get_mut(&r) {
-            t.acts.lies = Heard::default();
+        if let Some(t) = npcs.get_mut(&r).filter(|_| rt.game.knockout(FormId(r)).is_none_or(|k| !k.lying())) {
+            t.acts.lies.restart(false, now);
         }
         false
     });
@@ -505,10 +557,10 @@ mod tests {
         (heard, own)
     }
 
-    /// As it falls: one place after the other, ten a second however often it is looked at. At
+    /// As it falls: one place after the other, ten a second at the ideal tick rate. At
     /// rest: the same state until it changes. A place given a count is never given another's.
     #[test]
-    fn a_falling_body_is_told_ten_times_a_second_and_one_at_rest_as_a_state() {
+    fn a_falling_body_targets_ten_updates_a_second_and_one_at_rest_is_a_state() {
         let (mut told, mut counts) = (None, 65534);
         let mut sent = Vec::new();
         for i in 0..40 {
@@ -520,6 +572,12 @@ mod tests {
         assert_eq!(sent.len(), 20, "two seconds");
         assert_eq!(sent[..3], [65535, 0, 1], "the counts wrap");
         assert_eq!(told.unwrap().last.pelvis.at[0], 39.0, "where it gets up from is no tick old");
+        let mut slower = None;
+        let mut sent = 0;
+        for i in 0..16 {
+            Told::look(&mut slower, lie([i as f32; 3], Quat::IDENTITY, false), i as f32 / 16.0, &mut sent);
+        }
+        assert_eq!(sent, 8, "at 32 frames/s a tick comes every two frames");
         let rests = lie([39.0, 0.0, 0.0], Quat::IDENTITY, true);
         let before = counts;
         for i in 40..60 {
@@ -609,7 +667,7 @@ mod tests {
         assert_eq!(heard.lies(2.5, 2.75).map(|l| l.pelvis.at[0]), Some(300.0));
     }
 
-    /// Two places that come in one frame, the first late, were told a tenth of a second apart:
+    /// Places that come in one frame, the first late, were told a tenth of a second apart:
     /// the body is hardly faster for it, and no place is put far ahead of when it came.
     #[test]
     fn places_that_come_together_give_no_double_speed() {
@@ -630,6 +688,15 @@ mod tests {
         lost.told(&at(0.0), 1, 1.0);
         lost.told(&at(60.0), 3, 1.1);
         assert!((lost.kept[1].0 - 1.18).abs() < 1e-3, "{}", lost.kept[1].0);
+        let mut burst = Heard::default();
+        for n in 0..3 {
+            burst.told(&at(30.0 * f32::from(n)), n, 2.0);
+        }
+        assert!(burst.kept[2].0 <= 2.0 + EVERY);
+        for &(t, _) in burst.kept.iter().skip(1) {
+            let (_, v) = trunk_at(&burst.kept, t).unwrap();
+            assert!((v.x - 30.0 / APART).abs() < 0.1, "{v}");
+        }
     }
 
     /// It lies once it hardly moves, though the host's ragdoll is awake yet.
@@ -662,6 +729,53 @@ mod tests {
         assert!(acts::CopyActs::default().lies.lies(0.0, 2.5).is_none());
     }
 
+    #[test]
+    fn a_second_push_forgets_rest_but_keeps_movement_in_either_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::unconscious::{Cause, KnockOut};
+        use nvf_play::script::ScriptState;
+        for movement_first in [false, true] {
+            let mut w = World::new();
+            let mut script = ScriptState::over_plugins(&[]);
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.time = 2.0;
+            game.extra.entry(FormId(7)).or_default().knocked_out = Some(KnockOut {
+                cause: Cause::KnockedDown, at: 0.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: None,
+            });
+            let mut coop = Coop::new(String::new());
+            let acts = &mut coop.npcs.entry(7).or_default().acts;
+            let old = lie([0.0; 3], Quat::IDENTITY, true);
+            let moving = lie([30.0; 3], Quat::IDENTITY, false);
+            acts.lies.told(&old, 1, 1.9);
+            if movement_first {
+                acts.lies.told(&moving, 2, 2.0);
+            }
+            acts.told(&Act { who: Who::Npc(7), count: 2, what: nvf_coop::acts::thrown([150.0, 0.0, 0.0]) }, 2.0);
+            coop.falls.entry(7).or_default().own = falls(2.0, 0.0).1;
+            let mut time = Time::<()>::default();
+            time.advance_by(std::time::Duration::from_secs(2));
+            w.insert_resource(time);
+            w.insert_resource(coop);
+            w.insert_resource(script);
+            w.spawn((RefVisual(7), Corpse::with_bones(0)));
+            w.run_system_once(late_throws).unwrap();
+            let mut coop = w.resource_mut::<Coop>();
+            assert!(coop.falls[&7].own.is_empty());
+            let heard = &mut coop.npcs.get_mut(&7).unwrap().acts.lies;
+            assert!(heard.lies(0.0, 2.0).is_none());
+            if !movement_first {
+                heard.told(&old, 1, 2.0);
+                assert!(heard.newest(0.0, 2.0).is_none(), "a repeat of the old rest");
+                heard.told(&moving, 2, 2.0);
+            }
+            assert_eq!(heard.kept.len(), 1);
+            assert_eq!(heard.newest(0.0, 2.0).unwrap().2, &moving);
+            let new = Lie { at_rest: true, ..moving };
+            heard.told(&new, 3, 2.2);
+            assert_eq!(heard.lies(0.0, 2.2), Some(new));
+        }
+    }
+
     /// One lying in sight is left as it lies; out of view for half a second it is moved. One
     /// that lay before this player came is moved at once, and only once.
     #[test]
@@ -671,6 +785,7 @@ mod tests {
         assert!(!fell.may_move(true, || false, false, 61.0) && !fell.may_move(true, || false, true, 62.0), "just now; looted");
         assert!(fell.may_move(true, || false, false, 62.0));
         let mut lay = Fall::default();
+        assert!(!lay.may_move(false, || true, true, 1.0), "looted before its first placement");
         assert!(lay.may_move(false, || true, false, 1.0));
         lay.laid = true;
         assert!(!lay.may_move(false, || true, false, 1.1));

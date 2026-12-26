@@ -278,7 +278,12 @@ the first body (the pelvis), and the chest and the pelvis are turned, the chest 
 force, spin and torque are capped (`SteerParams`) and the bodies stay dynamic, so walls stop
 them. The height is left to gravity. Once the pelvis or the chest touches something only
 small corrections are made, one lying on the wrong side is left so, and after half a second
-of lying the steering ends, since setting a velocity keeps a body awake.
+of lying the steering ends, since setting a velocity keeps a body awake. Taking hold of a
+ragdoll ends its steering too, so releasing it cannot restore an old target [design].
+
+[design] A living NPC's cached pose belongs to one knockout, even if its visual or the ground
+unloads. Discard it and its falling flag when the NPC rises. If it dies while down, keep the
+pose as a corpse's.
 
 **Bones.** Every frame the bodies' poses are written to their bones: while the ragdoll
 moves, each body drawn between its poses before and after the last physics step, by the

@@ -897,9 +897,9 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::shots_out.before(replication::replicate), replication::shots_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::impacts_out.before(replication::replicate), replication::impacts_in.after(replication::replicate)).run_if(coop_runs))
-            .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)).run_if(coop_runs))
+            .add_systems(Update, (replication::corpses_out.after(crate::ragdoll::pose).before(replication::replicate), replication::corpses_in.after(late_throws)).run_if(coop_runs))
             // After what the host told of the fall, its throw and its whole pose.
-            .add_systems(Update, (lies::lies_out.after(share_npcs).before(replication::replicate), lies::lies_in.after(replication::corpses_in).after(late_throws)).run_if(coop_runs))
+            .add_systems(Update, (lies::lies_out.after(share_npcs).before(replication::replicate), lies::lies_in.after(replication::corpses_in)).run_if(coop_runs))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate).run_if(coop_runs))
             // On the slide marker before the camera is placed, so the frame shows its view.
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera).run_if(coop_runs))
@@ -4745,12 +4745,23 @@ fn follow_npcs(
     }
     // Knockdowns: lying here while the host's lies, getting up when the host's does
     // ([`follow_knockdowns`]).
+    follow_falls(g, coop, now);
+}
+
+fn follow_falls(g: &mut fnv_game::Game, coop: &mut Coop, now: f32) {
     let knocked = follow_knockdowns(g, &coop.npcs);
     acts::throw_fallen(g, &mut coop.npcs, &knocked, now);
     for (id, down) in knocked {
         if down {
             info!("co-op: {} is knocked down in the host's world: down here too", g.data.name(id));
         } else {
+            coop.repl.forget_pose(id.0);
+            // A drawn fall keeps its last sample for the get-up log in lies_in.
+            if !coop.falls.contains_key(&id.0) {
+                if let Some(t) = coop.npcs.get_mut(&id.0) {
+                    t.acts.lies.restart(false, now);
+                }
+            }
             info!("co-op: {} is up in the host's world: gets up here too", g.data.name(id));
         }
     }
@@ -4778,6 +4789,12 @@ fn late_throws(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMu
         // It falls anew: steered again once the host tells where to ([`lies`]).
         if let Some(p) = phys.as_deref_mut() {
             p.world.stop_steering(id.0);
+        }
+        if !whole {
+            coop.repl.forget_pose(id.0);
+            if let Some(fall) = coop.falls.get_mut(&id.0) {
+                fall.pushed();
+            }
         }
         let how = if whole { "thrown" } else { "pushed again" };
         info!("knockout: {:08X} {how} at ({:.0}, {:.0}, {:.0}) units/s (told after the fall)", id.0, v[0], v[1], v[2]);

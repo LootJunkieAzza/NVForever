@@ -245,6 +245,8 @@ fn show_knockouts(
             ec.insert((Dying { clip, t: 0.0 }, KnockedOut { stood, face_up: None, left_up: None, phase: Phase::Down }));
             ec.remove::<Flinch>();
             if let Some(mut c) = body {
+                // The visual may be gone when it rises (ragdoll::pose).
+                ragdolls.knocked.insert(r.0);
                 // Not falling, it lies without its ragdoll already (`ragdoll::unbuilt`).
                 c.laid_out = !falls;
                 // One that lay before this player came is laid where the host's lies there and

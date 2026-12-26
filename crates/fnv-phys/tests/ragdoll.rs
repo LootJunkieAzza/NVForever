@@ -2138,6 +2138,27 @@ fn a_steered_fall_ends_like_the_one_it_follows_and_rests_as_soon() {
     assert!(calm_steered <= calm_alone + 0.75, "{found}");
 }
 
+#[test]
+fn letting_go_does_not_resume_steering() {
+    let rag = person();
+    let poses = person_at(&rag, 0.0, FACE_DOWN, [100.0, 100.0, 120.0]);
+    let mut w = ground();
+    w.add_ragdoll(&start(0x10, &rag, &poses));
+    let to = steer_to([200.0, 100.0, 0.0], &poses);
+    assert!(w.steer_ragdoll(0x10, &to, SteerParams::default()));
+    w.step();
+    assert!(w.ragdoll_steered(0x10));
+    let grip = nodes(&w, 0x10)[0].translation;
+    assert!(w.grab(GripOn::Ragdoll(0x10), grip, HoldParams::default()).is_some());
+    w.set_grip_target([40.0, 100.0, 80.0]);
+    for _ in 0..(5.0 / w.params.dt).ceil() as usize {
+        w.step();
+    }
+    assert!(w.release_grip(None).is_some());
+    w.step();
+    assert!(!w.ragdoll_steered(0x10));
+}
+
 /// What cannot be steered is refused, and steering that is over stays over until it is
 /// stopped and begun anew.
 #[test]

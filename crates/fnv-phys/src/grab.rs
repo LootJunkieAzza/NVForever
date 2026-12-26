@@ -155,6 +155,10 @@ impl PhysWorld {
         // A query before the next step must not lose the wake-up (`update_queries`).
         self.struck.push(b);
         self.grip = Some(Grip { on, body: i, local: arr3(local), mass: m, target: at, params });
+        if let GripOn::Ragdoll(id) = on {
+            // The old target must not pull it back when the player lets go.
+            self.stop_steering(id);
+        }
         Some(m)
     }
 
