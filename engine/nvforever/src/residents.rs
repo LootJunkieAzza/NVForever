@@ -4481,6 +4481,7 @@ impl Core {
                         | AiEvent::Detour { .. }
                         | AiEvent::Unreachable { .. }
                         | AiEvent::PutThere { .. }
+                        | AiEvent::StartedThere { .. }
                         | AiEvent::PutBack { .. }
                         | AiEvent::NoDoorInSight { .. }
                         | AiEvent::DoorsClosedToIt { .. }
@@ -4804,6 +4805,18 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
         AiEvent::Unreachable { package, why } => format!("cannot reach the place of {}: {why}", n(package)),
         AiEvent::PutThere { package, from, to } => format!(
             "put at the place of {} out of sight, no door joining the two: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}",
+            n(package),
+            to.pos[0],
+            to.pos[1],
+            to.pos[2],
+            nav::space_name(world, to.space),
+            from.pos[0],
+            from.pos[1],
+            from.pos[2],
+            nav::space_name(world, from.space)
+        ),
+        AiEvent::StartedThere { package, from, to } => format!(
+            "starts at the place of {}, out of sight: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}",
             n(package),
             to.pos[0],
             to.pos[1],

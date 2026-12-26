@@ -34,6 +34,9 @@ mod unconscious_sleep;
 #[path = "carry/bed_entry.rs"]
 mod bed_entry;
 
+#[path = "carry/first_place.rs"]
+mod first_place;
+
 #[path = "carry/door_swing_goal.rs"]
 mod door_swing_goal;
 
