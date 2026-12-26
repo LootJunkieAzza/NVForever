@@ -8,7 +8,7 @@ use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::crime::{Alignment, Kind, Note, TAKE_BACK_SECONDS};
 use fnv_game::detection::{Band, Detection};
 use fnv_game::functions::Ctx;
-use fnv_game::game::{Game, GameConfig};
+use fnv_game::game::{Game, GameConfig, RunCtx};
 use fnv_game::GameData;
 use fnv_script::vm::{ArgValue, Value};
 use fnv_script::FunctionTable;
@@ -20,6 +20,8 @@ const TOWN: u32 = 0x900;
 const GANG: u32 = 0x901;
 /// A second faction counting towards the town's reputation.
 const MARKET: u32 = 0x902;
+/// A third.
+const FARMS: u32 = 0x908;
 const REP_TOWN: u32 = 0x920;
 const REP_GANG: u32 = 0x921;
 const SHOPKEEPER: u32 = 0x830;
@@ -88,9 +90,21 @@ const DECANUS: u32 = 0x83E;
 const DECANUS_REF: u32 = 0x32B;
 const TROOPER: u32 = 0x83F;
 const TROOPER_REF: u32 = 0x32C;
+/// #9702: a faction that is the player faction's Enemy and its own Ally (as
+/// OldWorldBlues.esm's NVDLC03LobotomiteFaction), a Neutral, Very Aggressive NPC in it
+/// placed three times in a cell of its own, and there a second trooper (Aggressive,
+/// neutral to the player: it attacks nobody on sight).
+const LOBOTOMITES: u32 = 0x907;
+const LOBOTOMITE: u32 = 0x840;
+const LAB: u32 = 0x202;
+const LOBOTOMITE_REF: u32 = 0x32D;
+const LOBOTOMITE2_REF: u32 = 0x32E;
+const LOBOTOMITE3_REF: u32 = 0x32F;
+const LAB_TROOPER_REF: u32 = 0x342;
 
 const GET_ACTOR_CRIME_PLAYER_ENEMY: u16 = 0x11CB;
 const GET_MINOR_CRIME_COUNT: u16 = 0x1074;
+const GET_MAJOR_CRIME_COUNT: u16 = 0x1075;
 const IS_PC_A_MURDERER: u16 = 0x10B0;
 const IS_TRESPASSING: u16 = 0x1091;
 const GET_TRESPASS_WARNING_LEVEL: u16 = 0x1090;
@@ -171,8 +185,8 @@ fn plugin_bytes() -> Vec<u8> {
     let quest = record(b"QUST", 0, QUEST, &[sub(b"EDID", z("CrimeTalk")), sub(b"DATA", [vec![1, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat())]);
     let dial: Vec<u8> = NO_CRIME_TOPICS.iter().flat_map(|&(id, edid)| topic(id, edid)).collect();
     let reputations = [
-        record(b"REPU", 0, REP_TOWN, &[sub(b"EDID", z("RepTown")), sub(b"DATA", 20f32.to_le_bytes().to_vec())]),
-        record(b"REPU", 0, REP_GANG, &[sub(b"EDID", z("RepGang")), sub(b"DATA", 20f32.to_le_bytes().to_vec())]),
+        record(b"REPU", 0, REP_TOWN, &[sub(b"EDID", z("RepTown")), sub(b"DATA", 100f32.to_le_bytes().to_vec())]),
+        record(b"REPU", 0, REP_GANG, &[sub(b"EDID", z("RepGang")), sub(b"DATA", 100f32.to_le_bytes().to_vec())]),
     ]
     .concat();
     let wmi1 = |r: u32| sub(b"WMI1", r.to_le_bytes().to_vec());
@@ -182,11 +196,24 @@ fn plugin_bytes() -> Vec<u8> {
         // Evil (first byte, bit 1) and Track Crime.
         record(b"FACT", 0, GANG, &[sub(b"EDID", z("Gang")), sub(b"DATA", vec![2, 1, 0, 0]), wmi1(REP_GANG)]),
         record(b"FACT", 0, MARKET, &[sub(b"EDID", z("Market")), sub(b"DATA", vec![0, 1, 0, 0]), wmi1(REP_TOWN)]),
+        record(b"FACT", 0, FARMS, &[sub(b"EDID", z("Farms")), sub(b"DATA", vec![0, 1, 0, 0]), wmi1(REP_TOWN)]),
         record(b"FACT", 0, PLAYER_FACTION, &[sub(b"EDID", z("PlayerFaction")), sub(b"DATA", vec![1, 0, 0, 0])]),
         record(b"FACT", 0, LEGION, &[sub(b"EDID", z("Legion")), sub(b"DATA", vec![0, 1, 0, 0])]),
         // XNAM: faction, modifier, reaction (1 Enemy, 3 Friend).
         record(b"FACT", 0, REPUBLIC, &[sub(b"EDID", z("Republic")), sub(b"DATA", vec![0, 1, 0, 0]), sub(b"XNAM", [LEGION.to_le_bytes(), 0i32.to_le_bytes(), 1u32.to_le_bytes()].concat())]),
         record(b"FACT", 0, TAG, &[sub(b"EDID", z("LegionTag")), sub(b"DATA", vec![1, 1, 0, 0]), sub(b"XNAM", [TAG.to_le_bytes(), 0i32.to_le_bytes(), 3u32.to_le_bytes()].concat())]),
+        // Hidden; Enemy (1) of the player's faction, Ally (2) of itself; no Track Crime.
+        record(
+            b"FACT",
+            0,
+            LOBOTOMITES,
+            &[
+                sub(b"EDID", z("Lobotomites")),
+                sub(b"XNAM", [PLAYER_FACTION.to_le_bytes(), 0i32.to_le_bytes(), 1u32.to_le_bytes()].concat()),
+                sub(b"XNAM", [LOBOTOMITES.to_le_bytes(), 0i32.to_le_bytes(), 2u32.to_le_bytes()].concat()),
+                sub(b"DATA", vec![1, 0, 0, 0]),
+            ],
+        ),
     ]
     .concat();
     let npcs = [
@@ -207,6 +234,8 @@ fn plugin_bytes() -> Vec<u8> {
         record(b"NPC_", 0, DECANUS, &[sub(b"EDID", z("Decanus")), acbs(0.0), snam(LEGION), snam(TAG), aidt(0)]),
         // Aggressive (1): attacks enemies on sight.
         record(b"NPC_", 0, TROOPER, &[sub(b"EDID", z("Trooper")), acbs(0.0), snam(REPUBLIC), snam(TAG), aidt(1)]),
+        // Very Aggressive (2), karma 0.
+        record(b"NPC_", 0, LOBOTOMITE, &[sub(b"EDID", z("Lobotomite")), acbs(0.0), snam(LOBOTOMITES), aidt(2)]),
     ]
     .concat();
     let misc = record(b"MISC", 0, TRINKET, &[sub(b"EDID", z("Trinket")), sub(b"DATA", [5i32.to_le_bytes(), 1f32.to_le_bytes()].concat())]);
@@ -255,6 +284,16 @@ fn plugin_bytes() -> Vec<u8> {
     );
     let barracks_refs = placed(b"REFR", BARRACKS_TRINKET_REF, TRINKET, vec![sub(b"EDID", z("BarracksTrinketRef"))]);
     let barracks_children = group(BARRACKS.to_le_bytes(), 6, &group(BARRACKS.to_le_bytes(), 9, &barracks_refs));
+    // A third interior cell, public and unowned.
+    let lab = record(b"CELL", 0, LAB, &[sub(b"EDID", z("Lab")), sub(b"DATA", vec![0x21])]);
+    let lab_refs = [
+        placed(b"ACHR", LOBOTOMITE_REF, LOBOTOMITE, vec![]),
+        placed(b"ACHR", LOBOTOMITE2_REF, LOBOTOMITE, vec![]),
+        placed(b"ACHR", LOBOTOMITE3_REF, LOBOTOMITE, vec![]),
+        placed(b"ACHR", LAB_TROOPER_REF, TROOPER, vec![]),
+    ]
+    .concat();
+    let lab_children = group(LAB.to_le_bytes(), 6, &group(LAB.to_le_bytes(), 9, &lab_refs));
     let glob = |fid: u32, name: &str, v: f32| record(b"GLOB", 0, fid, &[sub(b"EDID", z(name)), sub(b"FNAM", vec![b'f']), sub(b"FLTV", v.to_le_bytes().to_vec())]);
     let globals = [
         glob(0x940, "GameYear", 2281.0),
@@ -283,7 +322,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"WATR", &water),
         top(b"ACTI", &activators),
         top(b"DOOR", &door),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, barracks, barracks_children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, barracks, barracks_children, lab, lab_children].concat()))),
     ]
     .concat()
 }
@@ -309,7 +348,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(SHOP)));
     g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(SHOP));
     g
@@ -469,16 +508,16 @@ fn a_seen_theft_from_a_faction_adds_its_infamy() {
 }
 
 #[test]
-fn an_actor_base_counts_towards_its_records_reputations_once() {
+fn an_actor_base_counts_towards_its_records_reputations() {
     use fnv_game::functions::reputations_of;
     let f = fixture();
     let g = game(&f);
-    // Town and market share one reputation.
-    assert_eq!(reputations_of(&g, FormId(ELDER)), vec![FormId(REP_TOWN), FormId(REP_GANG)]);
-    assert_eq!(reputations_of(&g, FormId(HEIR)), vec![FormId(REP_TOWN)]);
+    // Town and market share one reputation: listed once, named twice.
+    assert_eq!(reputations_of(&g, FormId(ELDER)), vec![(FormId(REP_TOWN), 2), (FormId(REP_GANG), 1)]);
+    assert_eq!(reputations_of(&g, FormId(HEIR)), vec![(FormId(REP_TOWN), 1)]);
     assert!(reputations_of(&g, FormId(EXILE)).is_empty(), "rank -1 is not a member");
     assert!(reputations_of(&g, FormId(STRANGER)).is_empty());
-    assert_eq!(reputations_of(&g, FormId(GANG)), vec![FormId(REP_GANG)]);
+    assert_eq!(reputations_of(&g, FormId(GANG)), vec![(FormId(REP_GANG), 1)]);
 }
 
 /// A reference follows its faction changes at run time; its base keeps what the record says.
@@ -487,14 +526,65 @@ fn a_reference_counts_towards_the_factions_it_is_in_now() {
     use fnv_game::functions::reputations_of;
     let f = fixture();
     let mut g = game(&f);
-    assert_eq!(reputations_of(&g, FormId(SHOPKEEPER_REF)), vec![FormId(REP_TOWN)]);
+    assert_eq!(reputations_of(&g, FormId(SHOPKEEPER_REF)), vec![(FormId(REP_TOWN), 1)]);
     g.extra.entry(FormId(SHOPKEEPER_REF)).or_default().factions.insert(FormId(TOWN), -1);
     assert!(reputations_of(&g, FormId(SHOPKEEPER_REF)).is_empty(), "removed from the town");
-    assert_eq!(reputations_of(&g, FormId(SHOPKEEPER)), vec![FormId(REP_TOWN)]);
+    assert_eq!(reputations_of(&g, FormId(SHOPKEEPER)), vec![(FormId(REP_TOWN), 1)]);
     assert!(reputations_of(&g, FormId(STRANGER_REF)).is_empty());
     g.extra.entry(FormId(STRANGER_REF)).or_default().factions.insert(FormId(GANG), 0);
-    assert_eq!(reputations_of(&g, FormId(STRANGER_REF)), vec![FormId(REP_GANG)]);
+    assert_eq!(reputations_of(&g, FormId(STRANGER_REF)), vec![(FormId(REP_GANG), 1)]);
     assert!(reputations_of(&g, FormId(STRANGER)).is_empty());
+}
+
+/// #9873: a kill adds its infamy once for each of the victim's factions that names the
+/// reputation [observed: 30, 60 and 90, reputation.md §2], and a faction of another
+/// reputation adds to that one. A theft adds it once however many name it [hypothesis].
+#[test]
+fn a_seen_kill_adds_infamy_once_for_each_faction_that_names_the_reputation() {
+    let (town, gang) = (FormId(REP_TOWN), FormId(REP_GANG));
+    for (joined, want) in [
+        (&[][..], vec![(town, 0.0, 30.0)]),
+        (&[MARKET][..], vec![(town, 0.0, 60.0)]),
+        (&[MARKET, FARMS][..], vec![(town, 0.0, 90.0)]),
+        (&[GANG][..], vec![(town, 0.0, 30.0), (gang, 0.0, 30.0)]),
+        // One it has left, and one that names no reputation, add nothing.
+        (&[MARKET, LEGION][..], vec![(town, 0.0, 60.0)]),
+    ] {
+        let f = fixture();
+        let mut g = game(&f);
+        let factions = &mut g.extra.entry(FormId(TOWNSMAN_REF)).or_default().factions;
+        factions.insert(FormId(FARMS), -1);
+        factions.extend(joined.iter().map(|&j| (FormId(j), 0)));
+        sees(&mut g, STRANGER_REF);
+        assert!(g.kill(FormId(TOWNSMAN_REF), Some(FormId::PLAYER_REF)));
+        assert_eq!(infamy(&mut g), want, "{joined:x?}");
+    }
+    // The Elder, in the town, the market and the gang, owns the goods.
+    let f = fixture();
+    let mut g = game(&f);
+    let stolen = fnv_game::functions::crime_infamy(&mut g, Kind::Theft, FormId(ELDER), true);
+    assert_eq!(stolen, vec![(town, 0.0, 2.0), (gang, 0.0, 2.0)]);
+}
+
+/// #9873: the victim is no witness of its own death: no infamy, though the kill is a murder
+/// with its karma and the town's flag all the same [observed: reputation.md §2].
+#[test]
+fn the_victim_alone_is_no_witness_for_infamy() {
+    let deed = |witness: Option<u32>| {
+        let f = fixture();
+        let mut g = game(&f);
+        sees(&mut g, TOWNSMAN_REF);
+        if let Some(w) = witness {
+            sees(&mut g, w);
+        }
+        assert!(g.kill(FormId(TOWNSMAN_REF), Some(FormId::PLAYER_REF)));
+        assert_eq!(karma(&mut g), -50.0, "{witness:x?}");
+        assert_eq!(call(&mut g, IS_PC_A_MURDERER, None, &[]), 1.0);
+        assert!(g.player.enemy_of.contains(&FormId(TOWN)));
+        infamy(&mut g)
+    };
+    assert!(deed(None).is_empty());
+    assert_eq!(deed(Some(SHOPKEEPER_REF)), vec![(FormId(REP_TOWN), 0.0, 30.0)]);
 }
 
 /// #2456, #2498: a Legionary murdered before a fellow Legionary makes the player an enemy
@@ -669,6 +759,91 @@ fn reward_karma_leaves_a_note() {
     call(&mut g, REWARD_KARMA, None, &[ArgValue::Value(Value::Num(-75.0))]);
     assert_eq!(karma(&mut g), -75.0);
     assert!(matches!(g.crimes.take_notes().as_slice(), [Note::Karma { change, now, .. }] if *change == -75.0 && *now == -75.0));
+}
+
+/// #9148: karma stops at -1000 and +1000 with no iKarmaMin or iKarmaMax in the load order
+/// [observed: crime-karma.md §4, probe w6d8_29: RewardKarma -500 at -1000 reads -1000,
+/// RewardKarmaAlt 500 from 750 reads 1000]. A change cut short is noted as what it did.
+#[test]
+fn karma_stops_at_the_original_limits() {
+    let f = fixture();
+    let mut g = game(&f);
+    let reward = |g: &mut Game, v: f64| call(g, REWARD_KARMA, None, &[ArgValue::Value(Value::Num(v))]);
+    reward(&mut g, -1000.0);
+    assert_eq!(karma(&mut g), -1000.0);
+    reward(&mut g, -500.0);
+    assert_eq!(karma(&mut g), -1000.0);
+    reward(&mut g, 1750.0);
+    assert_eq!(karma(&mut g), 750.0);
+    g.crimes.take_notes();
+    reward(&mut g, 3102.5);
+    assert_eq!(karma(&mut g), 1000.0);
+    assert!(matches!(g.crimes.take_notes().as_slice(), [Note::Karma { change, now, .. }] if *change == 250.0 && *now == 1000.0));
+    // Kills and thefts take the same road.
+    assert_eq!(g.change_karma(100.0, "a kill"), 1000.0);
+    assert_eq!(g.change_karma(-5.0, "a theft"), 995.0);
+}
+
+/// #9148: the load order's iKarmaMin and iKarmaMax win over the defaults, and a script's
+/// change of them over both.
+#[test]
+fn a_load_orders_or_scripts_karma_limits_win() {
+    use fnv_sim::settings::Setting;
+    let mut f = fixture();
+    f.forms.settings.insert("ikarmamin".into(), Setting::Int(-200));
+    f.forms.settings.insert("ikarmamax".into(), Setting::Int(5000));
+    let mut g = game(&f);
+    assert_eq!(g.change_karma(3852.5, "a test"), 3852.5);
+    assert_eq!(g.change_karma(9000.0, "a test"), 5000.0);
+    assert_eq!(g.change_karma(-9000.0, "a test"), -200.0);
+    g.world.change_setting("iKarmaMax", Setting::Int(300)).unwrap();
+    assert_eq!(g.change_karma(9000.0, "a test"), 300.0);
+}
+
+/// `g` saved and loaded, with the snapshot's player as a save from before #9148 has it
+/// when `old`.
+fn saved_and_loaded<'a>(f: &'a Fixture, g: &Game, old: bool) -> Game<'a> {
+    let mut s = serde_json::to_value(g.snapshot()).unwrap();
+    if old {
+        s["player"].as_object_mut().unwrap().remove("karma_limited");
+    }
+    let s: fnv_game::game::GameSnapshot = serde_json::from_value(s).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &s.sim).unwrap();
+    Game::restore(&f.data, world, g.cfg, &s).unwrap()
+}
+
+/// #9148: a save from before the limits with a karma beyond them comes to the limit at the
+/// first crime tick, without a corner message, and only once: a karma a script sets later
+/// (SetActorValue, not known to be limited) is not cut by the next load [design].
+#[test]
+fn an_older_saves_karma_comes_to_the_limit_once() {
+    let f = fixture();
+    for (held, want) in [(3852.5, 1000.0), (-1500.0, -1000.0), (640.0, 640.0)] {
+        let mut g = game(&f);
+        g.new_game();
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, KARMA, held).unwrap();
+        let mut h = saved_and_loaded(&f, &g, true);
+        h.crimes.take_notes();
+        h.crime_tick();
+        assert_eq!(karma(&mut h), want);
+        assert!(!h.crimes.take_notes().iter().any(|n| matches!(n, Note::Karma { .. })), "no corner message");
+        fnv_game::functions::set_actor_value_current(&mut h, FormId::PLAYER_REF, KARMA, 2000.0).unwrap();
+        let mut again = saved_and_loaded(&f, &h, false);
+        again.crime_tick();
+        assert_eq!(karma(&mut again), 2000.0);
+    }
+}
+
+/// #9148: a mod that widens the limits by script after the load keeps the saved karma.
+#[test]
+fn an_older_saves_karma_waits_for_the_scripts_limits() {
+    let f = fixture();
+    let mut g = game(&f);
+    fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, KARMA, 3852.5).unwrap();
+    let mut h = saved_and_loaded(&f, &g, true);
+    h.world.change_setting("iKarmaMax", fnv_sim::settings::Setting::Int(10_000)).unwrap();
+    h.crime_tick();
+    assert_eq!(karma(&mut h), 3852.5);
 }
 
 /// What `actor` said as a Detection-style line since the last look.
@@ -913,7 +1088,7 @@ fn an_older_save_dates_its_crime_enemies_at_the_load_and_keeps_every_faction_fla
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     let load_day = days(&h);
     assert!((load_day - (DAYS_PASSED_START + 1.0)).abs() < 1e-3);
     // The witness is dated at the load; every faction flag is kept as a script's.
@@ -935,7 +1110,7 @@ fn an_older_save_dates_its_crime_enemies_at_the_load_and_keeps_every_faction_fla
     // A save made now keeps the dates as they are.
     let snap = h.snapshot();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let k = Game::restore(&f.data, world, h.cfg, &snap).unwrap();
+    let k = fnv_extender::restore(&f.data, world, h.cfg, &snap).unwrap();
     assert_eq!(k.player, h.player);
 }
 
@@ -961,7 +1136,7 @@ fn an_older_saves_flag_no_script_can_set_is_dated_as_a_crimes() {
     }
     let old: fnv_game::game::GameSnapshot = serde_json::from_value(old).unwrap();
     let world = World::restore(&f.forms, &f.refs, &old.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &old).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &old).unwrap();
     let load_day = days(&h);
     assert_eq!(h.player.enemy_of_crimes.get(&FormId(GANG)).copied(), Some(load_day));
     assert!(h.player.enemy_of_script.contains(&FormId(MARKET)) && !h.player.enemy_of_script.contains(&FormId(GANG)));
@@ -983,7 +1158,7 @@ fn a_crimes_flag_kept_as_a_scripts_ends_at_the_load_when_no_script_sets_it() {
     g.player.enemy_of_script.insert(FormId(GANG));
     let snap = g.snapshot();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
     assert!(!h.player.enemy_of.contains(&FormId(GANG)) && !h.player.enemy_of_script.contains(&FormId(GANG)));
     assert_eq!(ended(&mut h).0, vec![FormId(GANG)]);
     assert_eq!(faction_flag(&mut h, GANG), 0.0);
@@ -1186,7 +1361,7 @@ fn an_assault_alarm_on_a_faction_with_no_member_near_turns_nobody_not_the_caller
 
 fn restore<'a>(f: &'a Fixture, snap: &fnv_game::game::GameSnapshot) -> Game<'a> {
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    Game::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, snap).unwrap()
+    fnv_extender::restore(&f.data, world, GameConfig { strict: true, ..GameConfig::default() }, snap).unwrap()
 }
 
 fn eval_num(g: &mut Game, expr: &str) -> f64 {
@@ -1600,4 +1775,227 @@ fn a_take_back_ends_with_its_witness() {
     assert_eq!(g.take_back_tick(), 0);
     assert_eq!(take_backs(&mut g), vec![Note::TakeBackEnded { actor: FormId(SHOPKEEPER_REF), given_back: false, attacked: false }]);
     assert!(!g.would_attack(FormId(SHOPKEEPER_REF), FormId::PLAYER_REF));
+}
+
+/// #9468: Gomorrah's street door takes the player's controls for its guard to give back;
+/// a guard who fights the player instead never does. The door's hold ends then, and only
+/// the door's.
+#[test]
+fn a_doors_hold_on_the_controls_ends_when_nobody_ends_it() {
+    use fnv_game::softlock::{DoorWatch, DOOR_FIGHT_SECS, DOOR_QUIET_SECS};
+    let f = fixture();
+    let frames = |w: &mut DoorWatch, g: &mut Game, secs: f64| (0..(secs * 10.0).round() as usize).filter_map(|_| w.step(g, 0.1)).count();
+    let hold = |g: &mut Game, on: Option<u32>| {
+        let ctx = RunCtx { self_ref: on.map(FormId), ..RunCtx::default() };
+        g.run_query("Begin Function { }\nDisablePlayerControls\nEnd\n", ctx).unwrap();
+        assert!(g.controls_locked()[0]);
+    };
+
+    // Nobody fights the player: the quiet limit.
+    let mut g = game(&f);
+    let mut w = DoorWatch::default();
+    hold(&mut g, Some(LOUD_DOOR_REF));
+    assert_eq!(frames(&mut w, &mut g, DOOR_QUIET_SECS - 1.0), 0);
+    assert_eq!(frames(&mut w, &mut g, 2.0), 1);
+    assert_eq!(g.controls_locked(), [false; 7]);
+    assert_eq!(frames(&mut w, &mut g, 60.0), 0, "once");
+
+    // Somebody does: the short one.
+    let mut g = game(&f);
+    let mut w = DoorWatch::default();
+    hold(&mut g, Some(LOUD_DOOR_REF));
+    assert!(g.start_combat(FormId(FIEND_REF), FormId::PLAYER_REF));
+    assert!(g.player_in_combat());
+    assert_eq!(frames(&mut w, &mut g, DOOR_FIGHT_SECS - 1.0), 0);
+    assert_eq!(frames(&mut w, &mut g, 2.0), 1);
+    assert_eq!(g.controls_locked(), [false; 7]);
+
+    // A script that is no load door's keeps its hold, alone or beside a door's.
+    for with_door in [false, true] {
+        for other in [None, Some(SWITCH_REF)] {
+            let mut g = game(&f);
+            let mut w = DoorWatch::default();
+            hold(&mut g, other);
+            if with_door {
+                hold(&mut g, Some(LOUD_DOOR_REF));
+            }
+            assert_eq!(frames(&mut w, &mut g, 120.0), 0, "{other:?}, door {with_door}");
+            assert!(g.controls_locked()[0]);
+        }
+    }
+}
+
+// ---- #9702: an actor that attacks the player on sight is never murdered ---------------
+
+/// A game with the player in the lab, among the lobotomites.
+fn lab_game(f: &Fixture) -> Game<'_> {
+    let mut g = game(f);
+    g.player_entered(Some(FormId(LAB)));
+    g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(LAB));
+    g.crimes.take_notes();
+    g
+}
+
+/// The karma notes since the last call, and whether a murder was noted.
+fn karma_and_murder(g: &mut Game) -> (Vec<(f64, String)>, bool) {
+    let notes = g.crimes.take_notes();
+    let karma = notes.iter().filter_map(|n| if let Note::Karma { change, why, .. } = n { Some((*change, why.clone())) } else { None }).collect();
+    (karma, notes.iter().any(|n| matches!(n, Note::Crime { kind: Kind::Murder, .. })))
+}
+
+/// The kill of `victim` by the player changed no karma and was no murder, and nobody
+/// became a crime enemy by it.
+fn assert_no_murder(g: &mut Game, victim: u32, case: &str) {
+    let enemies = g.player.crime_enemies.clone();
+    assert!(g.kill(FormId(victim), Some(FormId::PLAYER_REF)), "{case}");
+    let (changes, murder) = karma_and_murder(g);
+    assert_eq!(changes, vec![], "{case}: no karma change");
+    assert!(!murder, "{case}: no murder");
+    assert_eq!(karma(g), 0.0, "{case}");
+    assert_eq!(call(g, IS_PC_A_MURDERER, None, &[]), 0.0, "{case}");
+    assert_eq!(g.player.crime_enemies, enemies, "{case}: nobody turned for it");
+}
+
+#[test]
+fn the_lobotomites_attack_the_player_on_sight_by_their_records() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    for r in [LOBOTOMITE_REF, LOBOTOMITE2_REF, LOBOTOMITE3_REF] {
+        assert_eq!(g.alignment(FormId(r)), Alignment::Neutral);
+        assert!(g.would_attack(FormId(r), FormId::PLAYER_REF));
+        assert!(g.attacks_player_on_sight(FormId(r)));
+    }
+    // Aggressive and neutral to the player: not on sight; nor the unaggressive stranger.
+    assert!(!g.attacks_player_on_sight(FormId(LAB_TROOPER_REF)));
+    assert!(!g.attacks_player_on_sight(FormId(STRANGER_REF)));
+    assert!(!g.attacks_player_on_sight(FormId::PLAYER_REF));
+}
+
+/// Shot before it saw the player: the hit gives no grudge (it would attack anyway), and
+/// the kill is no murder.
+#[test]
+fn killing_an_on_sight_enemy_shot_unseen_first_is_no_murder() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    let lobotomite = FormId(LOBOTOMITE_REF);
+    assert!(!g.attacked_by(lobotomite, FormId::PLAYER_REF), "no grudge: it attacks on sight");
+    assert!(crimes(&mut g).is_empty(), "no assault");
+    // The other two see it.
+    sees(&mut g, LOBOTOMITE2_REF);
+    sees(&mut g, LOBOTOMITE3_REF);
+    assert_no_murder(&mut g, LOBOTOMITE_REF, "shot unseen first");
+    // And killed outright, with no hit before.
+    assert_no_murder(&mut g, LOBOTOMITE2_REF, "killed in one blow");
+}
+
+/// In a fight it started.
+#[test]
+fn killing_an_on_sight_enemy_in_a_fight_is_no_murder() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    let lobotomite = FormId(LOBOTOMITE_REF);
+    assert!(g.hurt_by(lobotomite, FormId::PLAYER_REF, [0.0; 3]));
+    g.attacked_by(lobotomite, FormId::PLAYER_REF);
+    sees(&mut g, LOBOTOMITE2_REF);
+    assert_no_murder(&mut g, LOBOTOMITE_REF, "in a fight");
+}
+
+/// The issue's case: an actor that attacks on sight and is also a crime enemy (it saw
+/// an earlier crime and turned for it). Before #9702 that mark alone made its kill a
+/// murder, and each murder marked the lobotomites that saw it, so every later kill cost
+/// karma too.
+#[test]
+fn killing_an_on_sight_enemy_that_is_also_a_crime_enemy_is_no_murder() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    // The stranger murdered in front of a lobotomite and the trooper: a real murder.
+    g.world.get(FormId(STRANGER_REF)).unwrap().cell = Some(FormId(LAB));
+    sees(&mut g, LOBOTOMITE_REF);
+    assert!(g.kill(FormId(STRANGER_REF), Some(FormId::PLAYER_REF)));
+    let (changes, murder) = karma_and_murder(&mut g);
+    assert!(murder);
+    assert_eq!(changes.iter().map(|c| c.0).collect::<Vec<_>>(), vec![-25.0]);
+    assert_eq!(karma(&mut g), -25.0);
+    // However the lobotomite came to be a crime enemy:
+    g.player.crime_enemies.insert(FormId(LOBOTOMITE_REF));
+    sees(&mut g, LOBOTOMITE2_REF);
+    sees(&mut g, LOBOTOMITE3_REF);
+    assert!(g.kill(FormId(LOBOTOMITE_REF), Some(FormId::PLAYER_REF)));
+    let (changes, murder) = karma_and_murder(&mut g);
+    assert_eq!((changes, murder), (vec![], false), "a crime enemy that attacks on sight anyway");
+    assert_eq!(karma(&mut g), -25.0);
+    assert!(!g.player.crime_enemies.contains(&FormId(LOBOTOMITE2_REF)), "its allies do not turn for it");
+    // Fighting, and a crime enemy.
+    g.player.crime_enemies.insert(FormId(LOBOTOMITE2_REF));
+    assert!(g.hurt_by(FormId(LOBOTOMITE2_REF), FormId::PLAYER_REF, [0.0; 3]));
+    assert!(g.kill(FormId(LOBOTOMITE2_REF), Some(FormId::PLAYER_REF)));
+    assert_eq!(karma_and_murder(&mut g), (vec![], false));
+    assert_eq!(karma(&mut g), -25.0);
+}
+
+/// Knocked down (an explosion, a fatigue weapon, a paralysing hit) it can attack nobody
+/// for the moment, so `would_attack` is false: a hit then is no assault and leaves no
+/// grudge, and a kill then, or after it got up, is no murder.
+#[test]
+fn killing_an_on_sight_enemy_knocked_down_is_no_murder() {
+    use fnv_game::unconscious::Cause;
+    let f = fixture();
+    let mut g = lab_game(&f);
+    let player = FormId::PLAYER_REF;
+    // Hit while down, killed while down.
+    let a = FormId(LOBOTOMITE_REF);
+    assert!(g.knock_out(a, Cause::KnockedDown, Some(player)));
+    assert!(!g.would_attack(a, player), "down: it attacks nobody now");
+    assert!(g.attacks_player_on_sight(a), "its records still say so");
+    assert!(!g.attacked_by(a, player), "no grudge");
+    assert!(crimes(&mut g).is_empty(), "no assault");
+    assert_eq!(call(&mut g, GET_MAJOR_CRIME_COUNT, Some(LOBOTOMITE_REF), &[]), 0.0);
+    sees(&mut g, LOBOTOMITE2_REF);
+    assert_no_murder(&mut g, LOBOTOMITE_REF, "killed while down");
+    // Hit while down, killed after it got up.
+    let b = FormId(LOBOTOMITE2_REF);
+    assert!(g.knock_out(b, Cause::Fatigue, Some(player)));
+    g.attacked_by(b, player);
+    g.end_knockout(b);
+    assert!(g.would_attack(b, player));
+    sees(&mut g, LOBOTOMITE3_REF);
+    assert_no_murder(&mut g, LOBOTOMITE2_REF, "hit while down, killed once up");
+}
+
+/// The rule stays narrow (#3401, owner-review.md): a Neutral NPC that would leave the
+/// player alone and fights only because the player hit it is still murdered.
+#[test]
+fn killing_a_neutral_the_player_attacked_first_stays_murder() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    let (trooper, player) = (FormId(LAB_TROOPER_REF), FormId::PLAYER_REF);
+    assert!(!g.would_attack(trooper, player));
+    assert!(g.attacked_by(trooper, player), "it holds a grudge now");
+    assert!(g.would_attack(trooper, player));
+    assert!(g.hurt_by(trooper, player, [0.0; 3]));
+    g.crimes.take_notes();
+    assert!(g.kill(trooper, Some(player)));
+    let notes = g.crimes.take_notes();
+    assert!(notes.iter().any(|n| matches!(n, Note::Crime { kind: Kind::Murder, .. })));
+    assert!(notes.iter().any(|n| matches!(n, Note::Karma { change, .. } if *change == -25.0)), "{notes:?}");
+    // The verdict's line names the murder and why (#9702).
+    assert!(
+        notes.iter().any(|n| matches!(n, Note::KillJudged { murder: true, karma, why, .. } if *karma == -25.0 && why.starts_with("murder: the player attacked it first"))),
+        "{notes:?}"
+    );
+    assert_eq!(call(&mut g, IS_PC_A_MURDERER, None, &[]), 1.0);
+}
+
+/// Every kill of the player's leaves its verdict for the log, karma or not (#9702).
+#[test]
+fn every_kill_notes_its_verdict() {
+    let f = fixture();
+    let mut g = lab_game(&f);
+    g.kill(FormId(LOBOTOMITE_REF), Some(FormId::PLAYER_REF));
+    let notes = g.crimes.take_notes();
+    let verdicts: Vec<&Note> = notes.iter().filter(|n| matches!(n, Note::KillJudged { .. })).collect();
+    assert!(
+        matches!(verdicts.as_slice(), [Note::KillJudged { victim, murder: false, karma, why, .. }] if *victim == FormId(LOBOTOMITE_REF) && *karma == 0.0 && why.contains("attacks the player on sight")),
+        "{notes:?}"
+    );
 }

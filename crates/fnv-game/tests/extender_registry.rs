@@ -2,8 +2,9 @@
 //!
 //! `crates/fnv-game/data/extender_registry.tsv` lists every extender name and alias of
 //! the function catalogue (`schemas/script/functions.json`, family `extender`) that
-//! reaches a handler, with its owner and manual implementation review. This test
-//! probes each catalogue name on an empty game (`fnv_game::nvse::probe_handler`), retrying
+//! reaches a handler, with its owner and manual implementation review
+//! (`fnv_extender::nvse::extender_entries`). This test probes each catalogue name on an
+//! empty game (`fnv_extender::nvse::probe_handler`), retrying
 //! unresolved setters with arguments. It fails when:
 //! - a listed name reaches no handler any more, or another owner (an implementation was
 //!   dropped or moved: edit the list in the same change, so review sees it);
@@ -20,8 +21,8 @@
 //! ```
 
 use fnv_esm::{LoadOrder, Schema};
-use fnv_game::game::{Game, GameConfig};
-use fnv_game::nvse::{self, OWNER_CALL, OWNER_SCRIPT};
+use fnv_game::game::GameConfig;
+use fnv_extender::nvse::{self, OWNER_CALL, OWNER_SCRIPT};
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
 use fnv_script::vm::XVal;
@@ -58,7 +59,8 @@ fn catalogue_names(catalogue: &serde_json::Value) -> BTreeSet<String> {
 const HEADER: &str = "\
 # Reachable extender names and aliases from schemas/script/functions.json (#7895).
 # Tab-separated columns: name, owner, status, note. See docs/design/extender-compat.md §5.1.
-# Owner controls dispatch. Status and note record a manual review of this spelling.
+# Owner (a dispatcher of fnv_extender::nvse::NVSE_DISPATCHERS, `call`, or `script`)
+# controls dispatch. Status and note record a manual review of this spelling.
 # New names start as unreviewed with a dash for the note. Review changes of owner.
 # Regenerate names and owners, preserving reviews by name, then inspect the diff:
 #   NVF_BLESS_EXTENDER_REGISTRY=1 cargo test --release --locked -p fnv-game --test extender_registry
@@ -100,7 +102,7 @@ fn extender_registry_matches_what_the_code_answers() {
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &catalogue, &refs);
-    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
 
     // Validate the embedded rows before suppressing the panic hook or writing any file.
     let entries = nvse::extender_entries();

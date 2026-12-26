@@ -2,6 +2,7 @@
 //! actor base data, actor effects, ingestibles and base effects, weapons, idles, body-part
 //! names and limb models, cells and water.
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -47,8 +48,9 @@ const CLMT: u32 = 0xA1E;
 const CLMT2: u32 = 0xA1F;
 const SOUN: u32 = 0xA20;
 const SOUN2: u32 = 0xA21;
-const AMMO: u32 = 0xA22;
-const HAIR: u32 = 0xA23;
+const CREA_REF: u32 = 0xA22;
+const AMMO: u32 = 0xA25;
+const HAIR: u32 = 0xA26;
 
 fn f32b(v: f32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -161,6 +163,7 @@ fn plugin_bytes() -> Vec<u8> {
     let placed_refs = [
         record(b"ACHR", 0, NPC_REF, &[sub(b"EDID", z("TestNpcRef")), sub(b"NAME", u32s(&[NPC])), sub(b"DATA", vec![0; 24])]),
         record(b"REFR", 0, BOX_REF, &[sub(b"EDID", z("TestBoxRef")), sub(b"NAME", u32s(&[CONT])), sub(b"DATA", vec![0; 24])]),
+        record(b"ACRE", 0, CREA_REF, &[sub(b"EDID", z("TestCreatureRef")), sub(b"NAME", u32s(&[CREA])), sub(b"DATA", vec![0; 24])]),
     ]
     .concat();
     let cell_children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 8, &placed_refs));
@@ -228,7 +231,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 /// The value a query's last line sets.
@@ -657,7 +660,7 @@ fn weapons() {
     assert_eq!(n(&mut g, "GetWeapon1stPersonModel TestGun 0"), 0.0);
     // A model argument that is no form (an empty reference) changes nothing; no model
     // argument clears.
-    let set = |g: &mut Game, args: &[XVal]| fnv_game::nvse::call(g, &RunCtx::default(), "setweapon1stpersonmodel", None, args).unwrap().unwrap();
+    let set = |g: &mut Game, args: &[XVal]| fnv_extender::nvse::call(g, &RunCtx::default(), "setweapon1stpersonmodel", None, args).unwrap().unwrap();
     set(&mut g, &[XVal::Ref(WEAP), XVal::Num(4.0), XVal::Ref(0)]);
     set(&mut g, &[XVal::Ref(WEAP), XVal::Num(5.0)]);
     let changes = g.weapon_model_changes();
@@ -694,6 +697,21 @@ fn idles_and_body_parts() {
     q(&mut g, "SetBodyPartName TestBodyParts 0 \"Chassis\"");
     assert_eq!(s(&mut g, "GetBodyPartName TestBodyParts 0"), "Chassis");
     assert_eq!(s(&mut g, "GetBodyPartName TestBodyParts2 0"), "Torso");
+}
+
+/// #9476: a creature's struck part is named from its own body-part data (BPTN), by the
+/// hit location; a part named only by its node, an NPC and no location give none.
+#[test]
+fn a_creatures_struck_part_is_named_from_its_body_part_data() {
+    let f = fixture();
+    let g = game(&f);
+    let crea = FormId(CREA_REF);
+    assert_eq!(g.creature_body_part_data(crea), Some(FormId(BPTD)));
+    assert_eq!(g.creature_part_name(crea, 0).as_deref(), Some("Body"));
+    assert_eq!(g.creature_part_name(crea, 1), None, "the head part has a node but no name");
+    assert_eq!(g.creature_part_name(crea, 13), None, "no brain part");
+    assert_eq!(g.creature_part_name(crea, -1), None);
+    assert_eq!(g.creature_part_name(FormId(NPC_REF), 0), None, "an NPC's parts are its race's");
 }
 
 #[test]
@@ -883,7 +901,7 @@ fn a_load_drops_the_models_scripts_set() {
 SetWeapon1stPersonModel TestGun 0"#);
     assert_eq!(g.weapon_model_changes().len(), 1);
     let snapshot = g.snapshot();
-    let back = Game::restore(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() }, &snapshot).unwrap();
+    let back = fnv_extender::restore(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() }, &snapshot).unwrap();
     assert!(back.weapon_model_changes().is_empty());
     assert_eq!(back.weapon_model_stamp(), empty);
 }
@@ -1023,7 +1041,8 @@ fn inventory_drop_and_script_hotkeys() {
 
 #[test]
 fn script_requests_and_map_strings() {
-    use fnv_game::nvse_jip13::PhysRequest;
+    use fnv_game::ext_state::nvse_jip13::PhysRequest;
+    use fnv_extender::traits::*;
     let f = fixture();
     let mut g = game(&f);
     q(&mut g, "PlayerREF.SetActorVelocity Z 300");

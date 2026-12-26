@@ -1,9 +1,9 @@
 use super::*;
 
 const LIGHTINGS: [Lighting; 2] = [Lighting::Display, Lighting::Physical];
-const VIEWS: [ViewKind; 6] = [ViewKind::World, ViewKind::Scope, ViewKind::WaterMirror, ViewKind::SceneCapture, ViewKind::RoomProbe, ViewKind::OwnCube];
+const VIEWS: [ViewKind; 7] = [ViewKind::World, ViewKind::Scope, ViewKind::ModRtt, ViewKind::WaterMirror, ViewKind::SceneCapture, ViewKind::RoomProbe, ViewKind::OwnCube];
 
-/// Every key: 2 lightings x 6 views x 2^3 rows x 2 (a reflecting set or not).
+/// Every key: 2 lightings x 7 views x 2^3 rows x 2 (a reflecting set or not).
 fn all_keys() -> Vec<Key> {
     let mut keys = Vec::new();
     for lighting in LIGHTINGS {
@@ -21,7 +21,10 @@ fn all_keys() -> Vec<Key> {
 /// lighting (none: both), the views, the condition on (`on`, `scene`) and the pairs.
 type Row = (Option<Lighting>, &'static [ViewKind], fn(bool, bool) -> bool, &'static [Pair]);
 
-fn written_rows() -> [Row; 11] {
+/// Slice 3a (the scene capture under Physical lighting) split the Physical world camera's `on`
+/// row by `scene` and the Physical row of the capture camera and the room probes in two; the
+/// Display and own-cube rows are slice 1's.
+fn written_rows() -> [Row; 13] {
     use Diffuse::{Black, Sky};
     use Lighting::{Display, Physical};
     use ViewKind::*;
@@ -29,13 +32,15 @@ fn written_rows() -> [Row; 11] {
         (Some(Display), &[World], |on, _| !on, &[]),
         (Some(Display), &[World], |on, scene| on && !scene, &[(Black, Specular::Analytic)]),
         (Some(Display), &[World], |on, scene| on && scene, &[(Black, Specular::Captured), (Black, Specular::Analytic)]),
-        (Some(Display), &[Scope, WaterMirror, SceneCapture], |_, _| true, &[]),
+        (Some(Display), &[Scope, ModRtt, WaterMirror, SceneCapture], |_, _| true, &[]),
         (Some(Display), &[RoomProbe], |on, _| on, &[(Black, Specular::Analytic)]),
         (Some(Display), &[RoomProbe], |on, _| !on, &[]),
-        (Some(Physical), &[World], |on, _| on, &[(Sky, Specular::Analytic), (Sky, Specular::Sky), (Black, Specular::Analytic)]),
+        (Some(Physical), &[World], |on, scene| on && !scene, &[(Sky, Specular::Analytic), (Sky, Specular::Sky), (Black, Specular::Analytic)]),
+        (Some(Physical), &[World], |on, scene| on && scene, &[(Sky, Specular::Captured), (Sky, Specular::Analytic), (Sky, Specular::Sky), (Black, Specular::Analytic)]),
         (Some(Physical), &[World], |on, _| !on, &[(Sky, Specular::Sky)]),
-        (Some(Physical), &[Scope, WaterMirror], |_, _| true, &[(Sky, Specular::Sky)]),
-        (Some(Physical), &[SceneCapture, RoomProbe], |_, _| true, &[]),
+        (Some(Physical), &[Scope, ModRtt, WaterMirror], |_, _| true, &[(Sky, Specular::Sky)]),
+        (Some(Physical), &[SceneCapture], |_, _| true, &[(Sky, Specular::Sky)]),
+        (Some(Physical), &[RoomProbe], |_, _| true, &[]),
         (None, &[OwnCube], |_, _| true, &[(Black, Specular::Analytic)]),
     ]
 }
@@ -45,7 +50,7 @@ fn written_rows() -> [Row; 11] {
 fn the_table_is_the_written_rows_over_every_key() {
     let rows = written_rows();
     let keys = all_keys();
-    assert_eq!(keys.len(), 2 * 6 * 8 * 2);
+    assert_eq!(keys.len(), 2 * VIEWS.len() * 8 * 2);
     for key in keys {
         let on = key.rows.reflections && key.rows.authored && key.reflecting_sets;
         assert_eq!(key.on(), on, "{key:?}");
@@ -84,18 +89,84 @@ fn the_physical_world_camera_never_prefers_black_to_the_sky() {
     }
 }
 
+/// Slice 3a: the capture camera never holds the synthetic cube or a capture, in any key (so a
+/// capture never sees itself, and an authored surface in it reads no cube of the view's).
+#[test]
+fn the_capture_camera_never_holds_a_capture_or_a_synthetic_cube() {
+    for key in all_keys().into_iter().filter(|k| k.view == ViewKind::SceneCapture) {
+        assert!(table(key).iter().all(|(_, s)| *s == Specular::Sky), "{key:?}: {:?}", table(key));
+    }
+}
+
+/// Slice 3a: the capture camera is lit under Physical lighting whatever the rows, and never with
+/// the display-value lighting (scene_cube.rs `drive` holds its faces for the light by this).
+#[test]
+fn the_capture_camera_is_lit_under_physical_lighting_only() {
+    for key in all_keys().into_iter().filter(|k| k.view == ViewKind::SceneCapture) {
+        let run = EnvironmentLightRun { lighting: key.lighting, rows: key.rows, reflecting_sets: key.reflecting_sets, gate: installed };
+        assert_eq!(run.capture_lit(), key.lighting == Lighting::Physical, "{key:?}");
+    }
+}
+
+/// Slice 3a: the sky's diffuse with a capture is in the Physical world camera's row only, and
+/// only with reflections on and the scene cube installed; the black diffuse with a capture
+/// only in the display-value lighting's.
+#[test]
+fn a_capture_pairs_only_with_the_skys_diffuse_where_the_scene_cube_is_installed() {
+    for key in all_keys() {
+        let pairs = table(key);
+        let physical_scene = key.lighting == Lighting::Physical && key.view == ViewKind::World && key.on() && key.rows.scene;
+        assert_eq!(pairs.contains(&(Diffuse::Sky, Specular::Captured)), physical_scene, "{key:?}: {pairs:?}");
+        let display_scene = key.lighting == Lighting::Display && key.view == ViewKind::World && key.on() && key.rows.scene;
+        assert_eq!(pairs.contains(&(Diffuse::Black, Specular::Captured)), display_scene, "{key:?}: {pairs:?}");
+    }
+}
+
 /// Only the sky's own pair takes the preset's scale; every pair holding a cube's specular keeps
-/// the unit, exactly.
+/// the unit, exactly, and so does the capture camera's sky pair (slice 3a; module notes,
+/// "Intensity"), while the water mirror's still takes a dimming scale.
 #[test]
 fn every_pair_but_the_skys_own_keeps_the_unit() {
     let unit = light_unit();
     for scale in [0.0, 0.6, 1.0, 2.0] {
-        for pair in [(Diffuse::Sky, Specular::Analytic), (Diffuse::Black, Specular::Analytic), (Diffuse::Black, Specular::Captured)] {
-            assert_eq!(intensity(pair, scale), (unit, true), "{pair:?} {scale}");
+        for pair in [(Diffuse::Sky, Specular::Analytic), (Diffuse::Black, Specular::Analytic), (Diffuse::Black, Specular::Captured), (Diffuse::Sky, Specular::Captured)] {
+            assert_eq!(intensity(ViewKind::World, pair, scale), (unit, true), "{pair:?} {scale}");
         }
+        assert_eq!(intensity(ViewKind::SceneCapture, (Diffuse::Sky, Specular::Sky), scale), (unit, true), "the capture camera at {scale}");
     }
-    assert_eq!(intensity((Diffuse::Sky, Specular::Sky), 0.6), (unit * 0.6, false));
-    assert_eq!(intensity((Diffuse::Sky, Specular::Sky), 2.0), (unit, true));
+    assert_eq!(intensity(ViewKind::World, (Diffuse::Sky, Specular::Sky), 0.6), (unit * 0.6, false));
+    assert_eq!(intensity(ViewKind::World, (Diffuse::Sky, Specular::Sky), 2.0), (unit, true));
+    assert_eq!(intensity(ViewKind::WaterMirror, (Diffuse::Sky, Specular::Sky), 0.6), (unit * 0.6, false));
+}
+
+/// Slice 3a: the sky's diffuse with a capture needs the sky's cubes, the gate, a cube on the
+/// view and the capture bound on it, each.
+#[test]
+fn the_skys_diffuse_with_a_capture_needs_all_four() {
+    let mut images = Assets::<Image>::default();
+    let (d, s, shown) = (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()));
+    let cube = ReflectionCube::new(&mut images);
+    let pair = (Diffuse::Sky, Specular::Captured);
+    let all = Avail { sky: Some((&d, &s)), cube: Some(&cube), gate: true, latched: false, captured: Some(&shown) };
+    assert!(all.has(pair));
+    assert_eq!(all.compose(pair), Some((d.clone(), shown.clone())), "the sky's diffuse, the shown cube's specular");
+    for (without, what) in [(Avail { sky: None, ..all }, "the sky"), (Avail { gate: false, ..all }, "the gate"), (Avail { cube: None, ..all }, "a cube"), (Avail { captured: None, ..all }, "the bind")] {
+        assert!(!without.has(pair), "without {what}");
+    }
+    assert!(!all.has((Diffuse::Black, Specular::Sky)), "never given");
+}
+
+/// The paired line is told when the synthetic specular takes the sky's on a view with a light,
+/// never on a fall-back from a capture (slice 3a), a first insert or a pair kept.
+#[test]
+fn the_paired_line_is_not_told_on_a_fall_back_from_a_capture() {
+    let (sky, paired, captured) = (Some((Diffuse::Sky, Specular::Sky)), Some((Diffuse::Sky, Specular::Analytic)), Some((Diffuse::Sky, Specular::Captured)));
+    assert!(tells_pairing(true, sky, paired));
+    assert!(tells_pairing(true, Some((Diffuse::Black, Specular::Analytic)), paired), "after the sky's first rebuild");
+    assert!(!tells_pairing(true, captured, paired), "a fall-back from the capture");
+    assert!(!tells_pairing(false, None, paired), "a first insert");
+    assert!(!tells_pairing(true, paired, paired), "kept");
+    assert!(!tells_pairing(true, paired, captured), "the capture bound");
 }
 
 /// Review of #6124: a view whose reflection cube is paired keeps the cube's unit intensity
@@ -222,13 +293,14 @@ fn publish_sky(app: &mut App, scale: f32) -> (Handle<Image>, Handle<Image>) {
 
 #[test]
 fn views_are_told_apart_world_camera_first() {
-    assert_eq!(classify(true, true, true, true, true, true), Some(ViewKind::World));
-    assert_eq!(classify(false, true, true, false, false, true), Some(ViewKind::WaterMirror));
-    assert_eq!(classify(false, false, true, false, false, false), Some(ViewKind::Scope));
-    assert_eq!(classify(false, false, false, true, false, false), Some(ViewKind::SceneCapture));
-    assert_eq!(classify(false, false, false, false, true, false), Some(ViewKind::RoomProbe));
-    assert_eq!(classify(false, false, false, false, false, true), Some(ViewKind::OwnCube));
-    assert_eq!(classify(false, false, false, false, false, false), None, "a minigame's or menu's camera");
+    assert_eq!(classify(true, true, true, true, true, true, false), Some(ViewKind::World));
+    assert_eq!(classify(false, true, true, false, false, true, false), Some(ViewKind::WaterMirror));
+    assert_eq!(classify(false, false, true, false, false, false, false), Some(ViewKind::Scope));
+    assert_eq!(classify(false, false, false, true, false, false, false), Some(ViewKind::SceneCapture));
+    assert_eq!(classify(false, false, false, false, true, false, false), Some(ViewKind::RoomProbe));
+    assert_eq!(classify(false, false, false, false, false, true, false), Some(ViewKind::OwnCube));
+    assert_eq!(classify(false, false, false, false, false, false, true), Some(ViewKind::ModRtt));
+    assert_eq!(classify(false, false, false, false, false, false, false), None, "a minigame's or menu's camera");
 }
 
 #[test]
@@ -448,11 +520,12 @@ fn physical_presets_scale_only_unpaired_views() {
         let cube = filled_cube(&mut app);
         app.world_mut().entity_mut(paired).insert(cube);
         let water = app.world_mut().spawn((Camera3d::default(), ReflectionCamera)).id();
+        let rtt = app.world_mut().spawn((Camera3d::default(), CodemodRttCamera)).id();
         let lens = app.world_mut().spawn((Camera3d::default(), LensCamera)).id();
         let cube = filled_cube(&mut app);
         app.world_mut().entity_mut(lens).insert(cube);
         app.update();
-        for e in [paired, water, lens] {
+        for e in [paired, water, lens, rtt] {
             assert!(near(light(&app, e).unwrap().intensity), "held={held} {e}");
         }
         let before = light(&app, paired).unwrap().intensity;
@@ -465,12 +538,140 @@ fn physical_presets_scale_only_unpaired_views() {
             if held {
                 assert_eq!(env.intensity, before, "no step when the cube pairs");
             }
-            for e in [water, lens] {
+            for e in [water, lens, rtt] {
                 let env = light(&app, e).unwrap();
                 assert_eq!(env.specular_map, sky_s, "held={held} frame {frame}: never a cube's");
                 assert!(near(env.intensity), "held={held} frame {frame}: {}", env.intensity);
             }
         }
+    }
+}
+
+fn add_image(app: &mut App) -> Handle<Image> {
+    app.world_mut().resource_mut::<Assets<Image>>().add(Image::default())
+}
+
+fn capture_camera(app: &mut App) -> Entity {
+    app.world_mut().spawn((Camera3d::default(), SceneCubeCamera)).id()
+}
+
+fn source(app: &App, e: Entity) -> Option<Pair> {
+    app.world().resource::<EnvironmentLight>().sources.get(&e).copied()
+}
+
+/// Slice 3a, the Display capture test above under Physical lighting: bound, the world camera
+/// holds the shown cube beside the sky's diffuse at `light_unit()` under a dimming preset;
+/// the capture stays through a synthetic refill; a fall-back shows the synthetic specular
+/// beside the sky's diffuse at once, its refill not written, with no paired line.
+#[test]
+fn physical_binds_the_capture_beside_the_skys_diffuse_and_falls_back_to_the_pair() {
+    let mut app = writer_app(Lighting::Physical, true, true, installed);
+    let (sky_d, _) = publish_sky(&mut app, 0.6);
+    let camera = world_camera(&mut app);
+    let cube = filled_cube(&mut app);
+    app.world_mut().entity_mut(camera).insert(cube);
+    upload(&app, camera);
+    app.update();
+    let cube = cube_of(&app, camera);
+    let env = light(&app, camera).expect("paired");
+    assert_eq!((env.diffuse_map, env.specular_map, env.intensity), (sky_d.clone(), cube.specular.clone(), light_unit()), "the synthetic specular first");
+    let shown = add_image(&mut app);
+    app.world_mut().resource_mut::<CapturedLight>().bound = Some((camera, shown.clone()));
+    app.update();
+    let env = light(&app, camera).expect("bound");
+    assert_eq!((env.diffuse_map, env.specular_map, env.intensity), (sky_d.clone(), shown.clone(), light_unit()));
+    assert_eq!(source(&app, camera), Some((Diffuse::Sky, Specular::Captured)));
+    // A capture bound on another camera is not this one's.
+    let other = world_camera(&mut app);
+    app.world_mut().resource_mut::<CapturedLight>().bound = Some((other, shown.clone()));
+    app.update();
+    assert_eq!(light(&app, camera).map(|l| l.specular_map), Some(cube.specular.clone()));
+    app.world_mut().resource_mut::<CapturedLight>().bound = Some((camera, shown.clone()));
+    app.update();
+    // A refill not yet written, then the room changes: the synthetic specular at once.
+    refill(&mut app, camera, 0.3);
+    app.update();
+    assert_eq!(light(&app, camera).map(|l| l.specular_map), Some(shown.clone()), "the capture stays through a synthetic refill");
+    let before = source(&app, camera);
+    app.world_mut().resource_mut::<CapturedLight>().bound = None;
+    app.update();
+    assert!(!cube_of(&app, camera).ready());
+    let env = light(&app, camera).expect("the fall-back");
+    assert_eq!((env.diffuse_map, env.specular_map, env.intensity), (sky_d, cube.specular.clone(), light_unit()), "the pair, its refill unwritten");
+    let after = source(&app, camera);
+    assert_eq!(after, Some((Diffuse::Sky, Specular::Analytic)));
+    assert!(!tells_pairing(true, before, after), "no paired line on the fall-back");
+    // The world camera loses its cube: the sky's own pair, no capture.
+    app.world_mut().resource_mut::<CapturedLight>().bound = Some((camera, shown));
+    app.world_mut().entity_mut(camera).remove::<ReflectionCube>();
+    app.update();
+    assert_eq!(source(&app, camera), Some((Diffuse::Sky, Specular::Sky)), "no cube, no capture either");
+}
+
+/// Slice 3a: under Physical lighting the capture camera holds the sky's pair at `light_unit()`
+/// frame after frame under a dimming and a brightening preset, while the water mirror takes
+/// the dimming scale; with the display-value lighting it holds nothing.
+#[test]
+fn the_capture_camera_takes_the_skys_pair_at_the_world_cameras_unit() {
+    let unit = light_unit();
+    for (scale, water) in [(0.6, unit * 0.6), (2.0, unit)] {
+        let mut app = writer_app(Lighting::Physical, true, true, installed);
+        let (sky_d, sky_s) = publish_sky(&mut app, scale);
+        let capture = capture_camera(&mut app);
+        let mirror = app.world_mut().spawn((Camera3d::default(), ReflectionCamera)).id();
+        for frame in 0..3 {
+            app.update();
+            let env = light(&app, capture).expect("the sky's light on the capture camera");
+            assert_eq!((env.diffuse_map, env.specular_map, env.intensity), (sky_d.clone(), sky_s.clone(), unit), "{scale} frame {frame}");
+            let got = light(&app, mirror).unwrap().intensity;
+            assert!((got - water).abs() <= 1e-3 * water, "{scale} frame {frame}: the water mirror {got}");
+        }
+    }
+    let mut app = writer_app(Lighting::Display, true, true, installed);
+    publish_sky(&mut app, 1.0);
+    let capture = capture_camera(&mut app);
+    app.update();
+    app.update();
+    assert!(light(&app, capture).is_none(), "no light with the display-value lighting");
+}
+
+/// Slice 3a: a capture published as bound on the capture camera itself is never shown there,
+/// in either lighting (it has no cube, and its row holds no capture).
+#[test]
+fn a_capture_published_on_the_capture_camera_is_never_shown_there() {
+    for lighting in LIGHTINGS {
+        let mut app = writer_app(lighting, true, true, installed);
+        let (_, sky_s) = publish_sky(&mut app, 1.0);
+        let capture = capture_camera(&mut app);
+        let shown = add_image(&mut app);
+        app.world_mut().resource_mut::<CapturedLight>().bound = Some((capture, shown));
+        app.update();
+        app.update();
+        let specular = light(&app, capture).map(|l| l.specular_map);
+        match lighting {
+            Lighting::Physical => assert_eq!(specular, Some(sky_s), "the sky's specular"),
+            Lighting::Display => assert_eq!(specular, None, "no light"),
+        }
+    }
+}
+
+/// Slice 3a: with the gate pending or failed no capture is shown under Physical lighting, bound
+/// or not: the world camera keeps the sky's own pair.
+#[test]
+fn no_capture_is_shown_under_physical_without_the_gate() {
+    for gate in [pending as fn() -> GateState, failed] {
+        let mut app = writer_app(Lighting::Physical, true, true, gate);
+        let (sky_d, sky_s) = publish_sky(&mut app, 1.0);
+        let camera = world_camera(&mut app);
+        let cube = filled_cube(&mut app);
+        app.world_mut().entity_mut(camera).insert(cube);
+        upload(&app, camera);
+        let shown = add_image(&mut app);
+        app.world_mut().resource_mut::<CapturedLight>().bound = Some((camera, shown));
+        app.update();
+        app.update();
+        let env = light(&app, camera).expect("the sky's light");
+        assert_eq!((env.diffuse_map, env.specular_map), (sky_d, sky_s), "gate {:?}", gate());
     }
 }
 
@@ -597,6 +798,34 @@ fn a_kept_light_is_not_marked_changed() {
         app.update();
     }
     assert_eq!(changed(&app), [true, false, false], "the capture published each frame");
+
+    // Slice 3a: Physical, the capture beside the sky's diffuse, published again each frame.
+    let mut app = writer_app(Lighting::Physical, true, true, installed);
+    watch(&mut app);
+    publish_sky(&mut app, 1.0);
+    let camera = world_camera(&mut app);
+    let cube = filled_cube(&mut app);
+    app.world_mut().entity_mut(camera).insert((cube, Watched));
+    upload(&app, camera);
+    let shown = add_image(&mut app);
+    for refresh in 0..3 {
+        *app.world_mut().resource_mut::<CapturedLight>() = CapturedLight { bound: Some((camera, shown.clone())), refresh };
+        app.update();
+    }
+    assert_eq!(changed(&app), [true, false, false], "physical, the capture published each frame");
+
+    // Slice 3a: the capture camera steady while the preset's scale moves by more than the write
+    // step (it keeps the unit).
+    let mut app = writer_app(Lighting::Physical, true, true, installed);
+    watch(&mut app);
+    publish_sky(&mut app, 0.6);
+    let capture = capture_camera(&mut app);
+    app.world_mut().entity_mut(capture).insert(Watched);
+    for step in 0..3 {
+        app.world_mut().resource_mut::<SkyLight>().scale = 0.6 * (1.0 + 0.05 * step as f32);
+        app.update();
+    }
+    assert_eq!(changed(&app), [true, false, false], "capture camera steady");
 }
 
 fn app_physical_watched() -> App {

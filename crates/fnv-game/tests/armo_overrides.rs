@@ -11,6 +11,7 @@ mod upper_body_rating;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_extender::traits::*;
 use fnv_game::combat::worn_armor_class;
 use fnv_game::functions::repair_list;
 use fnv_game::game::{Game, GameConfig, RunCtx};
@@ -186,7 +187,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig::default());
     g.new_game();
     g.player_entered(Some(FormId(CELL)));
     g

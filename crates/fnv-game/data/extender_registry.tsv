@@ -1,6 +1,7 @@
 # Reachable extender names and aliases from schemas/script/functions.json (#7895).
 # Tab-separated columns: name, owner, status, note. See docs/design/extender-compat.md §5.1.
-# Owner controls dispatch. Status and note record a manual review of this spelling.
+# Owner (a dispatcher of fnv_extender::nvse::NVSE_DISPATCHERS, `call`, or `script`)
+# controls dispatch. Status and note record a manual review of this spelling.
 # New names start as unreviewed with a dash for the note. Review changes of owner.
 # Regenerate names and owners, preserving reviews by name, then inspect the diff:
 #   NVF_BLESS_EXTENDER_REGISTRY=1 cargo test --release --locked -p fnv-game --test extender_registry

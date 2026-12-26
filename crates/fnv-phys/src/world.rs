@@ -527,6 +527,8 @@ pub struct PhysWorld {
     /// The moving bodies' poses before the last step, for drawing between steps
     /// (`crate::drawn`).
     pub(crate) before: crate::drawn::Before,
+    /// The volumes watched for loose objects crossing them (`crate::trap_zones`).
+    pub(crate) zones: crate::trap_zones::Zones,
     /// Bodies and colliders rapier disabled for state that went NaN or infinite
     /// (`crate::quarantine`).
     pub(crate) quarantined: crate::quarantine::Quarantined,
@@ -540,6 +542,15 @@ pub struct PhysWorld {
     pub(crate) vehicle_ai_arrivals: Vec<crate::vehicles::VehicleAiArrived>,
     pub(crate) vehicle_joints: BTreeMap<u64, crate::vehicles::ActiveVehicleJoint>,
     pub(crate) vehicle_joints_broken: Vec<crate::vehicles::VehicleJointBroken>,
+}
+
+/// A box about a body ([`PhysWorld::ref_keyframed_boxes`]), game units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StandingBox {
+    /// Its corners seen from above, in order round it.
+    pub corners: [[f32; 2]; 4],
+    /// Its lowest and highest heights.
+    pub z: (f32, f32),
 }
 
 impl PhysWorld {
@@ -609,6 +620,7 @@ impl PhysWorld {
             solver_ms: [0.0; 6],
             step_cores: Default::default(),
             before: Default::default(),
+            zones: Default::default(),
             quarantined: Default::default(),
             mod_grabs: BTreeMap::new(),
             next_mod_grab: 0,
@@ -757,6 +769,23 @@ impl PhysWorld {
         true
     }
 
+    /// Like [`PhysWorld::add_static_trimesh`], but the mesh makes no contact pairs: queries
+    /// still see it (rays, VATS picks, the character controller), while no body is pushed by
+    /// it. For a target shell around something that has its own physics, such as a vehicle's
+    /// VATS box, which would otherwise push the vehicle it sits around.
+    pub fn add_query_trimesh(&mut self, form_id: u32, vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> bool {
+        if !self.add_static_trimesh(form_id, vertices, indices) {
+            return false;
+        }
+        for &body in self.refs.get(&form_id).into_iter().flatten() {
+            for c in self.w.bodies[body].colliders().to_vec() {
+                self.w.colliders[c].set_collision_groups(crate::actors::NO_CONTACTS);
+                self.w.colliders[c].set_solver_groups(crate::actors::NO_CONTACTS);
+            }
+        }
+        true
+    }
+
     /// Add or replace a static triangle-mesh collider in game-space coordinates (`remove_ref(form_id)` removes it).
     pub fn add_static_trimesh(
         &mut self,
@@ -857,6 +886,9 @@ impl PhysWorld {
             handles.push(body);
         }
         report.bodies = handles.len();
+        if self.zones.any() && handles.iter().any(|&b| self.w.bodies[b].is_dynamic()) {
+            self.zones.events.arrived.insert(p.form_id);
+        }
         if !handles.is_empty() {
             self.mark_dirty(DirtyBy::Bodies);
         }
@@ -1032,6 +1064,30 @@ impl PhysWorld {
         self.keyframed.get(&form_id).is_some_and(|bodies| {
             bodies.iter().any(|&b| matches!(Owner::decode(self.w.bodies[b].user_data), Some(Owner::Ref { form_id: f, object: o, .. }) if f == form_id && o == object))
         })
+    }
+
+    /// The boxes about a reference's keyframed bodies as they stand now, one per collider in
+    /// the collider's own frame: a door's leaf seen from above (#9287).
+    pub fn ref_keyframed_boxes(&self, form_id: u32) -> Vec<StandingBox> {
+        let mut out = Vec::new();
+        let bodies = self.keyframed.get(&form_id).into_iter().flatten().map(|&b| &self.w.bodies[b]);
+        for (body, co) in bodies.flat_map(|b| b.colliders().iter().map(move |&c| (b, &self.w.colliders[c]))) {
+            // By the body: the collider's own position follows a posed body only at the
+            // next query or step.
+            let at = *body.position() * co.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+            let local = co.shape().compute_local_aabb();
+            let c = at.transform_point(local.center()) / self.k;
+            let half = local.half_extents() / self.k;
+            let axis = |v: Vec3| at.rotation * v;
+            let mut axes = [axis(Vec3::new(half.x, 0.0, 0.0)), axis(Vec3::new(0.0, half.y, 0.0)), axis(Vec3::new(0.0, 0.0, half.z))];
+            let tall: f32 = axes.iter().map(|a| a.z.abs()).sum();
+            // The most upright axis last: the other two are its outline from above.
+            axes.sort_by(|a, b| (a.z.abs() * b.length()).total_cmp(&(b.z.abs() * a.length())));
+            let [u, v, _] = axes;
+            let corner = |su: f32, sv: f32| [c.x + su * u.x + sv * v.x, c.y + su * u.y + sv * v.y];
+            out.push(StandingBox { corners: [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], z: (c.z - tall, c.z + tall) });
+        }
+        out
     }
 
     /// Make a reference's keyframed bodies solid or not: when not, their colliders take
@@ -1621,6 +1677,11 @@ impl PhysWorld {
         self.refs.get(&form_id).into_iter().flatten().map(|&b| body_state(&self.w.bodies[b], self.k)).collect()
     }
 
+    /// Whether a reference has any body (collision) here.
+    pub fn ref_has_body(&self, form_id: u32) -> bool {
+        self.refs.get(&form_id).is_some_and(|b| !b.is_empty())
+    }
+
     /// Angular velocity (radians a second) of each body of a reference, in object order;
     /// `None` for a body that is not dynamic (diagnostics).
     pub fn ref_spins(&self, form_id: u32) -> Vec<Option<[f32; 3]>> {
@@ -1690,6 +1751,7 @@ impl PhysWorld {
             let _span = tracing::info_span!("phys::rapier_step").entered();
             let began = crate::step_cores::begin();
             self.step_world();
+            self.cross_zones();
             self.collect_vehicle_impacts();
             crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
@@ -2072,6 +2134,7 @@ impl PhysWorld {
             solver_ms: self.solver_ms,
             step_cores: self.step_cores,
             before: self.before.clone(),
+            zones: self.zones.clone(),
             quarantined: self.quarantined.clone(),
             mod_grabs: self.mod_grabs.clone(),
             next_mod_grab: self.next_mod_grab,
@@ -2216,6 +2279,8 @@ pub struct Filter {
     pub no_terrain: bool,
     /// Ignore dynamic bodies.
     pub no_dynamic: bool,
+    /// Ignore everything but dynamic bodies (loose objects on a trap's plate).
+    pub only_dynamic: bool,
     /// Ignore every actor: characters' capsules, hit volumes and body parts, ragdolls.
     pub no_actors: bool,
     /// Ignore reference colliders on these Havok layers (`crate::layers`).
@@ -2240,6 +2305,9 @@ impl Filter {
             return false;
         }
         if self.no_dynamic && c.parent().is_some_and(|b| bodies[b].is_dynamic()) {
+            return false;
+        }
+        if self.only_dynamic && !c.parent().is_some_and(|b| bodies[b].is_dynamic()) {
             return false;
         }
         if self.no_actors && matches!(owner, Owner::Character { .. } | Owner::Actor { .. }) {
@@ -2553,7 +2621,7 @@ fn tie_key(colliders: &ColliderSet, id: u32) -> (Option<Owner>, u16) {
 }
 
 /// A single query shape (compounds are not supported as probes), scaled by `k`.
-fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShape), ConvertError> {
+pub(crate) fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShape), ConvertError> {
     let mut leaves = Vec::new();
     let mut errors = Vec::new();
     convert::leaves(shape, at, k, &mut leaves, &mut errors);

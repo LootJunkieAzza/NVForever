@@ -48,6 +48,7 @@ pub mod step_lift;
 mod tests;
 mod trace;
 
+use fnv_extender::traits::*;
 use crate::dropped;
 use crate::player::Player;
 use crate::seamless::{StageEvent, Staged};
@@ -97,6 +98,13 @@ pub struct PhysState {
     /// `None` until then: the character's position may still be a default, and the
     /// fall-through rule waits for it (#6805).
     pub placed_at: Option<[f32; 3]>,
+    /// A script moved the player within the interior they are in, with no travel
+    /// (`crate::script`, #9289): the interior safety net counts it as an arrival, as it
+    /// does a [`Travel`] (#9791). Taken by the net (`crate::player`'s `interior_net`).
+    pub moved_within: bool,
+    /// The last move of the player by a script: what made it and the feet it asked for,
+    /// for the fall-through rule's warning (#9615).
+    pub script_move: Option<(String, [f32; 3])>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -285,6 +293,8 @@ impl PhysState {
         PhysState {
             travel_serial: 0,
             placed_at: None,
+            moved_within: false,
+            script_move: None,
             world: world.into(),
             sinks_owed: false,
             stepper: Stepper::default(),
@@ -554,6 +564,12 @@ pub const NPC_MIN_HEIGHT: f32 = 2.0 * crate::blocking::MIN_RADIUS;
 /// Actors drawn shorter than this share of the player's height get a character of their
 /// own size ([`npc_params`]) [design].
 pub const NPC_SMALL_SHARE: f32 = 0.75;
+
+/// The widest an actor's body is taken to be where [`PhysState::drawn_body_fits`] looks for
+/// room for it [design: the widest clearance its ways are planned with,
+/// `fnv_ai::carry::NAV_RADIUS_MAX`, so a place its way may lead to is not refused for a
+/// width the way itself does not keep].
+pub const DRAWN_ROOM_RADIUS_MAX: f32 = 40.0;
 
 /// The character of an actor whose drawn bounds are `height` tall (`None`: not measured
 /// yet): the player's, but for an actor under [`NPC_SMALL_SHARE`] of the player's height
@@ -1309,7 +1325,7 @@ impl PhysState {
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
     }
 
-    /// The height JIP's ClampToGround puts reference `id` at (`fnv_game::nvse_jippp`;
+    /// The height JIP's ClampToGround puts reference `id` at (`fnv_extender::nvse_jippp`;
     /// docs/spec-notes/ext-jippp.md §2): the ground straight below its origin `at`, its own
     /// collision, character and hit volumes left out, as [`Self::ground_below`] finds it from
     /// [`CLAMP_LIFT`] above the origin down to [`CLAMP_REACH`] below. `cell` is the
@@ -1895,6 +1911,12 @@ impl PhysState {
     /// Add a reference's collision if it is in the world and has any (`shapes` builds it
     /// once it is known to be). Returns whether it now has collision.
     fn apply(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: impl FnOnce(&Placement) -> RefShapes) -> bool {
+        let mut shapes = Some(shapes);
+        self.apply_dyn(ctx, pl, &mut |pl| (shapes.take().unwrap())(pl))
+    }
+
+    #[inline(never)]
+    fn apply_dyn(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: &mut dyn FnMut(&Placement) -> RefShapes) -> bool {
         let counts = &mut self.stats.counts;
         let Some(pl) = pl else {
             *counts.entry("unreadable").or_default() += 1;
@@ -2070,7 +2092,9 @@ impl PhysState {
             self.animated.remove(&form_id);
             self.drawn.remove(&form_id);
             self.world.remove_ref(form_id);
-            if self.add_ref(ctx, form_id) {
+            let built = self.add_ref(ctx, form_id);
+            self.world.not_arrived(form_id);
+            if built {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
@@ -2230,6 +2254,7 @@ impl PhysState {
         if built && off {
             self.world.set_ref_keyframed_solid(id, false);
         }
+        self.world.not_arrived(id);
         self.reposes += 1;
         // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
         // rebuilds are few now (a held-back move waits for the reference to rest).
@@ -2274,6 +2299,7 @@ impl PhysState {
             self.drawn.remove(&r);
             self.world.remove_ref(r);
             let built = self.add_ref(ctx, r);
+            self.world.not_arrived(r);
             match self.built_model(r) {
                 Some(m) => info!("phys: 0x{r:08X} collides as its destruction model {m}{}", if built { "" } else { ": none now" }),
                 None => info!("phys: 0x{r:08X} collides as its base model again{}", if built { "" } else { ": none now" }),
@@ -2600,20 +2626,31 @@ impl PhysState {
                 lost.push(id);
                 continue;
             }
-            let Ok(s) = sim.get(FormId(id)) else { continue };
-            let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-            if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
-                s.pos = pos;
-                s.rot = ref_angles(&rot);
-                // Moved from where the drop put it: its way from the holder was checked.
-                s.dropped_from = None;
-                // Outdoors the reference is in the grid cell containing it (as an actor
-                // is after a teleport into a worldspace [observed, simulation.md §5]).
-                let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
-                if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
-                    s.cell = Some(FormId(cell));
+            // Compared through `peek` first, and taken for writing only when the pose
+            // differs: `World::get` counts as a change of a created item
+            // (`World::non_actor_created_gen`), and taking it for every body on every
+            // frame, resting ones too, had `dropped::sync_drawn` build its plan again on
+            // every frame (0.48 ms a frame in a loaded save, 250 plugins [observed: Tracy,
+            // `dropped::full` on 3,187 of 3,194 frames, each for that count alone]).
+            let differs = |s: &fnv_sim::world::RefState| {
+                let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
+                dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4
+            };
+            if sim.peek(FormId(id)).is_none_or(differs) {
+                let Ok(s) = sim.get(FormId(id)) else { continue };
+                if differs(s) {
+                    s.pos = pos;
+                    s.rot = ref_angles(&rot);
+                    // Moved from where the drop put it: its way from the holder was checked.
+                    s.dropped_from = None;
+                    // Outdoors the reference is in the grid cell containing it (as an actor
+                    // is after a teleport into a worldspace [observed, simulation.md §5]).
+                    let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
+                    if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
+                        s.cell = Some(FormId(cell));
+                    }
+                    moved.push(id);
                 }
-                moved.push(id);
             }
             if b.sleeping && !cb.settled {
                 cb.settled = true;
@@ -2771,6 +2808,69 @@ impl PhysState {
             fnv_phys::SpotRefused::NoSupport => NpcSpotRefused::NoSupport,
             fnv_phys::SpotRefused::NoRoom => NpcSpotRefused::NoRoom,
         })
+    }
+
+    /// Whether actor `id`'s body as drawn has room at `at`, a place on the navmesh
+    /// (issue #9290; physics.md §6.8.2) [design]. False only when it is drawn larger than
+    /// its character ([`npc_params`]: taller, or with a wider BBX, taken as at most
+    /// [`DRAWN_ROOM_RADIUS_MAX`]) and what stands there leaves no room for that. True
+    /// where it cannot be told: no character, the collision not loaded, no ground at that
+    /// height. Changes nothing.
+    pub fn drawn_body_fits(&mut self, id: u32, at: [f32; 3]) -> bool {
+        let Some(b) = self.npcs.get(&id) else { return true };
+        let own = &b.ch.params;
+        let finite = |v: Option<&f32>| v.copied().filter(|v| v.is_finite());
+        let height = finite(self.actor_heights.get(&id)).unwrap_or(own.height);
+        let radius = finite(self.actor_block_radii.get(&id)).unwrap_or(own.radius).min(DRAWN_ROOM_RADIUS_MAX).max(own.radius);
+        if (height <= own.height && radius <= own.radius) || !self.ready_near(at, NPC_SPOT_MARGIN) {
+            return true;
+        }
+        self.world.body_spot(&b.ch, radius, height, at) != Err(fnv_phys::SpotRefused::NoRoom)
+    }
+
+    /// Where actor `id` could stand beside `from` (whoever it is put beside), of the places
+    /// `spots` on the navmesh in their order [design, #9224]: the first its body could walk
+    /// to from there ([`PhysWorld::character_way`]), else the first with room for it
+    /// ([`PhysWorld::character_spot`]). Its index and the feet there. An actor with no
+    /// character is tried with the one it would get; nothing changes.
+    pub fn npc_beside(&mut self, id: u32, from: [f32; 3], spots: &[[f32; 3]]) -> Option<(usize, [f32; 3])> {
+        let spots: Vec<(usize, [f32; 3])> = spots.iter().copied().enumerate().filter(|(_, s)| self.ready_near(*s, NPC_SPOT_MARGIN)).collect();
+        let &(_, first) = spots.first()?;
+        self.npc_reach(id, from, &spots.iter().map(|s| s.1).collect::<Vec<_>>())
+            .map(|(i, feet)| (spots[i].0, feet))
+            .or_else(|| self.with_npc_character(id, first, |world, c| spots.iter().find_map(|&(i, s)| Some((i, world.character_spot(c, s).ok()?)))))
+    }
+
+    /// The first of `spots` actor `id`'s body could walk straight to from `from`
+    /// ([`PhysWorld::character_way`]), as [`PhysState::npc_beside`] tries them: its index
+    /// and the feet there. None when it could walk to none of them.
+    pub fn npc_reach(&mut self, id: u32, from: [f32; 3], spots: &[[f32; 3]]) -> Option<(usize, [f32; 3])> {
+        let spots: Vec<(usize, [f32; 3])> = spots.iter().copied().enumerate().filter(|(_, s)| self.ready_near(*s, NPC_SPOT_MARGIN)).collect();
+        let &(_, first) = spots.first()?;
+        self.with_npc_character(id, first, |world, c| spots.iter().find_map(|&(i, s)| Some((i, world.character_way(c, from, s).ok()?))))
+    }
+
+    /// [`PhysWorld::character_way`] for actor `id`'s character; `Err` with nothing in the way
+    /// where the collision is not loaded or it has no character.
+    pub fn npc_way(&mut self, id: u32, from: [f32; 3], to: [f32; 3]) -> Result<[f32; 3], Vec<fnv_phys::world::Owner>> {
+        if !self.ready_near(from, NPC_SPOT_MARGIN) || !self.ready_near(to, NPC_SPOT_MARGIN) {
+            return Err(Vec::new());
+        }
+        let Some(b) = self.npcs.get(&id) else { return Err(Vec::new()) };
+        self.world.character_way(&b.ch, from, to)
+    }
+
+    /// `ask` the world about actor `id`'s character, or about one made at `feet` for the
+    /// question alone.
+    fn with_npc_character<T>(&mut self, id: u32, feet: [f32; 3], ask: impl FnOnce(&mut PhysWorld, &Character) -> T) -> T {
+        if let Some(b) = self.npcs.get(&id) {
+            return ask(&mut self.world, &b.ch);
+        }
+        let mut c = self.world.add_character(id, npc_params(self.actor_heights.get(&id).copied()), feet);
+        c.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let out = ask(&mut self.world, &c);
+        self.world.remove_character(c);
+        out
     }
 
     /// Move actor `id`'s character to exactly `feet` (no ground search: what
@@ -3064,10 +3164,13 @@ impl PhysState {
 
     /// Put the player's character (created on first use) where an actor teleported to
     /// `feet` comes to rest: `fnv_phys`'s arrival rule, the one `fnvtool sim run` applies
-    /// (physics.md §6.2).
+    /// (physics.md §6.2) [design, #9267]. Other actors are no floor: the ray leaves out every actor's
+    /// capsule and hit volume (`no_actors`), so a script's `SetPos` into a creature's
+    /// body leaves the player where it asked instead of on top of it, and a ghosted
+    /// (`SetGhost 1`) or `tcl` actor never lifts the player either (#9267).
     pub fn arrive_player(&mut self, feet: [f32; 3]) -> Arrival {
         let params = self.player.as_ref().map_or_else(CharacterParams::default, |c| c.params);
-        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores(), no_actors: true, ..Default::default() };
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
@@ -3430,6 +3533,7 @@ fn travel(
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+    mut beside: Option<ResMut<crate::player::beside::BesideHost>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
@@ -3504,7 +3608,8 @@ fn travel(
             }
         }
     }
-    let mut arrival = phys.arrive_player(t.feet);
+    // Beside the host of a co-op game: a place the host could walk to (#9549).
+    let mut arrival = crate::player::beside::arrive(&mut phys, beside.as_deref_mut(), &t);
     if arrival.support.is_none() && installed_shell_trimesh {
         if let Some(fallback_pos) = shell_default_spawn {
             if fallback_pos != t.feet {
