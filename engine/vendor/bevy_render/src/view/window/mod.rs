@@ -355,18 +355,29 @@ pub struct SharedSurface {
     _window: RawHandleWrapper,
 }
 
+/// NVForever (2026-12-19, #8601): configuration and any pre-acquired swapchain image
+/// protected by [`SurfaceShare`]'s lock. Keeping `pre_acquired` under the same lock lets
+/// [`create_surfaces`] discard it before `configure_surface`, avoiding wgpu-core's
+/// `ConfigureSurfaceError::PreviousOutputExists` on resize, present-mode toggle, HDR switch,
+/// or outdated recovery.
+struct SurfaceShareState {
+    configuration: SurfaceConfiguration,
+    pre_acquired: Option<WgpuSurfaceTexture>,
+}
+
 /// NVForever (2026-11-09): what a window's [`SurfaceData`] shares with [`SharedSurface`]
 /// holders: the configuration as they see it, the lock they take the surface's images under,
-/// and whether one of them found the surface outdated.
+/// any pre-acquired image waiting for handoff or present (#8601), and whether one of them
+/// found the surface outdated.
 struct SurfaceShare {
-    configuration: std::sync::Mutex<SurfaceConfiguration>,
+    state: std::sync::Mutex<SurfaceShareState>,
     outdated: core::sync::atomic::AtomicBool,
 }
 
 /// The surface while [`SharedSurface::lock`] is held.
 pub struct SurfaceGuard<'a> {
     surface: &'a wgpu::Surface<'static>,
-    configuration: std::sync::MutexGuard<'a, SurfaceConfiguration>,
+    state: std::sync::MutexGuard<'a, SurfaceShareState>,
     outdated: &'a core::sync::atomic::AtomicBool,
 }
 
@@ -374,16 +385,65 @@ impl SharedSurface {
     pub fn lock(&self) -> SurfaceGuard<'_> {
         SurfaceGuard {
             surface: &self.surface,
-            configuration: self.state.configuration.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            state: self.state.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
             outdated: &self.state.outdated,
         }
+    }
+
+    /// NVForever (2026-12-19, #8601): discard any pre-acquired swapchain image under the
+    /// surface lock. Returns `true` if an image was dropped (and marks the surface outdated so
+    /// [`create_surfaces`] reconfigures it before Bevy's `prepare_windows` acquires again).
+    pub fn discard_pre_acquired(&self) -> bool {
+        self.lock().discard_pre_acquired()
     }
 }
 
 impl SurfaceGuard<'_> {
     /// The surface's format and the sRGB view of it that windows draw through.
     pub fn formats(&self) -> (TextureFormat, TextureFormat) {
-        (self.configuration.format, self.configuration.format.add_srgb_suffix())
+        (self.state.configuration.format, self.state.configuration.format.add_srgb_suffix())
+    }
+
+    /// NVForever (2026-12-19, #8601): whether the surface is already marked outdated and
+    /// waiting for [`create_surfaces`] to reconfigure it.
+    pub fn is_outdated(&self) -> bool {
+        self.outdated.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// NVForever (2026-12-19, #8601): stash a swapchain image under the surface lock so
+    /// the render thread can take it for copy+submit, the presenter can take it to present,
+    /// or [`create_surfaces`] can discard it before reconfiguring.
+    pub fn store_pre_acquired(&mut self, texture: wgpu::SurfaceTexture) {
+        self.state.pre_acquired = Some(WgpuSurfaceTexture::new(texture));
+    }
+
+    /// NVForever (2026-12-19, #8601): take any stashed swapchain image while holding the lock.
+    pub fn take_pre_acquired(&mut self) -> Option<wgpu::SurfaceTexture> {
+        self.state.pre_acquired.take().map(WgpuSurfaceTexture::into_inner)
+    }
+
+    /// NVForever (2026-12-19, #8601): drop any stashed swapchain image while holding the lock.
+    /// Returns `true` if an image was discarded and marks the surface outdated so
+    /// [`create_surfaces`] reconfigures it: on Vulkan (`wgpu-hal`'s
+    /// `NativeSwapchain::discard_texture` is a no-op), dropping an acquired image without
+    /// reconfiguring leaks the swapchain image index and leaves its binary acquire semaphore
+    /// signaled (`VUID-vkAcquireNextImageKHR-semaphore-01286`).
+    pub fn discard_pre_acquired(&mut self) -> bool {
+        if let Some(texture) = self.state.pre_acquired.take() {
+            drop(texture);
+            self.outdated.store(true, core::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// NVForever (2026-12-19, #8601): drop an already-taken swapchain image that will not be
+    /// presented and mark the surface outdated so [`create_surfaces`] reconfigures it (avoiding
+    /// Vulkan's no-op `discard_texture` image/semaphore leak).
+    pub fn discard_acquired(&mut self, image: wgpu::SurfaceTexture) {
+        drop(image);
+        self.outdated.store(true, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The next image; `None` when the window has none to give (occluded, a timeout, lost, or
@@ -567,6 +627,7 @@ pub fn extract_windows(
 
 // TODO: what lifetime should this be?
 wgpu_wrapper!(struct WgpuSurface(wgpu::Surface<'static>));
+wgpu_wrapper!(struct WgpuSurfaceTexture(wgpu::SurfaceTexture));
 
 #[derive(Component)]
 pub struct SurfaceData {
@@ -899,7 +960,10 @@ pub fn create_surfaces(
             commands.entity(entity).insert(SurfaceData {
                 surface: std::sync::Arc::new(WgpuSurface::new(surface)),
                 shared: std::sync::Arc::new(SurfaceShare {
-                    configuration: std::sync::Mutex::new(configuration.clone()),
+                    state: std::sync::Mutex::new(SurfaceShareState {
+                        configuration: configuration.clone(),
+                        pre_acquired: None,
+                    }),
                     outdated: core::sync::atomic::AtomicBool::new(false),
                 }),
                 window: handle.clone(),
@@ -965,11 +1029,14 @@ pub fn create_surfaces(
                 bevy_log::info!("hdr: window surface now {format:?} in colour space {:?} ({})", data.configuration.color_space, if hdr { "scRGB" } else { "SDR" });
             }
             // NVForever (2026-11-08): not while a thread holding the surface takes or presents.
-            let mut shared = data.shared.configuration.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut shared = data.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // NVForever (2026-12-19, #8601): drop any pre-acquired output before reconfiguring so
+            // wgpu-core never hits `ConfigureSurfaceError::PreviousOutputExists`.
+            drop(shared.pre_acquired.take());
             // NVForever (2026-11-09): cleared under the lock, which holders set it under.
             data.shared.outdated.store(false, core::sync::atomic::Ordering::Relaxed);
             render_device.configure_surface(&data.surface, &data.configuration);
-            *shared = data.configuration.clone();
+            shared.configuration = data.configuration.clone();
         }
     }
 }

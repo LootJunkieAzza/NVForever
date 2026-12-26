@@ -17,10 +17,36 @@ Code: `engine/nvforever/src/deferred_present.rs`, the row in
   and 3.92 ms in `goodsprings-day`, the largest single wait of the render span on the
   GPU-bound scene.
 - The window is instead given a [`DeferredSwapchain`] stand-in: the frame is drawn into a
-  texture of the surface's size and format, and a thread of its own locks the shared surface,
-  acquires the image, copies the stand-in into it and presents [design].
-- One frame in flight: the render thread hands the stand-in over on a `sync_channel(0)`, so
-  it waits only until the presenter has taken it, not until the image is free [design].
+  texture of the surface's size and format, while a presenter thread pre-acquires the next
+  swapchain image into `SharedSurface`'s lock-protected `pre_acquired` slot in parallel with
+  extract/prepare/record (`[design]`, #8601).
+- Strict FIFO queue ordering (`[design]`, #8601): after `render_system` submits `cmd_N`,
+  `hand_over` on the render thread waits for the presenter's pre-acquired image, encodes the
+  stand-in copy and calls `queue.submit([copy_N])` on the render thread, returns the image to
+  the lock-protected slot, and signals the presenter thread to call `present` and immediately
+  pre-acquire frame N+1. Submitting `copy_N` on the render thread guarantees
+  `cmd_N -> copy_N -> cmd_{N+1}` order on the single graphics queue; previously, submitting
+  `copy_N` on the presenter thread let `cmd_{N+1}` land ahead of `copy_N` whenever `acquire()`
+  blocked under GPU-bound VSync (`FifoRelaxed`), forcing `present_N` to wait behind `cmd_{N+1}`
+  and causing periodic ~35–46 ms frametime spikes.
+- `SPLIT` wait accounting (`[design]`, #8601): `hand_over` times only the wait for the
+  presenter's pre-acquired image signal and adds it to `perf_overlay::split::RenderSpan`
+  (`RenderSpan::add_wait`), which sums all wait segments in a render frame and commits `wait`
+  once at `render_end` (preserving the 1:1 per-frame count). When GPU/VSync backpressure
+  stalls pre-acquire, `SPLIT`'s `wait` figure reports that stall truthfully rather than
+  showing `0.0 ms`.
+- Reconfigure and shutdown safety (`[design]`, #8601): the acquired `wgpu::SurfaceTexture`
+  never leaves `SharedSurface`'s mutex (never sits in a channel or across a blocking wait).
+  `create_surfaces` discards any stashed `pre_acquired` image directly under the lock before
+  clearing `outdated` and calling `configure_surface`, preventing wgpu-core's
+  `ConfigureSurfaceError::PreviousOutputExists` on resize, present-mode change, HDR switch,
+  or outdated recovery. Any other discard of an unpresented image (format/size mismatch or
+  live shutdown) marks `outdated = true` and suppresses further worker acquires until
+  `create_surfaces` reconfigures the swapchain, avoiding Vulkan's no-op
+  `NativeSwapchain::discard_texture` image/semaphore leak
+  (`VUID-vkAcquireNextImageKHR-semaphore-01286`). Ordering `manage` before `create_surfaces`
+  lets live disable drop `Presenter`, join the worker, mark `outdated`, and reconfigure on
+  the same frame before `prepare_windows` acquires again.
 
 ## 2. The image is not touched
 
@@ -81,7 +107,10 @@ the same frame after the copy change (`target/bench/window-on-2.png`, `window-of
   marks the shared surface outdated and `need_surface_configuration` reconfigures it on the
   next frame, so the window does not freeze [documented: `window/mod.rs` `acquire`,
   `need_surface_configuration`].
-- Shutdown joins the presenter on drop, as the frame-generation presenter does.
+- Shutdown joins the presenter on drop (closing both channels and discarding any stashed
+  pre-acquired image), as the frame-generation presenter joins on drop.
+- A/B GPU measurements under both `AutoVsync` (`FifoRelaxed`) and `AutoNoVsync` after the
+  #8601 ordering fix will be filled in here once measured on the reference machine [design].
 - Not yet run in the game through the settings row (the numbers above use the test aid);
   smoke and the in-game check are in the PR that adds it [hypothesis: same behaviour with the
   row, same code path].
