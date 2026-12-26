@@ -1873,6 +1873,13 @@ power of two (`256`, `512`, `1024`, `2048`) [design], driving both the render-ta
 `textureSize`, or specifies a non-finite / `< 1` / invalid value, NVForever defaults to
 `1024` so unmodded vanilla behavior is unchanged [design].
 
+Interiors with rooms [design, #8923]: NVForever hides the rooms the player's eye does not
+see (level-design.md §3) by moving their meshes to a render layer of their own. The
+minimap's camera draws that layer too, as it looks from above: the picture had lost the
+walls and floors of every room but those in the player's view. [observed: Fallout3.esm,
+SpringvaleSchool02, the cell of the report] the cell has 7 room markers and 5 portals.
+[hypothesis] That the original's plugin draws those rooms too was not checked.
+
 Placement on wide windows [design, #5767]: the window is laid out as the HUD's other mod
 tiles, in the HUD's interface units, with `screen()` written in those units while no menu is up
 (`tiles::write_hud_screen`, §4.2's `screen()` row), so a window anchored to a corner by

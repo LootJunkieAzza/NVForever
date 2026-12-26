@@ -100,6 +100,9 @@ pub const REASON_CASUAL_MARKER: &str = "casual-marker-10";
 pub const REASON_NO_CLIPS: &str = "no-clips-for-skeleton";
 pub const REASON_NO_EVIDENCE: &str = "no-evidence";
 pub const REASON_SCRIPT: &str = "script-does-not-activate";
+/// The reference is flagged Ignored By Sandbox (XIBS): a sandbox never sees it (#7351),
+/// so no other rule is asked of it (#8893).
+pub const REASON_IGNORED_BY_SANDBOX: &str = "ignored-by-sandbox";
 
 /// The rule itself: both parts, in the order the log's reason gives them.
 pub fn decide(facts: &dyn FurnitureFacts, kind: ActorKind, skeleton: &str, base: FormId, context: Context) -> Decision {
@@ -143,6 +146,14 @@ impl Eligibility {
         };
         if self.reported.insert((actor, key)) {
             self.notes.push(Note { actor, furniture, decision, reason });
+        }
+    }
+
+    /// Tell, once per actor and piece, that a sandbox left these pieces of furniture out
+    /// for their XIBS flag. Asked with or without the assets' facts.
+    pub(crate) fn note_ignored_by_sandbox(&mut self, actor: FormId, references: impl IntoIterator<Item = FormId>) {
+        for r in references {
+            self.note(actor, r, Decision::Excluded(REASON_IGNORED_BY_SANDBOX));
         }
     }
 

@@ -3139,6 +3139,13 @@ pub(crate) fn fight(
                         want_post = Some(Post { at, kind: PostKind::Shift, run: true });
                     }
                 }
+                // At its flank place with something between it and its target, it leaves the
+                // place and closes in (#9968).
+                let flank = g.awareness.tactics.posts.get(&me).copied().filter(|p| p.kind == PostKind::Flank);
+                if want_post.is_none() && flank.is_some_and(|p| tactics::blind_flank(p.at, feet, sees, || crate::detection::clear_sight(phys.as_deref_mut(), eyes, tchest))) {
+                    t.post_dropped(clock);
+                    info!("npc combat: {name} leaves its flank place: {target_name} is behind something from there ({away:.0} units away)");
+                }
                 // Flank places for a group's gunmen not in cover.
                 // Out of reach it closes in straight, not round to a flank (§16).
                 if want_post.is_none() && !stands && mates.len() >= 2 && range_hold != Some(RangeHold::Far) && !barred(t, PostKind::Flank) {
@@ -3150,10 +3157,8 @@ pub(crate) fn fight(
                     } else if t.flank_in <= 0.0 {
                         t.flank_in = tactics::FLANK_EVERY;
                         let index = mates.iter().position(|m| *m == id).unwrap_or(0);
-                        let n = mates.iter().filter_map(|m| places.get(m)).count().max(1) as f32;
-                        let centre = mates.iter().filter_map(|m| places.get(m)).fold([0.0f32; 3], |a, p| [a[0] + p.0[0] / n, a[1] + p.0[1] / n, a[2] + p.0[2] / n]);
-                        let radius = away.min(want.0);
-                        let at = tactics::flank_point(tfeet, centre, radius, tactics::flank_turn(index));
+                        let group: Vec<V3> = mates.iter().filter_map(|m| places.get(m)).map(|p| p.0).collect();
+                        let at = tactics::flank_place(tfeet, &group, index, away.min(want.0)).unwrap_or(feet);
                         if (at[0] - feet[0]).hypot(at[1] - feet[1]) >= tactics::FLANK_MIN_MOVE {
                             if current.is_none_or(|c| (c.at[0] - at[0]).hypot(c.at[1] - at[1]) >= tactics::FLANK_MIN_MOVE) {
                                 battle.flanks += 1;
@@ -3714,6 +3719,7 @@ pub(crate) fn fight(
                                 };
                                 let mag = match timed.reload_len.filter(|_| magazine) {
                                     Some(len) => format!("has a magazine of {} and reloads in {len:.2} s", cycle.clip_size),
+                                    None if turns => format!("has no reload clip in its rig: a magazine of {} to take turns with its other body guns", cycle.clip_size),
                                     None => "has no reload clip in its rig: no magazine".to_string(),
                                 };
                                 info!("npc combat: {me_name}'s body gun {} {pace}; {mag}", ws.edid.as_deref().unwrap_or("?"));
