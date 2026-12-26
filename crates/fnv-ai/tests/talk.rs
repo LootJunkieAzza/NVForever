@@ -1580,17 +1580,23 @@ fn an_actor_in_a_fight_says_no_hello() {
     social(&mut s, near);
     assert_eq!(hellos(&s), 1, "at peace: {:?}", s.events());
     let someone_else = FormId(0xF00);
-    for (foe, state) in [(FormId::PLAYER_REF, State::Combat), (someone_else, State::Combat), (FormId::PLAYER_REF, State::Alert), (FormId::PLAYER_REF, State::Lost)] {
+    for (foe, state, moving) in [(FormId::PLAYER_REF, State::Combat, false), (someone_else, State::Combat, false), (someone_else, State::Combat, true), (FormId::PLAYER_REF, State::Alert, false), (FormId::PLAYER_REF, State::Lost, false)] {
         let mut s = sim(&f, R_STAND, far);
         s.run_social(1.0);
         let (now, t) = (s.game.time, Timers::default());
         let a = s.game.awareness.actors.entry(FormId(R_STAND)).or_default();
         a.observe(foe, &Detection { value: 5.0, band: Band::Detected, ..Default::default() }, near, now, &t);
         a.state = state;
+        let id = FormId(R_STAND);
+        let was = s.ai.agents[&id].activity;
+        if moving {
+            s.ai.agents.get_mut(&id).unwrap().activity = Activity::Travelling;
+        }
         social(&mut s, near);
         assert_eq!(hellos(&s), 0, "{state:?} against {foe}: {:?}", s.events());
         // The fight over, the player still there: no hello either.
         s.game.awareness.actors.remove(&FormId(R_STAND));
+        s.ai.agents.get_mut(&id).unwrap().activity = was;
         social(&mut s, near);
         assert_eq!(hellos(&s), 0, "right after {state:?} against {foe}: {:?}", s.events());
         // Away and back: greeted as ever.
