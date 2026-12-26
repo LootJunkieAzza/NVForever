@@ -79,7 +79,7 @@ import bevy_pbr::{
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
-@if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::wet_ground;
+@if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{wet_ground, wet_clothing};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 
@@ -128,8 +128,8 @@ import bevy_pbr::{
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
-@if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
-@if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
+@if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
+@if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
@@ -999,6 +999,11 @@ fn nif_fragment(
     in: VertexOutput,
     is_front: bool,
 ) -> FragmentOutput {
+    // The standard material keeps its displaced UV private. Use its transformed
+    // input footprint without a second parallax march.
+    @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE && VERTEX_UVS_A) let map_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+    @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE && VERTEX_UVS_A) let map_dx = dpdx(map_uv) * exp2(view.mip_bias);
+    @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE && VERTEX_UVS_A) let map_dy = dpdy(map_uv) * exp2(view.mip_bias);
     // [design, #8261's siblings] The fragment's position relative to the camera, on world
     // axes (bevy_pbr pbr_fragment.wesl `parallax_camera_relative_position`: the frag coord
     // and depth through the view's own inverse projection), for every screen derivative of
@@ -1083,8 +1088,15 @@ fn nif_fragment(
     // black bright almost to the black edge: a glow card's soft wash became a board.
     var vin = in;
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) vin.uv = in.uv + eye_shift;
+    // An additive shape's (z 2) by the power add_display takes back, so the stored value is
+    // what the display-value sum adds: the sRGB curve's straight foot near black came back as
+    // several grey levels, and a glow card ended in a step at its black outline (#9699).
     @if(VERTEX_COLORS) if surface.emissive_rule.z > 0.5 {
-        vin.color = vec4(display_to_linear(in.color.rgb), in.color.a);
+        var vertex_light = display_to_linear(in.color.rgb);
+        @if(!ADD_LINEAR) if surface.emissive_rule.z > 1.5 {
+            vertex_light = pow(max(in.color.rgb, vec3(0.0)), vec3(2.2));
+        }
+        vin.color = vec4(vertex_light, in.color.a);
     }
     @if(!TERRAIN_ANTI_TILING) var pbr_input = pbr_input_from_standard_material(vin, is_front);
     @if(TERRAIN_ANTI_TILING) var pbr_input = terrain_pbr_standard(vin, is_front, terrain_fp);
@@ -1359,8 +1371,7 @@ fn nif_fragment(
     // reads), at the unshifted coordinates; dark blue where the material has none.
     @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) pbr_view = vec3(0.0, 0.0, 0.3);
     @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE && VERTEX_UVS_A) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT) != 0u {
-        let height_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
-        pbr_view = vec3(height_texel(in.instance_index, height_uv, view.mip_bias));
+        pbr_view = vec3(height_texel(in.instance_index, map_uv, map_dx, map_dy));
     }
     @if(NVF_PBR_VIEW_AUTHORED && !PREPASS_PIPELINE) {
         let view_brightness = 0.25 + 0.75 * dot(pbr_input.material.base_color.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -1630,11 +1641,32 @@ fn nif_fragment(
             pbr_input.material.perceptual_roughness = tm.roughness;
         }
         @if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);
+        // [design] The existing outfit classification also covers non-physical views.
+        @if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE && !PIPBOY_SCREEN && !NVF_EYE && !NVF_HAIR && !NVF_SKIN_SSS) if globals.surface_weather != 0u && globals.weather_params.w > 0.0 && surface.terrain.z > 0.5 && surface.terrain.z < 2.5 {
+            pbr_input = wet_clothing(pbr_input);
+        }
         // [design] Puddles share the landscape coordinates and the live view cube.
-        @if(NVF_SURFACE_WEATHER && !FIRST_PERSON_DEPTH && !SKINNED && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.surface_weather != 0u {
+        @if(NVF_SURFACE_WEATHER && !FIRST_PERSON_DEPTH && !SKINNED && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.surface_weather != 0u && (globals.weather_params.w <= 0.0 || surface.terrain.z < 0.5) {
             var sky_weight = pbr_input.specular_occlusion;
             @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { sky_weight = reflect_occ; }
-            pbr_input = wet_ground(pbr_input, sky_weight);
+            var relief = vec2(0.0);
+            @if(VERTEX_UVS_A) if globals.weather_params.w > 0.0 && globals.weather_params.x > 0.0 && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT) != 0u {
+                relief = vec2(0.5 - height_texel(in.instance_index, map_uv, map_dx, map_dy), 1.0);
+            }
+            // [design] Only a local difference from a coarser mip provides
+            // relief. Uniform dark and uniform light textures both give zero.
+            var colour_depth = 0.0;
+            @if(VERTEX_UVS_A) if globals.weather_params.w > 0.0 && globals.weather_params.y > 0.0
+                && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT) == 0u
+                && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u
+                && all(abs((pbr_input.world_position.xz - globals.weather_grid.xy) * globals.weather_grid.z - 7.5) < vec2(7.5)) {
+                let size = vec2<f32>(base_color_size(in.instance_index));
+                let lod = log2(max(1.0, max(length(map_dx * size), length(map_dy * size))));
+                let fine = base_color_texel_level(in.instance_index, map_uv, lod).rgb;
+                let coarse = base_color_texel_level(in.instance_index, map_uv, lod + 2.0).rgb;
+                colour_depth = dot(coarse - fine, vec3(0.2126, 0.7152, 0.0722));
+            }
+            pbr_input = wet_ground(pbr_input, sky_weight, relief, colour_depth);
         }
         out.color = apply_pbr_lighting(pbr_input);
         // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
@@ -1732,8 +1764,8 @@ fn nif_fragment(
                 mask = env_mask_alpha(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
             }
             var reflection = env_cube_texel(in.instance_index, dir) * surface.env.x * mask * env_fade;
-            // × the scene light (env_how.y 2, the default for shapes without the window
-            // flag; env_scene_light above).
+            // × the scene light (env_how.y 2, the default for every shape, window shapes
+            // too since #6255 and #8583; env_scene_light above).
             if surface.env_how.y > 1.5 {
                 reflection *= env_scene_light();
             }
@@ -1749,7 +1781,8 @@ fn nif_fragment(
             // modulate by received fragment lighting (unless NVF_PLAY_DEBUG_ENV_LIGHT already
             // applied it above) and a Schlick-shaped Fresnel weight so dark satin/gunmetal
             // surfaces stay natural head-on and in shade instead of turning into bright chrome
-            // in linear HDR space, while keeping window panes (env_how.z >= 0.5) bright [design].
+            // in linear HDR space. Window shapes (env_how.z >= 0.5) skip this weight: a pane's
+            // reflection shows from its unlit side, dimmed only by the scene light [design].
             if surface.env_how.z < 0.5 {
                 let ndotv = max(dot(pbr_input.N, pbr_input.V), 0.0001);
                 let fresnel_w = select(0.18 + 0.82 * pow(1.0 - ndotv, 3.0), 0.08 + 0.92 * pow(1.0 - ndotv, 4.0), surface.env.y < 0.5);

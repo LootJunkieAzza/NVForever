@@ -126,7 +126,7 @@ on screen).
      [observed 2026-11-15, `fnvtool script decompile`].
    - Yet each companion has an OnDeath block for when it does die: Cass's (SCPT
      0x0013408C) lowers VNPCFollowers' follower count, clears `bCassHired`, shows
-     FollowerMessageDeadCass ("Cass has died.", MESG 0x00151D08), takes away her perk and
+     FollowerMessageDeadCass (MESG 0x00151D08), takes away her perk and
      sets `bCassDead` [observed: same decompile]. Its OnCombatEnd block resets her health
      and limbs while she is a teammate. None of this tests IsHardcore.
    - No GMST or global of FalloutNV.esm names teammates and essential or Hardcore
@@ -388,6 +388,15 @@ Code: `crates/fnv-game/src/unconscious.rs` (`Game::push_actor_away`, `Game::knoc
    lies down once its OnLoad block runs again.
 7. **Searching**: activating an actor that lies pushed down opens its inventory, as a
    corpse's does, until it begins to get up [documented: §5.1].
+8. **Co-op** [design, #9276]: a guest's game runs no script of the host's actors, so the
+   host sends each guest the actors near it that SetUnconscious holds in its game (the
+   Vault 22 Spore Carriers, set unconscious OnLoad by SCPT 0x000E60E9 [observed: the
+   issue's host log]) and those its compass gives no mark; the guest sets the same flag on
+   its copies and leaves those off its compass (`engine/nvforever/src/coop/out_cold.rs`,
+   docs/design/coop-net-core.md). An actor going out cold also ends the fidget or calm
+   idle it was playing (`idles.rs`), which on the guest started before the host's word
+   came; not its standing look, which is the powered-down pose of one only set
+   unconscious (#9167).
 
 ### 5.3 On screen
 

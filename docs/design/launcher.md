@@ -29,7 +29,7 @@ Graphics, the launcher on High performance [design].
   notes). The last list is kept in the home's cache folder (`launcher-news.json`) for offline
   starts. "Fetch news" (`[Launcher] News=0/1`) turns every request off.
 - **Settings**: the game's own menu, never a copy that can drift [design: owner 2026-11-16]:
-  four of the game's tabs, **Gameplay, Display, Graphics and Tweaks** (`src/catalog.rs`
+  the game's tabs **Gameplay, Display, Graphics, Co-op and Tweaks** (`src/catalog.rs`
   `LAUNCHER_TABS`; Audio, Controls, NVF Features and Debug are set in the game only, owner
   2026-11-16), with the same categories and rows in the same order, the Tweaks tab's
   groups too (as "Group › Category" headings). The game writes its page beside the INI at every start
@@ -338,7 +338,10 @@ Graphics, the launcher on High performance [design].
   the process, one reads its stderr to the end (so the game never blocks on the pipe), and
   the window only polls, never waits. A game that ended for a lost graphics device (the
   engine's own log lines for it, or a crash report it wrote since the start) is said as a
-  graphics driver error, in our own words. A program the game started that keeps the pipe
+  graphics driver error, in our own words; one that crashed inside an overlay another program
+  put into it (ReShade, RivaTuner, GPU Tweak III) names it and says what to do (#9767); one that
+  ended with `0xC0000006` says that a file could not be read back from the disk and to check
+  the drive (#9936). A program the game started that keeps the pipe
   open delays the end by at most 2 s. While only the game runs the window is not woken
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
@@ -452,7 +455,10 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   the archive and the list to this project is their address: both must be files of that very
   release of this repository, named as the asset is
   (`https://github.com/LootJunkieAzza/NVForever/releases/download/<tag>/<asset name>`,
-  `update::fetchable`), or the update is refused.
+  `update::fetchable`), or the update is refused. The same address under `Forever-Engine/NVForever`
+  is taken too: the repository is to move to that organisation (#9647), and GitHub then
+  redirects the release list but names the files in it under the new owner
+  [observed: spf13/hugo, now gohugoio/hugo, 2026-12-22].
 - **Staging.** `<cache>/updates/<tag>/` in NVForever's cache folder (`EngineHome::cache`, the
   local data folder on Windows): `<archive>.part` while it downloads, the archive once checked
   (a second Update now with a checked archive there skips the download), `unpacked/`. The

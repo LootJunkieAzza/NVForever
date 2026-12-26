@@ -12,13 +12,15 @@
 //!
 //! Safety nets ([`safe`]): an interior start or door destination with nothing under it
 //! moves to the nearest door arrival into the cell; a player who falls out of an
-//! interior's geometry goes back to where they last stood. Test aid
+//! interior's geometry goes back to where they last stood; a guest put beside the host of a
+//! co-op game goes to the host's spot first ([`beside`]). Test aid
 //! `NVF_PLAY_TEST_NEAR=<reference FormID, hex, or its editor id>`: start on a standing spot from which that
 //! reference can be activated, looking at it.
 
 mod jump_event;
 #[cfg(test)]
 mod root_motion_tests;
+pub mod beside;
 pub mod safe;
 
 #[cfg(test)]
@@ -572,6 +574,7 @@ impl Plugin for PlayerPlugin {
             .init_resource::<Controls>()
             .init_resource::<Status>()
             .init_resource::<Net>()
+            .init_resource::<beside::BesideHost>()
             .init_resource::<PlayerControl>()
             .init_resource::<crate::control::ControlLocks>()
             .init_resource::<crate::control::LockStats>()
@@ -583,6 +586,7 @@ impl Plugin for PlayerPlugin {
             .init_resource::<NoClip>()
             .insert_resource(NearAid::from_env())
             .add_systems(Startup, (init_player, crate::control::init_settings))
+            .add_systems(PreUpdate, crate::control::init_settings.run_if(crate::sim::settings_changed))
             .add_systems(Update, (grab_cursor, read_input, crate::control::read_controls, mouse_look).chain().in_set(PlaySet::Input))
             .init_resource::<LookTurn>()
             // A hand-over to the scripts: after the scripts' moves, before they run (#7899).
@@ -633,7 +637,7 @@ impl Plugin for PlayerPlugin {
             switch(
                 "advanced-movement",
                 "Global Toggle",
-                "On: the switches below shape how your character, view and weapon move. Off: none of them acts, as in the original; each keeps its own choice.",
+                "On: the movement switches below act. Off: they don't, as in the original, and each keeps its own choice. Weapon Inertia and Advanced Recoil go by their own switches alone.",
                 "--no-advanced-movement",
                 |w| w.resource::<Inertia>().advanced,
                 |w, on| w.resource_mut::<Inertia>().advanced = on,
@@ -683,6 +687,9 @@ impl Plugin for PlayerPlugin {
         ] {
             crate::settings::add_setting(app, s);
         }
+        // A Global Toggle saved off from before Advanced Recoil and Weapon Inertia went by their
+        // own switches alone keeps both off (#9744).
+        crate::settings::add_ini_migration(app, crate::settings_layout::GLOBAL_TOGGLE_KEY, crate::settings::with_freed_rows);
         // Under the Global Toggle: how heavy all of it is [design: the owner, 2026-11-15,
         // "add it as Movement Weight under the global toggle ... a dropdown with 25-100%"].
         crate::settings::add_choice_list(
@@ -865,7 +872,7 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
         (feet, heading) = (spot.feet, spot.heading);
     }
     commands.insert_resource(Player { heading, pitch: d.pitch_deg.to_radians(), eye_height: EYE_HEIGHT, feet, body_eye: None, body_view: None, placed: None });
-    let settings = MoveSpeeds::from_settings(sim.forms.setting_f32("fMoveBaseSpeed"), sim.forms.setting_f32("fMoveRunMult"));
+    let settings = MoveSpeeds::from_settings(sim.world.setting_f32("fMoveBaseSpeed"), sim.world.setting_f32("fMoveRunMult"));
     let speeds = MoveSpeeds::OBSERVED;
     info!(
         "player speeds: walk {:.1}, run {:.0} units/s (measured in game; fMoveBaseSpeed and fMoveRunMult give {:.0} and {:.0})",
@@ -1245,6 +1252,7 @@ type StepSettings<'w> = (
     Option<ResMut<'w, PlayerControl>>,
     Option<Res<'w, crate::coop_hold::CoopHold>>,
     Option<Res<'w, crate::phys::deferred::PhysStepOffChain>>,
+    Option<Res<'w, crate::control::ControlSettings>>,
 );
 
 /// What slows or speeds the player's steps: crippled legs, a two-handed weapon's run, the
@@ -1803,10 +1811,10 @@ impl NearAid {
 #[derive(Resource, Default)]
 struct Net {
     /// Where the character last stood on something, in the current space (cleared by
-    /// `Travel` and a seamless door's `PlaceSwap`).
+    /// `Travel`, a seamless door's `PlaceSwap` and a script's move within the interior).
     last_grounded: Option<[f32; 3]>,
-    /// A `Travel` or a seamless crossing arrived: check its destination once the character
-    /// is there.
+    /// A `Travel`, a seamless crossing or a script's move within the interior arrived:
+    /// check its destination once the character is there.
     check_arrival: bool,
     /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
     floor: Option<(u32, usize, Option<f32>)>,
@@ -1858,6 +1866,9 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// #5771) is an arrival as a travel is: where the player stood was the place left's, at its
 /// coordinates, and is forgotten. The crossing's swap comes at the end of the frame's
 /// physics, so it is read here in the next frame, before that frame's step [design, #5771].
+/// A script's move within the interior (`PhysState::moved_within`) is an arrival too: where
+/// the player stood before it is not where a fall at its target goes back to (#9791).
+#[allow(clippy::too_many_arguments)]
 fn interior_net(
     (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
@@ -1866,8 +1877,18 @@ fn interior_net(
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
+    mut beside: Option<ResMut<beside::BesideHost>>,
 ) {
-    if travel.read().count() + swaps.read().count() > 0 {
+    // Taken whatever else arrived, so that none is left for a later place.
+    let within = std::mem::take(&mut phys.moved_within);
+    let swapped = swaps.read().count() > 0;
+    if swapped || within {
+        // A door walked through, or a script's move: no longer where the host was joined.
+        if let Some(b) = beside.as_mut() {
+            b.arrived_by = None;
+        }
+    }
+    if travel.read().count() > 0 || swapped || within {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -1887,7 +1908,13 @@ fn interior_net(
     if std::mem::take(&mut net.check_arrival) {
         let h = safe::params(&phys).height;
         if phys.ground_below(feet, h / 2.0, 100_000.0).is_none() {
-            if let Some((spot, at)) = rescue(&mut phys, &sim, cell, feet, "the door's destination has nothing under it") {
+            let host = beside.as_ref().and_then(|b| b.arrived_by);
+            if let Some(at) = host.and_then(|h| beside::back_to_host(&mut phys, cell, h, feet, beside::WHY)) {
+                player.feet = at;
+                return;
+            }
+            let why = if host.is_some() { beside::WHY } else { "the door's destination has nothing under it" };
+            if let Some((spot, at)) = rescue(&mut phys, &sim, cell, feet, why) {
                 (player.feet, player.heading) = (at, spot.heading);
             }
             return;
@@ -1918,6 +1945,11 @@ fn interior_net(
         }
         None => {
             let why = format!("player fell out of the interior (lowest collision z {floor:.0})");
+            let host = beside.as_ref().and_then(|b| b.arrived_by);
+            if let Some(at) = host.and_then(|h| beside::back_to_host(&mut phys, cell, h, feet, &why)) {
+                player.feet = at;
+                return;
+            }
             let found = if net.hopeless == Some(cell) { None } else { rescue(&mut phys, &sim, cell, feet, &why) };
             match found {
                 Some((spot, at)) => (player.feet, player.heading) = (at, spot.heading),
@@ -1935,7 +1967,7 @@ fn interior_net(
 
 /// Below the terrain by this much the character has fallen through [engineering choice]:
 /// it is put back on the ground (logged as a warning).
-const FELL_THROUGH: f32 = 1000.0;
+pub(crate) const FELL_THROUGH: f32 = 1000.0;
 
 /// Within this many units of the worldspace's origin on both axes a position is taken for
 /// a default (an unset `[0; 3]` with something added), not a place [engineering choice,
@@ -1974,6 +2006,12 @@ pub(crate) fn fall_rule(feet: [f32; 3], terrain: Option<f32>, placed: Option<[f3
         return FallRule::BackToPlaced(placed, t);
     }
     FallRule::Ground(t)
+}
+
+/// What the fall-through warning says of the last move of the player by a script, so a fall
+/// from a round height names what put the player there (#9615).
+fn script_move_text(last: Option<&(String, [f32; 3])>) -> String {
+    last.map_or_else(String::new, |(by, to)| format!("; the last scripted move put the player at ({:.0}, {:.0}, {:.0}): {by}", to[0], to[1], to[2]))
 }
 
 /// Optional `sneak-bounding-box` setting (#3845): shrink crouch collider height for the
@@ -2055,9 +2093,10 @@ fn step(
     (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
     (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
-    (tweaks, mut control, hold, off_chain): StepSettings,
+    (tweaks, mut control, hold, off_chain, control_settings): StepSettings,
     mut jump_events: jump_event::JumpEvents,
 ) {
+    let _timed = crate::waits::PHYSICS.enter();
     // Owed by the last frame's step off the chain and not settled since (an app without
     // `crate::phys::settle_created`): before anything moves.
     if phys.sinks_owed {
@@ -2242,7 +2281,7 @@ fn step(
     match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
         FallRule::Stay => {}
         FallRule::Ground(t) => {
-            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
+            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground{}", feet[0], feet[1], feet[2], script_move_text(phys.script_move.as_ref()));
             phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
         }
         FallRule::BackToPlaced(at, t) => {
@@ -2353,6 +2392,8 @@ fn step(
             let k = k * reload_pace.as_deref().map_or(1.0, |p| p.0);
             // Speed Mult and the body armour's class, as people's (`StatSpeed`).
             let k = k * stat_pace.as_deref().map_or(1.0, |p| p.0);
+            // `fMoveSneakMult` as a script changed it (#9723): `velocity` has the masters' value.
+            let k = if intent.sneak { k * control_settings.as_deref().map_or(1.0, |s| s.sneak_share()) } else { k };
             // The player's tweak: wading slows the player, the deeper the more [design: docs/design/tweaks.md].
             let wade = tweaks.as_deref().map_or(1.0, |t| t.wading_pace);
             let k = if wade < 1.0 && !c.swimming {
@@ -2967,6 +3008,15 @@ mod tests {
         assert!(!writes_sim_pose(false, false, true), "a door's travel waiting: the game's place stays");
         assert!(writes_sim_pose(true, false, true), "the character moved (the travel went out): written");
         assert!(writes_sim_pose(true, true, false));
+    }
+
+    /// #9615: the warning names the script that last moved the player, and says nothing of
+    /// one when no script did.
+    #[test]
+    fn the_fall_warning_names_the_last_scripted_move() {
+        assert_eq!(script_move_text(None), "");
+        let last = ("SetPos in Test.esp|TestSCRIPT".to_string(), [-69_798.2, 4024.0, -26_000.0]);
+        assert_eq!(script_move_text(Some(&last)), "; the last scripted move put the player at (-69798, 4024, -26000): SetPos in Test.esp|TestSCRIPT");
     }
 
     #[test]
@@ -4136,5 +4186,80 @@ mod tests {
         app.update();
         let net = app.world().resource::<Net>();
         assert_eq!((net.last_grounded, net.check_arrival), (None, true));
+    }
+
+    /// #9791: a script's move within the interior to a spot with no floor. Where the player
+    /// stood before it is forgotten, so the net does not bring them back there from the fall;
+    /// they are caught under the target (this made-up cell has nowhere else to stand).
+    #[test]
+    fn a_scripts_move_within_the_interior_is_an_arrival_for_the_net() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        // How the player ends up after a fall at a target 2,000 units past the only floor.
+        let falls_to = |moved_within: bool| {
+            let mut phys = PhysState::default();
+            phys.space = Space::Interior(7);
+            let cell = phys.cell_at([0.0; 3]);
+            phys.cells.insert(cell, Default::default());
+            assert!(phys.world.add_static_box(0x10, [0.0, 0.0, -10.0], [200.0, 200.0, 10.0]));
+            let stood = phys.arrive_player([0.0, 0.0, 1.0]).feet;
+            phys.player.as_mut().unwrap().grounded = true;
+            let mut app = App::new();
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+                .insert_resource(Net::default())
+                .insert_resource(phys)
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: stood, body_eye: None, body_view: None, placed: None })
+                .insert_resource(NoClip(false))
+                .add_message::<Travel>()
+                .add_message::<crate::seamless::PlaceSwap>()
+                .add_systems(Update, interior_net);
+            app.update();
+            assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood));
+            let mut phys = app.world_mut().resource_mut::<PhysState>();
+            phys.arrive_player([2000.0, 0.0, 1.0]);
+            phys.moved_within = moved_within;
+            app.update();
+            assert!(!app.world().resource::<PhysState>().moved_within, "taken once");
+            app.world_mut().resource_mut::<PhysState>().arrive_player([2000.0, 0.0, -400.0]);
+            app.update();
+            app.world().resource::<Player>().feet
+        };
+        assert!(falls_to(true)[0] > 1900.0, "caught at the target");
+        assert!(falls_to(false)[0].abs() < 1.0, "a plain fall still goes back to where they stood");
+    }
+
+    /// #9549: a co-op guest put beside the host with nothing under it goes to the host's
+    /// spot, not to a marker of the cell.
+    #[test]
+    fn the_interior_net_takes_a_joining_guest_to_the_hosts_spot() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        let (host, outside) = ([500.0, 0.0, 0.0], [572.0, 0.0, 0.0]);
+        for joined in [true, false] {
+            let mut phys = PhysState::default();
+            phys.space = Space::Interior(7);
+            phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), default());
+            assert!(phys.world.add_static_box(0x100, [500.0, 0.0, -10.0], [40.0, 40.0, 10.0]));
+            phys.place_player(outside, 60.0, 200.0);
+            let mut app = App::new();
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+                .insert_resource(Net { check_arrival: true, ..default() })
+                .insert_resource(phys)
+                .insert_resource(beside::BesideHost::arrived(joined.then_some(host)))
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: outside, body_eye: None, body_view: None, placed: None })
+                .insert_resource(NoClip(false))
+                .add_message::<Travel>()
+                .add_message::<crate::seamless::PlaceSwap>()
+                .add_systems(Update, interior_net);
+            app.update();
+            let feet = app.world().resource::<Player>().feet;
+            assert_eq!(feet[0], if joined { host[0] } else { outside[0] }, "joined: {joined}");
+        }
     }
 }
