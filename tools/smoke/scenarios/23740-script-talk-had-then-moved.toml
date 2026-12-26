@@ -1,0 +1,17 @@
+[[scenario]]
+name = "script-talk-had-then-moved"
+source = "issue #10009 (player report): ED-E's log played again at each door: a script Dialogue package whose talk was had began afresh when its actor was moved (docs/spec-notes/packages.md §3)"
+note = "Base game only: a Goodsprings settler 200 units off is given ED-E's package (EDEDialoguePackage02) by script, talks once, and is then moved by MoveTo every few seconds, which the AI takes as it does a door (Ai::relocate). Before the fix the talk began again after a move inside the 14.4 s the finished package stays."
+areas = ["ai", "packages", "dialogue"]
+paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/tests/talk/package_talks.rs", "crates/fnv-game/src/ai.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:GoodspringsSettler01Ref:player:200:0:0,4:call:GoodspringsSettler01Ref:AddScriptPackage:EDEDialoguePackage02,10:moveto:GoodspringsSettler01Ref:player:200:0:0,14:moveto:GoodspringsSettler01Ref:player:200:0:0,18:moveto:GoodspringsSettler01Ref:player:200:0:0,22:moveto:GoodspringsSettler01Ref:player:200:0:0,26:moveto:GoodspringsSettler01Ref:player:200:0:0" }
+args = ["--cell", "Goodsprings", "--pos=-71400,3600,8352", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "GoodspringsSettler01Ref"]
+run_seconds = 50
+expect = [
+  { re = 'GoodspringsSettler01Ref: starts a conversation with .*\(EDEDialoguePackage02\)', count = 1, label = "one talk, whatever moves its actor" },
+  { re = 'GoodspringsSettler01Ref: has talked \(EDEDialoguePackage02\)', count = 1, label = "the package's goal is met once" },
+]
+order = [[
+  { re = 'GoodspringsSettler01Ref: has talked \(EDEDialoguePackage02\)', label = "it has talked" },
+  { re = 'GoodspringsSettler01Ref: put at .* by a script \(MoveTo\)', label = "it is moved after the talk" },
+]]
