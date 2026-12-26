@@ -409,7 +409,9 @@ pub enum AiEvent {
     /// A Follow or Accompany package: it sets off after `target`, `away` units from it
     /// (`None`: in another space), a way of `length` units through `doors`. Again on its
     /// way when a new plan goes through other load doors than the last one said (#9509).
-    Follow { package: FormId, target: FormId, away: Option<f32>, length: f32, doors: Vec<FormId>, running: bool },
+    /// `speed`: what it sets off at, game units per second, the catch-up share in it
+    /// ([`catch_up`], #9312).
+    Follow { package: FormId, target: FormId, away: Option<f32>, length: f32, doors: Vec<FormId>, running: bool, speed: f32 },
     /// A follower went through `door` and came straight back by the door beyond it, while
     /// `target` never left the space it is in again: `door` is left out of its ways here
     /// until `target` leaves this space ([`Ai::follow_passed`], #9509).
@@ -3189,8 +3191,8 @@ impl Ai {
                 // starts fresh.
                 a.follow_no_way = None;
                 if first {
-                    let away = away.is_finite().then_some(away);
-                    self.log(game, actor, AiEvent::Follow { package, target: f.target, away, length, doors, running });
+                    let (away, speed) = (away.is_finite().then_some(away), a.walker.speed);
+                    self.log(game, actor, AiEvent::Follow { package, target: f.target, away, length, doors, running, speed });
                 }
             }
             Err(e) => {

@@ -1535,7 +1535,7 @@ const FIRST_STEPS_SECONDS: f32 = 1.0;
 /// The walk and run frames of an actor in its first [`FIRST_STEPS_SECONDS`] drawn after
 /// a script created it (PlaceAtMe), enabled it or put it somewhere (MoveTo,
 /// MoveToMarkerWithFade): it fades in meanwhile, and its package's gait holds from its
-/// first frame (#1473). Logged at the end when it moved: `ai [hh:mm] <label>: first
+/// first frame (#1473). Also after it came through a load door by itself (#9312). Logged at the end when it moved: `ai [hh:mm] <label>: first
 /// second drawn after <why>: <n> walk frames, <n> run frames (walker at <s> units/s, drawn
 /// up to <s>)`.
 struct FirstSteps {
@@ -4503,6 +4503,11 @@ impl Core {
             if matches!(e.event, AiEvent::DoorWaitCancelled { .. }) {
                 r.waiting = None;
             }
+            // How it walks as it comes out, for a follower catching up most of all (#9312).
+            if matches!(e.event, AiEvent::Door { .. }) && !quiet {
+                let child = game.actor_race(e.actor).is_some_and(|race| game.data.child_races.contains(&race));
+                r.first_steps = Some(FirstSteps::new(if child { "its way through a load door (a child)" } else { "its way through a load door" }));
+            }
             // Named residents in full; the crowd of `all` only when it sets off or fails.
             let is_info = r.named
                 || game.is_teammate(e.actor)
@@ -4907,8 +4912,8 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             if *reached { "has walked up to" } else { "gets no nearer to" },
             line.map_or(" (nothing to say)".to_string(), |l| format!(", line {l}"))
         ),
-        AiEvent::Follow { package, target, away, length, doors, running } => format!(
-            "{} after {} ({}): {}{length:.0} units to go, {} doors",
+        AiEvent::Follow { package, target, away, length, doors, running, speed } => format!(
+            "{} after {} ({}): {}{length:.0} units to go, {} doors, at {speed:.0} units/s",
             if *running { "runs" } else { "walks" },
             n(target),
             n(package),
