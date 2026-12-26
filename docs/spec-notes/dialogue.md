@@ -1012,8 +1012,10 @@ All of it is in `GameSnapshot`.
 - **Leaving** (`Game::end_dialogue`). The line being said is cut without its end result
   [hypothesis]. When the game lets the player leave is the screen's business (D4:
   docs/design/dialogue-play.md §2).
+- **Between responses** a pause of 0.5 s [hypothesis, #9017; voice.md §8 "The pause
+  between responses", observer check 9017-pause-between-responses]; none after the last.
 - **Skipping** (`Game::skip_response`, added for the screen). The response being said
-  ends at once: the next response of the line starts, and after the last one the line
+  ends at once, with the pause after it: the next response of the line starts, and after the last one the line
   ends exactly as a line said to the end (end result, Add Topics, Goodbye, follow-ups,
   choices) [hypothesis: skipping only shortens a line; the other reading, a skipped
   line running no end script as a cut line does, would stop every quest whose stages

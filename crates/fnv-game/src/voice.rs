@@ -20,6 +20,34 @@ pub const PLACEHOLDER_SECONDS: f64 = 0.25;
 /// [design] Silent pilot responses persist across several 60 Hz simulation ticks.
 const SILENT_PILOT_SECONDS: f64 = 0.05;
 
+/// The silence after each response of a line but the last, before the next response
+/// starts (#9017) [hypothesis: half a second, a player's estimate of the original's pause
+/// (player report R-A3UAR43W: "a subtle half a second (ish) pause"); no game setting in the
+/// load order is known to give it; observer check 9017-pause-between-responses]. A skip
+/// (`Game::skip_response`) passes over it with the response.
+pub const RESPONSE_PAUSE_SECONDS: f64 = 0.5;
+
+/// Which response (position in the order said) of a line is being said `elapsed` seconds
+/// into it, the responses lasting `lengths` (in that order) one after another with `pause`
+/// after each but the last ([`RESPONSE_PAUSE_SECONDS`]): a response keeps its place
+/// through the pause after it.
+pub fn response_at(lengths: &[f64], pause: f64, elapsed: f64) -> usize {
+    let mut end = 0.0;
+    for (i, &l) in lengths.iter().enumerate() {
+        end += l + pause;
+        if elapsed < end {
+            return i;
+        }
+    }
+    lengths.len().saturating_sub(1)
+}
+
+/// How long responses of `lengths` (in the order said) last together, with `pause` between
+/// each two ([`RESPONSE_PAUSE_SECONDS`]).
+pub fn said_seconds(lengths: &[f64], pause: f64) -> f64 {
+    lengths.iter().sum::<f64>() + pause * lengths.len().saturating_sub(1) as f64
+}
+
 /// Whether a voice file of `sound` seconds is a placeholder for a response of `chars`
 /// characters ([`PLACEHOLDER_SHARE`]).
 pub fn is_placeholder(sound: f64, chars: usize) -> bool {
@@ -107,6 +135,26 @@ impl Game<'_> {
         }
     }
 
+    /// The silence between two responses of a line ([`RESPONSE_PAUSE_SECONDS`]); none in
+    /// a silent pilot run, whose responses are shortened too [design].
+    pub fn response_pause(&self) -> f64 {
+        if self.cfg.fast_silent_voice {
+            0.0
+        } else {
+            RESPONSE_PAUSE_SECONDS
+        }
+    }
+
+    /// The time a line still takes after the response at `position` (in the order said)
+    /// and the pause that follows it: the later responses with the pauses between them
+    /// ([`said_seconds`]).
+    pub fn seconds_after_response(&self, speaker: FormId, info: FormId, position: usize) -> f64 {
+        let Some(order) = self.dialogue_view().info(&info).map(|d| d.response_order()) else { return 0.0 };
+        let lengths = self.response_lengths(speaker, info);
+        let later: Vec<f64> = order.iter().skip(position + 1).map(|&r| lengths.get(r).copied().unwrap_or(0.0)).collect();
+        said_seconds(&later, self.response_pause())
+    }
+
     /// The length of each response of a line, in record order. A line without responses
     /// lasts as one empty response does ([`Game::line_seconds`] is their sum).
     pub fn response_lengths(&self, speaker: FormId, info: FormId) -> Vec<f64> {
@@ -173,6 +221,30 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_follow_one_another_with_a_pause_between() {
+        let l = [2.0, 3.0, 1.5];
+        // No pause: each response for its own length.
+        assert_eq!(response_at(&l, 0.0, 0.0), 0);
+        assert_eq!(response_at(&l, 0.0, 1.99), 0);
+        assert_eq!(response_at(&l, 0.0, 2.0), 1);
+        assert_eq!(response_at(&l, 0.0, 4.99), 1);
+        assert_eq!(response_at(&l, 0.0, 5.0), 2);
+        // With the pause (#9017) a response keeps its place through the silence after it.
+        let p = RESPONSE_PAUSE_SECONDS;
+        assert_eq!(response_at(&l, p, 2.0 + p - 0.01), 0);
+        assert_eq!(response_at(&l, p, 2.0 + p), 1);
+        assert_eq!(response_at(&l, p, 5.0 + 2.0 * p - 0.01), 1);
+        assert_eq!(response_at(&l, p, 5.0 + 2.0 * p), 2);
+        // Past the end (the last frame of a line): the last response.
+        assert_eq!(response_at(&l, p, 99.0), 2);
+        assert_eq!(response_at(&[], p, 1.0), 0);
+        // Three responses, two pauses; one response, none.
+        assert_eq!(said_seconds(&l, p), 6.5 + 2.0 * p);
+        assert_eq!(said_seconds(&[2.0], p), 2.0);
+        assert_eq!(said_seconds(&[], p), 0.0);
+    }
 
     #[test]
     fn a_placeholder_file_gives_way_to_the_text() {

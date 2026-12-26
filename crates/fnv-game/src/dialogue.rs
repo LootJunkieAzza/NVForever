@@ -664,14 +664,25 @@ impl<'a> Game<'a> {
         self.response_seconds_voiced(crate::functions::base_of(self, speaker), self.speaker_voice_base(speaker), info, response)
     }
 
-    /// Seconds a whole line lasts: its responses one after another; a line without
-    /// responses lasts as long as an empty response.
+    /// Seconds a whole line lasts: its responses one after another, with a pause between
+    /// each two ([`Game::response_pause`], #9017); a line without responses lasts as long
+    /// as an empty response.
     pub fn line_seconds(&self, speaker: FormId, info: FormId) -> f64 {
         let n = self.dialogue_view().info(&info).map_or(0, |d| d.responses.len());
         if n == 0 {
             return self.response_seconds(speaker, info, 0);
         }
-        (0..n).map(|r| self.response_seconds(speaker, info, r)).sum()
+        let lengths: Vec<f64> = (0..n).map(|r| self.response_seconds(speaker, info, r)).collect();
+        crate::voice::said_seconds(&lengths, self.response_pause())
+    }
+
+    /// How long the response at `position` (in the order said) of a line holds the line:
+    /// its own length, and the pause after it when another response follows
+    /// ([`Game::response_pause`], #9017).
+    fn response_slot(&self, speaker: FormId, info: FormId, order: &[usize], position: usize) -> f64 {
+        let Some(&r) = order.get(position) else { return 0.0 };
+        let pause = if position + 1 < order.len() { self.response_pause() } else { 0.0 };
+        self.response_seconds(speaker, info, r) + pause
     }
 
     // ---- conversations -------------------------------------------------------------
@@ -931,11 +942,8 @@ impl<'a> Game<'a> {
         self.mark_said(actor, info, true);
         let order = def.response_order();
         let seconds = self.line_seconds(actor, info);
-        let first = if skip == 0 {
-            order.first().map_or(seconds, |&r| self.response_seconds(actor, info, r))
-        } else {
-            order.get(skip).map_or(0.0, |&r| self.response_seconds(actor, info, r))
-        };
+        // The response's own time and the pause after it, when another follows (#9017).
+        let first = if skip == 0 && order.is_empty() { seconds } else { self.response_slot(actor, info, &order, skip) };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
         self.last_line_said = Some(info);
@@ -1134,8 +1142,8 @@ impl<'a> Game<'a> {
         while line.remaining <= 1e-9 {
             line.response += 1;
             match order.get(line.response) {
-                Some(&r) => {
-                    line.remaining += self.response_seconds(actor, line.info, r);
+                Some(_) => {
+                    line.remaining += self.response_slot(actor, line.info, &order, line.response);
                     // Response callbacks can query or change the active line.
                     if let Some(c) = self.dialogue.as_mut() {
                         c.line = Some(line.clone());
@@ -2035,8 +2043,7 @@ impl<'a> Game<'a> {
             return;
         }
         let Some(line) = c.line.take() else { return };
-        let lengths = self.response_lengths(actor, info);
-        let later: f64 = def.response_order().iter().skip(line.response + 1).map(|&r| lengths.get(r).copied().unwrap_or(0.0)).sum();
+        let later = self.seconds_after_response(actor, info, line.response);
         self.speech.push(Speech {
             speaker: actor,
             target: Some(FormId::PLAYER_REF),

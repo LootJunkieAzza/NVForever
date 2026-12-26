@@ -24,6 +24,8 @@ mod sonic_emitter_scene;
 mod chosen_topic_chain;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
+#[path = "dialogue/response_pause.rs"]
+mod response_pause;
 #[path = "dialogue/unsaid_say_to.rs"]
 mod unsaid_say_to;
 
@@ -1079,13 +1081,15 @@ fn a_line_runs_its_begin_script_says_its_responses_in_order_and_runs_its_end_scr
     // ("Second.", number 1, emotion 5): stored order, not number order (#6461).
     assert_eq!(g.dialogue_emotion(actor()), 3);
     let f0 = g.frame;
-    let first = fnv_game::game::fitted_seconds(5);
+    // The second begins after the first and the pause after it (#9017).
+    let first = fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS;
     g.frames((first * 60.0) as u64 + 2);
     assert_eq!(g.dialogue_emotion(actor()), 5);
     assert_eq!(out(&g), 1.0);
     listen(&mut g);
-    // The line lasted as long as its two responses (1.1 s + 1/16 s per character each).
-    let want = (fnv_game::game::fitted_seconds(5) + fnv_game::game::fitted_seconds(7)) * 60.0;
+    // The line lasted as long as its two responses (1.1 s + 1/16 s per character each)
+    // and the pause between them (#9017).
+    let want = (fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS + fnv_game::game::fitted_seconds(7)) * 60.0;
     assert_eq!(g.line_seconds(actor(), FormId(A_FIRST)) * 60.0, want);
     assert!(((g.frame - f0) as f64 - want).abs() <= 2.0, "{} frames for {want}", g.frame - f0);
     assert_eq!(out(&g), 2.0);
@@ -2648,8 +2652,8 @@ fn a_goodbye_whose_begin_script_makes_its_speaker_say_a_line_stays_in_the_conver
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { info, cut: true, .. } if info == FormId(B_ASK))));
 }
 
-/// A farewell of two responses lasts as long as both together, as the line would have
-/// in the conversation.
+/// A farewell of two responses lasts as long as both together and the pause between
+/// them (#9017), as the line would have in the conversation.
 #[test]
 fn a_two_response_farewell_lasts_as_long_as_both_responses() {
     let mut f = fixture();
@@ -2661,7 +2665,7 @@ fn a_two_response_farewell_lasts_as_long_as_both_responses() {
     listen(&mut g);
     pick(&mut g, T_BYE);
     let s = g.speech.iter().find(|s| s.farewell).unwrap();
-    let whole = fnv_game::game::fitted_seconds(5) + fnv_game::game::fitted_seconds(7);
+    let whole = fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS + fnv_game::game::fitted_seconds(7);
     assert!((s.remaining - whole).abs() < 1e-9, "{} for {whole}", s.remaining);
     assert_eq!(s.response, 0);
     let f0 = g.frame;

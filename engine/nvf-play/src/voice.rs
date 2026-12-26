@@ -476,19 +476,6 @@ impl MissingLine {
 #[derive(Component)]
 pub struct VoiceSound;
 
-/// Which response of a line is being said `elapsed` seconds into it, the responses
-/// lasting `lengths` one after another.
-pub fn response_at(lengths: &[f64], elapsed: f64) -> usize {
-    let mut end = 0.0;
-    for (i, &l) in lengths.iter().enumerate() {
-        end += l;
-        if elapsed < end {
-            return i;
-        }
-    }
-    lengths.len().saturating_sub(1)
-}
-
 /// The response lengths of a line being said, in record order, with the speaker's base
 /// taken from the simulation (between frames the runtime's own world is swapped out,
 /// `script::with_world`).
@@ -515,8 +502,11 @@ pub fn speech_response(g: &Game, sim: &SimState, s: &Speech) -> usize {
     let order = g.data.infos.get(&s.info).map(|d| d.response_order()).filter(|o| o.len() == lengths.len());
     let order = order.unwrap_or_else(|| (0..lengths.len()).collect());
     let in_order: Vec<f64> = order.iter().map(|&r| lengths[r]).collect();
-    let total: f64 = in_order.iter().sum();
-    order.get(response_at(&in_order, total - s.remaining)).copied().unwrap_or(0)
+    // The pause after a response keeps it in place (#9017): its sound has ended and the
+    // next one has not started.
+    let pause = g.response_pause();
+    let total = fnv_game::voice::said_seconds(&in_order, pause);
+    order.get(fnv_game::voice::response_at(&in_order, pause, total - s.remaining)).copied().unwrap_or(0)
 }
 
 /// A response being said this frame.
@@ -1193,19 +1183,6 @@ mod tests {
     fn talk_and_overheard_subtitles_start_on() {
         assert!(DIALOGUE_SUBTITLES_DEFAULT);
         assert!(GENERAL_SUBTITLES_DEFAULT);
-    }
-
-    #[test]
-    fn responses_follow_one_another() {
-        let l = [2.0, 3.0, 1.5];
-        assert_eq!(response_at(&l, 0.0), 0);
-        assert_eq!(response_at(&l, 1.99), 0);
-        assert_eq!(response_at(&l, 2.0), 1);
-        assert_eq!(response_at(&l, 4.99), 1);
-        assert_eq!(response_at(&l, 5.0), 2);
-        // Past the end (the last frame of a line): the last response.
-        assert_eq!(response_at(&l, 99.0), 2);
-        assert_eq!(response_at(&[], 1.0), 0);
     }
 
     #[test]

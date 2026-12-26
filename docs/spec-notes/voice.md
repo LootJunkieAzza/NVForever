@@ -253,6 +253,21 @@ talk` set it by default (`--no-voice-lengths` or `FNVTOOL_VOICE_LENGTHS=0` keep 
 fitted length) and `nvforever --play` sets it once the index is built
 (`NVF_PLAY_VOICE_LENGTHS=0` keeps the fitted length).
 
+**The pause between responses** (#9017): every response of a line but the last is
+followed by 0.5 s of silence before the next begins (`fnv_game::voice::RESPONSE_PAUSE_SECONDS`,
+`Game::response_pause`), in the conversation with the player and in SayTo and Say lines
+alike; a line lasts its responses and the pauses between them (`Game::line_seconds`), and
+no pause follows the last one, so the line ends (end result script, follow-ups, choices)
+when its last sound does, as before. The response just said stays the current one through
+its pause (its subtitle stays up; the next sound starts when the pause is over). A skip
+passes over the pause with the response. Silent pilot runs (`fast_silent_voice`) leave it
+out [design]. Before #9017 the next response began the instant the sound before it ended:
+a player's log showed Lt. Hayes's three-part line (INFO 0x000E528F) step from response 1 to
+2 3.199 s after it began, the length of its 3.20 s file [observed: player report
+R-A3UAR43W]. The length is [hypothesis]: the same player's estimate of the original's
+pause ("a subtle half a second (ish)") [reported, not captured]; no game setting in the
+load order is known to set it. Observer check 9017-pause-between-responses measures it.
+
 **Placeholder files** [design, #4825]: a file under 0.25 s that is also under a quarter
 of the response's fitted length (`fnv_game::voice::is_placeholder`) is a stand-in, not a
 reading, and the response keeps its fitted length. The "{no VO}" description lines ship

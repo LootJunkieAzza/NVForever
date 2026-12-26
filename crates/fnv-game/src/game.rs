@@ -9859,13 +9859,10 @@ impl<'a> Game<'a> {
                 continue;
             }
             let lengths = self.response_lengths(s.speaker, s.info);
-            let total: f64 = lengths.iter().sum();
-            let mut end = 0.0;
-            let at = order.iter().position(|&r| {
-                end += lengths.get(r).copied().unwrap_or(0.0);
-                total - s.remaining < end
-            });
-            let at = at.unwrap_or(order.len() - 1);
+            let in_order: Vec<f64> = order.iter().map(|&r| lengths.get(r).copied().unwrap_or(0.0)).collect();
+            // The pause after a response keeps it in place (#9017).
+            let pause = self.response_pause();
+            let at = crate::voice::response_at(&in_order, pause, crate::voice::said_seconds(&in_order, pause) - s.remaining);
             if at > s.response {
                 started.push((s.speaker, s.target, (!s.remote).then_some(s.topic), s.info, order[at]));
                 self.speech[k].response = at;
