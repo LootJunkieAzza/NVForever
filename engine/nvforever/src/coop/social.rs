@@ -345,8 +345,7 @@ impl GameRule for Party {
             }
             // Whether a guest's weapon makes this explosion, and where, is the host's game's to
             // check (`Game::explode_for_guest`).
-            Some(Msg::Blast { explosion, at }) => match ctx.forms {
-                _ if !at.iter().all(|v| v.is_finite()) => Verdict::Drop(Reason::Bounds),
+            Some(Msg::Blast { explosion, .. }) => match ctx.forms {
                 Some(forms) if !forms.explosion(explosion) => Verdict::Drop(Reason::Rule("party: not an explosion")),
                 _ => Verdict::Accept,
             },
@@ -1298,7 +1297,7 @@ mod tests {
         assert_eq!(check(&acts, 1, game::PARTY, 0, pick(0), now), Verdict::Drop(Reason::Bounds));
         let blast = |x| Msg::Blast { explosion: 5, at: [x, 0.0, 0.0] }.encode();
         assert_eq!(check(&acts, 1, game::PARTY, 0, blast(1.0), now), Verdict::Accept);
-        assert_eq!(check(&acts, 1, game::PARTY, 0, blast(f32::NAN), now), Verdict::Drop(Reason::Bounds));
+        assert_eq!(check(&acts, 1, game::PARTY, 0, blast(f32::NAN), now), Verdict::Drop(Reason::Rule("party: unreadable")));
         // A guest cannot give itself karma, perks or reputation: the report is the host's to send (#8660).
         let traits = Msg::Traits { karma: 500.0, perks: vec![(1, 1)], reps: vec![(2, 0.0, 9.0)], source: None }.encode();
         assert_eq!(check(&acts, 1, game::PARTY, 0, traits, now), Verdict::Drop(Reason::HostOnly));
