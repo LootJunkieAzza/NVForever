@@ -292,6 +292,8 @@ mod coop_host_story;
 mod coop_joint;
 mod coop_party;
 mod coop_party_menu;
+mod coop_quest_tools;
+mod coop_quest_tools_data;
 mod coop_prereqs_data;
 mod coop_quest_items_data;
 mod coop_replay_xp_data;
