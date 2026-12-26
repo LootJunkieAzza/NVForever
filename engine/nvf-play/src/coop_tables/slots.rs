@@ -254,8 +254,9 @@ impl SlotsHost {
                     m.player = Some(from);
                     m.spins = 0;
                     m.bet = 0;
-                    m.dirty = true;
                 }
+                // A reopened menu needs a baseline even if it kept its old seat.
+                m.dirty = true;
                 None
             }
             Intent::Spin { bet, chips } => {
@@ -527,6 +528,18 @@ mod tests {
         assert_eq!(h.handle(0.0, 1, 0x3333, &arrive(), &reel, None), None);
         assert_eq!(h.view(T).unwrap().player, None, "sitting elsewhere got up from the first");
         assert_eq!(h.handle(0.0, 2, T, &arrive(), &reel, None), None, "and it is free");
+    }
+
+    #[test]
+    fn sitting_again_resends_the_last_spin_without_rolling_another() {
+        let mut h = SlotsHost::default();
+        h.handle(0.0, 1, T, &arrive(), &reel, None);
+        h.handle(1.0, 1, T, &Intent::Spin { bet: 5, chips: 10 }, &reel, None);
+        let before = h.tells();
+        assert_eq!(before[0].1.spins, 1);
+        assert!(h.tells().is_empty());
+        h.handle(2.0, 1, T, &arrive(), &reel, None);
+        assert_eq!(h.tells(), before);
     }
 
     #[test]

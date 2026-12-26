@@ -649,6 +649,7 @@ impl PokerHost {
                 }
                 let p = self.tables.get_mut(&table)?;
                 if p.seat_of(from).is_some_and(|i| !p.leaving[i]) || p.waiting.iter().any(|w| w.0 == from) {
+                    p.dirty = true;
                     return None;
                 }
                 // Back before its old seat was given up (a hand is on): the seat stays the hand's,
@@ -1022,7 +1023,9 @@ mod tests {
         let v = h.view(T).unwrap();
         let start = v.start.expect("dealt once somebody is here");
         assert!(start.seats.iter().all(|s| s.0.is_some() && s.1 == 150), "every seat is a player's");
+        let before = h.tells();
         assert_eq!(h.handle(0.0, 0, T, &arrive(150)), None, "walking up again is not a second seat");
+        assert_eq!(h.tells(), before, "the new menu needs the current hand");
         assert!(v.waiting.is_empty());
     }
 

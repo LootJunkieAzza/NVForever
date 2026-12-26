@@ -412,6 +412,7 @@ impl RouletteHost {
                 }
                 let w = self.tables.get_mut(&table)?;
                 if w.seat(from).is_some() {
+                    w.dirty = true;
                     return None;
                 }
                 if w.seats.len() >= MAX_SEATS {
@@ -779,7 +780,9 @@ mod tests {
             assert_eq!(h.handle(0.0, p, T, &arrive(), &known, None), None);
         }
         assert_eq!(h.handle(0.0, 9, T, &arrive(), &known, None), Some(Why::Full));
+        let before = h.tells();
         assert_eq!(h.handle(0.0, 0, T, &arrive(), &known, None), None, "arriving again is not a second seat");
+        assert_eq!(h.tells(), before, "resend without adding a seat");
         assert_eq!(h.view(T).unwrap().seats.len(), MAX_SEATS);
         assert_eq!(h.handle(0.0, 1, 0x99, &arrive(), &known, None), None);
         assert_eq!(h.view(T).unwrap().seats.len(), MAX_SEATS - 1, "arriving elsewhere got up from the first");
