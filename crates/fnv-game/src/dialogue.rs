@@ -439,8 +439,10 @@ impl<'a> Game<'a> {
             if !self.quests.get(&q).is_some_and(|s| s.running) {
                 return Err(Blocked::QuestNotRunning(q));
             }
-            if let Some(c) = data.quests.get(&q).map(|d| &d.conditions).filter(|c| !c.is_empty()) {
-                let r = self.eval_conditions(c, Some(speaker), listener, &format!("QUST {q} dialogue"));
+            // A list a script changed (One111's SetConditionFormThree… with −1, `crate::nvse_one111`).
+            let quest_conds = data.quests.get(&q).map(|d| self.condition_list(crate::ext_state::nvse_one111::ListKey::Three(q, -1, 0), &d.conditions));
+            if let Some(c) = quest_conds.filter(|c| !c.is_empty()) {
+                let r = self.eval_conditions(&c, Some(speaker), listener, &format!("QUST {q} dialogue"));
                 if !crate::cond::combine_results(&r) {
                     return Err(Blocked::QuestConditions(q, r));
                 }
@@ -461,7 +463,7 @@ impl<'a> Game<'a> {
             }
         }
         // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
-        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let conds = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(info), &def.conditions);
         let r = self.eval_conditions(&conds, Some(speaker), listener, &format!("INFO {info}"));
         if crate::cond::combine_results(&r) {
             Ok(r)
@@ -870,11 +872,14 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker: actor, topic });
             return Err(format!("{} has no line of {} to say", data.name(actor), data.name(topic)));
         };
+        // Its talk with another actor, when the AI started it, ends here (#9090).
+        self.interrupt_ai_conversation(actor);
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
         if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
             self.consume_wake_talk(actor);
             self.extra.entry(actor).or_default().talked_to_pc = true;
+            self.greeted_in = Some((actor, self.extra.get(&actor).and_then(|e| e.current_package)));
             self.say_line(actor, listener, topic, info, LineKind::Greeting);
             return Ok((info, None));
         }
@@ -960,7 +965,7 @@ impl<'a> Game<'a> {
         let seconds = self.response_seconds(actor, info, r);
         self.emit(EventKind::ResponseSaid { speaker: actor, info, number: resp.number, chars: def.response_chars[r], emotion: resp.emotion, seconds });
         // JohnnyGuitar's NPC response handlers (`crate::nvse_jg8`).
-        self.jg8_npc_response(actor, info, r, resp);
+        (crate::ext_calls::EXTENDER.jg8_npc_response)(self, actor, info, r, resp);
         self.start_spoken_response(actor, Some(FormId::PLAYER_REF), Some(topic), info, r);
     }
 
@@ -1010,8 +1015,52 @@ impl<'a> Game<'a> {
             // The stages it sets name this line, for joint progression's replay
             // (`crate::coop_joint::Line`).
             let outer = self.coop_line.replace((info, end));
+            let from = self.coop_source.replace(crate::coop_joint::Source::Line { info, end });
+            // A Goodbye line may end the conversation as it begins: nothing waits for it. The
+            // end script of a Run Immediately line runs as it begins, too.
+            let begins = !end || def.has(info_flag::RUN_IMMEDIATELY);
+            let beginning = std::mem::replace(&mut self.line_beginning, begins && !def.goodbye && self.dialogue.as_ref().is_some_and(|c| c.actor == actor && c.line.is_some()));
             self.run_info_result(actor, u, def.quest);
+            self.line_beginning = beginning;
+            self.coop_source = from;
             self.coop_line = outer;
+        }
+    }
+
+    /// The line whose begin script asked for a trade is over: the barter menu opens now, once,
+    /// as if its end script had asked, and what follows the line waits for the menu
+    /// ([`Game::finish_line`]). Four lines of FalloutNV.esm call ShowBarterMenu as they
+    /// begin, Cliff Briscoe's CliffBriscoeOpenStore (INFO 0x0008D08B), Torres's 0x0015FD06
+    /// and the White Glove vendor's 0x001584C6 and 0x001584C7; the 86 others as they end
+    /// [observed: the owner's FalloutNV.esm, 2026-12-23]. Opened as the line began, the menu
+    /// held the line back and the vendor offered the trade after it was closed (#9764)
+    /// [design: said before the menu, as every other vendor's; what the original does with
+    /// the line is observer check 9764-barter-from-a-begin-script]. No trade opens with a
+    /// merchant that died meanwhile, or over a menu the line's end script opened [design].
+    pub(crate) fn open_held_barter(&mut self) {
+        let mut held = std::mem::take(&mut self.barter_after_line);
+        held.retain(|r| !self.is_dead(r.merchant));
+        if !held.is_empty() && self.menu.is_none() {
+            self.barter_requests.extend(held);
+            self.open_menu(crate::game::menus::BARTER);
+        }
+    }
+
+    /// The line whose result script asked for a companion's inventory (OpenTeammateContainer)
+    /// is over: the container menu opens now, over the conversation, and what follows the line
+    /// waits for the menu, as for a trade ([`Game::open_held_barter`]). The 19 trade lines of
+    /// the masters that call it (topic FollowersTrade) call it as they begin, and none has the
+    /// Goodbye flag: the talk goes back to the companion's topics after them [observed:
+    /// FalloutNV.esm and the add-ons, `fnvtool dialogue lines --topic FollowersTrade`,
+    /// 2026-12-25]. Kept back until the conversation had ended, the menu never came for a
+    /// player who stayed in it (#10060) [design: after the line; the original opens it at once
+    /// with the choice, over the line: docs/design/followers.md §5].
+    pub(crate) fn open_held_container(&mut self) {
+        let mut held = std::mem::take(&mut self.container_after_line);
+        held.retain(|r| !self.is_dead(*r));
+        if let Some(r) = held.pop().filter(|_| self.menu.is_none()) {
+            self.teammate_containers.push(r);
+            self.open_menu(crate::game::menus::CONTAINER);
         }
     }
 
@@ -1169,6 +1218,8 @@ impl<'a> Game<'a> {
         if !def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        self.open_held_barter();
+        self.open_held_container();
         self.softlock_seen.complete_line(info);
         for t in self.player.topics.learn(&def.add_topics) {
             self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
@@ -1477,11 +1528,14 @@ impl<'a> Game<'a> {
     /// GOODBYE topic is offered last, if it has one [documented: Quest and Dialogue
     /// Tutorial: the generic GOODBYE of the Conversation tab appears when no listed
     /// topic says goodbye; Conversation Tab: the topic is also what NPCs say when the
-    /// player leaves the menu]. A listed Goodbye line with an end script does not count:
-    /// it ends the conversation to do something else (start a game of Caravan, hire a
-    /// follower), not to say goodbye [hypothesis, owner playtest 2026-10-12: Johnson
-    /// Nash's list, whose only Goodbye line is CaravanOffer's, should end with a
-    /// Goodbye].
+    /// player leaves the menu]. A listed Goodbye line with a result script that does
+    /// something, begin or end, does not count: it ends the conversation to do something
+    /// else (start a game of Caravan, hire a follower, tell a companion to wait), not to say
+    /// goodbye [hypothesis, owner playtest 2026-10-12: Johnson Nash's list, whose only
+    /// Goodbye line is CaravanOffer's (end script), should end with a Goodbye; #8956: Fallout
+    /// 3's MS15TLSydneyWaitHere (0x0001D524), a wait order given in its begin script: she follows
+    /// again only through her GOODBYE lines' scripts, which Tab says and runs
+    /// ([`Game::choice_only_leaves`])].
     pub fn build_choices(&mut self, actor: FormId, topic: FormId, def: &InfoDef) -> Vec<Choice> {
         let data = self.data;
         let dv = self.dialogue_view();
@@ -1494,7 +1548,7 @@ impl<'a> Game<'a> {
             if self.coop_guest {
                 out = self.guest_choices(actor, out);
             }
-            return self.itr_menu(actor, out);
+            return (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out);
         }
         let mut listed: Vec<Link> = dv.top_level().iter().map(|&t| Link { topic: t, from: None }).collect();
         let known = self.player.topics.iter().filter(|t| !dv.top_level().contains(t)).map(|&t| Link { topic: t, from: None });
@@ -1513,7 +1567,7 @@ impl<'a> Game<'a> {
             listed.sort_by(|a, b| key(&a.topic).list_cmp(&key(&b.topic)));
         }
         let mut out = self.offer(actor, &listed);
-        if !out.iter().any(|c| c.goodbye && dv.info(&c.info).is_some_and(|d| d.end.is_none())) {
+        if !out.iter().any(|c| c.goodbye && dv.info(&c.info).is_some_and(|d| d.begin.into_iter().chain(d.end).all(|u| self.unit_is_empty(u)))) {
             if let Some(bye) = data.goodbye.filter(|b| !out.iter().any(|c| c.topic == *b)) {
                 out.extend(self.offer(actor, &[Link { topic: bye, from: None }]));
             }
@@ -1523,7 +1577,7 @@ impl<'a> Game<'a> {
             out = self.guest_choices(actor, out);
         }
         // ITR's hide and order rules and custom entries (`crate::nvse_itr2`).
-        self.itr_menu(actor, out)
+        (crate::ext_calls::EXTENDER.itr_menu)(self, actor, out)
     }
 
     /// The entry for `topic`, if the actor has a line for it ([`Game::offer`]).
@@ -1667,16 +1721,19 @@ impl<'a> Game<'a> {
     /// What Tab picks.
     pub fn choice_only_leaves(&self, c: &Choice) -> bool {
         let data = self.data;
-        let empty = |u: crate::data::UnitId| {
-            let mut n = 0usize;
-            data.unit(u).program.walk(&mut |_| n += 1);
-            n == 0
-        };
         let goodbye_topic = data.goodbye == Some(c.topic);
         c.goodbye
             && data.infos.get(&c.info).is_some_and(|d| {
-                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(empty))
+                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(|u| self.unit_is_empty(u)))
             })
+    }
+
+    /// Whether a result script has no statement in it (an empty begin or end script does
+    /// nothing).
+    fn unit_is_empty(&self, u: crate::data::UnitId) -> bool {
+        let mut n = 0usize;
+        self.data.unit(u).program.walk(&mut |_| n += 1);
+        n == 0
     }
 
     /// Whether the player is dim: Intelligence at or below
@@ -1768,8 +1825,7 @@ impl<'a> Game<'a> {
             self.count_stat(crate::misc_stats::SPEECH_FAILURES, 1.0);
             // Mark the failed challenge line said without running its pass result scripts
             // so a Say Once challenge cannot be retried and a repeatable one darkens
-            // [documented: Fallout Wiki "Speech (Fallout 3)"; hypothesis: via the line's
-            // said state].
+            // [hypothesis: observer check 9672-fallout-3-speech-challenges].
             self.mark_said(actor, choice.info, true);
             if let Some((fail_topic, fail_info)) = self.select_speech_challenge_failure(actor, choice.topic) {
                 self.speak(actor, fail_topic, fail_info);
@@ -2104,6 +2160,8 @@ impl<'a> Game<'a> {
             self.keep_unanswered_line(c.actor);
         }
         self.line_after_menu = None;
+        self.barter_after_line.clear();
+        self.container_after_line.clear();
         self.dead_through = None;
         // A talk the host runs: it is told this one is over unless it ended it itself.
         if self.party.guest.take().is_some() && !self.party.closing_now() {
@@ -2124,6 +2182,7 @@ impl<'a> Game<'a> {
         if let Some((speaker, topic)) = c.then.filter(|_| reason == ended::GOODBYE || reason == ended::NO_CHOICES) {
             let _ = self.force_greet(speaker, topic);
         }
+        crate::ui_loading::lower_menu_screen(self);
         true
     }
 
@@ -2133,7 +2192,11 @@ impl<'a> Game<'a> {
     /// talk to each other and the player overhears them [documented: GECK wiki
     /// StartConversation: it "forces a conversation between two NPCs, optionally starting
     /// with a specified topic"; Conversation Tab: a conversation is "a series of infos
-    /// that are played between two actors"]. The speaker says the line of `topic` it can
+    /// that are played between two actors"]. When `speaker == target`, it is a speech:
+    /// the speaker says the topic's line aloud to nobody in particular (holding nobody,
+    /// as SayTo to self does, [`Game::in_actor_conversation`]) and goes on through its
+    /// follow-ups and linked topics as any actor conversation does [design, observer check
+    /// 8646-self-targeted-start-conversation]. The speaker says the line of `topic` it can
     /// say to the target ([`Game::select_line`], the target as the conditions' target),
     /// HELLO when `topic` is none [hypothesis, from the Conversation Tab: random
     /// conversations start with HELLO]. Returns the line.
@@ -2154,14 +2217,11 @@ impl<'a> Game<'a> {
     /// when the speaker has no line to say [hypothesis].
     pub fn start_actor_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
         let data = self.data;
-        if speaker == target {
-            return Err(format!("{} cannot talk to itself", data.name(speaker)));
-        }
         for who in [speaker, target] {
             if !self.present(who) || self.extra.get(&who).is_some_and(|e| e.dead) {
                 return Err(format!("{} is not there to talk", data.name(who)));
             }
-            if self.dialogue_actor() == Some(who) || self.in_actor_conversation(who) {
+            if self.dialogue_actor() == Some(who) || self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == who || s.target == Some(who))) {
                 return Err(format!("{} is already in a conversation", data.name(who)));
             }
         }
@@ -2175,9 +2235,52 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker, topic });
             return Err(format!("{} has no line of {} to say to {}", data.name(speaker), data.name(topic), data.name(target)));
         };
+        // A script's conversation is not the AI's, whatever these two said before.
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
         self.emit(EventKind::ActorConversationStarted { speaker, target, topic });
         self.say_line(speaker, Some(target), topic, info, LineKind::Conversation(1));
         Ok(info)
+    }
+
+    /// [`Game::start_actor_conversation`] for a conversation the AI starts (a Dialogue
+    /// package, a chat between two actors), not a script: the player's talk with either
+    /// side ends it ([`Game::open_dialogue`], #9090).
+    pub fn start_ai_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        let info = self.start_actor_conversation(speaker, target, topic)?;
+        self.ai_talkers.extend([speaker, target]);
+        Ok(info)
+    }
+
+    /// The player talks to `actor`: a conversation between actors that the AI started
+    /// and `actor` is in ends here, the line being said cut without its end script
+    /// (`ended::CUT`) [hypothesis, #9090: in TTW's water standoff (FFEU03) the settlers'
+    /// talk, a Dialogue package's, went on after the player talked them into sharing and
+    /// its last line's end script started the fight the persuasion had settled; the
+    /// persuasion's `EvaluatePackage` cannot stop it, as the package's conditions do not
+    /// read the outcome]. A script's conversation (StartConversation) goes on: a quest
+    /// may wait on its lines' end scripts.
+    fn interrupt_ai_conversation(&mut self, actor: FormId) {
+        if !self.ai_talkers.contains(&actor) || !self.in_actor_conversation(actor) {
+            return;
+        }
+        let other = self.speech.iter().find(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor))).map(|s| if s.speaker == actor { s.target.unwrap_or(actor) } else { s.speaker });
+        tracing::info!("dialogue: the player talks to {}: its conversation with {} ends", self.data.name(actor), other.map_or_else(String::new, |o| self.data.name(o).to_string()));
+        self.cut_line_where(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)));
+        self.ai_talkers.remove(&actor);
+        if let Some(o) = other {
+            self.ai_talkers.remove(&o);
+        }
+    }
+
+    /// The conversation between `speaker` and `target` is over (`reason`, after `lines`
+    /// lines): said, and neither side is an AI conversation's talker any more
+    /// ([`Game::ai_talkers`]), so a later talk the player has with either one cuts nothing
+    /// and the set does not grow with every chat that ended on its own (#9090).
+    pub(crate) fn actor_conversation_ended(&mut self, speaker: FormId, target: FormId, reason: &'static str, lines: u32) {
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
+        self.emit(EventKind::ActorConversationEnded { speaker, target, reason, lines });
     }
 
     /// The HELLO line `speaker` would open a conversation with `target` with now (Link
@@ -2254,10 +2357,14 @@ impl<'a> Game<'a> {
         Some(info)
     }
 
-    /// Whether an actor is saying, or listening to, a line of a conversation between
-    /// actors.
+    /// Whether an actor is saying, or listening to, a line of a conversation between two
+    /// actors. A self-targeted speech (`speaker == target`) holds nobody, as a SayTo line
+    /// to self does ([`Game::in_say_to_between_actors`]) [design, observer check
+    /// 8646-self-targeted-start-conversation].
     pub fn in_actor_conversation(&self, actor: FormId) -> bool {
-        self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)))
+        self.speech
+            .iter()
+            .any(|s| s.conversation.is_some() && s.target != Some(s.speaker) && (s.speaker == actor || s.target == Some(actor)))
     }
 
     /// Whether `actor` says a SayTo line to another actor, or another actor says one to
@@ -2272,8 +2379,15 @@ impl<'a> Game<'a> {
     /// starts her lines to him, and without the hold walked back out under her exit
     /// patrol while they talked. A SayTo line to the player does not hold: Ringo walking
     /// on his package went on walking through one, observer check 218].
+    ///
+    /// Nor while its package has it charge ([`Game::package_charges`]), whichever of the
+    /// two it is: it shouts on the run and is in no talk. The other one still stands
+    /// [design, #9214: MQ01AmbushMutantREF (0x06020777, Tale of Two Wastelands) says one
+    /// line after another to the man it is sent to run at, so it was held for good and the
+    /// scene waited].
     pub fn in_say_to_between_actors(&self, actor: FormId) -> bool {
         self.awareness.state(actor) != crate::awareness::State::Combat
+            && !self.package_charges(actor)
             && self.speech.iter().any(|s| {
                 s.say_to
                     && s.conversation.is_none()
@@ -2317,7 +2431,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let dv = self.dialogue_view();
         let (speaker, Some(listener)) = (said.speaker, said.target) else { return };
-        let end = |g: &mut Self, reason: &'static str| g.emit(EventKind::ActorConversationEnded { speaker, target: listener, reason, lines });
+        let end = |g: &mut Self, reason: &'static str| g.actor_conversation_ended(speaker, listener, reason, lines);
         let Some(def) = dv.info(&said.info) else { return end(self, ended::NO_LINKS) };
         // A Goodbye line ends the conversation [documented: Conversation Tab], unless it
         // links on (Link To, follow-ups): then the conversation goes on [hypothesis from
@@ -2337,7 +2451,7 @@ impl<'a> Game<'a> {
         }
         let turns: &[(FormId, FormId)] = match def.next_speaker {
             1 => &[(speaker, listener)],
-            2 => &[(listener, speaker), (speaker, listener)],
+            2 if speaker != listener => &[(listener, speaker), (speaker, listener)],
             _ => &[(listener, speaker)],
         };
         let next = LineKind::Conversation(lines + 1);
@@ -2369,7 +2483,13 @@ impl<'a> Game<'a> {
             let (who, through) = self.talker(who);
             self.talking_through = through.map(|t| (who, t));
             for link in self.links_after(said.topic, def) {
-                if let Some(i) = self.link_line_where(who, Some(to), link, between_actors, Says::Actor) {
+                // A line whose Link From names its own topic does not answer itself: another
+                // line of the topic may follow, else the conversation ends. Doctor Li's
+                // last intercom line (TTW, INFO 0x06037817, no Link To, Link From its own
+                // topic 0x0003780F) was said over and over (#9540) [hypothesis: the missing
+                // Link To is the author's end of the chain; not checked in the original].
+                let keep = |d: &InfoDef| between_actors(d) && !(link.from.is_some() && std::ptr::eq(d, def));
+                if let Some(i) = self.link_line_where(who, Some(to), link, keep, Says::Actor) {
                     let repeats_ok = dv.info(&i).and_then(|d| d.quest).and_then(|q| data.quests.get(&q)).is_some_and(|q| q.repeated_topics());
                     if earlier.contains(&link.topic) && !repeats_ok {
                         continue;
@@ -2431,7 +2551,7 @@ impl<'a> Game<'a> {
     }
 
     /// Text of the current response in the player's conversation with this speaker.
-    pub(crate) fn current_dialogue_text(&self, actor: FormId) -> String {
+    pub fn current_dialogue_text(&self, actor: FormId) -> String {
         let Some(line) = self.dialogue.as_ref().filter(|c| c.actor == actor).and_then(|c| c.line.as_ref()) else {
             return String::new();
         };

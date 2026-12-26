@@ -6,6 +6,7 @@ use crate::common;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_extender::traits::*;
 use fnv_game::game::{Game, GameConfig, RunCtx};
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
@@ -32,7 +33,7 @@ fn fixture() -> Fixture {
 }
 
 fn game(f: &Fixture) -> Game<'_> {
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
     let src = MemSource::default().with(
         "menus\\hud.xml",
         r#"<menu name="HUDMainMenu"> <rect name="Messages"> <locus> 1 </locus> </rect>

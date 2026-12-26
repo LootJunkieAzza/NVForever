@@ -97,7 +97,7 @@ fn hearing_a_hostile_outside_the_trigger_does_not_interrupt_an_ambush() {
     s.run(10.0);
     s.put(R_GUEST, outside);
     assert!(s.game.attacked_by(actor, guest), "make the guest hostile to the ambusher");
-    let noise = DetectionEvent { owner: guest, at: outside, level: 100.0, kind: EventType::Bullet };
+    let noise = DetectionEvent { owner: guest, at: outside, level: 100.0, kind: EventType::Bullet, scripted: false };
     let heard = Detection { band: Band::Noticed, value: -10.0, ..Detection::default() };
     assert!(!s.game.hear_event(actor, &noise, &heard));
     s.game.settle_awareness();
@@ -226,7 +226,7 @@ fn ambush_is_not_sprung_on_a_friend_or_ally() {
 /// ambush springs cleanly, while staying un-sprung 23u outside.
 #[test]
 fn ambush_springs_when_stationary_target_grazes_trigger_box_outer_shell() {
-    use fnv_game::nvse_jip14::ScriptPrimitive;
+    use fnv_extender::nvse_jip14::ScriptPrimitive;
 
     let mut f = fixture();
     // P_AMBUSH with zero radius relies solely on MARK_TRAP's primitive volume. Zero MARK_TRAP's

@@ -25,9 +25,11 @@
 //!   true iron sight check its nif for the sight node"]: a gun with a Sight FOV whose
 //!   model has a sighting node. The laser rifle, laser pistol and minigun models have
 //!   none and keep the original aim; the plasma rifle has one [observed:
-//!   laserrifle.nif, laserpistol.nif, minigun.nif, plasmarifle.nif]. In first person
-//!   those guns play no down-the-sights clip either: the hip pose stays and only the view
-//!   zooms, as the original (`player_body.rs`, `Rig::sights_clips`; camera.md §4.1).
+//!   laserrifle.nif, laserpistol.nif, minigun.nif, plasmarifle.nif]. Whether the first
+//!   person plays the down-the-sights clip is the weapon's "Don't Use 1st Person IS
+//!   Animations" flag, not the node: the lasers and the minigun have it and keep the hip
+//!   pose, the view only zooming; the Plasma Pistol has neither flag nor node and raises
+//!   its gun unaligned (`player_body.rs`, `plays_sights_clips`; camera.md §4.1, #8381).
 //! - The node is named `##SightingNode` on most guns and `SightingNode` (once
 //!   `SightingNOde`) on 18 others: cowboy repeaters, the .32 snubnose, the .44 magnums,
 //!   the heavy-frame 10mms [observed: docs/spec-notes/nif-node-audit.md row 1].
@@ -65,6 +67,9 @@
 //!   `sights-fire-bbgun`; animation.md §9.5]. The original is broken there in its own
 //!   way: the hand, the sleeve and the barrel pass through the camera during the stroke
 //!   [observed: the owner's recording, animation.md §9.5]. So this is not parity.
+//!   A clip that comes in while the sights still come up (a shot right after aiming): the
+//!   held gun is then the one the aim clips alone hold, without the clip, followed until
+//!   they have crossed over [design: #9839].
 //! - **The kick stays off the eye** [design: the owner, 2026-11-30, the Service Rifle
 //!   fired down its sights: the rear sight came through the camera on each shot (smoke
 //!   `sights-fire-service-rifle`)]: the shot's clip, played over the lined-up hold, and the
@@ -95,6 +100,31 @@ use bevy::math::{Affine3A, Quat, Vec3};
 /// The weapon model's node that marks the eye's place down the sights.
 /// (matched without regard to case).
 pub const SIGHTING_NODES: [&str; 2] = ["##SightingNode", "SightingNode"];
+
+/// [design] Choose the existing pose solver's anchor. A custom scope can
+/// request alignment independently of the optional iron-sights setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alignment {
+    None,
+    Node,
+    Lens,
+}
+
+pub(crate) fn alignment(
+    true_sights: bool,
+    has_node: bool,
+    has_lens: bool,
+    native_lens: bool,
+    custom_scope: bool,
+) -> Alignment {
+    if (native_lens || custom_scope) && has_lens {
+        Alignment::Lens
+    } else if has_node && (true_sights || custom_scope) {
+        Alignment::Node
+    } else {
+        Alignment::None
+    }
+}
 
 /// Seconds for the gun to come up onto the eye [design: a little slower than the zoom].
 pub const SIGHTS_IN_SECONDS: f32 = 0.35;
@@ -206,7 +236,9 @@ pub struct Aim {
 /// (`now`), kept in `held`. While an attack's, a reload's or a jam's clip moves it
 /// (`clip_moves`): the gun kept from before the clip, so the clip's motion of the gun, the
 /// arms and the camera node plays over a lined-up hold as the clip has it; the gun as it is
-/// when none was kept (a shot while the sights come up from the hip).
+/// when none was kept (a clip already in as the sights start to come up). A clip that comes
+/// in while the sights are still coming up: the caller keeps `held` up to date with the gun
+/// as the aim clips alone hold it, until they have crossed over (#9839).
 pub fn to_line_up(held: &mut Option<Aim>, now: Aim, clip_moves: bool) -> Aim {
     match (clip_moves, *held) {
         (true, Some(h)) => h,
@@ -221,6 +253,18 @@ pub fn to_line_up(held: &mut Option<Aim>, now: Aim, clip_moves: bool) -> Aim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_scope_prefers_measured_glass_then_a_live_node() {
+        use Alignment::{Lens, Node, None};
+        assert_eq!(alignment(false, true, false, false, true), Node);
+        assert_eq!(alignment(false, true, true, false, true), Lens);
+        assert_eq!(alignment(false, false, true, false, true), Lens);
+        assert_eq!(alignment(true, false, false, false, true), None);
+        assert_eq!(alignment(false, true, true, true, true), Lens);
+        assert_eq!(alignment(false, true, true, false, false), None);
+        assert_eq!(alignment(true, true, true, false, false), Node);
+    }
 
     #[test]
     fn the_full_correction_puts_the_sights_on_the_eye_along_the_view() {

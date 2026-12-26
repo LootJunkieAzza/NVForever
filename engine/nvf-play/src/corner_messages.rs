@@ -18,6 +18,7 @@
 //!   then [observed: hud.md §14.3]), the area is hidden and its clock stands still
 //!   [design], so a message is not used up behind a menu ([`held`], issue #1239).
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, at, bc_supported, file_name, plain_font, set_text, u, Face, Picture, Pictures, Set};
 use crate::message_menu::MessagePanel;
 use crate::script_events::Note;
@@ -127,6 +128,7 @@ impl CornerMessages {
     pub fn take_announced(&mut self) -> Vec<(String, String, f64)> {
         std::mem::take(&mut self.announced)
     }
+
     /// Show `note` at once, before those waiting: the answer to the player's own key (a save
     /// turned down), which waiting behind other messages came seconds late, after the next
     /// save had been written [the playtest of #5771, 2026-12-06]. The message on screen goes
