@@ -460,9 +460,10 @@ interface player-barrier {
 
     /// An upright wall from `a` to `b` (their x and y; at most 2000 units long), from
     /// height `bottom` to `top`, that stops the player's movement and nothing else:
-    /// actors, projectiles and rays pass through it. The mod names it by `key` (1..=64
-    /// characters); setting a key again moves that wall. At most 256 walls per mod;
-    /// they go when the mod ends.
+    /// actors, projectiles and rays pass through it. It stands in the interior cell or
+    /// the worldspace the player is in when it is set, and nowhere else: set it after the
+    /// player has arrived. The mod names it by `key` (1..=64 characters); setting a key
+    /// again moves that wall. At most 256 walls per mod; they go when the mod ends.
     set-wall: func(key: string, a: vec3, b: vec3, bottom: f32, top: f32) -> result<_, error>;
     /// Take the wall of this key away (none of that key: nothing happens).
     remove-wall: func(key: string) -> result<_, error>;

@@ -7,10 +7,15 @@
 //! and actors, projectiles and rays pass [design: actors share the player's character
 //! controller, so a collider would stop them too]. Each mod names its walls by its own
 //! keys; at most [`MAX_PLAYER_WALLS_PER_MOD`] each; they go when the mod ends.
+//!
+//! A wall belongs to the interior cell or the worldspace the player is in when it is set,
+//! and stops the player only there [design]: the same coordinates mean another spot in
+//! every other place.
 
 use crate::blocking::{ActorBlocks, Block};
 use crate::codemod_p2a::fnv_codemod;
 use crate::codemod_p2b1::Phase2b1Bridge;
+use crate::phys::{cells::Space, PhysState};
 use bevy::prelude::*;
 use fnv_codemod::modifiers::OwnerScope;
 use fnv_codemod::phase2b1::{Phase2b1Action, Phase2b1Command, PlayerWallSpec, MAX_PLAYER_WALLS_PER_MOD};
@@ -24,10 +29,28 @@ pub const WALL_RADIUS: f32 = 2.0;
 /// The block id the walls are listed under ([`Block::actor`]): no actor has it.
 pub const WALL_BLOCK: u32 = 0xFFFF_FFF0;
 
-/// The mods' walls, by owner and key.
+/// Where a wall stands: the interior cell, or the worldspace by its FormID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Interior(u32),
+    Worldspace(u32),
+}
+
+impl Place {
+    fn of(phys: &PhysState) -> Place {
+        match phys.space {
+            Space::Interior(cell) => Place::Interior(cell),
+            Space::Exterior => Place::Worldspace(phys.worldspace),
+        }
+    }
+}
+
+/// The mods' walls, by owner and key, each with the place it stands in.
 #[derive(Resource, Default, Debug)]
 pub struct CodemodPlayerWalls {
-    walls: BTreeMap<(String, String), PlayerWallSpec>,
+    walls: BTreeMap<(String, String), (Option<Place>, PlayerWallSpec)>,
+    /// The place the player is in ([`Self::enter`]).
+    here: Option<Place>,
     changed: bool,
 }
 
@@ -36,6 +59,14 @@ fn owner_key(owner: &OwnerScope) -> String {
 }
 
 impl CodemodPlayerWalls {
+    /// The player is in `place` now: only the walls set there stop them.
+    pub fn enter(&mut self, place: Option<Place>) {
+        if self.here != place {
+            self.here = place;
+            self.changed |= !self.walls.is_empty();
+        }
+    }
+
     /// Apply a mod's command or the end of its scope; returns a line for the log.
     pub fn apply(&mut self, action: Phase2b1Action) -> Option<String> {
         match action {
@@ -46,7 +77,7 @@ impl CodemodPlayerWalls {
                 if !self.walls.contains_key(&id) && has >= MAX_PLAYER_WALLS_PER_MOD {
                     return Some(format!("codemod[{}]: player wall {key:?} refused: {MAX_PLAYER_WALLS_PER_MOD} walls already", owner.mod_id));
                 }
-                self.walls.insert(id, wall);
+                self.walls.insert(id, (self.here, wall));
                 self.changed = true;
                 Some(format!("codemod[{}]: player wall {key:?} set", owner.mod_id))
             }
@@ -65,11 +96,12 @@ impl CodemodPlayerWalls {
         }
     }
 
-    /// The walls as blocks for the player's clip.
+    /// The walls of the place the player is in, as blocks for the player's clip.
     pub fn blocks(&self) -> Vec<Block> {
         self.walls
             .values()
-            .map(|w| Block { actor: WALL_BLOCK, a: w.a, b: w.b, radius: WALL_RADIUS, bottom: w.bottom, top: w.top, pushable: false })
+            .filter(|(place, _)| *place == self.here)
+            .map(|(_, w)| Block { actor: WALL_BLOCK, a: w.a, b: w.b, radius: WALL_RADIUS, bottom: w.bottom, top: w.top, pushable: false })
             .collect()
     }
 
@@ -86,8 +118,13 @@ impl CodemodPlayerWalls {
 pub fn apply_codemod_player_walls(
     bridge: Option<Res<Phase2b1Bridge>>,
     mut walls: ResMut<CodemodPlayerWalls>,
+    phys: Option<Res<PhysState>>,
     blocks: Option<ResMut<ActorBlocks>>,
 ) {
+    let place = phys.map(|p| Place::of(&p));
+    if walls.here != place {
+        walls.enter(place);
+    }
     if let Some(bridge) = bridge {
         for action in bridge.drain_player_wall_actions() {
             if let Some(line) = walls.apply(action) {
@@ -132,6 +169,24 @@ mod tests {
         // Walking along it is not stopped.
         let along = clip(PLAYER, [0.0, 300.0], [70.0, 0.0, 0.0], 22.0, 120.0, 0.1, &mut all, &mut pushes);
         assert!(along[1] > 250.0, "slides along: {along:?}");
+    }
+
+    #[test]
+    fn a_wall_stands_only_where_it_was_set() {
+        let mut w = CodemodPlayerWalls::default();
+        w.enter(Some(Place::Interior(7)));
+        w.apply(Phase2b1Action::Command(Phase2b1Command::SetPlayerWall { owner: owner("m"), key: "w1".into(), wall: wall() }));
+        assert_eq!(w.blocks().len(), 1);
+        w.enter(Some(Place::Interior(8)));
+        assert!(w.blocks().is_empty(), "the same coordinates of another cell are open");
+        assert!(w.changed, "the player's blocks are made again");
+        w.enter(Some(Place::Worldspace(7)));
+        assert!(w.blocks().is_empty(), "a worldspace is no cell");
+        // Set again there, the key's wall moves there.
+        w.apply(Phase2b1Action::Command(Phase2b1Command::SetPlayerWall { owner: owner("m"), key: "w1".into(), wall: wall() }));
+        assert_eq!((w.len(), w.blocks().len()), (1, 1));
+        w.enter(Some(Place::Interior(7)));
+        assert!(w.blocks().is_empty());
     }
 
     #[test]
