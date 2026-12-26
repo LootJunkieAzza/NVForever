@@ -1491,6 +1491,9 @@ impl DataState {
         if let Some(rt) = world.get_resource_mut::<ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
             // The quest is set without counting a ForceActiveQuest.
             rt.game.ui.active_quest = Some(FormId(q));
+            // The current objective is not in the save: it is the active quest's lowest open one
+            // after a load [hypothesis: nothing was captured for it].
+            rt.game.refresh_current_objective();
         }
     }
 
