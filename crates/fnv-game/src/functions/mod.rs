@@ -15,27 +15,28 @@
 //! our wording of the GECK wiki) unless tagged otherwise. docs/spec-notes/scripts.md §7
 //! lists every function with its evidence.
 
-pub(crate) mod actor;
+pub mod actor;
 mod ai_state;
 pub mod camera;
 pub mod console;
 pub mod codemod;
 mod fighting;
-pub(crate) mod fo3;
+pub mod fo3;
 pub mod toggles;
 pub(crate) mod furniture;
-pub(crate) mod items;
+pub mod items;
 mod magic;
 pub mod misc;
 pub mod navigation;
-pub(crate) mod objects;
+pub mod objects;
 pub use objects::{critical_stage_culls, CRITICAL_DISINTEGRATE_END, CRITICAL_GOO_END};
 pub(crate) mod player;
 pub(crate) mod player_source;
 mod quest;
-pub(crate) mod refs;
+pub mod refs;
 pub use refs::FADE_OUT_HOLD;
-mod reputation;
+pub(crate) use fighting::fire_waiting;
+pub(crate) mod reputation;
 pub mod senses;
 pub mod stubs;
 pub mod ui;
@@ -43,7 +44,6 @@ pub mod ui;
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
 pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares, sets_off_mine};
-pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
 pub use refs::{list_members, repair_list};

@@ -1,7 +1,7 @@
 # kNVSE's AnimGroupOverride folders (#1461)
 
 kNVSE replaces actors' and weapons' animations with files a mod puts in a folder, with no
-plugin and no script. NVForever reads the folders in `crates/fnv-game/src/nvse_anim_folders.rs`
+plugin and no script. NVForever reads the folders in `crates/fnv-extender/src/nvse_anim_folders.rs`
 and plays what they give through the override layer of the kNVSE functions
 (docs/design/knvse-anim.md §2).
 
@@ -94,7 +94,11 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   (the broken-files rule). An entry naming a plugin and no form is for that plugin's
   forms (below, #8613). The start-up line `AnimGroupOverride: N entries from M files`
   says what was read. Only loose files are read [hypothesis: mods ship them loose; none
-  was seen in an archive].
+  was seen in an archive]. The read runs on a thread of its own from when the scripts are
+  ready and the Data folder's roots are set, under the loading screen
+  (`Game::prefetch_anim_folders`); the first use takes it, or reads the folders itself
+  when the roots changed since [design: read at the first use, the first play frame's
+  RefreshAnimData, it took 0.61-0.74 s of that frame with a 250-plugin list, #9440].
 - **Folders by plugin and form (§1.1, #7670):** after the JSON files are parsed, each
   folder directly under `AnimGroupOverride` named as a loaded plugin (`.esm`, `.esp`,
   `.esl`, any case) is listed, and each folder in it whose name is one to eight hex
@@ -209,10 +213,14 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
 - Worn armour as an entry's form: no source reachable says kNVSE matches it, so it is
   not matched.
 
-- An NPC's draw, holster and level aim clips (`weapons.rs`'s stances, loaded once per
-  skeleton and weapon type and shared by every actor) take no replacement yet; its
-  attack, reload, block and aim-form clips do (`attack_anims.rs`, #1461: the actor's
-  files from `anim_paths::ActorAnimFiles`, by file name). Weapon sets (including
+- An NPC's draw, holster and level aim clips, standing and crouched, and its walks, runs
+  and turns with the weapon drawn take their replacements by file name
+  (`anim_paths::apply_stances`, `weapons::Stance::with_replacements`, #1461): the stance is
+  shared by every actor of a skeleton and weapon type, so an actor with files holds one of
+  its own. A replacement without the `prn:` or `Attach`/`Detach` keys keeps those of the
+  clip it replaces, and a crouched file is taken only where the game has that crouched
+  clip [design]. Its attack, reload, block and aim-form clips do so too
+  (`attack_anims.rs`: the actor's files from `anim_paths::ActorAnimFiles`). Weapon sets (including
   `Mod1`–`Mod3`, direct `.kf` folders, and `chances.txt` weighted picks) are read and
   resolved game-side into `Game::anim_overrides` / `Game::anim_overrides_now`.
 - The group of a file from its sequence name instead of its file name, and engine-side
