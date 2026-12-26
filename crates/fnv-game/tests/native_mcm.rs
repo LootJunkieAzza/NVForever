@@ -13,6 +13,11 @@ use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::game::{menus, Game, GameConfig, InstKey, RunCtx};
 use fnv_game::mcm_driver::{McmDriver, McmOptionType};
+use fnv_game::mcm_json::{
+    parse_mcm_json, parse_translation_ini, read_option_value, read_option_value_cached,
+    requirements_met, write_option_value_cached, IniCache, McmJsonOption, McmJsonRequirement,
+    McmJsonVar, MAX_VAR_KEY_INDEX,
+};
 use fnv_game::mcm_shim::{
     effective_mcm_mod_index, has_registered_legacy_mods, real_mcm_mod_index,
     should_suppress_quest, should_suppress_scriptrunner_file, synthetic_form_sig,
@@ -25,6 +30,7 @@ use fnv_script::FunctionTable;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use fnv_ui::MemSource;
 use serde_json::Value as Json;
+use std::collections::BTreeMap;
 
 const QUEST: u32 = 0x0100_0800;
 const SCRIPT: u32 = 0x0100_0900;
@@ -158,7 +164,7 @@ fn fixture() -> Fixture {
 fn native_mcm_runs_legacy_mod_with_zero_mcm_files() {
     let f = fixture();
     let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
     g.new_game();
 
     // Open Native MCM — mounts virtual 19-child tree with zero XML files on disk.
@@ -221,7 +227,7 @@ fn eval(g: &mut Game<'_>, expr: &str) -> fnv_script::vm::XVal {
 #[test]
 fn vanilla_default_leaves_absent_mcm_unloaded() {
     let f = fixture();
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g.new_game();
     g.menu = Some(menus::START);
     g.frames(2);
@@ -282,7 +288,7 @@ fn synthetic_shim_refuses_occupied_0xfe_slot_in_255_plugin_load_order() {
     let data = GameData::build(&lo, &schema, FunctionTable::load(&p).unwrap(), &j, &refs);
 
     let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
-    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+    let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
     g.new_game();
 
     assert!(synthetic_slot_occupied(&g));
@@ -303,7 +309,7 @@ fn synthetic_shim_refuses_occupied_0xfe_slot_in_255_plugin_load_order() {
 fn mcm_driver_snapshot_rejects_invalid_scale_bounds() {
     let f = fixture();
     let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
-    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
     g.new_game();
     McmDriver::open(&mut g);
 
@@ -329,6 +335,308 @@ fn mcm_driver_snapshot_rejects_invalid_scale_bounds() {
     assert!(McmDriver::snapshot(&g).scale_modal.is_none());
     g.ui_tree.set("StartMenu/MCM/_ValueMax", fnv_ui::Value::Num(f64::INFINITY));
     assert!(McmDriver::snapshot(&g).scale_modal.is_none());
+}
+
+#[test]
+fn native_mcm_json_binds_auxvar_uitrait_and_ini() {
+    let f = fixture();
+    let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    g.new_game();
+    McmDriver::open(&mut g);
+
+    let json = r#"{
+        "modName": "DemoMenu",
+        "displayName": "$name",
+        "saveFile": "DemoMenu_Config.ini",
+        "submenus": {
+            "1": {
+                "listTitle": "View",
+                "options": {
+                    "1": {
+                        "title": "$primary",
+                        "type": 2,
+                        "enable": 1,
+                        "vars": [{
+                            "form": "00000014",
+                            "auxVar": "*_DemoMenu_Val1",
+                            "key": 0,
+                            "configINI": "View:Primary",
+                            "uiTrait": "StartMenu/MCM/_Value",
+                            "default": 75
+                        }],
+                        "scale": { "valueMin": 10, "valueMax": 160, "valueIncrement": 1, "valueDecimal": 0 }
+                    }
+                }
+            }
+        }
+    }"#;
+    let tr: BTreeMap<String, String> = parse_translation_ini("$name=Demo View Menu\n$primary=Primary Angle\n");
+    let m = parse_mcm_json(json, &tr).unwrap();
+    let opt = &m.submenus[0].options[0];
+    let tmp = std::env::temp_dir().join(format!("nvf-mcm-json-int-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Default value before any write.
+    assert_eq!(read_option_value(&g, m.save_file.as_deref(), opt, Some(&tmp)), 75.0);
+
+    // Cached write 102 -> updates AuxVar, uiTrait, INI, and IniCache simultaneously.
+    let mut cache = IniCache::default();
+    write_option_value_cached(&mut g, m.save_file.as_deref(), opt, 102.0, Some(&tmp), &mut cache);
+    assert_eq!(read_option_value_cached(&g, m.save_file.as_deref(), opt, Some(&tmp), &mut cache), 102.0);
+    assert_eq!(g.ui_tree.get_float("StartMenu/MCM/_Value"), Some(102.0));
+    assert!(tmp.join("DemoMenu_Config.ini").exists());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn native_mcm_json_rejects_and_guards_out_of_range_var_keys() {
+    let f = fixture();
+    let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    g.new_game();
+
+    let json = format!(
+        r#"{{
+            "modName": "SampleKeyBounds",
+            "displayName": "Sample Key Bounds",
+            "submenus": {{
+                "1": {{
+                    "listTitle": "Bounds",
+                    "options": {{
+                        "1": {{ "title": "Huge1e12", "type": 2, "vars": [{{ "form": "00000014", "auxVar": "*_Sample_B", "key": 1e12, "default": 1 }}] }},
+                        "2": {{ "title": "Saturating1e30", "type": 2, "vars": [{{ "form": "00000014", "auxVar": "*_Sample_B", "key": 1e30, "default": 2 }}] }},
+                        "3": {{ "title": "Negative", "type": 2, "vars": [{{ "form": "00000014", "auxVar": "*_Sample_B", "key": -1, "default": 3 }}] }},
+                        "4": {{ "title": "AboveMax", "type": 2, "vars": [{{ "form": "00000014", "auxVar": "*_Sample_B", "key": {}, "default": 4 }}] }},
+                        "5": {{ "title": "AtMax", "type": 2, "vars": [{{ "form": "00000014", "auxVar": "*_Sample_B", "key": {}, "default": 5 }}] }}
+                    }}
+                }}
+            }}
+        }}"#,
+        MAX_VAR_KEY_INDEX + 1,
+        MAX_VAR_KEY_INDEX
+    );
+    let m = parse_mcm_json(&json, &BTreeMap::new()).unwrap();
+    let opts = &m.submenus[0].options;
+    assert_eq!(opts.len(), 1);
+    assert_eq!(opts[0].title, "AtMax");
+
+    let mut cache = IniCache::default();
+    write_option_value_cached(&mut g, None, &opts[0], 42.0, None, &mut cache);
+    assert_eq!(read_option_value_cached(&g, None, &opts[0], None, &mut cache), 42.0);
+
+    // Direct writer guard: even bypassing parse_mcm_json with MAX_VAR_KEY_INDEX + 1 or usize::MAX
+    // must neither allocate nor panic.
+    for bad_key in [MAX_VAR_KEY_INDEX + 1, usize::MAX] {
+        let bad_opt = McmJsonOption {
+            id: 99,
+            title: "DirectBad".into(),
+            mouse: String::new(),
+            kind: McmOptionType::ScaleInt,
+            enabled: true,
+            indent: 0,
+            suffix: String::new(),
+            scale: None,
+            strings: Vec::new(),
+            vars: vec![McmJsonVar {
+                form: Some("00000014".into()),
+                aux_var: Some("*_Sample_Direct".into()),
+                key: bad_key,
+                config_ini: None,
+                ini_path: None,
+                global: None,
+                ui_trait: None,
+                num_var: None,
+                default: 9.0,
+                has_default: true,
+            }],
+            call: None,
+        };
+        write_option_value_cached(&mut g, None, &bad_opt, 123.0, None, &mut cache);
+        assert!(g
+            .ext
+            .jip
+            .aux
+            .get(&0x14)
+            .and_then(|m| m.get("*_sample_direct"))
+            .is_none());
+    }
+}
+
+#[test]
+fn native_mcm_json_rejects_path_traversal_and_absolute_paths() {
+    let f = fixture();
+    let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    g.new_game();
+
+    let tmp = std::env::temp_dir().join(format!("nvf-mcm-json-escape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let config_dir = tmp.join("config");
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let outside_ini = tmp.join("escaped.ini");
+    std::fs::write(tmp.join("present.txt"), "sentinel").unwrap();
+
+    let abs_ini = outside_ini.to_string_lossy().replace('\\', "/");
+    for json in [
+        r#"{
+            "modName": "EscSave",
+            "saveFile": "../escaped.ini",
+            "submenus": { "1": { "listTitle": "T", "options": {
+                "1": { "title": "O", "type": 2, "vars": [{ "configINI": "Main:V", "default": 1 }] }
+            }}}
+        }"#.to_owned(),
+        format!(
+            r#"{{
+                "modName": "EscIniPath",
+                "saveFile": "safe.ini",
+                "submenus": {{ "1": {{ "listTitle": "T", "options": {{
+                    "1": {{ "title": "O", "type": 2, "vars": [{{ "iniPath": "{abs_ini}", "configINI": "Main:V", "default": 1 }}] }}
+                }}}}}}
+            }}"#
+        ),
+        r#"{
+            "modName": "EscWinSep",
+            "saveFile": "..\\escaped.ini",
+            "submenus": { "1": { "listTitle": "T", "options": {
+                "1": { "title": "O", "type": 2, "vars": [{ "configINI": "Main:V", "default": 1 }] }
+            }}}
+        }"#.to_owned(),
+    ] {
+        let m = parse_mcm_json(&json, &BTreeMap::new()).unwrap();
+        let opt = &m.submenus[0].options[0];
+        let mut cache = IniCache::default();
+        write_option_value_cached(&mut g, m.save_file.as_deref(), opt, 99.0, Some(&config_dir), &mut cache);
+        assert!(!outside_ini.exists(), "mod {} must not write outside config_dir", m.mod_name);
+        assert!(!config_dir.join("safe.ini").exists(), "unsafe iniPath must fail closed in {}", m.mod_name);
+        assert_eq!(cache.load_count(), 0);
+        assert_eq!(read_option_value_cached(&g, m.save_file.as_deref(), opt, Some(&config_dir), &mut cache), 1.0);
+    }
+
+    // requirements[].file must also reject parent traversal and absolute paths even if the target exists.
+    let abs_present = tmp.join("present.txt").to_string_lossy().replace('\\', "/");
+    assert!(!requirements_met(&g, Some(&data_dir), &[McmJsonRequirement::File("../present.txt".into())]));
+    assert!(!requirements_met(&g, Some(&data_dir), &[McmJsonRequirement::File(r"..\present.txt".into())]));
+    assert!(!requirements_met(&g, Some(&data_dir), &[McmJsonRequirement::File(abs_present)]));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn native_mcm_json_requirements_resolve_supported_dlls_and_reject_unknown() {
+    let f = fixture();
+    let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
+    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg);
+    g.new_game();
+
+    assert!(requirements_met(
+        &g,
+        None,
+        &[
+            McmJsonRequirement::Plugin("ProbeMod.esp".into()),
+            McmJsonRequirement::Dll { file: "jip_nvse".into(), min_version: Some("57.2".into()) },
+            McmJsonRequirement::Dll { file: "NVSE/Plugins/JohnnyGuitar.dll".into(), min_version: None },
+            McmJsonRequirement::Nvse("6.4.9".into()),
+        ],
+    ));
+
+    // Unknown/unsupported DLL must be rejected.
+    assert!(!requirements_met(
+        &g,
+        None,
+        &[McmJsonRequirement::Dll { file: "unsupported_custom_extender.dll".into(), min_version: None }],
+    ));
+
+    // Supported DLL requesting a version newer than NVForever implements must be rejected.
+    assert!(!requirements_met(
+        &g,
+        None,
+        &[McmJsonRequirement::Dll { file: "jip_nvse".into(), min_version: Some("999.0".into()) }],
+    ));
+
+    // NVSE version newer than 6.4.9 or malformed must be rejected.
+    assert!(!requirements_met(&g, None, &[McmJsonRequirement::Nvse("6.5.0".into())]));
+    assert!(!requirements_met(&g, None, &[McmJsonRequirement::Nvse("invalid".into())]));
+
+    // Missing plugin must be rejected.
+    assert!(!requirements_met(&g, None, &[McmJsonRequirement::Plugin("Absent.esp".into())]));
+
+    // Unversioned supported plugins (UIO, SUP, ClimateControl, AnhNVSE):
+    // presence-only requirements pass, while versioned requirements are rejected cleanly.
+    for dll in ["ui_organizer", "uio.dll", "supnvse", "climatecontrol", "anhnvse"] {
+        assert!(
+            requirements_met(&g, None, &[McmJsonRequirement::Dll { file: dll.into(), min_version: None }]),
+            "presence-only requirement for {dll} should pass",
+        );
+        assert!(
+            !requirements_met(
+                &g,
+                None,
+                &[McmJsonRequirement::Dll { file: dll.into(), min_version: Some("1.0".into()) }],
+            ),
+            "versioned requirement for unversioned plugin {dll} must be rejected",
+        );
+    }
+}
+
+#[test]
+fn native_mcm_json_invokes_post_change_udf_callback() {
+    let udf_id: u32 = 0x0100_0B50;
+    let udf_src = "scn NativeMcmCallbackUdf\nBegin Function {}\n  SetUIFloat \"StartMenu/MCM/_Value1\" 77\nEnd\n";
+    let bytes = script(&[(0, None, st(0x7FFF, &le16(0)))]);
+    let mut subs = unit(1, &bytes, &[], &[]);
+    subs.push(sub(b"SCTX", udf_src.as_bytes().to_vec()));
+    let scpt = record(
+        b"SCPT",
+        0,
+        udf_id & 0xFF_FFFF,
+        &[vec![sub(b"EDID", z("NativeMcmCallbackUdf"))], subs].concat(),
+    );
+    let plugin = [tes4(), top(b"SCPT", &scpt)].concat();
+    let plugins = vec![
+        Plugin::parse(&tes4(), "Base.esm".into()).unwrap(),
+        Plugin::parse(&plugin, "UdfMod.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, FunctionTable::load(&p).unwrap(), &j, &refs);
+
+    let cfg = GameConfig { native_mcm: true, ..GameConfig::default() };
+    let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+    g.new_game();
+    McmDriver::open(&mut g);
+    assert_eq!(g.ui_tree.get_float("StartMenu/MCM/_Value1"), Some(0.0));
+
+    let json = r#"{
+        "modName": "UdfMod",
+        "displayName": "UDF Mod",
+        "submenus": {
+            "1": {
+                "listTitle": "Main",
+                "options": {
+                    "1": {
+                        "title": "Toggle",
+                        "type": 5,
+                        "enable": 1,
+                        "vars": [{ "uiTrait": "StartMenu/MCM/_Value", "default": 0 }],
+                        "call": { "type": "udf", "value": "NativeMcmCallbackUdf" }
+                    }
+                }
+            }
+        }
+    }"#;
+    let m = parse_mcm_json(json, &BTreeMap::new()).unwrap();
+    let opt = &m.submenus[0].options[0];
+    fnv_game::mcm_json::write_option_value(&mut g, None, opt, 1.0, None);
+    assert_eq!(g.ui_tree.get_float("StartMenu/MCM/_Value"), Some(1.0));
+    assert_eq!(g.ui_tree.get_float("StartMenu/MCM/_Value1"), Some(77.0));
 }
 
 fn real_mcm_fixture() -> Fixture {
@@ -392,7 +700,7 @@ fn real_mcm_xml_is_preserved_when_off_and_unloaded_when_on() {
 
     // native_mcm = false (default): external StartMenu/MCM stays intact and visible,
     // real MCM quest runs, and MCM Extender runner files are not suppressed.
-    let mut g_off = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g_off = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     g_off.new_game();
     g_off.menu = Some(menus::START);
     ui_loading::load(&mut g_off, Box::new(external_mcm_ui_files()), paths());
@@ -412,7 +720,7 @@ fn real_mcm_xml_is_preserved_when_off_and_unloaded_when_on() {
     // hidden virtual 19-child StartMenu/MCM tree, real MCM quest and runner scripts are
     // suppressed, and the real plugin's FormID/index remain preserved.
     let cfg_on = GameConfig { native_mcm: true, ..GameConfig::default() };
-    let mut g_on = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg_on);
+    let mut g_on = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), cfg_on);
     g_on.new_game();
     g_on.menu = Some(menus::START);
     ui_loading::load(&mut g_on, Box::new(external_mcm_ui_files()), paths());

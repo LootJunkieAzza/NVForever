@@ -74,6 +74,7 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("vfx.procedural", "Creates dynamic canvas textures and procedural meshes"),
     ("net.localhost", "Talks to local services on this computer (off by default)"),
     ("net.http", "Makes web requests to approved hosts (off by default)"),
+    ("dialogue.scene", "Opens authored modal dialogue scenes with choices"),
 ];
 
 /// The heading a permission is listed under in a mod's details.
@@ -150,6 +151,7 @@ const PERMISSION_KINDS: &[(&str, Group, bool)] = {
         ("vfx.procedural", Looks, false),
         ("net.localhost", Others, false),
         ("net.http", Others, false),
+        ("dialogue.scene", Game, true),
     ]
 };
 

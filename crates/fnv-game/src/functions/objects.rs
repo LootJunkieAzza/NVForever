@@ -21,6 +21,7 @@ pub fn note_created(g: &mut Game, r: FormId) {
         Some(s) => (s.base, s.cell, s.pos),
         None => return,
     };
+    g.pin_actor_picks_at(base, g.pick_seed(r), g.leveled_at(r));
     // An actor whose base stands for another's carried items (a leveled actor list, a
     // template's Inventory source) carries that actor's, as a placed one does
     // (`GameData::inventory_sources`): the pick follows the reference as the engine draws it.
@@ -110,18 +111,35 @@ pub fn place_at_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let (refs, each) = if is_item(g, base) { (1, count) } else { (count, 1) };
     // A placed explosion goes off where it is placed [observed: jip-hits and showoff1, a
     // MineFragExplosion PlaceAtMe'd at the player hit the player; hypothesis: that it is
-    // nobody's blast].
+    // nobody's blast]. Its reference is the blast's own and goes with it (#9550).
     let explodes = g.data.sig(base) == Some(*b"EXPL");
+    // A co-op guest's quest weapon: its blast hits the host's world's actors, so it goes off
+    // there (`crate::coop_quest_tools`); the host's shared blasts show it here.
+    if explodes && g.guest_tool(ctx.inst) && g.data.quest_tools().blasts.contains(&base) {
+        tracing::info!("co-op: this guest's quest weapon sets off {} at {pos:?}: the host's world is asked", g.data.name(base));
+        g.party.out.push(crate::coop_party::Request::Blast { explosion: base, at: pos });
+        return Ok(Value::NONE);
+    }
     let mut last = None;
     for _ in 0..refs {
         let r = g.place_scene_base(base, cell, pos, rot, each)?;
         note_created(g, r);
+        g.guest_tool_made(ctx.inst, r);
         if explodes {
-            g.combat_requests.push(crate::combat::CombatRequest::Explode { explosion: base, at: pos, source: Some(at) });
+            g.combat_requests.push(crate::combat::CombatRequest::Explode { explosion: base, at: pos, source: Some(at), placed: r });
         }
         last = Some(r);
     }
     Ok(last.map(|r| Value::Ref(r.0)).unwrap_or(Value::NONE))
+}
+
+/// Place explosion `base` at `at` in `cell`, where it goes off as one of PlaceAtMe's does; `source`
+/// as that function's calling reference (none: the explosion's own reference).
+pub(crate) fn place_blast(g: &mut Game, base: FormId, cell: Option<FormId>, at: [f32; 3], source: Option<FormId>) -> Result<FormId, String> {
+    let r = g.place_scene_base(base, cell, at, [0.0; 3], 1)?;
+    note_created(g, r);
+    g.combat_requests.push(crate::combat::CombatRequest::Explode { explosion: base, at, source: source.or(Some(r)), placed: r });
+    Ok(r)
 }
 
 /// `PlaceAtReticle object count [minDistance] [maxDistance]`: places the object at the
@@ -133,7 +151,7 @@ pub fn place_at_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// heading and the cell]. maxDistance is clamped to 1-50000 [documented: the wiki's
 /// range]; left out, 50000 [hypothesis]. Nothing hit within it, or no crosshair told (a
 /// headless run): nothing is placed and 0 is returned [hypothesis].
-pub fn place_at_reticle(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn place_at_reticle(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let base = a.form(0)?;
     let count = a.num_or(1, 1.0).max(1.0) as i32;
     let max = (a.num_or(3, super::senses::RETICLE_REACH as f64) as f32).clamp(1.0, super::senses::RETICLE_REACH);
@@ -148,6 +166,7 @@ pub fn place_at_reticle(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, Str
     for _ in 0..refs {
         let r = g.place_scene_base(base, cell, pos, rot, each)?;
         note_created(g, r);
+        g.guest_tool_made(ctx.inst, r);
         last = Some(r);
     }
     Ok(last.map(|r| Value::Ref(r.0)).unwrap_or(Value::NONE))
@@ -255,7 +274,7 @@ pub fn set_cell_public_flag(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value,
 /// stage; −1 without destruction data or damage [documented: GECK wiki
 /// GetDestructionStage for −1; hypothesis for the rest].
 pub fn destruction_stage(g: &Game, r: FormId) -> i32 {
-    let Some(def) = base_of(g, r).and_then(|b| g.destruction(b)) else { return -1 };
+    let Some(def) = g.ref_destruction(r) else { return -1 };
     let Some(d) = g.extra.get(&r).and_then(|e| e.damage) else { return -1 };
     if def.health <= 0 {
         return def.stages.iter().map(|s| s.index as i32).max().unwrap_or(0);
@@ -263,10 +282,11 @@ pub fn destruction_stage(g: &Game, r: FormId) -> i32 {
     def.stages.iter().filter(|s| crate::combat::destruction_threshold_reached(d, def.health as f64, s.health_percent)).map(|s| s.index as i32).max().unwrap_or(0)
 }
 
-/// `ref.DamageObject amount`: object damage on a destructible, not destroyed
-/// reference [documented: GECK wiki DamageObject]. Reaching a stage with the Destroy
-/// flag marks it destroyed and one with the Disable flag disables it; a stage change
-/// runs OnDestructionStageChange [hypothesis: as the stage flags' names say].
+/// `ref.DamageObject amount`: object damage on a destructible reference [documented: GECK
+/// wiki DamageObject], a destroyed one too ([`Game::script_damage_object`]). Reaching a
+/// stage with the Destroy flag marks it destroyed and one with the Disable flag disables
+/// it; a stage change runs OnDestructionStageChange [hypothesis: as the stage flags' names
+/// say].
 pub fn damage_object(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let amount = a.num(0)?;
@@ -275,7 +295,7 @@ pub fn damage_object(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String>
     }
     // The stages' explosions and models are the engine's: the change waits in
     // `Game::destruction_changes`, as a hit's goes to the engine directly.
-    if let Some(c) = g.damage_object(r, amount) {
+    if let Some(c) = g.script_damage_object(r, amount) {
         if c.after != c.before {
             g.destruction_changes.push((r, c));
         }
@@ -306,15 +326,15 @@ pub fn get_destruction_stage(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
 
 /// What GetDestructionStage gives: the stage reached counted from 1 (DSTD index + 1), 0
 /// when damaged above every stage, −1 without destruction data or damage [documented −1:
-/// GECK wiki GetDestructionStage, "the current Damage Stage"; hypothesis for the counting,
+/// GECK wiki GetDestructionStage, "the current Damage Stage"; observed for the counting in
+/// the original game, 2026-12-24, #9844: a `Car01` reads 0, then 1 to 6 for its six stages;
 /// #3053: the masters' scripts compare it with values only a count from 1 reaches, Zeta's
 /// generator core (eight stages, index 0-7) disabling itself at 7, its Destroy stage, and
 /// testing 8; Point Lookout's Brain (seven stages) bursting at 7; DLC04DarMuckBubble (two
-/// stages) testing `>= 2`. The stage's own DSTD damage-stage field fits every case found too;
-/// observer check 247 tells them apart]. The rules' own stage numbers stay indices
+/// stages) testing `>= 2`. It is not the stage's own DSTD damage-stage field]. The rules' own stage numbers stay indices
 /// ([`destruction_stage`]), as OnDestructionStageChange's parameter is index + 1 already.
 pub fn script_destruction_stage(g: &Game, r: FormId) -> i32 {
-    let Some(def) = base_of(g, r).and_then(|b| g.destruction(b)) else { return -1 };
+    let Some(def) = g.ref_destruction(r) else { return -1 };
     let Some(d) = g.extra.get(&r).and_then(|e| e.damage) else { return -1 };
     let reached = if def.health <= 0 {
         def.stages.iter().map(|s| i32::from(s.index)).max()
