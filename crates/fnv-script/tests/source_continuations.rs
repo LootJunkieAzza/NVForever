@@ -1,5 +1,5 @@
 //! Source forms mods ship with compiled bytes that the compiler must take
-//! (failing sources in the owner's load order, 2026-12-13).
+//! (failing sources in the Forever-Sunset author's load order, 2026-12-13).
 
 use fnv_script::compile::{compile, Env, FormInfo};
 use fnv_script::ir::{XExpr, FUNCTION_BLOCK};
