@@ -1,0 +1,15 @@
+[[scenario]]
+name = "inplace-load-fade-move"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); the in-place counterpart of save-fade-move-write and save-fade-move-load"
+note = "A MoveToMarkerWithFade is caught by a save during its fade; the actor is then moved elsewhere and the save loaded in the same run: it stands at the box where the move ends, as the original's rule says"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/sky.rs"]
+env = { NVFOREVER_HOME = "inplace-fade-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "14:EasyPeteRef.movetomarkerwithfade 0015F22D;save inplace-fade;15:close;22:EasyPeteRef.getpos x;23:close;26:load inplace-fade;27:close;40:EasyPeteRef.getpos x;EasyPeteRef.getpos y;41:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-npc-packages"]
+run_seconds = 46
+order = [[{ re = 'save: wrote .*inplace-fade\.nvfsave', label = "the save is written" }, { re = 'load: .*inplace-fade\.nvfsave put back in this run in', label = "the save is loaded in this run" }, { re = 'console: GetPos on EasyPeteRef >> -69594\.80', label = "x: at the box" }]]
+expect = [
+  { re = 'console: GetPos on EasyPeteRef >> 3438\.50', label = "y: at the box" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

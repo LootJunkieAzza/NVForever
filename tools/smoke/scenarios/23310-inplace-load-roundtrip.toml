@@ -1,0 +1,21 @@
+[[scenario]]
+name = "inplace-load-roundtrip"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); docs/design/save-load.md says a load starts a new run by design, so this is a trial of the other way"
+note = "save, change the game (items, place), load in the same run: the items and the place come back, no new run starts"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-roundtrip-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "30:-67000:4800:8600", NVF_PLAY_TEST_CONSOLE = "20:player.additem Stimpak 7;20.5:player.getitemcount Stimpak;21:save inplace-a;24:player.additem Stimpak 5;24.5:player.getitemcount Stimpak;32:player.getpos x;36:load inplace-a;37:close;50:player.getitemcount Stimpak;50.5:player.getpos x;51:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 60
+expect = [
+  { re = 'save: wrote .*inplace-a\.nvfsave', count = 1, label = "the save is written" },
+  { re = 'console: GetItemCount on player >> 12\.00', count = 2, label = "twelve Stimpaks when saved and again after the load" },
+  { re = 'console: GetItemCount on player >> 17\.00', count = 1, label = "seventeen between the save and the load" },
+  { re = 'console: GetPos on player >> -670\d\d\.', count = 1, label = "the player was moved away before the load" },
+  { re = 'console: GetPos on player >> -683\d\d\.', count = 1, label = "the player stands where the save was made after the load" },
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 1, label = "the load is done in this run" },
+  { re = 'load: restored .*inplace-a\.nvfsave: \d+ changed references', count = 1, label = "the game state is restored" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'load: not done in this run', count = 0, label = "the load is not handed over" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

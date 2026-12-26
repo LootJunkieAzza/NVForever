@@ -1,0 +1,20 @@
+[[scenario]]
+name = "inplace-load-coop-host"
+source = "maintainer review of #9891, 2026-12-24 (the in-place load is left to the hand-over with a co-op link up; engine/nvforever/src/inplace_load.rs, engine/nvforever/src/coop.rs `Coop::linked`): the peers and the world they share are not reset in place"
+note = "One game, hosting a co-op lobby with no guest (NVF_COOP_HOST, NVF_COOP_SIGNAL=local), with NVF_INPLACE_LOAD=1: a save and a load must go through the hand-over (a new run), not be put back in this run. Two players are not covered here; a guest needs two games."
+areas = ["save", "coop"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvforever/src/coop.rs"]
+env = { NVFOREVER_HOME = "inplace-coop-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27990", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save inplace-coop;22:load inplace-coop", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 90
+# The old run ends by handing over, not at run_seconds; the new one by its test aid.
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { text = "co-op: hosting on UDP port 27990", label = "a lobby is open" },
+  { re = 'save: wrote .*inplace-coop\.nvfsave', label = "the save is written" },
+  { re = 'load: handing over to a new run with --load .*inplace-coop\.nvfsave', count = 1, label = "the load goes to a new run" },
+  { re = 'inplace-coop\.nvfsave put back in this run', count = 0, label = "the load is not done in this run" },
+  { re = 'load: not done in this run', count = 0, label = "and it is not a failed in-place load that fell back" },
+  { re = 'load: restored .*inplace-coop\.nvfsave: \d+ changed references', label = "the new run restores the save" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

@@ -1,0 +1,15 @@
+[[scenario]]
+name = "inplace-load-creature"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs): creatures and their combat state of the run before must not survive the load (docs/design/save-load.md: nothing of the run before carries over)"
+note = "a creature (00167EC7) is placed beside the player, the game saved, the player moved off, the save loaded: the run must come back without a panic, and the player must stand on the saved spot, and does not: it ends 50 to 130 units off (observed -68319 to -68439 from -68375; the creature on the player's spot may push it out [hypothesis]); known failing, #10150"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-creature-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "30:-67000:4800:8600", NVF_PLAY_TEST_CONSOLE = "20:player.placeatme 00167EC7;24:save inplace-a;32:load inplace-a;33:close;48:player.getpos x;48.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 60
+expect = [
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 1, label = "the load is done in this run" },
+  { re = 'console: GetPos on player >> (?P<n>-\d+)\.', range = [-68376, -68374], label = "the player stands where the save was made (-68375)", known_failing = "the player ends 50 to 130 units off the saved spot, #10150" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

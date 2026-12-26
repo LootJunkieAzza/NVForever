@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-after-combat"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs); docs/design/save-load.md says nothing of the run before carries over: a creature that fights the player when a save made before it is loaded must be gone, with its fight"
+note = "the game is saved, a creature (00167EC7) is placed beside the player (god mode) and fights, then the save is loaded: no fight line of the creature may follow the load"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-combat-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save inplace-a;22:player.placeatme 00167EC7;23:close;40:load inplace-a;41:close;60:player.getpos x;60.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 70
+expect = [
+  { re = 'npc combat: .* fights the player', min = 1, label = "the creature fights the player before the load" },
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 1, label = "the load is done in this run" },
+  { re = 'npc combat: ', count = 0, after = 'put back in this run in', label = "no fight line follows the load" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

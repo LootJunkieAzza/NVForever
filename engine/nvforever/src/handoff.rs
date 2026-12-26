@@ -656,10 +656,13 @@ pub fn leave(
     #[cfg(not(target_os = "android"))]
     mut winit: ResMut<WinitSettings>,
     _main_thread: NonSendMarker,
+    in_place: Option<Res<crate::inplace_load::InPlace>>,
 ) {
     let handoff = &mut *handoff;
     let why = refused.read().last().map(|r| r.0.clone());
     let request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or(why.is_some().then_some(None));
+    // a load this run does itself (`crate::inplace_load`) is not handed over
+    let request = request.filter(|r| !r.as_ref().is_some_and(|r| in_place.as_deref().is_some_and(|i| i.holds(&r.path))));
     handoff.1 = why.or(handoff.1.take());
     let h = &mut handoff.0;
     if let Some(r) = request {

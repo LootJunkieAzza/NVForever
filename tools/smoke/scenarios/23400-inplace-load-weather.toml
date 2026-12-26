@@ -1,0 +1,16 @@
+[[scenario]]
+name = "inplace-load-weather"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); the in-place counterpart of save-weather-write and save-weather-load (#1609)"
+note = "A save without a held weather, then a script holds one and a second save is made. Loading the first in the same run drops the hold; loading the second brings it back"
+areas = ["save", "sky", "weather"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/sky.rs"]
+env = { NVFOREVER_HOME = "inplace-weather-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "15:save inplace-w0;16:close;20:SetWeather NVHooverDamWeather 1;21:close;24:GetIsCurrentWeather NVHooverDamWeather;save inplace-w1;25:close;30:load inplace-w0;31:close;42:GetIsCurrentWeather NVHooverDamWeather;43:close;48:load inplace-w1;49:close;62:GetIsCurrentWeather NVHooverDamWeather;63:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 70
+order = [[{ re = 'console: GetIsCurrentWeather >> 1\.00', label = "the held weather is current before the saves" }, { re = 'load: .*inplace-w0\.nvfsave put back in this run in', label = "the save made before the hold is loaded in this run" }, { re = 'console: GetIsCurrentWeather >> 0\.00', label = "the hold is gone after that load" }, { re = 'load: .*inplace-w1\.nvfsave put back in this run in', label = "the save made under the hold is loaded in this run" }, { re = 'console: GetIsCurrentWeather >> 1\.00', label = "the held weather is current again" }]]
+expect = [
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'load: not done in this run', count = 0, label = "no load is handed over" },
+  { re = 'load: the weather stays held as a script left it', min = 1, label = "the hold comes back with the second save" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

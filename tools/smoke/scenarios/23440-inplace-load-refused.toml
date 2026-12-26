@@ -1,0 +1,19 @@
+[[scenario]]
+name = "inplace-load-refused"
+source = "owner 2026-12-23: loading a save without starting NVForever again (opt-in NVF_INPLACE_LOAD=1; engine/nvforever/src/inplace_load.rs); the in-place counterpart of save-refused-write, save-refused-load and load-handoff-refused"
+note = "A save of an unknown format is asked for while playing with in-place loading on: the run does not touch its game, says it cannot do the load here and hands over; the new run opens the main menu with the reason, as for any refused save"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/sky.rs"]
+env = { NVFOREVER_HOME = "inplace-refused-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SAVE_UNKNOWN_FORMAT = "inplace-refused", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "14:save inplace-refused;16:load inplace-refused", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+messages = true
+run_seconds = 90
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its main menu is in"
+expect = [
+  { re = 'load: not done in this run', count = 1, label = "the run says it cannot do this load" },
+  { re = 'load: handing over to a new run with --load .*inplace-refused', count = 1, label = "the hand-over takes it" },
+  { re = 'load: --load .*inplace-refused.*; opening the main menu', count = 1, label = "the new run refuses the save and opens the main menu" },
+  { re = 'load: message box not shown \(unattended run\): the save could not be loaded', count = 1, label = "the player is told why" },
+  { re = 'put back in this run', count = 0, label = "nothing is put back in this run" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

@@ -1,0 +1,18 @@
+[[scenario]]
+name = "inplace-load-repeat"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs); the reason for the new run is that nothing of the run before carries over (docs/design/save-load.md) and its memory (#1357): three loads in a row must each come back and the memory lines (travel: memory before it) must not climb"
+note = "the three 'travel: memory before it: process private N MB' lines must each stay under 3800 MB (the last expectation): a climb past it is a leak"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-repeat-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "24:-67000:4800:8600,38:-66000:4800:8600,52:-67500:5200:8600", NVF_PLAY_TEST_CONSOLE = "21:save inplace-a;26:load inplace-a;27:close;40:load inplace-a;41:close;54:load inplace-a;55:close;70:player.getpos x;70.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 80
+expect = [
+  { re = 'load: .*inplace-a\.nvfsave put back in this run in', count = 3, label = "three loads are done in this run" },
+  { re = 'load: restored .*inplace-a\.nvfsave: \d+ changed references', count = 3, label = "each one restores the game state" },
+  { re = 'travel: memory before it: process private \d+ MB', count = 3, label = "one travel line for each of the three loads" },
+  { re = 'console: GetPos on player >> -683\d\d\.', count = 1, label = "the player stands where the save was made after the last load" },
+  { re = 'travel: memory before it: process private (?P<n>\d+) MB', range = [1000, 3800], all = true, label = "every memory value stays under the limit (3800 MB: about 15% over the 3308 to 3352 MB seen in the ten-load scenario [design])" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]

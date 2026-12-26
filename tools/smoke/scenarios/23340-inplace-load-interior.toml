@@ -1,0 +1,15 @@
+[[scenario]]
+name = "inplace-load-interior"
+source = "owner 2026-12-23: loading without a new run (inplace_load.rs): between the world and an interior, both ways, in one run"
+note = "one save outside Goodsprings and one inside the Prospector Saloon; loaded in turn, the first from inside (back out) and the second from outside (back in)"
+areas = ["save"]
+paths = ["engine/nvforever/src/inplace_load.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/loading.rs"]
+env = { NVFOREVER_HOME = "inplace-interior-home", NVF_INPLACE_LOAD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "21:save inplace-out;24:coc GSProspectorSaloonInterior;34:save inplace-in;38:load inplace-out;39:close;54:load inplace-in;55:close;70:player.getpos x;70.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 80
+expect = [
+  { re = 'load: .*inplace-out\.nvfsave put back in this run in', count = 1, label = "the outside save loads from inside, in this run" },
+  { re = 'load: .*inplace-in\.nvfsave put back in this run in', count = 1, label = "the inside save loads from outside, in this run" },
+  { re = 'load: handing over to a new run', count = 0, label = "no new run starts" },
+  { re = 'panicked at', count = 0, label = "no panic" },
+]
