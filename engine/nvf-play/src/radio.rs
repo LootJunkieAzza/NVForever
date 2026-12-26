@@ -1209,7 +1209,7 @@ fn play(
         // one tuned to the station this Pip-Boy plays.
         let own = pip_station.filter(|_| pip_share.is_some()).map(|(_, b)| b);
         if let (Some(sh), Some(m)) = (shared.as_deref(), mates.as_deref()) {
-            for mate in m.mates.iter().filter(|m| m.here) {
+            for mate in m.mates.iter().filter(|m| m.here && !m.lost) {
                 let Some(&base) = sh.pipboys.get(&mate.id) else { continue };
                 if Some(base) == own || !places.station_ref.contains_key(&base) {
                     continue;

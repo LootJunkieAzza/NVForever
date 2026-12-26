@@ -486,6 +486,13 @@ struct Track {
 }
 
 impl Track {
+    fn resumed(&mut self) {
+        // The sink stopped while the shared clock kept running.
+        if self.place {
+            self.synced = None;
+        }
+    }
+
     fn needs_timeline_change(&self, timeline: Option<(u32, f64)>) -> bool {
         self.place && match (self.synced, timeline) {
             (Some((old, start)), Some((epoch, now))) => old != epoch || (now - start).abs() > crate::coop_audio::RESYNC,
@@ -1034,6 +1041,7 @@ fn play(
     let front = in_front(main_menu.as_deref(), intro.as_deref(), poker.as_deref());
     let audible = settings.play && settings.volume > 0.0 && !front;
 
+    let was_paused = music.paused;
     // SetMusicState [documented: SetMusicState]: 1 pauses what plays, 2 resumes it; 0
     // stops the music a script played (PlayMusic), otherwise the place's music starts
     // again from its beginning. Stopping also ends a pause [hypothesis].
@@ -1057,6 +1065,11 @@ fn play(
             }
         }
         info!("music: SetMusicState {s}{}", if music.paused { ", paused" } else { "" });
+    }
+    if was_paused && !music.paused {
+        if let Some(t) = music.current.as_mut() {
+            t.resumed();
+        }
     }
     for sink in &sinks {
         match (music.paused, sink.is_paused()) {
@@ -1885,6 +1898,10 @@ mod tests {
         assert!(!place.needs_timeline_change(Some((1, 10.0))), "within tolerance");
         assert!(place.needs_timeline_change(Some((1, 9.9))), "drift from track start within one epoch");
         assert!(place.needs_timeline_change(Some((2, 10.2))), "clock moved");
+        place.resumed();
+        assert!(place.needs_timeline_change(Some((1, 10.2))), "same clock, paused sink");
+        assert!(!place.needs_timeline_change(None), "a local resume can keep playing");
+        place.synced = Some((1, 10.2));
         assert!(place.needs_timeline_change(None), "left");
         assert!(!track(false).needs_timeline_change(Some((1, 10.2))), "other music stays local");
     }
