@@ -1691,6 +1691,31 @@ pub fn vertex_alpha_blended_summary() -> String {
     format!("unlit shapes blended by their vertex alpha alone: {n} material builds (no NiAlphaProperty, no texture)")
 }
 
+/// The textures [`note_missing`] has said something about this run, with what it said.
+static MISSING_NOTED: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Say once per texture how a shape is drawn without it (#9218; the smoke scenario
+/// `missing-effect-textures` reads the lines).
+fn note_missing(how: &'static str, texture: &str) {
+    let t = texture.to_ascii_lowercase();
+    if let Ok(mut seen) = MISSING_NOTED.lock() {
+        if !seen.iter().any(|(h, s)| *h == how && *s == t) {
+            info!("missing texture (#9218): {how}: {t}");
+            seen.push((how, t));
+        }
+    }
+}
+
+/// Whether a shape whose named base texture did not load is drawn with
+/// [`BLANK_TEXTURE`](crate::nif_material::BLANK_TEXTURE) instead of white: an effect shape
+/// (unlit), which would otherwise shine as a flat white patch [hypothesis,
+/// docs/spec-notes/nif.md §6 "Missing textures"]. Not a multiply-blended one, which white
+/// leaves out of the picture and black would darken, nor a refracting one, whose texture is
+/// not what it shows. Lit shapes stay white under the scene's light, as before.
+fn blank_when_missing(props: &Props, alpha_mode: AlphaMode) -> bool {
+    props.unlit && props.refraction.is_none() && !matches!(alpha_mode, AlphaMode::Multiply)
+}
+
 /// The material for a shape's properties; also returns the base texture path when it
 /// could not be loaded. Adds tangents to `mesh` when a normal map is used.
 pub(crate) fn shape_material(
@@ -1846,9 +1871,19 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // exposure (Bevy's default emissive_exposure_weight 0).
     let emissive = shape_emissive(props, alpha_mode);
     let bind_glow = emissive.is_some() || props.animated_emissive;
-    let glow = props.glow.as_deref()
-        .filter(|_| bind_glow)
-        .and_then(|t| textures.texture(t, true));
+    // A glow map that is named and does not load lets nothing glow (#9218): without a map the
+    // whole surface would emit in full.
+    let glow = props.glow.as_deref().filter(|t| bind_glow && !t.is_empty()).map(|t| {
+        textures.texture(t, true).unwrap_or_else(|| {
+            note_missing("glow map, its shape does not glow", t);
+            crate::nif_material::BLANK_TEXTURE
+        })
+    });
+    let base = base.or_else(|| {
+        let t = missing.as_deref().filter(|_| blank_when_missing(props, alpha_mode))?;
+        note_missing("effect shape's own, not drawn as white", t);
+        Some(crate::nif_material::BLANK_TEXTURE)
+    });
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
@@ -2691,6 +2726,45 @@ mod tests {
         assert!(m.base.double_sided && m.base.cull_mode.is_none());
         let (m, _) = shape_material_with(&Props { double_sided: false, ..cap }, &mut tri, &mut NoTextures, Tangents::Generate);
         assert!(!m.base.double_sided && m.base.cull_mode.is_some());
+    }
+
+    /// #9218, a made-up pile: a lit shape with a white emissive colour whose glow map does not
+    /// load glows nowhere, whatever a clip writes later; one that names no glow map, or emits
+    /// nothing, is as before.
+    #[test]
+    fn a_missing_glow_map_does_not_glow_in_full() {
+        use crate::nif_material::BLANK_TEXTURE;
+        let build = |p: &Props| shape_material_with(p, &mut crate::texture::bc5_tests::triangle(), &mut NoTextures, Tangents::Generate);
+        let pile = Props { textures: vec!["dust.dds".into(), String::new(), "dust_g.dds".into()], glow: Some("dust_g.dds".into()), emissive: Some([1.0; 3]), ..Default::default() };
+        let (m, missing) = build(&pile);
+        assert_eq!(m.base.emissive_texture, Some(BLANK_TEXTURE));
+        assert_ne!(m.base.emissive, LinearRgba::BLACK, "the light is kept and masked by the blank map");
+        assert_eq!((m.base.base_color_texture, missing.as_deref()), (None, Some("dust.dds")), "a lit shape keeps its surface under the scene's light");
+        assert_eq!(build(&Props { glow: None, ..pile.clone() }).0.base.emissive_texture, None);
+        assert_eq!(build(&Props { emissive: None, ..pile.clone() }).0.base.emissive_texture, None);
+        assert_eq!(build(&Props { emissive: None, animated_emissive: true, ..pile }).0.base.emissive_texture, Some(BLANK_TEXTURE));
+        let loads = Props { glow: Some("dust_g.dds".into()), emissive: Some([1.0; 3]), ..Default::default() };
+        let (m, _) = shape_material_with(&loads, &mut crate::texture::bc5_tests::triangle(), &mut AllTextures, Tangents::Generate);
+        assert!(m.base.emissive_texture.is_some_and(|t| t != BLANK_TEXTURE), "one that loads is drawn");
+    }
+
+    /// #9218, a made-up smoke puff: an effect shape whose own texture does not load is not
+    /// drawn as a white patch, blended, added, cut out or opaque; the ones white is right for
+    /// (no texture named, multiplied into the picture, refracting) are as before.
+    #[test]
+    fn a_missing_effect_texture_is_not_drawn_white() {
+        use crate::nif_material::BLANK_TEXTURE;
+        let build = |p: &Props| shape_material_with(p, &mut crate::texture::bc5_tests::triangle(), &mut NoTextures, Tangents::Generate);
+        let puff = Props { unlit: true, textures: vec!["puff.dds".into()], alpha: Some((0x10ED, 0)), ..Default::default() };
+        for (alpha, mode) in [(Some((0x10ED, 0)), "blend"), (Some((0x1001, 0)), "add"), (Some((0x1200, 128)), "cut out"), (None, "opaque")] {
+            let (m, missing) = build(&Props { alpha, ..puff.clone() });
+            assert_eq!(m.base.base_color_texture, Some(BLANK_TEXTURE), "{mode}");
+            assert_eq!(missing.as_deref(), Some("puff.dds"), "{mode}: still told as missing");
+        }
+        assert_eq!(build(&Props { textures: vec![String::new()], ..puff.clone() }).0.base.base_color_texture, None, "no texture named");
+        assert_eq!(build(&Props { refraction: Some(0.5), ..puff.clone() }).0.base.base_color_texture, None, "refracting");
+        assert_eq!(build(&Props { unlit: false, ..puff.clone() }).0.base.base_color_texture, None, "lit");
+        assert!(!blank_when_missing(&puff, AlphaMode::Multiply));
     }
 
     #[test]

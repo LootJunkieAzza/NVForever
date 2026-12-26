@@ -572,6 +572,25 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   `pbr_input_from_standard_material` fills the emissive light in only for lit materials
   [observed: bevy_pbr 0.19 `pbr_fragment.wgsl`], so an unlit shape's stayed black. The
   shader now reads the material's emissive light for unlit shapes itself.
+- **Missing textures** (2026-12-26, #9218). A mod's model can name a texture that is in no
+  archive or folder. [observed: player report R-8XV32ZCA] a mod's `ashpile01.nif` names
+  four that did not load (the pile's diffuse, normal and glow map, and the smoke's own
+  texture), and the pile was a flat glowing patch under a white puff.
+  What the original draws is **not measured**: observer check
+  [9218-missing-textures](../handoff/observer-checks/9218-missing-textures.md). Ours
+  [hypothesis: all of it]:
+  - a glow map (slot 2) that is named and missing lets nothing glow. Without a map the
+    emissive colour would light the whole surface, which is right only for a shape that
+    names none. The same for the glow map an actor's clip lights, for the round light a
+    glowing model gives (`model_glow.rs`) and for the bounce light;
+  - an effect shape (BSShaderNoLightingProperty, particles too) whose own texture is named
+    and missing is drawn with a black, clear one: blended, additive and cut-out shapes are
+    not seen, an opaque one is black. White, as before, is kept where the shape names no
+    texture, multiplies the picture (white leaves it as it is) or refracts;
+  - a lit shape whose diffuse is missing stays white under the scene's light, as before
+    (distant terrain has its own fallback colour, world.md §7).
+
+  Each such texture is logged once: `missing texture (#9218): …`.
 - **Unlit shapes that are pictures, and cut-out signs** (2026-11-06, #1540).
   [observed: the original and NVForever compared at matching 1280×720
   views, private jobs `ov_strip_n`, `ov_strip_d`, `ui_talk_house`]: House's screen and

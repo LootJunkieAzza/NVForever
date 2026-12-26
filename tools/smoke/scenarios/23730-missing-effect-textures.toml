@@ -1,0 +1,18 @@
+[[scenario]]
+name = "missing-effect-textures"
+source = "#9218: an ash pile whose dust and smoke textures read as missing (test aid NVF_PLAY_TEST_BROKEN_FILES on the base game's own names, as a mod's pile with wrong names does) is drawn without its glow and its smoke, not as a flat glowing white patch (engine/nvf-assets/src/nif_spawn.rs BLANK_TEXTURE, docs/spec-notes/nif.md §6 Missing textures)"
+note = "UNRUN when written (2026-12-26). The kill, the place and the times are ash-pile-chet's; the texture names are the issue's (the stock ashpile01.nif)"
+areas = ["effects", "renderer", "assets"]
+paths = ["engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material.rs", "engine/nvf-assets/src/model_glow.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_BROKEN_FILES = "missing:textures/effects/fxdustpile;missing:textures/effects/smokewispstile", NVF_PLAY_TEST_HIT = "8:GSChetRef:500:WeapLaserRifle:crit", NVF_PLAY_TEST_GOTO = "5:-583:440:700", NVF_PLAY_TEST_LOOK = "5.5:0:-10,9:0:-35", NVF_PLAY_TEST_SHOTS = "12:missing_effect_textures.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 16
+expect = [
+  { re = 'ash pile: \S+ \(DefaultAshPile1\) replaces the body of 0x00104C79', count = 1, label = "one ash pile replaces Chet's body" },
+  { re = '(?i)dropped reference 0x[0-9A-F]{8} drawn: .*ashpile01\.nif', label = "the pile is drawn" },
+  { re = '(?i)texture not loaded: textures\\effects\\fxdustpile_g\.dds: not in any archive', label = "its glow map reads as missing" },
+  { re = '(?i)missing texture \(#9218\): glow map, its shape does not glow: .*fxdustpile_g\.dds', count = 1, label = "the pile does not glow, told once" },
+  { re = "(?i)missing texture \\(#9218\\): effect shape's own, not drawn as white: .*smokewispstile\\.dds", count = 1, label = "its smoke is not drawn white, told once" },
+  "run log: the game exited normally",
+]
+manual = "missing_effect_textures.png: a pale pile lit only by the store's light where Chet fell, no glow and no white puff over it"

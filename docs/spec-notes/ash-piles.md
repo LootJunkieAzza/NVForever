@@ -107,6 +107,9 @@ FalloutNV.esm, read with `fnvtool esm decode`]:
   and passes through its source's ragdoll (`fnv_phys` `set_ref_passes_ragdoll`,
   `nvf_play::phys::piles_pass_their_corpses`). Whether the original moves the pile at all
   is not captured.
+- A pile model that names textures no archive has (a mod's, #9218) is drawn without its
+  glow and its smoke, not as a glowing white patch: nif.md §6 "Missing textures"
+  [hypothesis].
 - `ash-pile-chet` and `goo-pile-roach` check the pile gets no collision; `ash-pile-chet`
   also that the grab key finds nothing on it to pick up.
 
