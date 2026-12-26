@@ -108,7 +108,12 @@ total = 28896
 # fnvtool script run on b93e6d606 against c47bd5779]. fail-killed-givers-2 now says
 # 0x00175180 where it said 0x00175187 (same count).
 # 2512 -> 2558: #8178, the Think Tank's first talk (under summary.stages).
-said = 2558
+# 2558 -> 2557: #9017, the pause between the responses of a line. main says 2559 now (1605f058af);
+# with the pause two fewer: in fail-old-world-blues-think-tank two say-once remarks of the stealth
+# suit (0x0100DA0C, 0x0101126F) and a random combat line (0x0008195C) are not said and a random line
+# (0x0101024F) is; quests, stages and results are the same [measured: fnvtool script cover on
+# 1605f058af against 55aefcb1f0]. Accepted by the owner 2026-12-26.
+said = 2557
 
 [summary.actors]
 with_lines = 704
