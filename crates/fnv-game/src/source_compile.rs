@@ -330,6 +330,51 @@ fn index_units(lo: &LoadOrder<'_>, schema: &Schema) -> Vec<ScriptUnit> {
     scripts
 }
 
+/// One unit of [`lineup`]: its key, whether its source compiled, and how its bytes'
+/// reading compares with the source's tree.
+#[derive(Debug, Clone)]
+pub struct LineUp {
+    pub key: String,
+    pub plugin: String,
+    /// Pieces of the extender's byte forms the decoder read.
+    pub nvse: usize,
+    /// Pieces it could not read, and the reasons (`kind: detail`).
+    pub unread: usize,
+    pub reasons: Vec<String>,
+    /// The source's first compile error, when it has one (then there is no comparison).
+    pub source_error: Option<String>,
+    /// The first difference between the bytes' tree and the source's, when both exist.
+    pub diff: Option<fnv_script::lineup::Diff>,
+}
+
+/// Line up every unit with bytes and source whose bytes use the extender's byte forms:
+/// the decoder's reading of the bytes against the compiler's tree of the source
+/// (`fnvtool ext lineup`). Reads the plugins only.
+pub fn lineup(lo: &LoadOrder<'_>, schema: &Schema, table: &FunctionTable, units: &[ScriptUnit]) -> Vec<LineUp> {
+    let scripts = index_units(lo, schema);
+    let ix = LoadOrderIndex::build(lo, &scripts);
+    units
+        .par_iter()
+        .filter(|u| u.has_scda && u.source.is_some())
+        .filter_map(|u| {
+            let d = fnv_script::decode_unit(u, table);
+            let unread = d.report.raw_total();
+            if d.report.nvse == 0 && unread == 0 {
+                return None;
+            }
+            let reasons = d.report.issues.iter().filter(|i| i.kind == "nvse_unread" || i.kind.starts_with("raw_")).map(|i| format!("{}: {}", i.kind, i.detail)).collect();
+            let env = ix.env(ix.plugin_index(&u.plugin).unwrap_or(0));
+            let c = compile(u.source.as_deref().unwrap_or(""), table, &env, Some(Seed { variables: &u.variables, refs: &u.refs, unknown_calls: true }));
+            let source_error = c.errors().next().map(|e| format!("line {}: {}", e.line, e.kind));
+            let diff = match source_error {
+                Some(_) => None,
+                None => fnv_script::lineup::compare(&d.program, &c.decode(table).program, table),
+            };
+            Some(LineUp { key: u.key(), plugin: u.plugin.clone(), nvse: d.report.nvse, unread, reasons, source_error, diff })
+        })
+        .collect()
+}
+
 /// Put [`compile_picked`]'s results in, in place. Units whose source does not compile keep
 /// their bytes (noted in `issues`). Returns what became of each unit, in list order.
 pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut Issues) -> Vec<SourceUnit> {
