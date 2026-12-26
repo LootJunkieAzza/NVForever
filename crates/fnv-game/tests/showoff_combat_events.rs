@@ -1,10 +1,11 @@
 //! ShowOff NVSE `ShowOff:OnFireWeapon` and `ForceWeaponJamAnim` / `ForceJamAnim`
 //! rules-layer tests (docs/spec-notes/ext-showoff.md §4, §11) on a synthetic plugin.
 
+use fnv_extender::traits::*;
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::game::{Game, GameConfig, RunCtx};
-use fnv_game::nvse_showoff::MAX_FORCE_JAM_REQUESTS;
+use fnv_extender::nvse_showoff::MAX_FORCE_JAM_REQUESTS;
 use fnv_game::GameData;
 use fnv_script::vm::XVal;
 use fnv_script::FunctionTable;
@@ -158,7 +159,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 fn q(g: &mut Game, body: &str) -> XVal {
@@ -295,14 +296,18 @@ fn showoff_on_fire_weapon_filters_dedup_god_mode_and_session_lifecycle() {
     assert_eq!(aux_size(&mut g, "*all_a"), 5.0);
 
     // Session load flushes SetEventHandlerAlt registrations and keeps classic SetEventHandler.
+    // The `*` variables the handlers write to are there after it too (#9324): only the
+    // classic handler's grow.
+    let (all, classic) = (aux_size(&mut g, "*all_a"), aux_size(&mut g, "*_cls_a"));
     let session = g.take_session();
     let mut g2 = game(&f);
     g2.put_session(session);
     g2.weapon_fired(FormId::PLAYER_REF, FormId(SHOTGUN));
-    assert_eq!(aux_size(&mut g2, "*all_a"), 0.0, "SetEventHandlerAlt flushed on load");
-    assert_eq!(aux_size(&mut g2, "*_cls_a"), 1.0, "classic SetEventHandler survives load");
-    assert_eq!(aux_ref(&mut g2, "*_cls_a", 0), FormId::PLAYER_REF);
-    assert_eq!(aux_ref(&mut g2, "*_cls_w", 0), FormId(SHOTGUN));
+    assert_eq!(aux_size(&mut g2, "*all_a"), all, "SetEventHandlerAlt flushed on load");
+    assert_eq!(aux_size(&mut g2, "*_cls_a"), classic + 1.0, "classic SetEventHandler survives load");
+    let last = classic as u32;
+    assert_eq!(aux_ref(&mut g2, "*_cls_a", last), FormId::PLAYER_REF);
+    assert_eq!(aux_ref(&mut g2, "*_cls_w", last), FormId(SHOTGUN));
 }
 
 #[test]

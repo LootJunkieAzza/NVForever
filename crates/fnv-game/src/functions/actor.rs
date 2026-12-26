@@ -190,7 +190,7 @@ fn told<R>(g: &mut Game, actor: FormId, code: u16, change: impl FnOnce(&mut Game
     if let (Some(old), Ok(new)) = (before, actor_value(g, actor, code)) {
         // Report this change before a frenzy callback can write another value.
         if tell_jg && new != old {
-            g.av_event(actor, code, old, new);
+            (crate::ext_calls::EXTENDER.av_event)(g, actor, code, old, new);
         }
         if tell_frenzy && old > 0.0 && new <= 0.0 {
             g.frenzy_handlers_running.insert(actor);
@@ -257,7 +257,7 @@ fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
 /// Strength or Carry Weight changes, and every frame for the player (its Get Max Carry
 /// Weight perks: Hoarder + 25 [documented: GECK wiki Entry Point, "run when the actor's max
 /// carry weight is calculated"], `Game::sync_perk_weights`).
-pub(crate) fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
+pub fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
     use crate::actor_values::{CARRY_WEIGHT, STRENGTH};
     if code != STRENGTH && code != CARRY_WEIGHT {
         return;
@@ -487,7 +487,7 @@ fn add_modifier_untold(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result
 }
 
 /// Move the base by `d`, leaving the modifier and the damage alone.
-pub(crate) fn shift_base(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result<(), String> {
+pub fn shift_base(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result<(), String> {
     // God mode: the player's rads do not rise ([`god_spares`]): the world's radiation,
     // irradiated water, food and drink and a script's DamageActorValue all come here.
     if code == crate::aid::RAD_LEVEL && d > 0.0 && god_spares(g, actor, code) {
@@ -515,6 +515,10 @@ pub fn set_current(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
 
 pub fn get_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    let code = a.code(0)?;
+    if let Some(v) = g.party_guest_body(ctx, r, code) {
+        return Ok(Value::Num(v));
+    }
     // Authored abilities and worn enchantments are in the modifiers (`crate::abilities`).
     g.sync_actor_effects(r);
     Ok(Value::Num(actor_value(g, r, a.code(0)?)?))
@@ -567,13 +571,13 @@ pub fn set_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 /// where the value is written ([`told`]) [observed: data3, ModAV Luck +1 gave (11, 10,
 /// 11), -1 (11, 11, 10)].
 fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> Result<Value, String>) -> Result<Value, String> {
-    let target = ctx.subject().ok().zip(a.code(0).ok()).filter(|_| g.jg8_listening(crate::nvse_jg8::Ev::NpcActorValue));
+    let target = ctx.subject().ok().zip(a.code(0).ok()).filter(|_| g.jg8_listening(crate::ext_state::nvse_jg8::Ev::NpcActorValue));
     let before = target.and_then(|(r, c)| underlying_current(g, r, c).ok());
     let out = f(g, ctx, a)?;
     if let (Some((r, c)), Some(old)) = (target, before) {
         if let Ok(new) = underlying_current(g, r, c) {
             if new != old {
-                g.jg8_actor_value(r, c, old, new);
+                (crate::ext_calls::EXTENDER.jg8_actor_value)(g, r, c, old, new);
             }
         }
     }
@@ -582,7 +586,7 @@ fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> R
 
 pub fn set_actor_value_watched(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // UnsetAV's base to go back to (`crate::nvse_jg6`).
-    crate::nvse_jg6::note_set_av(g, ctx, a);
+    (crate::ext_calls::EXTENDER.note_set_av)(g, ctx, a);
     watched(g, ctx, a, set_actor_value)
 }
 pub fn mod_actor_value_watched(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -787,7 +791,7 @@ pub fn kill_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         }
     }
     if let Some(location) = limb.filter(|_| g.is_dead(r)) {
-        g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: killer, explode: None });
+        g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: killer, explode: None, dressing: g.dressing_place() });
     }
     none()
 }
@@ -912,7 +916,7 @@ pub fn get_dead_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
 
 /// The factions and ranks the records give an actor: its base's `SNAM` list, or its
 /// template's with the template flag "Factions" (docs/spec-notes/factions.md §2).
-pub(crate) fn base_factions<'d>(g: &'d Game, r: FormId) -> &'d [(FormId, i8)] {
+pub fn base_factions<'d>(g: &'d Game, r: FormId) -> &'d [(FormId, i8)] {
     base_of(g, r).and_then(|b| g.template_source(b, r, |d| d.template_factions)).map_or(&[], |(_, d)| &d.factions)
 }
 
@@ -1080,7 +1084,7 @@ pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value,
     };
     let flags = g.actor_race(npc)
         .filter(|&race| g.data.sig(g.unclone(race)) == Some(*b"RACE"))
-        .and_then(|race| crate::nvse::record_value(g, race, "DATA", "flags"))
+        .and_then(|race| crate::live_reads::record_value(g, race, "DATA", "flags"))
         .and_then(|flags| flags.num().ok())
         .unwrap_or(0.0) as u32;
     yes(flags & 1 != 0)
@@ -1411,7 +1415,7 @@ fn resolve_factions_source(g: &Game, r: FormId) -> Option<FormId> {
 }
 
 /// SetBaseFactionRank or SetFactionRank changed a base: every kept faction list goes.
-pub(crate) fn forget_all_factions(g: &Game) {
+pub fn forget_all_factions(g: &Game) {
     for keep in keeps(g) {
         if let Ok(mut k) = keep.factions.write() {
             k.clear();
@@ -1480,7 +1484,7 @@ pub fn faction_relation(g: &Game, r: FormId, o: FormId) -> i64 {
 
 /// Factions, faction reactions or the player's faction enemies changed: the kept faction
 /// relations go ([`FactionKeep`]).
-pub(crate) fn forget_relations(g: &Game) {
+pub fn forget_relations(g: &Game) {
     for keep in keeps(g) {
         if let Ok(mut k) = keep.relations.write() {
             k.clear();
@@ -1815,6 +1819,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.package_invalidated = false;
     }
     e.script_package = Some(p);
+    e.script_package_before_fight = None;
+    // Judged before its begin script runs.
+    g.weigh_script_package(r);
     if g.hold_for_talk(r, Some(p)) {
         // The speaker of a co-op conversation takes it up once the conversation closes,
         // begun afresh then (#7046).
@@ -1881,6 +1888,7 @@ pub fn evaluate_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Str
     if g.walk_up_greets.remove(&r).is_some() {
         tracing::info!("dialogue: {r} EvaluatePackage drops its pending StartConversation walk-up (#4919)");
     }
+    g.no_hold_for_asked_choice(r);
     g.evaluate_package(r);
     none()
 }
@@ -1898,12 +1906,20 @@ pub fn get_is_current_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
 /// 0 [hypothesis: KillActor leaves its health as it was here].
 pub fn get_health_percentage(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    if let Some(v) = g.party_guest_body(ctx, r, crate::coop_party::HEALTH_SHARE) {
+        return Ok(Value::Num(v));
+    }
+    health_share(g, r).map(Value::Num)
+}
+
+/// The number of [`get_health_percentage`].
+pub(crate) fn health_share(g: &mut Game, r: FormId) -> Result<f64, String> {
     if g.extra.get(&r).is_some_and(|e| e.dead) {
-        return Ok(Value::Num(0.0));
+        return Ok(0.0);
     }
     let base = base(g, r, crate::combat::HEALTH)?;
     let now = actor_value(g, r, crate::combat::HEALTH)?;
-    Ok(Value::Num(if base != 0.0 { (now / base).max(0.0) } else { 1.0 }))
+    Ok(if base != 0.0 { (now / base).max(0.0) } else { 1.0 })
 }
 
 /// `actor.GetFatiguePercentage`: the actor's current Fatigue divided by its base

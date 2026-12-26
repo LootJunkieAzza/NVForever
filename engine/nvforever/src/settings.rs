@@ -29,6 +29,7 @@ use crate::nav::NavState;
 use crate::npc_diagonal::NpcDiagonalSettings;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
+use crate::room_beam::INTERIOR_BEAMS_CHOICES;
 use crate::sky::SkyState;
 use crate::ssao::{AoLevel, AO_CHOICES};
 use crate::upscaler::{DlssModel, UpscaleQuality, Upscaler, UpscalerChoice};
@@ -40,6 +41,8 @@ use bevy::prelude::*;
 use nvf_play::pause::GROUP_MENUS;
 use nvf_play::settings::{add_choice_list, add_setting, choice_index, ChoiceList, Setting, Slider};
 
+#[cfg(test)]
+mod default_menu;
 mod motion_budget;
 mod shader_budget;
 
@@ -174,7 +177,7 @@ pub fn register(app: &mut App) {
                 key: "weapon-inertia",
                 group: GROUP_PICTURE,
                 label: "Weapon Inertia",
-                note: "On: in first person the arms and weapon lag behind turns and steps, bob, dip, breathe and recoil, heavier weapons more. Off: they stay still.",
+                note: "On: in first person the arms and weapon lag behind turns and steps, bob, dip, breathe and recoil, heavier weapons more. Off: they only bob with your steps.",
                 switches: "--weapon-sway --no-weapon-sway",
                 get: |w| w.resource::<PlayerBody>().weapon_sway,
                 set: |w, on| w.resource_mut::<PlayerBody>().weapon_sway = on,
@@ -323,7 +326,7 @@ fn register_picture_rows(app: &mut App) {
                 key: "sun-shadows",
                 group: GROUP_PICTURE,
                 label: "Sun shadows",
-                note: "The sun's shadows: Off, Performance (cheaper outdoors; moving shadows update at half the frame rate) or Quality. The original casts none from the world.",
+                note: "The sun's shadows: Off, Performance (cheaper outdoors; far moving shadows update less often) or Quality. The original casts none from the world.",
                 // `--shadow-distance` as the note named it ("out to"), not a part of it: kept so a
                 // test run's switches keep the row as before [design].
                 switches: "--shadow-distance, --sun-shadows, --no-sun-shadows",
@@ -1106,11 +1109,23 @@ pub(crate) fn stored_at_start(key: &str) -> Option<String> {
 /// it: for the upscaler's rows, read before the renderer exists (`UpscalerIni`). None without
 /// the INI.
 pub(crate) fn settings_text_at_start() -> Option<String> {
+    std::fs::read_to_string(settings_path_at_start()?).ok()
+}
+
+fn settings_path_at_start() -> Option<std::path::PathBuf> {
     // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended); a benchmark
     // reading the stored rows is not, though its driver sets a measuring aid in it.
     let unattended = !BENCHMARK_READS_INI.load(std::sync::atomic::Ordering::Relaxed) && std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
-    let path = nvf_play::settings::SettingsFile::for_run(unattended).0?;
-    std::fs::read_to_string(path).ok()
+    nvf_play::settings::SettingsFile::for_run(unattended).0
+}
+
+/// A command-line or resumed session connects before the lobby rows load at PostStartup.
+pub(crate) fn username_at_start() -> String {
+    use nvf_play::lobby_settings::{file_for, LobbySettings, ROWS};
+    let Some(path) = settings_path_at_start() else { return String::new() };
+    let file = std::fs::read_to_string(file_for(&path)).unwrap_or_default();
+    let legacy = std::fs::read_to_string(path).unwrap_or_default();
+    LobbySettings::parse_in(ROWS, &file, &legacy).0.own_choice("username")
 }
 
 /// Set for a benchmark run with `--benchmark-settings stored` ([`read_ini_in_benchmark`]): its
@@ -1130,16 +1145,14 @@ pub(crate) fn read_ini_in_benchmark() {
 pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
     (crate::quality_governor::KEY, "a benchmark measures fixed settings, which the governor would lower while it measures"),
-    ("head-tracking", "actors' animation, not the picture"),
-    ("foot-ik", "actors' animation, not the picture"),
-    ("npc-diagonal-movement", "actors' animation, not the picture"),
     (crate::texture_streaming::KEY, "a benchmark measures fixed settings, and streaming changes the textures loaded while it measures"),
-    ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     (nvf_play::settings_layout::gpu::KEY, "not a row there: the start reads the saved GPU itself (gpu_choice.rs), as a play run does"),
     ("resolution", "the window is the benchmark's own (--size)"),
     ("borderless", "the window is the benchmark's own (--size)"),
     ("split-layout", "the window is the benchmark's own (--size)"),
+    ("field-of-view", "a benchmark keeps the command line's (--fov)"),
+    ("viewmodel-field-of-view", "a benchmark draws no weapon in the hands"),
     ("hdr-output", "the window's output is the benchmark's own"),
     ("display-sync", "every benchmark presents its frames uncapped"),
     ("frame-cap", "every benchmark presents its frames uncapped"),
@@ -1149,6 +1162,12 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("language", "the game's interface, which a benchmark does not draw"),
     ("menu-font", "the game's interface, which a benchmark does not draw"),
     ("box-background", "the game's interface, which a benchmark does not draw"),
+    ("dialogue-subtitles", "the game's interface, which a benchmark does not draw"),
+    ("general-subtitles", "the game's interface, which a benchmark does not draw"),
+    ("dialogue-goodbye-hint", "the game's interface, which a benchmark does not draw"),
+    ("UsePipBoy", "the game's interface, which a benchmark does not draw"),
+    ("quantity-select-short-keys", "the game's interface, which a benchmark does not draw"),
+    ("restart-prompt", "the game's interface, which a benchmark does not draw"),
     ("subtitle-position", "the game's interface, which a benchmark does not draw"),
     ("settings-view", "the pause menu's settings page, which a benchmark does not draw"),
     ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
@@ -1200,12 +1219,16 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("fps-counter-low", "a benchmark draws its own performance overlay, whatever this row says"),
 ];
 
+/// The rows of another tab a benchmark with stored settings reads all the same: how its
+/// frames reach the window, on Debug since #9746.
+const BENCHMARK_ELSEWHERE: &[&str] = &[DEFERRED_PRESENT_KEY];
+
 /// Whether a benchmark run with stored settings reads the row `key` (any case): a row the
 /// settings page shows on its Graphics or Display tab (`nvf_play::settings_layout::SECTIONS`)
-/// and not one of [`BENCHMARK_ABSENT`].
+/// and not one of [`BENCHMARK_ABSENT`], or one of [`BENCHMARK_ELSEWHERE`].
 pub(crate) fn benchmark_reads(key: &str) -> bool {
     let tab = nvf_play::settings_layout::SECTIONS.iter().find(|s| s.keys.iter().any(|k| k.eq_ignore_ascii_case(key))).map(|s| s.placement.tab);
-    matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+    BENCHMARK_ELSEWHERE.iter().any(|k| k.eq_ignore_ascii_case(key)) || matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
 }
 
 /// How many of the rows a benchmark run reads ([`benchmark_rows_only`]'s lines) `text` holds:
@@ -1724,6 +1747,8 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         );
         nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
         nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
+        // A DLSS choice made in play waits for the next start (#9543).
+        nvf_play::settings::set_note_now(app, FRAME_GENERATION_KEY, crate::frame_gen::note_now);
         add_choice_list(
             app,
             Setting { key: FRAMES_KEY, group: GROUP_GRAPHICS, label: "Generated frames", note: FRAMES_NOTE, switches: "", get: |_| false, set: |_, _| {}, slider: None },
@@ -1809,7 +1834,20 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 28] = [
+    add_choice_list(
+        app,
+        Setting {
+            key: "interior-beams", group: GROUP_GRAPHICS, label: "Interior light beams (experimental)",
+            note: "Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards. Not in the original.",
+            switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None,
+        },
+        ChoiceList {
+            names: |_| INTERIOR_BEAMS_CHOICES.map(str::to_owned).into(),
+            chosen: interior_beams_chosen, pick: take_interior_beams,
+            save: interior_beams_chosen, load: take_interior_beams, ask_keep: false,
+        },
+    );
+    let switches: [Switch; 29] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1817,6 +1855,24 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "--shadow-distance, --graphics, --graphics-only",
             |w| w.resource::<Graphics>().fine_shadows,
             |w, on| w.resource_mut::<Graphics>().fine_shadows = on,
+        ),
+        // #5246: off by default, today's look [design: maintainer 2026-12-13, until observer
+        // check #101 says whether the original's interiors cast them]; graphics.rs
+        // `shadow_key_of` and `sky::set_shadows` follow it.
+        (
+            crate::sky::NO_INTERIOR_SUN_SHADOWS_KEY,
+            "No sun shadows indoors",
+            NO_INTERIOR_SUN_SHADOWS_NOTE,
+            "",
+            // Optional: a test app with the Graphics rows and no sky still runs.
+            |w| w.get_resource::<SkyState>().is_some_and(|s| s.no_interior_sun_shadows),
+            |w, on| {
+                let Some(mut sky) = w.get_resource_mut::<SkyState>() else { return };
+                sky.no_interior_sun_shadows = on;
+                // The Shadows row's own path: maps on or off at once, indoors or out.
+                let shadows = sky.shadows;
+                crate::sky::set_shadows(w, shadows);
+            },
         ),
         (
             "cloud-shadows",
@@ -2544,6 +2600,26 @@ fn take_ao(world: &mut World, text: &str) -> bool {
     true
 }
 
+/// The Interior light beams row's choice: High or Off ([`INTERIOR_BEAMS_CHOICES`];
+/// `Graphics::interior_beams`, #4698).
+fn interior_beams_chosen(world: &World) -> String {
+    let [off, high] = INTERIOR_BEAMS_CHOICES;
+    if world.resource::<Graphics>().interior_beams { high } else { off }.into()
+}
+
+/// Take the Interior light beams row's choice by its name ([`INTERIOR_BEAMS_CHOICES`]), in any
+/// case; another name is refused.
+fn take_interior_beams(world: &mut World, text: &str) -> bool {
+    let [off, high] = INTERIOR_BEAMS_CHOICES;
+    let want = match text.trim() {
+        text if text.eq_ignore_ascii_case(high) => true,
+        text if text.eq_ignore_ascii_case(off) => false,
+        _ => return false,
+    };
+    world.resource_mut::<Graphics>().interior_beams = want;
+    true
+}
+
 /// The Volumetric clouds row's key and note (volumetric_clouds.rs `CloudLevel`).
 const CLOUDS_KEY: &str = "volumetric-clouds";
 const CLOUDS_NOTE: &str = "The weather's clouds drawn with depth and lit by the sun: Off, or Performance, Normal or High. A prototype. Not in the original.";
@@ -2576,6 +2652,9 @@ fn take_clouds(world: &mut World, text: &str) -> bool {
     true
 }
 
+/// The No sun shadows indoors row's note (#5246).
+const NO_INTERIOR_SUN_SHADOWS_NOTE: &str = "On: in a room with its own light the sun casts no shadows, which saves frame time. Off keeps them. Whether the original casts them indoors is not known yet.";
+
 /// The Cloud shadows row's note (#2670; docs/design/sun-visibility.md): the label says the
 /// feature is experimental (as 3D scopes' says "(test)"), the note that its look is still
 /// being tuned (the relative rule, §7a, and the calibration, §8).
@@ -2596,6 +2675,9 @@ fn register_pipeline_waits(app: &mut App) {
         "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
         "light-shadows",
+        // Interior light beams' High keeps the world views HDR (graphics.rs), a bit in every
+        // material pipeline's view key.
+        "interior-beams",
     ] {
         nvf_play::settings::wait_for_pipelines(app, key);
     }
@@ -4380,6 +4462,7 @@ dlss-model=Preset K
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
+            ("interior-beams", &["--graphics-only"]),
             ("water-reflections", &["--graphics", "--graphics-only"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
             ("water-mirror", &["--graphics-only"]),
@@ -4435,6 +4518,26 @@ dlss-model=Preset K
         assert!(!(s.get)(app.world()), "off at the start");
         (s.set)(app.world_mut(), true);
         assert!(app.world().resource::<PipBoyNativeRes>().on);
+        assert!((s.get)(app.world()));
+        (s.set)(app.world_mut(), false);
+        assert!(!(s.get)(app.world()));
+    }
+
+    /// The No sun shadows indoors row (#5246): off at the start, today's look [design:
+    /// maintainer 2026-12-13], a switch of `SkyState::no_interior_sun_shadows`, its note
+    /// within the page's limit.
+    #[test]
+    fn no_sun_shadows_indoors_is_off_by_default_and_switches_the_sky() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        app.world_mut().init_resource::<SkyState>();
+        let i = row(&app, crate::sky::NO_INTERIOR_SUN_SHADOWS_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.switches), (GROUP_GRAPHICS, "No sun shadows indoors", ""));
+        assert!(NO_INTERIOR_SUN_SHADOWS_NOTE.chars().count() <= 200);
+        assert!(!(s.get)(app.world()), "off at the start");
+        (s.set)(app.world_mut(), true);
+        assert!(app.world().resource::<SkyState>().no_interior_sun_shadows);
         assert!((s.get)(app.world()));
         (s.set)(app.world_mut(), false);
         assert!(!(s.get)(app.world()));
@@ -5428,6 +5531,8 @@ fn register_window_display(app: &mut App) {
             ask_keep: true,
         },
     );
+    // Where full screen's resolution is a render scale for the driver's sake (#8608).
+    nvf_play::settings::set_note_now(app, "resolution", window_mode::resolution_note);
     add_setting(
         app,
         Setting {

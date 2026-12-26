@@ -30,6 +30,7 @@
 //! the container is not told of a guest's take.
 
 use super::*;
+use fnv_extender::nvse_data::is_clone_alias;
 use nvf_coop::loot::{self as wire, Fix, Holder, Loot, Out};
 use nvf_play::menu::model::Mode;
 use nvf_play::menu::ActiveMenu;
@@ -84,7 +85,7 @@ impl Holder for Inventories<'_> {
             return None;
         }
         let s = self.0.peek(rf).filter(|s| !s.deleted())?;
-        s.inventory.as_ref().map(|inv| inv.free_iter().filter(|&(_, n)| n > 0).map(|(b, n)| (b.0, n)).collect())
+        s.inventory.as_ref().map(|inv| inv.free_iter().filter(|&(b, n)| n > 0 && !is_clone_alias(b)).map(|(b, n)| (b.0, n)).collect())
     }
 
     fn take(&mut self, reference: u32, base: u32, n: i32) -> i32 {
@@ -165,7 +166,7 @@ fn take_world_picks(r: &mut replication::Repl, sim: &mut nvf_play::sim::SimState
     for &k in picks {
         let rf = FormId(k);
         let Some((base, extra, count, player_drop)) = sim.world.peek(rf).map(|s| (s.base, s.extra, s.count, s.player_drop)) else { continue };
-        if player_drop || sim.forms.item(base).is_none() || r.shared.contains_key(&k) || r.held.contains_key(&k) {
+        if player_drop || is_clone_alias(base) || sim.forms.item(base).is_none() || r.shared.contains_key(&k) || r.held.contains_key(&k) {
             continue;
         }
         r.loose += 1;
@@ -204,7 +205,7 @@ fn host_decide(st: &mut State, checks: &mut checks::HostChecks, guests: &[(u8, P
         return Vec::new();
     }
     let forms = sim.forms;
-    let is_item = |b: u32| forms.item(FormId(b)).is_some();
+    let is_item = |b: u32| !is_clone_alias(FormId(b)) && forms.item(FormId(b)).is_some();
     let mut out: Vec<Out> = Vec::new();
     // The containers a guest's request changed: the host's own open menu lists them again.
     let mut changed: Vec<u32> = Vec::new();
@@ -294,6 +295,7 @@ fn apply_fixes(st: &mut State, sim: &mut nvf_play::sim::SimState, mut active: Op
     let mut touched: Vec<u32> = Vec::new();
     for f in fixes {
         match *f {
+            Fix::Container { base, .. } | Fix::Player { base, .. } if is_clone_alias(FormId(base)) => continue,
             Fix::Container { reference, base, to } => {
                 let (rf, b) = (FormId(reference), FormId(base));
                 let have = sim.world.item_count(rf, b).unwrap_or(0);
@@ -486,6 +488,22 @@ mod tests {
         sim
     }
 
+    #[test]
+    fn shared_loot_leaves_temporary_items_in_their_own_game() {
+        let mut sim = host_world();
+        let alias = 0x00FE_0018;
+        sim.forms.upsert_runtime_base(base(FormId::PLAYER_BASE.0, b"NPC_", BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None })));
+        sim.forms.upsert_runtime_base(base(alias, b"MISC", item()));
+        sim.world.add_item(FormId(CAN), FormId(alias), 1).unwrap();
+        assert!(!local_items(&mut sim.world, CAN).contains_key(&alias));
+        apply_fixes(&mut State::default(), &mut sim, None, &[
+            Fix::Container { reference: CAN, base: alias, to: 3 },
+            Fix::Player { base: alias, delta: 2 },
+        ]);
+        assert_eq!(sim.world.item_count(FormId(CAN), FormId(alias)).unwrap(), 1);
+        assert_eq!(sim.world.item_count(FormId::PLAYER_REF, FormId(alias)).unwrap(), 0);
+    }
+
     fn held(sim: &mut nvf_play::sim::SimState, r: u32) -> BTreeMap<u32, i32> {
         local_items(&mut sim.world, r)
     }
@@ -595,6 +613,21 @@ mod tests {
         sim.world.remove_item(FormId(CAN), FormId(CAPS), 30).unwrap();
         let out = decide(&mut st, &mut sim, true, vec![]);
         assert_eq!(deltas_to(&out, 0), vec![(CAPS, -30)]);
+    }
+
+    /// What a script added to a host's container whose base lacks the Respawns flag (#9609) is
+    /// in a guest's view of it, also after the cell's reset.
+    #[test]
+    fn a_guest_sees_what_a_script_added_to_the_hosts_container_after_a_cell_reset() {
+        let mut sim = host_world();
+        sim.world.remove_item(FormId(CAN), FormId(STIMPAK), 2).unwrap();
+        // As AddItemHealthPercent adds it (`fnv_game::functions`).
+        sim.world.add_item_extra(FormId(CAN), FormId(STIMPAK), 1, fnv_sim::inventory::Extra { condition: Some(0.75), ..Default::default() }).unwrap();
+        assert!(sim.world.reset_containers(FormId(CELL)).is_empty(), "no Respawns flag: spared");
+        let mut st = State::default();
+        let out = decide(&mut st, &mut sim, true, vec![(0, Loot::Open { reference: CAN })]);
+        let stock = out.iter().find_map(|(to, l)| match l { Loot::Stock { items, .. } if *to == 0 => Some(items.clone()), _ => None });
+        assert_eq!(stock, Some(vec![(CAPS, 100), (STIMPAK, 1)]));
     }
 
     /// The setting crosses the wire: the host's row goes out with its other lobby rows
