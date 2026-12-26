@@ -3,7 +3,7 @@
 
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::fos_convert::{
+use fnv_save_convert::fos_convert::{
     convert_fos, convert_fos_with_cosave, inspect_fos_with_cosave, ConvertOptions,
 };
 use fnv_game::game::{GameConfig, GameSnapshot, InstKey};

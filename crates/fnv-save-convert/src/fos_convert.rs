@@ -8,12 +8,12 @@
 //! typed `nvf.save.body/1` body, and a truthful [`ConversionReport`] accounting for every
 //! converted and skipped/unsupported `.fos` section.
 
-use crate::actor_values::{CARRY_WEIGHT, HEALTH, LIMB_CONDITIONS, SPECIALS};
-use crate::aid::{grows as av_grows, ChangeKind, RAD_LEVEL, USAGE_MONITOR};
-use crate::chargen::Look;
-use crate::game::{ActiveEffect, Game, GameConfig, GameSnapshot, InstKey};
-use crate::ext_state::nvse_jip10::ADDED_VAR_BASE;
-use crate::GameData;
+use fnv_game::actor_values::{CARRY_WEIGHT, HEALTH, LIMB_CONDITIONS, SPECIALS};
+use fnv_game::aid::{grows as av_grows, ChangeKind, RAD_LEVEL, USAGE_MONITOR};
+use fnv_game::chargen::Look;
+use fnv_game::game::{ActiveEffect, Game, GameConfig, GameSnapshot, InstKey};
+use fnv_game::ext_state::nvse_jip10::ADDED_VAR_BASE;
+use fnv_game::GameData;
 use fnv_save::fos::{
     Fos, FosCreatedActor, FosItem, FosItemEntry, FosScriptVars, VarValue, FORM_DEAD, FORM_DELETED,
     FORM_DESTROYED,
@@ -522,7 +522,7 @@ pub fn convert_fos_with_cosave(
     }
 
     let world = World::new(forms, refs, SimConfig::default());
-    let mut g = Game::new(data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(data, world, GameConfig::default());
 
     if let Some(secs) = fos.header.play_seconds().filter(|s| s.is_finite() && *s >= 0.0) {
         g.time = secs;
@@ -1010,7 +1010,7 @@ pub fn convert_fos_with_cosave(
                     }
                 }
                 if sync_carry_needed {
-                    crate::functions::actor::sync_carry(&mut g, FormId::PLAYER_REF, CARRY_WEIGHT);
+                    fnv_game::functions::actor::sync_carry(&mut g, FormId::PLAYER_REF, CARRY_WEIGHT);
                 }
                 // AV3: current damage deltas (negative for AP/limbs/etc.) and natural positive
                 // growing rads/needs meters (RadiationRads 54 & Hardcore 73-75) [observed: vanilla
@@ -1132,7 +1132,7 @@ pub fn convert_fos_with_cosave(
                 }
             }
             if bit22_carry_sync {
-                crate::functions::actor::sync_carry(&mut g, FormId::PLAYER_REF, CARRY_WEIGHT);
+                fnv_game::functions::actor::sync_carry(&mut g, FormId::PLAYER_REF, CARRY_WEIGHT);
             }
 
             for &(raw_perk, rank) in &p.perks {
@@ -1231,7 +1231,7 @@ pub fn convert_fos_with_cosave(
                 eff_override.duration = ae.duration.round().max(1.0).min(u32::MAX as f32) as u32;
                 let mut change = mgef
                     .as_ref()
-                    .and_then(|m| crate::aid::value_change(m, &eff_override, 1.0, false));
+                    .and_then(|m| fnv_game::aid::value_change(m, &eff_override, 1.0, false));
                 let label = format!("{} effect {}", data.name(source), ae.effect_index);
                 let inactive = !g.conditions_pass(&eff_item.conditions, Some(FormId::PLAYER_REF), caster, &label);
                 if !inactive {
@@ -1546,20 +1546,20 @@ pub fn convert_fos_with_cosave(
             if base_sig.as_ref() == Some(b"TERM") {
                 let mut wrote_term = false;
                 if tm.is_hacked() {
-                    g.terminals.access.insert(rid, crate::terminal::Access::Hacked);
+                    g.terminals.access.insert(rid, fnv_game::terminal::Access::Hacked);
                     inc_hyp("terminals (extra 0x50 bit-7 hacked) [hypothesis]");
                     wrote_term = true;
                 } else if tm.is_locked_out() {
-                    g.terminals.access.insert(rid, crate::terminal::Access::LockedOut);
+                    g.terminals.access.insert(rid, fnv_game::terminal::Access::LockedOut);
                     wrote_term = true;
                 }
                 if tm.lock_level == 0xFE {
-                    g.terminals.script_locks.insert(rid, crate::terminal::ScriptLock { locked: false, level: -1 });
+                    g.terminals.script_locks.insert(rid, fnv_game::terminal::ScriptLock { locked: false, level: -1 });
                     wrote_term = true;
                 } else if tm.lock_level < 0xFD {
                     g.terminals
                         .script_locks
-                        .insert(rid, crate::terminal::ScriptLock { locked: true, level: i32::from(tm.lock_level) });
+                        .insert(rid, fnv_game::terminal::ScriptLock { locked: true, level: i32::from(tm.lock_level) });
                     wrote_term = true;
                 }
                 if wrote_term {
@@ -1594,7 +1594,7 @@ pub fn convert_fos_with_cosave(
                     .iter()
                     .find(|s| u32::from(s.index) == st)
                     .or_else(|| def.stages.get(st as usize))
-                    .is_some_and(|s| s.flags & crate::data::DestructionStage::DESTROY != 0)
+                    .is_some_and(|s| s.flags & fnv_game::data::DestructionStage::DESTROY != 0)
             })
         });
         let is_destroyed = re.form_flags.is_some_and(|ff| ff & FORM_DESTROYED != 0)
@@ -1932,7 +1932,7 @@ pub fn convert_fos_with_cosave(
         }
     }
     if factions_changed {
-        crate::functions::actor::forget_relations(&g);
+        fnv_game::functions::actor::forget_relations(&g);
     }
 
     // 9. Form lists (FLST flag 31; [observed]).
@@ -3472,10 +3472,6 @@ fn apply_actor_avs(
     }
     applied_any
 }
-
-#[cfg(test)]
-#[path = "w6d9_getcurrentobjective_tests.rs"]
-mod w6d9_getcurrentobjective_tests;
 
 #[cfg(test)]
 #[path = "fos_actor_outfit_tests.rs"]

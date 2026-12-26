@@ -1922,6 +1922,9 @@ impl Ai {
     /// are given up) [design: until 2026-10-11 the walker kept the old place, so the
     /// actor was drawn, and went on, where it had stood: Sunny Smiles stayed in the
     /// Prospector Saloon after VMS16's MoveTo to the gas station, owner playtest].
+    /// A Dialogue package that is talking to the player is not begun afresh: the talk
+    /// goes on, or is over if the move ended it, and the package is then done (#10009).
+    /// One already done stays so ([`Ai::begin`]).
     pub fn relocate(&mut self, game: &mut Game, actor: FormId) {
         let Some(place) = goal::place_of_ref(game, actor) else { return };
         // From the new place a package set aside as out of reach may be reachable (#3472).
@@ -1956,14 +1959,19 @@ impl Ai {
         let w = &mut a.walker;
         (w.space, w.feet, w.heading, w.tri) = (place.space, place.pos, heading, fnv_nav::graph::NONE);
         (w.follower, w.turning, w.moving) = (None, false, false);
-        a.activity = Activity::None;
-        // A package seen afresh: `step` begins it again from here.
-        a.package = None;
-        a.goal = None;
+        let talks = a.talk == Some(Talking::Speaking) && matches!(&a.goal, Some(Goal::Talk(t)) if t.target == FormId::PLAYER_REF);
+        if talks {
+            a.activity = Activity::There;
+        } else {
+            // A package seen afresh: `step` begins it again from here.
+            a.activity = Activity::None;
+            a.package = None;
+            a.goal = None;
+            a.talk = None;
+        }
         a.sandbox = None;
         a.wait_until = None;
         a.waiting_at = None;
-        a.talk = None;
         a.pushed_at = None;
         a.chat = None;
         a.search = None;
@@ -3567,7 +3575,7 @@ impl Ai {
         if !state.in_combat() {
             return;
         }
-        let Some(aw) = game.awareness.get(actor) else { return };
+        let Some(aw) = game.awareness.get(actor).filter(|a| !a.awaits_target()) else { return };
         let at = if state == fnv_game::awareness::State::Combat {
             let latest = aw.targets.iter().filter(|(_, t)| t.detected.is_some()).max_by(|x, y| x.1.detected.unwrap_or(0.0).total_cmp(&y.1.detected.unwrap_or(0.0)));
             aw.combat_target().or(latest.map(|(id, t)| (*id, t))).map(|(_, t)| t.at)
@@ -4078,6 +4086,7 @@ impl Ai {
     fn begin(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId) {
         let Some(def) = game.package_def(&package) else { return };
         let goal = goal::resolve(game, nav, actor, def);
+        let goal = self.bedside(game, nav, actor, def, goal);
         // A Use Weapon package's weapon use, unless a script's comes first.
         if def.ty == PackageType::UseWeapon && game.weapon_use(actor).is_none_or(|w| w.source != Source::Script) {
             match game.package_weapon_use(actor, package) {
@@ -4117,6 +4126,10 @@ impl Ai {
                 let (point, place) = route.points[start];
                 self.plan(game, nav, actor, package, place, Some(point));
             }
+            Goal::Talk(_) if talk_was_had(game, actor, package) => {
+                let a = self.agents.get_mut(&actor).expect("listed");
+                (a.talk, a.activity) = (Some(Talking::Done), Activity::There);
+            }
             Goal::Talk(talk) => self.talk_to_wait(game, nav, actor, package, talk, feet),
             // `follow_step` sets off after the target when it is away.
             Goal::Follow(_) => {
@@ -4130,6 +4143,62 @@ impl Ai {
             }
             Goal::Missing(why) => self.unreachable(game, actor, package, why.to_string()),
         }
+    }
+
+    /// `goal`, or, for a Sleep package whose place is a bed itself with no radius (one
+    /// within [`AiConfig::arrive`] counts as none, as on arrival), the same goal at the
+    /// bed's entry marker the actor has the shortest way to: it walks round the frame to
+    /// where it gets in. The bed's origin is its middle: walked to that, an actor stopped
+    /// at whichever edge of the bed the navmesh came nearest to it, and the last steps, a
+    /// straight line (`nvforever` `furniture.rs`), took it through the frame to the marker
+    /// (#9162) [design; docs/spec-notes/furniture.md §7, the way to a bed].
+    ///
+    /// A marker counts when a path ends within [`goal::SEAT_REACH`] of it; one the path
+    /// gets to (within [`AiConfig::arrive`]) comes before one it only gets near, which may
+    /// be against a wall. The markers of the sleeping places others have are passed over,
+    /// unless they have them all. The goal stays the bed's origin, as before, for an actor
+    /// already there (lying in it after a load), when no marker can be reached, and when
+    /// the markers are not known.
+    fn bedside(&self, game: &mut Game, nav: &NavGraph, actor: FormId, def: &fnv_game::package::PackageDef, goal: Goal) -> Goal {
+        let Goal::Near { place: bed_at, radius, reference: Some(bed) } = goal else { return goal };
+        let named = def.location.and_then(|l| goal::named_reference(game, actor, l.kind));
+        let a = &self.agents[&actor];
+        let feet = Place { space: a.walker.space, pos: a.walker.feet };
+        if def.ty != PackageType::Sleep || a.seat.is_some() || named != Some(bed) || !is_bed(game, bed) || radius > self.cfg.arrive || self.within(feet, bed_at, radius) {
+            return goal;
+        }
+        let mut entries = self.furniture.free_entries(game, bed, &self.at_bed(game, actor, bed, bed_at));
+        if entries.is_empty() {
+            entries = self.furniture.free_entries(game, bed, &[]);
+        }
+        if entries.is_empty() {
+            return goal;
+        }
+        let params = self.path_params(game, actor);
+        let nearest = entries
+            .into_iter()
+            .filter_map(|pos| {
+                let place = Place { space: bed_at.space, pos };
+                let path = nav.find_path(feet, place, &params).ok().filter(|p| p.goal_snap <= goal::SEAT_REACH)?;
+                Some((path.goal_snap > self.cfg.arrive, path.length + path.goal_snap, place))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        nearest.map_or(goal, |(_, _, place)| Goal::Near { place, radius, reference: Some(bed) })
+    }
+
+    /// Where the others who have the bed `bed` (its origin at `bed_at`) get into it from:
+    /// those using it or about to, the player too ([`Ai::held`]), and those on their way
+    /// to it, by the marker they walk to ([`Ai::bedside`]) or else by where they are.
+    fn at_bed(&self, game: &Game, actor: FormId, bed: FormId, bed_at: Place) -> Vec<[f32; 3]> {
+        let marker = |a: &Agent| match &a.goal {
+            Some(Goal::Near { place, reference: Some(r), .. }) if *r == bed && *place != bed_at => Some(place.pos),
+            _ => None,
+        };
+        let held = self.held(game, actor);
+        let mut at: Vec<[f32; 3]> = held.of(bed).filter_map(|u| self.agents.get(&u).and_then(marker).or_else(|| goal::place_of_ref(game, u).map(|p| p.pos))).collect();
+        let coming = self.agents.iter().filter(|(u, a)| **u != actor && a.activity == Activity::Travelling && !a.rooted && game.present(**u) && !game.is_dead(**u) && !held.of(bed).any(|h| h == **u));
+        at.extend(coming.filter_map(|(_, a)| marker(a)));
+        at
     }
 
     /// The point a patrol taken up begins at: a repeatable patrol starts at the nearest
@@ -4163,9 +4232,10 @@ impl Ai {
         // [documented: GECK wiki SetRestrained, restrained actors still "go into
         // dialogue"; hypothesis: a wait location out of reach is not waited for].
         if let Goal::Talk(talk) = &goal {
-            let settle = at(&talk.wait);
+            let had = talk_was_had(game, actor, package);
+            let settle = !had && at(&talk.wait);
             let a = self.agents.get_mut(&actor).expect("listed");
-            (a.talk, a.activity) = (Some(Talking::Waiting), Activity::There);
+            (a.talk, a.activity) = (Some(if had { Talking::Done } else { Talking::Waiting }), Activity::There);
             a.goal = Some(goal);
             if settle {
                 self.settle(game, actor);
@@ -5132,6 +5202,18 @@ fn marker_heading(game: &Game, actor: FormId, def: &fnv_game::package::PackageDe
     };
     let Goal::Near { reference: Some(r), .. } = destination else { return None };
     game.world.placed.get(*r).filter(|p| p.base == X_MARKER_HEADING).map(|p| p.rot[2])
+}
+
+/// Whether `actor`'s current package, the Dialogue package `package`, has had its talk (its
+/// goal is met). It is then not talked again when this layer sees the package afresh without
+/// a new choice of it: the actor was taken through a door or moved by a script
+/// ([`Ai::relocate`]), or a save was loaded. What does ask for the talk again (ResetAI, the
+/// package chosen anew or added again) forgets the met goal first. A finished script package
+/// stays current for [`fnv_game::ai::FINISHED_SCRIPT_PACKAGE_HOLD`], and one whose talk was
+/// begun again at each door inside that time never went (#10009: ED-E's PACK 0x0015882D)
+/// [hypothesis, from the report's log; observer check 10009-talked-package-after-a-door].
+fn talk_was_had(game: &Game, actor: FormId, package: FormId) -> bool {
+    game.extra.get(&actor).is_some_and(|e| e.current_package == Some(package) && e.package_goal_met)
 }
 
 /// The actor is where its package wants it: the package's goal is met, or, for a Use

@@ -1911,6 +1911,12 @@ impl PhysState {
     /// Add a reference's collision if it is in the world and has any (`shapes` builds it
     /// once it is known to be). Returns whether it now has collision.
     fn apply(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: impl FnOnce(&Placement) -> RefShapes) -> bool {
+        let mut shapes = Some(shapes);
+        self.apply_dyn(ctx, pl, &mut |pl| (shapes.take().unwrap())(pl))
+    }
+
+    #[inline(never)]
+    fn apply_dyn(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: &mut dyn FnMut(&Placement) -> RefShapes) -> bool {
         let counts = &mut self.stats.counts;
         let Some(pl) = pl else {
             *counts.entry("unreadable").or_default() += 1;
@@ -2086,7 +2092,9 @@ impl PhysState {
             self.animated.remove(&form_id);
             self.drawn.remove(&form_id);
             self.world.remove_ref(form_id);
-            if self.add_ref(ctx, form_id) {
+            let built = self.add_ref(ctx, form_id);
+            self.world.not_arrived(form_id);
+            if built {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
@@ -2246,6 +2254,7 @@ impl PhysState {
         if built && off {
             self.world.set_ref_keyframed_solid(id, false);
         }
+        self.world.not_arrived(id);
         self.reposes += 1;
         // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
         // rebuilds are few now (a held-back move waits for the reference to rest).
@@ -2290,6 +2299,7 @@ impl PhysState {
             self.drawn.remove(&r);
             self.world.remove_ref(r);
             let built = self.add_ref(ctx, r);
+            self.world.not_arrived(r);
             match self.built_model(r) {
                 Some(m) => info!("phys: 0x{r:08X} collides as its destruction model {m}{}", if built { "" } else { ": none now" }),
                 None => info!("phys: 0x{r:08X} collides as its base model again{}", if built { "" } else { ": none now" }),
@@ -3515,6 +3525,7 @@ fn travel(
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+    mut beside: Option<ResMut<crate::player::beside::BesideHost>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
@@ -3589,7 +3600,8 @@ fn travel(
             }
         }
     }
-    let mut arrival = phys.arrive_player(t.feet);
+    // Beside the host of a co-op game: a place the host could walk to (#9549).
+    let mut arrival = crate::player::beside::arrive(&mut phys, beside.as_deref_mut(), &t);
     if arrival.support.is_none() && installed_shell_trimesh {
         if let Some(fallback_pos) = shell_default_spawn {
             if fallback_pos != t.feet {

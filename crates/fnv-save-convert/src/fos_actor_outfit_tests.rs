@@ -92,7 +92,7 @@ fn with_actor(base_item: u32, test: impl FnOnce(&mut Game<'_>, &FormStore)) {
         &refs,
     );
     let world = World::new(&forms, &refs, SimConfig::default());
-    test(&mut Game::new(&data, world, GameConfig::default()), &forms);
+    test(&mut fnv_extender::new_game(&data, world, GameConfig::default()), &forms);
 }
 
 fn delta(item: u32, count: i32, worn: bool) -> FosItem {

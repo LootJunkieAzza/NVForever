@@ -376,6 +376,17 @@ pub struct RefExtra {
     /// Saves from before the slot held a list (`packages`); its last entry is read.
     #[serde(skip_serializing_if = "Option::is_none", default, alias = "packages", deserialize_with = "one_script_package")]
     pub script_package: Option<FormId>,
+    /// The script package the actor does not take its fight's end from
+    /// ([`Game::passes_over_script_package`], #9952): its conditions failed when it was
+    /// given, or when the fight's StartCombat came. It counts only while it is still
+    /// [`Self::script_package`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub script_package_passed_over: Option<FormId>,
+    /// The script package the actor already had when a StartCombat found it out of combat:
+    /// it does not end that fight (`Game::runs_out_of_its_fight`, #10064). Cleared when a
+    /// script gives it a package again.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub script_package_before_fight: Option<FormId>,
     /// A seat the actor is sent to, over what its package says: it walks to that
     /// furniture and sits on it until this is cleared, then takes up its package again
     /// (`fnv_ai`). Set for the arm-wrestling opponent (`crate::armwrestle_table`) [design].
@@ -2838,6 +2849,12 @@ pub struct Game<'a> {
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
     pub coop_hostile: BTreeSet<FormId>,
+    /// A co-op guest's: what the host's actors know of this player (who fights it, who
+    /// searches for it, who has it Detected), as the host last said it
+    /// (`crate::coop_sneak`, #8176): this game's actors' AI is off and they detect no
+    /// one, so its sneak word and sneak attacks read this ([`Game::player_sneak_seen`]).
+    /// None: nothing heard lately. Set by the co-op layer; not saved.
+    pub coop_sneak: Option<crate::coop_sneak::SneakSeen>,
     /// A co-op replication guest's: the host's actors whose verdict ([`Game::coop_hostile`]
     /// or not) the host has sent. For these the host's verdict is the guest's view
     /// ([`Game::would_attack_player_in_view`], #8264).
@@ -3249,8 +3266,13 @@ pub struct Game<'a> {
     conversation_result_line: Option<[FormId; 3]>,
     /// SayTo calls that found no line the speaker could say, (speaker, topic): their
     /// SayToDone blocks run in the next frame ([`Game::say`]); saved, as a save lands
-    /// between frames (`GameSnapshot::say_to_unsaid`).
+    /// between frames (`GameSnapshot::say_to_unsaid`). One that repeats waits here for its
+    /// turn (`Game::run_unsaid_ends`).
     pub say_to_unsaid: Vec<(FormId, FormId)>,
+    /// The (speaker, topic) pairs whose unsaid end ran in the last [`SAY_TO_REPEAT_SECONDS`]
+    /// or waits to run again, with the seconds left until it may (`Game::run_unsaid_ends`,
+    /// #9352). Not saved: after a load the first end of each runs in the next frame.
+    say_to_paced: BTreeMap<(FormId, FormId), f64>,
     /// Actors a script's StartConversation with allowMovement 1 lets go on moving while
     /// they talk to each other ([`Game::conversation_moves`]); not saved.
     pub moving_talkers: BTreeSet<FormId>,
@@ -3334,6 +3356,9 @@ pub struct Game<'a> {
     /// The trades (ShowBarterMenu) the begin script of the line being said asked for: they
     /// open when the line is over ([`Game::open_held_barter`]). Not saved.
     pub(crate) barter_after_line: Vec<BarterRequest>,
+    /// The companions' inventories (OpenTeammateContainer) that line asked for, the same way
+    /// ([`Game::open_held_container`]). Not saved.
+    pub(crate) container_after_line: Vec<FormId>,
     /// A force greet (`StartConversation player`) asked for by that end script, as
     /// (speaker, topic): it starts after the line's Add Topics
     /// ([`Game::hold_force_greet`]). Both are set and put back by each `end_line`, so
@@ -4797,6 +4822,7 @@ impl<'a> Game<'a> {
             party: Default::default(),
             coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
+            coop_sneak: None,
             coop_verdicts: BTreeSet::new(),
             coop_vitals: BTreeMap::new(),
             coop_deaths_taken_back: BTreeMap::new(),
@@ -4914,6 +4940,7 @@ impl<'a> Game<'a> {
             speech: Vec::new(),
             conversation_result_line: None,
             say_to_unsaid: Vec::new(),
+            say_to_paced: BTreeMap::new(),
             moving_talkers: BTreeSet::new(),
             ai_talkers: BTreeSet::new(),
             package_talks: BTreeMap::new(),
@@ -4937,6 +4964,7 @@ impl<'a> Game<'a> {
             line_after_menu: None,
             line_beginning: false,
             barter_after_line: Vec::new(),
+            container_after_line: Vec::new(),
             farewell_then: None,
             farewell_said: None,
             voice: None,
@@ -8661,6 +8689,7 @@ impl<'a> Game<'a> {
     /// hypothesis: a second menu replaces the first].
     pub fn open_menu(&mut self, code: u16) {
         if self.menu != Some(code) {
+            crate::ui_loading::raise_menu_screen(self, code);
             // ShowBarterMenu can reach this before the engine consumes its request.
             // Prepare at dispatch so both callers see evaluated tiles in their handlers.
             if matches!(code, menus::CONTAINER | menus::BARTER) {
@@ -8673,6 +8702,9 @@ impl<'a> Game<'a> {
                 }
             }
             self.menu = Some(code);
+            // In the stead of one of those menus opened in this same frame, one the engine
+            // draws by hand: the HUD's units again.
+            crate::ui_loading::lower_menu_screen(self);
             self.hud_cursor_menu_opened();
             self.emit(EventKind::MenuOpened { menu: code });
             self.jip_menu_event("menuopen", code);
@@ -8757,6 +8789,7 @@ impl<'a> Game<'a> {
         }
         if removed_front && self.menu == Some(menus::MESSAGE) {
             self.close_menu_impl(false);
+            crate::ui_loading::lower_menu_screen(self);
         }
     }
 
@@ -9013,6 +9046,7 @@ impl<'a> Game<'a> {
                 self.emit(EventKind::MenuClosed { menu: m });
             }
             self.jip_menu_event("menuclose", m);
+            crate::ui_loading::lower_menu_screen(self);
             true
         } else {
             false
@@ -9071,7 +9105,9 @@ impl<'a> Game<'a> {
     }
 
     pub fn close_menu(&mut self) -> Option<u16> {
-        self.close_menu_impl(true)
+        let closed = self.close_menu_impl(true);
+        crate::ui_loading::lower_menu_screen(self);
+        closed
     }
 
     fn close_menu_impl(&mut self, answer_box: bool) -> Option<u16> {
@@ -9089,6 +9125,7 @@ impl<'a> Game<'a> {
             if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
+            crate::functions::ui::open_next_char_menu(self);
             return Some(m);
         }
         if m == menus::BOOK {
@@ -9099,6 +9136,7 @@ impl<'a> Game<'a> {
             if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
+            crate::functions::ui::open_next_char_menu(self);
             return Some(m);
         }
         if m == menus::MESSAGE && answer_box && !self.boxes.is_empty() {
@@ -9129,6 +9167,8 @@ impl<'a> Game<'a> {
             // A synchronous menu-close handler may already have opened it.
             self.show_tutorial(tutorial);
         }
+        // A request of the character menu that waited for this one (#9265).
+        crate::functions::ui::open_next_char_menu(self);
         Some(m)
     }
 
@@ -9160,6 +9200,7 @@ impl<'a> Game<'a> {
         }
         match code {
             menus::BARTER => drop(&mut self.barter_requests),
+            menus::CONTAINER => drop(&mut self.teammate_containers),
             crate::crafting::RECIPE_MENU => drop(&mut self.recipe_requests),
             crate::repair::REPAIR_SERVICES_MENU => drop(&mut self.repair_requests),
             crate::roulette::MENU_CODE => drop(&mut self.roulette_requests),
@@ -9234,9 +9275,10 @@ impl<'a> Game<'a> {
     /// (the narrator's SayToDone chain, VEnding) call topics that have no line for some
     /// endings, e.g. VEndingBrotherhood for the NCR ending with the Brotherhood never
     /// met, and the chain must go on to VEndingConclusion; observer-checks.md;
-    /// docs/handoff/mq-walkthrough-2026-10-27.md].
+    /// docs/handoff/mq-walkthrough-2026-10-27.md]. Repeats for the same speaker and topic
+    /// are paced (`Game::run_unsaid_ends`).
     pub fn say(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, say_to: bool) -> Option<FormId> {
-        self.say_with(speaker, target, topic, say_to, false)
+        self.say_with(speaker, self.talker(speaker), target, topic, say_to, false)
     }
 
     /// [`Game::say`] for the script functions Say and SayTo: when no line of the topic
@@ -9280,8 +9322,8 @@ impl<'a> Game<'a> {
         // (`Game::record_death`): its Say there of any topic but Death was cut before it
         // was heard (by its death bark or the next frame), and is refused now; of the
         // Death topic it is said as before.
-        let (actor, _) = self.talker(speaker);
-        if !self.may_speak(actor, speaker, topic, self.data.by_edid("Death")) {
+        let talker = self.talker(speaker);
+        if !self.may_speak(talker.0, speaker, topic, self.data.by_edid("Death")) {
             if say_to {
                 self.say_to_unsaid.push((speaker, topic));
             }
@@ -9291,10 +9333,12 @@ impl<'a> Game<'a> {
         if let Some(s) = self.speech.iter().find(|s| s.place() == speaker && s.topic == topic && s.said_by_script()) {
             return Some(s.info);
         }
-        self.say_with(speaker, target, topic, say_to, true)
+        self.say_with(speaker, talker, target, topic, say_to, true)
     }
 
-    /// The line of [`Game::say`] and [`Game::say_by_script`].
+    /// The line of [`Game::say`] and [`Game::say_by_script`]; `talker` is [`Game::talker`]
+    /// of `speaker`, looked up once a call (for a talking activator no script has given an
+    /// actor it looks through all scripts).
     ///
     /// **A talking activator** with a talking actor ([`Game::talker`]: the one
     /// SetTalkingActivatorActor gave it, else the one its scripts name) says that actor's
@@ -9309,9 +9353,9 @@ impl<'a> Game<'a> {
     /// dialogue of a given actor"]. When the actor has no line of the topic the activator's
     /// own lines are tried as before [design, #2768: every line said before is said
     /// still]. Without a talking actor nothing changes.
-    fn say_with(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, say_to: bool, in_stead: bool) -> Option<FormId> {
+    fn say_with(&mut self, speaker: FormId, talker: (FormId, Option<FormId>), target: Option<FormId>, topic: FormId, say_to: bool, in_stead: bool) -> Option<FormId> {
         let listener = target.or(Some(FormId::PLAYER_REF));
-        let through = match self.talker(speaker) {
+        let through = match talker {
             (actor, Some(t)) if actor != speaker => {
                 let outer = self.talking_through.replace((actor, t));
                 let info = self.choose_said_line(actor, listener, topic, in_stead);
@@ -9420,6 +9464,12 @@ impl<'a> Game<'a> {
         // said through it by its talking actor cut each other, whichever starts second
         // [design, #2768: else both would end, each with its SayToDone].
         let place = through.unwrap_or(speaker);
+        // An unsaid end of the topic still waiting there would run in the middle of this
+        // line: the line's own end runs the SayToDone blocks instead [design, #9352].
+        if matches!(kind, LineKind::Say | LineKind::SayTo) {
+            self.say_to_unsaid.retain(|e| *e != (place, topic));
+            self.say_to_paced.remove(&(place, topic));
+        }
         let others: Vec<FormId> = self.speech.iter().filter(|s| s.speaker != speaker && s.place() == place).map(|s| s.speaker).collect();
         for o in others {
             self.cut_line_where(|s| s.speaker == o && s.place() == place);
@@ -9654,11 +9704,66 @@ impl<'a> Game<'a> {
     /// runs on its speaker, then the speaker's SayToDone blocks (after Say too, D1). A speaker
     /// that was disabled, deleted or died stops its line [hypothesis].
     fn update_speech(&mut self, dt: f64) {
-        for (speaker, topic) in std::mem::take(&mut self.say_to_unsaid) {
-            self.ref_event(speaker, event::SAY_TO_DONE, Some(Value::Ref(topic.0)), None);
-        }
+        self.run_unsaid_ends(dt);
         self.update_speech_of(dt, None);
         self.combat_lines_tick();
+    }
+
+    /// The SayToDone blocks of the SayTo calls that said nothing ([`Game::say_to_unsaid`]).
+    /// The first end for a speaker and topic runs in the frame after the call. Asked for
+    /// again within [`SAY_TO_REPEAT_SECONDS`] of its last run, it is a repeat: it waits in
+    /// the list until those seconds are over, and one repeat runs a frame, the one waiting
+    /// longest [design, #9352]. So a loudspeaker whose lines' conditions come true later
+    /// still speaks. What this changes for scripts [design]:
+    /// - Several asks for one pair, in one frame or while it waits, have one end, as several
+    ///   SayTos of a topic being said are one line ([`Game::say_by_script`]): a script that
+    ///   asks every frame would pile them up otherwise.
+    /// - A chain through topics not asked for in the last second goes on frame by frame. One
+    ///   that comes back to a speaker and topic (A, B, A) waits there like any repeat.
+    /// - A line of the pair said by Say or SayTo meanwhile takes its place: the block runs
+    ///   when that line ends ([`Game::say_line_through`]), and not at all if it is cut.
+    ///
+    /// A block may ask for its own topic again: three of the Sierra Madre casino's
+    /// loudspeaker do so without a condition (DeadMoney.esm SCPT 0x01013D98), for topics
+    /// whose lines are all Say Once [observed: `fnvtool script decompile`, `dialogue
+    /// lines`]. Once the last line had been said, the block ran and asked again every
+    /// frame, wherever the player was and from every later save: script time
+    /// went from 0.8 to 34 ms a frame [observed: player report, #9352], most of it in
+    /// looking through all scripts for the activator's talking actor at each call
+    /// ([`Game::scripted_talking_actor`]) [hypothesis, from the code].
+    ///
+    /// The seconds are those the lines count ([`Speech::remaining`]): none pass while a
+    /// menu holds time ([`Game::time_held`]), and the hours of a wait or fast travel are not
+    /// among them.
+    fn run_unsaid_ends(&mut self, dt: f64) {
+        let mut waiting = Vec::new();
+        for end in std::mem::take(&mut self.say_to_unsaid) {
+            if !waiting.contains(&end) {
+                waiting.push(end);
+            }
+        }
+        // A pair that still waits stays known as a repeat when its seconds are over.
+        self.say_to_paced.retain(|end, left| {
+            *left -= dt;
+            *left > 1e-9 || waiting.contains(end)
+        });
+        self.say_to_unsaid = waiting.clone();
+        let mut repeated = false;
+        for end in waiting {
+            let repeat = self.say_to_paced.get(&end).copied();
+            if repeat.is_some_and(|left| repeated || left > 1e-9) {
+                continue;
+            }
+            // A line an earlier block of this frame started took it out.
+            if !self.say_to_unsaid.contains(&end) {
+                continue;
+            }
+            repeated |= repeat.is_some();
+            self.say_to_unsaid.retain(|e| *e != end);
+            self.say_to_paced.insert(end, SAY_TO_REPEAT_SECONDS);
+            let (speaker, topic) = end;
+            self.ref_event(speaker, event::SAY_TO_DONE, Some(Value::Ref(topic.0)), None);
+        }
     }
 
     /// [`Game::update_speech`] for the lines of one speaker only (`Some`), or of all.
@@ -12451,6 +12556,12 @@ pub const REMOTE_SAID_AGAIN: f64 = 0.3;
 /// is sent at once, with its whole time].
 pub const REMOTE_OVER: f64 = 0.03;
 pub const LINE_SECONDS_PER_CHAR: f64 = 1.0 / 16.0;
+
+/// Seconds between two SayToDone runs for a speaker and topic whose SayTo keeps finding no
+/// line (`Game::run_unsaid_ends`) [design, #9352: each run on a talking activator still looks
+/// through all scripts, now once a second for a topic and not every frame; short enough
+/// that a line whose conditions come true is still said about when they do].
+pub const SAY_TO_REPEAT_SECONDS: f64 = 1.0;
 
 /// The fitted length of one response of `chars` characters ([`LINE_BASE_SECONDS`],
 /// [`LINE_SECONDS_PER_CHAR`]). The runtime times responses through

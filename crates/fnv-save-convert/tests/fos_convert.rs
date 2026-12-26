@@ -1,7 +1,7 @@
 //! Synthetic clean-room round-trip & edge tests for `.fos` -> `.nvfsave` conversion.
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::fos_convert::{convert_fos, inspect_fos, ConvertOptions};
+use fnv_save_convert::fos_convert::{convert_fos, inspect_fos, ConvertOptions};
 use fnv_game::game::{Game, GameConfig, GameSnapshot, InstKey};
 use fnv_game::GameData;
 use fnv_save::fos::{

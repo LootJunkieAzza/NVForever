@@ -106,8 +106,8 @@
 //! **Detection states** (docs/design/alert.md): each measurement goes to
 //! `Game::observe_threat`, which keeps those of actors the detector would attack; the
 //! impacts of shots and CreateDetectionEvent are detection events, owned by the shooter,
-//! measured like a target that makes the event's sound and cannot be seen
-//! (`Game::hear_event`); an actor that is hit is alarmed about whoever hit it
+//! measured like a target that makes the event's sound and cannot be seen, a script's from
+//! an unseen owner as only just noticed (`Game::measure_event`, `Game::hear_event`); an actor that is hit is alarmed about whoever hit it
 //! (`Game::hurt_by`); then `Game::settle_awareness` changes states. Changes and
 //! Detection topic lines are logged here (`alert:` lines); how alerted actors look is
 //! `alert.rs`.
@@ -1233,7 +1233,11 @@ fn measure(
         g.begin_detection_round();
         let player_unseen = unseen() || g.toggles.detection_off;
         let ai_off: Vec<bool> = people.iter().enumerate().map(|(i, p)| i != 0 && g.ai_off(FormId(p.id))).collect();
-        let ordered: Vec<(usize, usize)> = ordered.filter(|&(i, j)| !(j == 0 && player_unseen) && !ai_off[i]).collect();
+        // Two in different spaces are in no pair: one was moved this frame and its body is
+        // still drawn where it was (`Game::apart`, #8204).
+        let spaces: Vec<Option<FormId>> = people.iter().map(|p| g.space_of(FormId(p.id))).collect();
+        let apart = |i: usize, j: usize| matches!((spaces[i], spaces[j]), (Some(a), Some(b)) if a != b);
+        let ordered: Vec<(usize, usize)> = ordered.filter(|&(i, j)| !(j == 0 && player_unseen) && !ai_off[i] && !apart(i, j)).collect();
         // Who would attack whom, for every pair an NPC measures, worked out at once on the
         // compute pool and kept for the round (`Game::round_hostility`): nothing the pairs
         // do below changes what it reads, so each pair gets the answer it would have
@@ -1347,6 +1351,9 @@ fn measure(
                 light: light[j],
                 moving: t.moving,
                 running: t.running,
+                // The player's Walk toggle; an NPC's mode standing still is not modelled
+                // [design, #10085].
+                run_mode: if j == 0 { player_run_mode } else { t.running },
                 sneaking: t.sneaking,
                 action_sound: shots.get(&t.id).copied().unwrap_or(0.0),
                 sound_cover: if j == 0 { player_cover } else { 0.0 },
@@ -1388,15 +1395,15 @@ fn measure(
         // Detection events: impacts, projectiles in flight, explosions (the module
         // notes), CreateDetectionEvent.
         for (at, by, level) in impacts {
-            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: EventType::Bullet });
+            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: EventType::Bullet, scripted: false });
             raised[0] += 1;
         }
         for (at, by, level, beam) in flying {
-            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: if beam { EventType::Beam } else { EventType::Bullet } });
+            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: if beam { EventType::Beam } else { EventType::Bullet }, scripted: false });
             raised[1] += 1;
         }
         for (at, by, level) in explosions {
-            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: EventType::Explosion });
+            g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: EventType::Explosion, scripted: false });
             raised[2] += 1;
         }
         let evs: Vec<DetectionEvent> = g.take_detection_events().into_iter().filter(|ev| !((unseen() || g.toggles.detection_off) && ev.owner == FormId::PLAYER_REF)).collect();
@@ -1430,8 +1437,7 @@ fn measure(
                     detector_asleep: g.asleep(FormId(d.id)),
                     ..Default::default()
                 };
-                let pair = g.detection_pair(FormId(d.id), ev.owner);
-                let det = settings.evaluate(&pair, &sit);
+                let det = g.measure_event(&settings, FormId(d.id), &ev, &sit);
                 if g.hear_event(FormId(d.id), &ev, &det) {
                     heard.push((d.label.clone(), ev, det.value, dist));
                 }
@@ -1444,7 +1450,8 @@ fn measure(
             // friendly fire; `fnv_game::provocation`).
             g.attacked_by(FormId(id), FormId(by));
             let Some(at) = people.iter().find(|p| p.id == by).map(|p| p.feet) else { continue };
-            if g.hurt_by(FormId(id), FormId(by), at) {
+            // A hit just before one of them left for another space starts no search there.
+            if !g.apart(FormId(id), FormId(by)) && g.hurt_by(FormId(id), FormId(by), at) {
                 hurt += 1;
             }
         }

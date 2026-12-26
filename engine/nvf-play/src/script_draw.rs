@@ -367,10 +367,12 @@ pub(crate) fn sync(
                             // Shapes below a billboard node under an entity for it that
                             // turns to the camera, as render streaming draws them (#2549).
                             let mut boards = nvf_assets::model::BakedBillboards::default();
+                            let mut skins_posed = 0;
                             for s in &model.shapes {
-                                let shape = clutter_pose::shape_transform(posed.as_ref(), s);
+                                let (mesh, shape) = clutter_pose::shape_mesh(posed.as_ref(), s, &mut models.meshes);
+                                skins_posed += usize::from(mesh != s.mesh);
                                 let (parent, shape) = posed.is_none().then(|| boards.place(&mut commands, root, &model, Affine3A::IDENTITY, s, ())).flatten().unwrap_or((root, shape));
-                                let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), Transform::from_matrix(Mat4::from(shape)), RefVisual(id), ChildOf(parent))).id();
+                                let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(s.material.clone()), Transform::from_matrix(Mat4::from(shape)), RefVisual(id), ChildOf(parent))).id();
                                 if let Some(x) = d.placement.emittance.filter(|_| s.external_emittance) {
                                     commands.entity(e).insert(WantsEmittance(x));
                                 }
@@ -380,6 +382,9 @@ pub(crate) fn sync(
                                 if let Some(l) = crate::mines::MineLight::of(s.name.as_deref(), &s.ancestors) {
                                     commands.entity(e).insert(l);
                                 }
+                            }
+                            if skins_posed > 0 {
+                                info!("clutter pose: 0x{id:08X} {}: {skins_posed} skinned shape(s) drawn from the posed bones", d.path);
                             }
                             model.shapes.len()
                         }
@@ -592,6 +597,7 @@ pub(crate) mod tests {
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            skin: None,
         };
         let model = PreparedModel {
             nodes: vec![node("Torso", None, Vec3::new(0.0, 0.0, 69.0)), node("Head", Some(0), Vec3::new(45.0, 0.0, 0.0))],

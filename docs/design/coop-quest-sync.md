@@ -223,8 +223,9 @@ Off, everything above and the guest's limits are as they were.
    result scripts run in the host's world, so a `SetStage` or `CompleteQuest` moves the quest for
    every player through the quest sync above, as the host's own would. The guest's game says the
    lines (voice, subtitles, its own camera) and shows the host's choices; it runs no result script
-   of them. A line the guest's own game always ran (trade, Caravan, chips) still runs there and
-   brings the same choices back.
+   of them. A line the guest's own game always ran (trade, Caravan, chips) still runs there; its
+   own choices follow (a cashier's chip amounts and payouts), and after a line with none the
+   host's choices come back (#9070).
    A script's force greet of the guest's player (StartConversation, the way a story opens a
    talk: Old World Blues' Think Tank, #7518) is asked of the host the same way, with the topic
    the script named (`Request::Open`'s `topic`, wire message `T_GREET`, declared as the
@@ -288,16 +289,28 @@ Ghost Town Gunfight was answered `NothingToSay`; which of her conditions refused
 yet: the next report's log names it.]
 
 **What stays the host's** [design, a first step]: what is not an item, a stage, the character values
-a guest tells (below) or the player's place in a condition (above). Conditions on the player's level, equipment, health and factions, and result
+a guest tells (below) or the player's place in a condition (above). Conditions on the player's level, equipment and factions, and result
 scripts on them, read and change the host's character. A story NPC's talk is not held for the other players to come near
 (`story_gate`), and the NPC does not turn to the guest. The result script of a line runs when the
 line is picked, not when it has been said.
 
-**Service lines are left out for a guest** [design, a first step]: a doctor's heal and cure and the
-repair, recipe, casino, barber and surgeon menus act on, or open on, the screen of the game that runs
-the line, and the host runs a guest's lines. So they are not offered to a guest in Party mode
-(`Game::party_host_only`), and a pick of one is refused; Trade, Caravan and chips stay the guest's own.
-Running them on the guest's game is a follow-up.
+**Menu lines are left out for a guest** [design, a first step]: the repair, recipe, casino, barber and
+surgeon menus open on the screen of the game that runs the line, and the host runs a guest's lines. So
+they are not offered to a guest in Party mode (`Game::party_host_only`), and a pick of one is refused;
+Trade, Caravan and chips stay the guest's own. Running them on the guest's game is a follow-up.
+
+**A doctor's services are the guest's own** [design, #9275]: a heal, a cure, a rad removal and a clinic
+doctor's implant (a line that gives the player a perk, `crate::coop_services`) are offered to a guest
+as the host's world offers them, and picking one runs it on the guest's game, as without Party mode:
+the guest pays, is healed or gets the perk, and the doctor's procedure runs there. One that says
+Goodbye ends the talk there and the host is told. The host refuses to run one itself (it would heal
+the host and run the doctor's procedure on the host's player). Before, `party_host_only` left them all
+out, so a guest asking Doctor Usanagi for an implant was offered no surgery. The same list
+(`Services::lines`) holds a Strip casino's weapon check at the door (the Tops greeter's lines, which
+activate a frisking trigger), so a guest in Party mode is now offered that line too and is frisked in
+its own game, its weapons held by its own checkpoint (`Game::coop_check_in`), as a guest without
+Party mode is; the host refuses to run it, as it would frisk the host's player. Before, Party mode
+left it out with the doctors' lines.
 
 **Karma, reputations and perks a result script changes** [design] (#8660) are changed on the stand-in character;
 the host's own come back with the swap and the change goes to the guest (`Msg::Traits`, after the reply), whose game
@@ -321,5 +334,7 @@ Unit tests: `crates/fnv-game/tests/coop_party.rs`, `engine/nvf-play/src/coop_par
 Needs a two-player run to prove: see the pull request.
 
 Skill, S.P.E.C.I.A.L., karma, perk and fame and infamy conditions in a guest's talk read the guest, not the host: the guest tells its values (`Msg::Stats`) before each request and the host seats them for the player while it runs the guest's line (`Game::party_set_traits`, `party.stats`). The host keeps the values within the game's ranges and the perks the data knows; it cannot see the guest's save, so the guest's word stands within them. Fame and infamy (per reputation, within 0 to 100000) are told with them.
+
+So is the guest's body (#10055): Health and its share of the base, the limbs' conditions, the radiation level and whether it has an addiction (`coop_party::body_codes`). Only conditions read it (`GetHealthPercentage`, `GetActorValue`, and `GetQuestVariable` on a variable a doctor quest's cure stage clears): a doctor offers the guest a heal, a limb repair, rad removal or a cure by the guest's own state, and the heal at the price for the guest's own health [observed: FalloutNV.esm, the doctors' lines ask these of their target, the addiction of the quest Generic's variable]. A result script's own call still reads the host's body, which is the one it would change. A guest of an older game says nothing of its body, and the host's is read as before; an older host leaves the new numbers out. Test: `coop_guest_services.rs`.
 
 The guest's perks stand for the player's only as conditions read them: while a guest's line runs (`party_swap`, and a companion leader's turn, `coop_with_leader`) the player's perk abilities and perk weights are not brought up to date (`Game::guest_acting`), so the host's own trait abilities stay on and no guest trait's ability is cast on the host's player (#8166). [documented: #6142] Old World Blues' Skilled's ability runs `player.ModActorValue` +5 on every skill in its ScriptEffectStart and never takes it back, so before this each guest open or pick that swapped left the host another +5 on every skill [observed: report R-ZTLSEJES, `perks: 0x00000014: NVDLC03TraitSkilled's ability NVDLC03TraitSkilledAE on` around a guest's `party mode: … asks to talk`]. Tests: `coop_party_perk_tests.rs`.

@@ -1089,6 +1089,17 @@ fn stops_when_fallen(source: IdleSource) -> bool {
     !matches!(source, IdleSource::Script | IdleSource::Picked)
 }
 
+/// Whether an idle stops when its actor is out cold ([`out_cold`]: set unconscious, knocked
+/// out, dead): the fidgets, which never start on one, also end on one that went out cold
+/// while it played. On a co-op guest the host's SetUnconscious comes after the actor was
+/// drawn (`coop::out_cold`, #9276): a Vault 22 Spore Carrier the host's ambush script holds
+/// went on looping its calm idle `STLookleft` [observed: the issue's guest log] [design].
+/// Not its standing look: one only set unconscious keeps that, its powered-down pose
+/// ([`lies_fallen`], #9167); a fall stops it ([`stops_when_fallen`]).
+fn stops_when_out_cold(source: IdleSource) -> bool {
+    matches!(source, IdleSource::Fidget | IdleSource::HolsteredFidget | IdleSource::FurnitureFidget | IdleSource::CombatIdle | IdleSource::CalmIdle)
+}
+
 /// What [`drive`] reads and writes of a drawn actor.
 type Drawn = (Entity, &'static RefVisual, &'static ActorRig, Option<&'static mut ActorIdle>, Option<&'static Locomotion>, Option<&'static WeaponHold>);
 
@@ -1434,6 +1445,10 @@ pub fn drive(
         // for an idle a script asked for (`stops_when_fallen`). Before, a corpse went on
         // with its marker's or package's idle (#7043).
         if let Some(c) = idle.0.cur.as_mut().filter(|c| fallen.contains(e) && stops_when_fallen(c.source)) {
+            c.play.stop();
+        }
+        // Out cold (set unconscious too): its fidget stops ([`stops_when_out_cold`]).
+        if let Some(c) = idle.0.cur.as_mut().filter(|c| stops_when_out_cold(c.source) && out_cold(game, v.0)) {
             c.play.stop();
         }
         if stops.contains(&FormId(v.0)) || pov_stops.iter().any(|(a, _)| a.0 == v.0) {
@@ -2614,6 +2629,19 @@ mod tests {
         assert!(lies_fallen(&game, ROBOT), "knocked down as well: it lies");
     }
 
+    /// #9276: an actor set unconscious while it fidgets (a co-op guest's copy of a host's
+    /// Spore Carrier, its calm idle looping) stops the fidget; a script's idle goes on.
+    #[test]
+    fn a_fidget_stops_when_its_actor_goes_out_cold() {
+        for source in [IdleSource::Fidget, IdleSource::HolsteredFidget, IdleSource::FurnitureFidget, IdleSource::CombatIdle, IdleSource::CalmIdle] {
+            assert!(stops_when_out_cold(source), "{source:?}");
+        }
+        // The standing look too: a switched-off robot's is its powered-down pose (#9167).
+        for source in [IdleSource::Standing, IdleSource::Script, IdleSource::Picked, IdleSource::PackageIdles, IdleSource::MarkerIdles, IdleSource::Cower] {
+            assert!(!stops_when_out_cold(source), "{source:?}");
+        }
+    }
+
     #[test]
     fn renderer_idle_path_and_definition_admit_temp_cloned_idles() {
         use fnv_script::vm::XVal;
@@ -2981,7 +3009,7 @@ mod tests {
             name: "Wheelout".into(), start: 0.0, stop: 20.0, frequency: 1.0, cycle_type: 0,
             tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         });
         pi.first.start(1, IdleSource::PackageBegin, Some(p), clip, play(20.0, 0.0, None));
         pi.first.cur.as_mut().unwrap().holds = true;
@@ -3095,7 +3123,7 @@ mod tests {
         let clip = |at: [f32; 3]| Clip {
             name: String::new(), start: 0.0, stop: 9.97, frequency: 1.0, cycle_type: 0,
             tracks: vec![("Bip01 NonAccum".into(), Arc::new(TransformTrack { translation: Channel::Static(Some(at)), rotation: Channel::Static(None), euler: None, scale: Channel::Static(None), per_cycle: None }))],
-            priorities: vec![13], skipped: 0, accum_root: Some("Bip01".into()), text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(), free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            priorities: vec![13], skipped: 0, accum_root: Some("Bip01".into()), text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(), free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         };
         // Dad in the birth scene, against a body standing over its reference.
         assert!(carries_body(&clip([96.0, 110.6, 66.3])));
@@ -3124,7 +3152,7 @@ mod tests {
                 rotation: Channel::Static(None), euler: None, scale: Channel::Static(None), per_cycle: None,
             }))], priorities: vec![50], skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         });
         let mut p = PlayerIdles::default();
         p.first.start(1, IdleSource::Script, None, clip.clone(), play(0.7, 0.0, None));
@@ -3208,7 +3236,7 @@ mod tests {
             name: "OwnedInspect".into(), start: 0.0, stop: 2.0, frequency: 1.0, cycle_type: 0,
             tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         })
     }
 
@@ -3354,7 +3382,7 @@ mod tests {
             name: "Drink".into(), start: 0.0, stop: 1.0, frequency: 1.0, cycle_type: 0,
             tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         });
         let mut p = PlayerIdles::default();
         p.third.start(1, IdleSource::Activate, None, clip.clone(), play(1.0, 0.0, None));
@@ -3514,7 +3542,7 @@ mod tests {
             name: "Drink".into(), start: 0.0, stop: 1.0, frequency: 1.0, cycle_type: 0,
             tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         });
         let door_frame = fnv_world::doorway::DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
         let link = DoorLink {
@@ -3623,7 +3651,7 @@ mod tests {
             name: "OwnedThirdPerson".into(), start: 0.0, stop: 1.0, frequency: 1.0, cycle_type: 0,
             tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
             text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
-            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+            free: Vec::new(), head_track: None, free_visibility: Vec::new(), lights: Vec::new(),
         });
         p.third.start(1, IdleSource::Script, None, clip, play(1.0, 0.0, None));
         p.third.cur.as_mut().unwrap().holds = true;
