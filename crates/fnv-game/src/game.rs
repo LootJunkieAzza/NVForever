@@ -4493,9 +4493,12 @@ pub struct GameEnv<'g, 'a> {
 
 impl fnv_script::compile::Env for GameEnv<'_, '_> {
     fn form(&self, editor_id: &str) -> Option<fnv_script::compile::FormInfo> {
-        // A plugin's form, else one a code mod registered under this name (#6540).
-        let id = self.g.data.by_edid(editor_id)?;
-        self.info(id.0)
+        // A plugin's form, else one a code mod registered under this name (#6540),
+        // else a built-in script name (e.g. `UMON`).
+        match self.g.data.by_edid(editor_id) {
+            Some(id) => self.info(id.0),
+            None => fnv_script::compile::env::built_in(editor_id),
+        }
     }
     fn info(&self, form: u32) -> Option<fnv_script::compile::FormInfo> {
         let sig = self.g.data.sig(FormId(form))?;
