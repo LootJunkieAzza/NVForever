@@ -208,6 +208,10 @@ pub struct PlayerControl {
     /// The Sprint control is held with Sprint on (`crate::stance`; the Sprint feature reads
     /// it). Struck by the movement lock.
     pub sprint_held: bool,
+    /// The Sprint control is held while Sprint cannot act (its own
+    /// switch or the Global Toggle off), so the Sprint feature can say why a press does
+    /// nothing (`crate::sprint::switched_off_press`). Struck by the movement lock.
+    pub sprint_held_off: bool,
     /// The third-person camera's line through the crosshair, set by [`place_camera`]
     /// each frame; `None` in first person and while the camera circles. Activation and
     /// the player's shots aim along it ([`Crosshair::ray`]).
@@ -253,6 +257,7 @@ impl Default for PlayerControl {
             ammo_swap: false,
             wheel: false,
             sprint_held: false,
+            sprint_held_off: false,
             crosshair: None,
             portrait: None,
             cinematic: false,
@@ -284,6 +289,7 @@ impl PlayerControl {
         self.trigger = false;
         self.trigger_suspended = false;
         self.sprint_held = false;
+        self.sprint_held_off = false;
     }
 
     /// Holds the trigger back for a mode that has Use for itself (the VATS mode, a kill
@@ -610,6 +616,7 @@ impl ControlLocks {
             (intent.forward, intent.right, intent.jump) = (0.0, 0.0, false);
             control.auto_move = false;
             control.sprint_held = false;
+            control.sprint_held_off = false;
             struck[group::MOVEMENT] = (*intent, *control) != before;
         }
         if self.fighting {
@@ -1062,7 +1069,11 @@ type HoldClock<'w> = (Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::tweaks:
 /// Sprint's input (`crate::stance`, the contract): [`PlayerControl::sprint_held`] while the
 /// Sprint control is held with Sprint on (on the key the player bound it to: none by default).
 fn read_stance(input: &ControlInput, stance: Option<&crate::inertia::MovementInertia>, c: &mut PlayerControl) {
-    c.sprint_held = stance.is_some_and(crate::inertia::MovementInertia::sprint_on) && input.pressed(Control::Sprint);
+    let on = stance.is_some_and(crate::inertia::MovementInertia::sprint_on);
+    let held = input.pressed(Control::Sprint);
+    c.sprint_held = on && held;
+    // A held Sprint control that Sprint's switches keep from acting.
+    c.sprint_held_off = stance.is_some() && !on && held;
 }
 
 /// Toggles, holds, the third-person zoom; see the module notes.
@@ -1108,6 +1119,7 @@ pub fn read_controls(
         control.reload_wait = None;
         control.orbit = control.orbit.released();
         control.sprint_held = false;
+        control.sprint_held_off = false;
         return;
     }
     read_stance(&input, stance.as_deref(), &mut control);

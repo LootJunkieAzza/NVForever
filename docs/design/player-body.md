@@ -818,6 +818,13 @@ by eye; the speed and the AP rate the request's in #3000].
   movement lock, no AP. A jump does not: its speed carries into the air. Held on, the sprint
   comes back once the stop is gone. The log: `sprint: started, …`, `sprint: ended (<why>)
   after <s> s, <n> AP spent, …`.
+- **A press with the switches off** [design, #9361]: a bound Sprint control pressed while
+  the Global Toggle or Sprint's own switch is off still does nothing, but each new press
+  is logged with the switch that keeps it from acting (`sprint: pressed but switched off
+  (the Global Toggle is off)`, or `(Sprint is switched off)`), and the run's first such
+  press puts a corner message naming the switch to turn on (`sprint::switched_off_press`).
+  Players whose INI had the Global Toggle saved off took the silent key for a broken
+  Sprint. With no key bound nothing is pressed, so nothing is said.
 - **Out of breath**: stopping with AP under 20 % of the most (`WINDED_BELOW`) winds the player,
   0.35 just under it to 1 at none (`winded_strength`; the log `sprint: out of breath,
   strength <n>`). `StanceMotion::winded` comes on through a 0.6 s spring and fades over 6 s

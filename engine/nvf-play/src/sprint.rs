@@ -49,6 +49,11 @@
 //!   moving is ordinary). Over-encumbered and out of AP, the two the player cannot see
 //!   otherwise, also put a corner message ([`refusal_note`]) [design, #8286: a player whose
 //!   Run While Overencumbered tweak kept them running found Sprint silently dead].
+//! - **A press with the switches off** ([`switched_off_press`]): a
+//!   new press of a bound Sprint control while the Global Toggle or Sprint's own switch is
+//!   off is logged with the switch (`sprint: pressed but switched off`), once a press; the
+//!   run's first such press also puts a corner message naming the switch to turn on. With no
+//!   key bound to Sprint nothing is pressed, so nothing is said.
 //! - **Out of breath** ([`StanceMotion::winded`]): stopping a sprint with AP under
 //!   [`WINDED_BELOW`] of the most leaves the player winded, more the lower the AP
 //!   ([`winded_strength`]): it comes on over [`WINDED_ONSET_SECONDS`] and fades over
@@ -396,6 +401,39 @@ pub fn refusal_note(why: Blocked) -> Option<&'static str> {
     }
 }
 
+/// Presses of a bound Sprint control that Sprint's switches keep
+/// from acting ([`switched_off_press`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SwitchedOffPresses {
+    /// The control was held (switched off) last frame.
+    was_held: bool,
+    /// The corner message was shown this run.
+    noted: bool,
+}
+
+/// A new press of the Sprint control while Sprint cannot act, with
+/// its switch's words for the log, and the corner message for the first such press of the
+/// run: which switch to turn on [design: a player whose Global Toggle was saved off pressed
+/// the bound Sprint key and nothing happened, nothing said why (a player's logs,
+/// 2026-12-20; #9361); as #8286's refused presses]. `held_off`: [`PlayerControl::sprint_held_off`] this frame;
+/// `None` while it stays held or is not pressed.
+///
+/// [`PlayerControl::sprint_held_off`]: crate::control::PlayerControl::sprint_held_off
+pub fn switched_off_press(state: &mut SwitchedOffPresses, held_off: bool, inertia: &MovementInertia) -> Option<(&'static str, Option<&'static str>)> {
+    let pressed = held_off && !state.was_held;
+    state.was_held = held_off;
+    if !pressed || inertia.sprint_on() {
+        return None;
+    }
+    let (why, note) = if !inertia.sprint {
+        ("Sprint is switched off", "Sprint is off: switch it on in NVF Features > Advanced Movement.")
+    } else {
+        ("the Global Toggle is off", "Sprint needs the Global Toggle: switch it on in NVF Features > Advanced Movement.")
+    };
+    let note = (!std::mem::replace(&mut state.noted, true)).then_some(note);
+    Some((why, note))
+}
+
 /// The sprint's state across frames.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct Sprint {
@@ -603,8 +641,16 @@ pub fn update(
     mut script: Option<ResMut<crate::script::ScriptState>>,
     mut sim: Option<ResMut<crate::sim::SimState>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
+    mut off_presses: Local<SwitchedOffPresses>,
 ) {
     let on = inertia.as_deref().is_some_and(MovementInertia::sprint_on);
+    // A press the switches keep from acting says which switch.
+    if let Some((why, note)) = inertia.as_deref().and_then(|m| switched_off_press(&mut off_presses, control.sprint_held_off, m)) {
+        info!("sprint: pressed but switched off ({why})");
+        if let (Some(text), Some(corner)) = (note, corner.as_deref_mut()) {
+            corner.push(text.into());
+        }
+    }
     // At rest with the switch off and nothing left to ease out: nothing to read.
     if !on && !sprint.sprinting && sprint.share() == 0.0 && sprint.winded() == 0.0 && sprint.heart() == HeartPace::Off {
         if (stance.sprinting, stance.sprint_share, stance.winded) != (false, 0.0, 0.0) {
@@ -1144,5 +1190,35 @@ mod tests {
         // The notes: the two hidden stops only, each short.
         assert!(refusal_note(Blocked::Encumbered).is_some() && refusal_note(Blocked::OutOfAp).is_some());
         assert!(refusal_note(Blocked::Sneaking).is_none() && refusal_note(Blocked::Aiming).is_none());
+    }
+
+    /// A press of a bound Sprint control with the Global Toggle (or
+    /// Sprint itself) off says which switch, once a press; the corner message only for the
+    /// run's first such press; nothing while held, nor with the switches on.
+    #[test]
+    fn a_switched_off_press_says_which_switch_and_notes_it_once_a_run() {
+        let switches = |advanced: bool, sprint: bool| {
+            let mut m = MovementInertia::all_on();
+            (m.advanced, m.sprint) = (advanced, sprint);
+            m
+        };
+        let toggle_off = switches(false, true);
+        let mut st = SwitchedOffPresses::default();
+        let first = switched_off_press(&mut st, true, &toggle_off).expect("the first press says why");
+        assert_eq!(first.0, "the Global Toggle is off");
+        assert!(first.1.is_some_and(|n| n.contains("Global Toggle")), "the run's first press gets the corner message");
+        assert_eq!(switched_off_press(&mut st, true, &toggle_off), None, "held on: said once");
+        assert_eq!(switched_off_press(&mut st, false, &toggle_off), None, "let go: nothing");
+        let again = switched_off_press(&mut st, true, &toggle_off).expect("pressed again: said again");
+        assert_eq!(again, ("the Global Toggle is off", None), "the corner message once a run");
+        // Sprint's own switch off: that switch is named.
+        let sprint_off = switches(true, false);
+        let mut st = SwitchedOffPresses::default();
+        let off = switched_off_press(&mut st, true, &sprint_off).unwrap();
+        assert_eq!(off.0, "Sprint is switched off");
+        assert!(off.1.is_some_and(|n| !n.contains("Global Toggle")));
+        // Both switches on: a press is the Sprint feature's own, not this note's.
+        let on = switches(true, true);
+        assert_eq!(switched_off_press(&mut SwitchedOffPresses::default(), true, &on), None);
     }
 }

@@ -2895,8 +2895,10 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 - On the page: On: hold the Sprint key (set it in Controls) to run faster, spending AP every second; stopping low on AP leaves you out of breath. Off: as in the original.
 - In full: the Sprint control (Controls › Movement) has no key until the player binds one,
-  and is greyed and does nothing while this is off or the Global Toggle is; Run keeps Left
-  Shift whatever this is (#3000, the maintainer's decision on #3002). A full sprint is
+  and is greyed and does nothing while this is off or the Global Toggle is (a key bound
+  before still says so when pressed: in the log, and once a run in a corner message,
+  #9361); Run keeps Left Shift whatever this is (#3000, the maintainer's decision on
+  #3002). A full sprint is
   1.45 times the run speed, walking (Always Run off) too, and costs 10 AP a second (none
   come back meanwhile; it ends at 0 AP); forward only, half a sprint diagonally; aiming,
   attacking, reloading, sneaking, lying down,
