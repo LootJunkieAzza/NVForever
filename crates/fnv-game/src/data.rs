@@ -222,8 +222,13 @@ impl Compiled {
         }
         let player = fnv_sim::FormId::PLAYER_REF.0;
         let mut found = false;
+        let mut debits = false;
         self.program.walk_event(crate::game::event::GAME_MODE, &mut |st| {
             if let Stmt::Call { call } = st {
+                // The local grant runs every frame block, including unrelated branches.
+                // RemoveItem, RemoveAllItems and RemoveAllTypedItems can spend guest gear.
+                debits |= matches!(call.opcode, 0x1052 | 0x10AD | 0x1249)
+                    && call.on.is_some_and(|r| self.unit.slot(r) == Some(RefSlot::Form(player)));
                 let by_player = match call.args.as_slice() {
                     [] => true,
                     [Arg::Ref(r)] | [Arg::Ref(r), Arg::Int(0) | Arg::Float(0.0)] => self.unit.slot(*r) == Some(RefSlot::Form(player)),
@@ -232,7 +237,7 @@ impl Compiled {
                 found |= call.opcode == ACTIVATE && call.on.is_none() && by_player;
             }
         });
-        found
+        found && !debits
     }
 
     /// Declared type of a local variable.

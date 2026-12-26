@@ -364,6 +364,18 @@ fn talk_frames(g: &mut Game, r: u32) -> Vec<u64> {
 }
 
 #[test]
+fn a_delayed_talk_does_not_authorize_a_world_inventory_wipe() {
+    let src = PANEL_SRC.replace("begin GameMode", "begin GameMode\n  player.RemoveAllItems");
+    let f = with_panel(&src);
+    let mut g = game(&f, true);
+    g.world_logic_off = true;
+    g.coop_host_story = hosts(&f, &[(PANEL_REF, PANEL_SCRIPT, "unlocked", 1.0)]);
+    assert_eq!(use_it(&f, &mut g, PANEL_REF, PANEL_SCRIPT), 1.0);
+    assert!(!g.guest_own_refs.contains_key(&FormId(PANEL_REF)));
+    assert!(fixture().data.script(FormId(PANEL_SCRIPT)).unwrap().game_mode_activates_itself());
+}
+
+#[test]
 fn a_zero_flag_runs_the_default_action_but_a_nonzero_or_variable_flag_gets_no_grant() {
     let (before, after) = PANEL_SRC.rsplit_once("Activate player").unwrap();
     for (flag, granted) in [("0", true), ("0.0", true), ("1", false), ("framesLeft", false)] {
