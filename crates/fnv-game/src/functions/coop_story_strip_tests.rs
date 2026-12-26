@@ -171,6 +171,19 @@ fn a_guests_own_strip_is_not_given_back_a_second_time_by_its_save() {
 }
 
 #[test]
+fn a_strip_in_flight_uses_the_latest_choice() {
+    let f = fixture();
+    let mut g = guest(&f);
+    g.player.quest_sync.on = Some(true);
+    assert!(g.coop_accepts_strip(STASH));
+    for on in [Some(false), None] {
+        g.player.quest_sync.on = on;
+        assert!(!g.coop_accepts_strip(STASH));
+        assert!(g.coop_accepts_strip(LOCKER));
+    }
+}
+
+#[test]
 fn a_local_strip_respects_sharing_except_at_the_add_on() {
     let f = fixture();
     for on in [Some(false), None, Some(true)] {

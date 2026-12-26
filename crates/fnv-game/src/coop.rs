@@ -1833,8 +1833,9 @@ impl Game<'_> {
         // stays) [design].
         let mut taken_off: Vec<String> = Vec::new();
         for container in &containers {
+            self.coop_settle_mixed_loans(*container);
             for (item, n) in self.coop_checkpoint_gear.remove(container).unwrap_or_default() {
-                self.coop_take_gear_back(item, n.max(1));
+                self.coop_take_gear_back(item, n.max(1), true);
                 self.coop_checkpoint_lent.remove(&item);
                 self.coop_loan_stacks.remove(&item);
                 taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
@@ -1920,6 +1921,13 @@ impl Game<'_> {
             .into_iter()
             .filter_map(|(container, quest)| Some((self.data.by_edid(container)?, self.coop_questlines().lines_of(self.data.by_edid(quest)?))))
             .collect()
+    }
+
+    /// [design] The host may have sent the strip before our last change of settings.
+    pub fn coop_accepts_strip(&self, to: FormId) -> bool {
+        self.coop_dead_money_strip() == Some(to)
+            || (self.player.quest_sync.on == Some(true)
+                && self.coop_strip_lines().iter().all(|&(c, lines)| c != to || self.player.quest_sync.takes(Some(lines))))
     }
 
     /// The host's: whether its player's gear is in strip container `container` of the played
@@ -2102,9 +2110,35 @@ impl Game<'_> {
         }
     }
 
+    // [design] Charge spent units to the loan first. Reserve every other
+    // grant of this form. Live unclaimed grants still have their own save undo.
+    fn coop_settle_mixed_loans(&mut self, container: FormId) {
+        let Some(gear) = self.coop_checkpoint_gear.get(&container) else { return };
+        let mut mixed = Vec::new();
+        for (&item, stacks) in &self.coop_loan_stacks {
+            let total: i32 = gear.iter().filter(|(id, _)| *id == item).map(|(_, n)| *n).sum();
+            let debt: i32 = stacks.iter().sum();
+            if total > debt && debt > 0 {
+                mixed.push((item, debt, total - debt));
+            }
+        }
+        for (item, debt, reserve) in mixed {
+            let have = self.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0);
+            let take = (have - reserve).clamp(0, debt);
+            if take > 0 {
+                self.coop_take_gear_back(item, take, false);
+            }
+            if let Some(gear) = self.coop_checkpoint_gear.get_mut(&container) {
+                gear.retain(|(id, _)| *id != item);
+            }
+            self.coop_checkpoint_lent.remove(&item);
+            self.coop_loan_stacks.remove(&item);
+        }
+    }
+
     /// `count` of an add-on checkpoint's gear goes from this player, off and unlocked, before
     /// the checkpoint gives its own items back.
-    fn coop_take_gear_back(&mut self, item: FormId, count: i32) {
+    fn coop_take_gear_back(&mut self, item: FormId, count: i32, recorded: bool) {
         let me = FormId::PLAYER_REF;
         self.coop_story_gear.remove(&item);
         self.coop_hand_outs_new.remove(&item);
@@ -2112,7 +2146,9 @@ impl Game<'_> {
         let _ = self.world.lock_equip(me, item, None);
         let _ = self.world.unequip(me, item);
         let _ = self.world.remove_item(me, item, count);
-        self.coop_story.forget_hand_out(item, count);
+        if recorded {
+            self.coop_story.forget_hand_out(item, count);
+        }
     }
 
     /// Give this player back what checkpoint `container` holds of its; how many. The
@@ -2121,6 +2157,7 @@ impl Game<'_> {
         let me = FormId::PLAYER_REF;
         // What the checkpoint's story handed this player and the host's story did not take
         // back is its own now, as the original leaves it with the host.
+        self.coop_settle_mixed_loans(container);
         let gear = self.coop_checkpoint_gear.remove(&container).unwrap_or_default();
         for &(item, n) in &gear {
             // Only lent: this player does not share the quest that handed it out.
@@ -2130,7 +2167,7 @@ impl Game<'_> {
                 None => self.coop_checkpoint_lent.contains(&item),
             };
             if borrowed {
-                self.coop_take_gear_back(item, n.max(1));
+                self.coop_take_gear_back(item, n.max(1), !self.coop_loan_stacks.contains_key(&item));
                 tracing::info!("co-op: the add-on's gear taken back: {} x{}: the checkpoint {container} gives this player's items back", self.data.name(item), n.max(1));
                 continue;
             }

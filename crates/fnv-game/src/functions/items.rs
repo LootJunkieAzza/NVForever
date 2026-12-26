@@ -203,9 +203,7 @@ fn guest_story_strip(g: &mut Game, ctx: &Ctx, a: &Args) -> bool {
     }
     let (Ok(from), Some(to)) = (ctx.subject(), a.opt_form(0)) else { return false };
     if from == FormId::PLAYER_REF && to != from && g.is_strip_container(to) {
-        let shares = g.coop_dead_money_strip() == Some(to)
-            || (g.player.quest_sync.on == Some(true)
-                && g.coop_strip_lines().iter().all(|&(c, lines)| c != to || g.player.quest_sync.takes(Some(lines))));
+        let shares = g.coop_accepts_strip(to);
         if shares && !g.coop_skip_weapon_checks && !g.coop_checked.contains_key(&to) {
             g.coop_check_in(to, -1, None);
         }

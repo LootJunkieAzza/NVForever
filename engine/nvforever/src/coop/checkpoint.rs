@@ -122,6 +122,11 @@ pub(super) enum Held {
     Outdoors,
 }
 
+/// [design] Whole-gear deposits are negotiated alongside typed checks.
+pub(super) fn accept_part(code: i32, back: bool) -> bool {
+    back || fnv_game::coop::is_typed_weapon_check(code) || fnv_game::coop::is_whole_gear_strip(code)
+}
+
 /// The checks of the casinos, kept while their members hold something.
 #[derive(Debug, Default)]
 pub(super) struct Parties(pub Vec<Party>);
@@ -787,6 +792,15 @@ mod tests {
     const CASINO: Place = Place::Interior(0x10);
     const STREET: Place = Place::Exterior(0x20);
     const BOX: u32 = 0x30;
+
+    #[test]
+    fn accept_each_negotiated_deposit_and_its_return() {
+        for code in [40, -1] {
+            assert!(accept_part(code, false));
+            assert!(accept_part(code, true));
+        }
+        assert!(!accept_part(47, false));
+    }
 
     #[test]
     fn a_kept_strip_waits_for_the_way_out_past_the_finale() {
