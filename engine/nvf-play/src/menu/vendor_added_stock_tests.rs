@@ -5,7 +5,7 @@
 //! `crates/fnv-game/tests/vendor_added_stock.rs`.
 //!
 //! And what a script adds with `AddItem` to a merchant's container in a cell that was never
-//! loaded (#10010).
+//! loaded, a quest item too, whose OnAdd changes the player's things as it is bought (#10010).
 use super::*;
 use fnv_esm::{raw::{write_subrecords, Subrecord}, Plugin};
 
@@ -23,9 +23,13 @@ const RIFLE: u32 = 0x902;
 /// What the trunk's base holds.
 const VEST: u32 = 0x903;
 const TRINKET: u32 = 0x904;
-/// A misc item whose record has the Quest Item flag.
+/// A misc item whose record has the Quest Item flag, and whose script gives the player
+/// [`KEY`] and [`TOKEN`] for it as it is added.
 const QUEST_TRINKET: u32 = 0x905;
 const KEY: u32 = 0x906;
+const TOKEN: u32 = 0x907;
+const CAPS: u32 = 0xF;
+const SWAP_SCRIPT: u32 = 0x920;
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
     Subrecord { sig: *sig, data, extended: false }
@@ -53,8 +57,13 @@ fn plugin() -> Vec<u8> {
     };
     let rifle = record(b"WEAP", RIFLE, &[sub(b"EDID", z("TestRifle")), sub(b"FULL", z("TestRifle")), sub(b"DATA", [300i32.to_le_bytes().to_vec(), 400i32.to_le_bytes().to_vec(), 12f32.to_le_bytes().to_vec(), vec![0; 3]].concat())]);
     let priced = |sig: &[u8; 4], id: u32, name: &str| record(sig, id, &[sub(b"EDID", z(name)), sub(b"FULL", z(name)), sub(b"DATA", [10i32.to_le_bytes(), 1f32.to_le_bytes()].concat())]);
-    let mut quest_trinket = priced(b"MISC", QUEST_TRINKET, "TestQuestTrinket");
+    let mut quest_trinket = record(b"MISC", QUEST_TRINKET, &[sub(b"EDID", z("TestQuestTrinket")), sub(b"FULL", z("TestQuestTrinket")), sub(b"SCRI", SWAP_SCRIPT.to_le_bytes().to_vec()), sub(b"DATA", [10i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
     quest_trinket[8..12].copy_from_slice(&0x400u32.to_le_bytes());
+    // Compiled from its source: a stub of bytes, and a variable only the extender's grammar has.
+    let scda: Vec<u8> = [&0x001Du16.to_le_bytes()[..], &0u16.to_le_bytes()].concat();
+    let header = [&[0u8; 8][..], &(scda.len() as u32).to_le_bytes(), &[0u8; 4], &0u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
+    let source = "scn TestSwap\nstring_var sUnused\nBegin OnAdd player\nplayer.AddItem TestKey 1\nplayer.AddItem TestToken 1\nplayer.RemoveItem TestQuestTrinket 1\nEnd\n";
+    let swap = record(b"SCPT", SWAP_SCRIPT, &[sub(b"EDID", z("TestSwap")), sub(b"SCHR", header), sub(b"SCDA", scda), sub(b"SCTX", source.as_bytes().to_vec())]);
     // The vendors sell weapons, armour and misc items.
     let services = fnv_game::services::WEAPONS | fnv_game::services::ARMOR | fnv_game::services::MISC;
     let vendor = record(b"NPC_", VENDOR_BASE, &[sub(b"AIDT", [&[0u8; 8][..], &services.to_le_bytes(), &[0u8; 8]].concat())]);
@@ -76,7 +85,8 @@ fn plugin() -> Vec<u8> {
         top(b"ARMO", &[armor(ARMOR, "TestPowerArmor"), armor(VEST, "TestVest")].concat()),
         top(b"WEAP", &rifle),
         top(b"CONT", &trunk),
-        top(b"MISC", &[priced(b"MISC", TRINKET, "TestTrinket"), quest_trinket].concat()),
+        top(b"MISC", &[priced(b"MISC", CAPS, "Caps001"), priced(b"MISC", TRINKET, "TestTrinket"), quest_trinket, priced(b"MISC", TOKEN, "TestToken")].concat()),
+        top(b"SCPT", &swap),
         top(b"KEYM", &priced(b"KEYM", KEY, "TestKey")),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cells))),
     ]
@@ -88,6 +98,14 @@ fn with_game<R>(app: &mut App, f: impl FnOnce(&mut fnv_game::Game<'static>) -> R
     app.world_mut().resource_scope(|world, mut script: Mut<crate::script::ScriptState>| {
         let mut sim = world.resource_mut::<SimState>();
         crate::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| f(&mut rt.game))
+    })
+}
+
+/// `f` on the runtime with the world in it.
+fn in_runtime<R>(app: &mut App, f: impl FnOnce(&mut crate::script::Runtime) -> R) -> R {
+    app.world_mut().resource_scope(|world, mut script: Mut<crate::script::ScriptState>| {
+        let mut sim = world.resource_mut::<SimState>();
+        crate::script::with_world(script.rt.as_mut().unwrap(), &mut sim, f)
     })
 }
 
@@ -135,8 +153,8 @@ fn in_the_shop() -> App {
 }
 
 /// A container in a cell that was never loaded takes what a script adds, keeps its base's own
-/// stock beside it, and barter lists both (#10010). The quest item and the key are in the
-/// container too, but no barter list shows them (barter-menu.md §4): that is what
+/// stock beside it, and barter lists both (#10010), a quest item like the rest. The key is
+/// in the container too, but no barter list shows it (barter-menu.md §4): that is what
 /// `MenuModel::unlisted_stock` reports for the log.
 #[test]
 fn barter_lists_what_a_script_adds_to_a_container_in_an_unloaded_cell() {
@@ -147,12 +165,58 @@ fn barter_lists_what_a_script_adds_to_a_container_in_an_unloaded_cell() {
             assert_eq!(g.world.item_count(FormId(FAR_TRUNK), FormId(item)), Ok(1), "{item:X}");
         }
     });
-    assert_eq!(offered_by(&mut app, "FarVendorRef", FAR_TRUNK), vec![(VEST, 1, Some(1.0)), (TRINKET, 1, None)]);
+    assert_eq!(offered_by(&mut app, "FarVendorRef", FAR_TRUNK), vec![(VEST, 1, Some(1.0)), (TRINKET, 1, None), (QUEST_TRINKET, 1, None)]);
     let model = app.world_mut().resource_mut::<ActiveMenu>().0.take().unwrap();
     let mut sim = app.world_mut().resource_mut::<SimState>();
-    let mut unlisted = model.unlisted_stock(&mut sim.world);
-    unlisted.sort();
-    assert_eq!(unlisted, vec![(FormId(QUEST_TRINKET), "quest item"), (FormId(KEY), "key")]);
+    assert_eq!(model.unlisted_stock(&mut sim.world), vec![FormId(KEY)]);
+}
+
+/// The player's side leaves the player's own quest items out: they cannot be sold
+/// [documented: GECK wiki Category:Items].
+#[test]
+fn the_players_quest_item_is_not_for_sale() {
+    let mut app = in_the_shop();
+    app.world_mut().resource_mut::<SimState>().world.add_item(FormId::PLAYER_REF, FormId(QUEST_TRINKET), 1).unwrap();
+    app.world_mut().resource_mut::<SimState>().world.add_item(FormId::PLAYER_REF, FormId(TRINKET), 1).unwrap();
+    offered(&mut app);
+    let menu = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+    assert_eq!(menu.list(Side::Player).rows.iter().map(|r| r.item.0).collect::<Vec<_>>(), vec![TRINKET]);
+}
+
+/// A quest item in the merchant's stock is bought like any other, its OnAdd runs, and what
+/// that takes from the player and gives shows in the menu, still open (#10010: the
+/// storeroom key of a shopkeeper is a quest item whose script swaps itself for the key).
+#[test]
+fn a_bought_quest_items_on_add_is_seen_in_the_open_barter_menu() {
+    let mut app = in_the_shop();
+    app.add_systems(Update, sync_refresh_items_list.after(open_menus));
+    app.world_mut().resource_mut::<SimState>().world.add_item(FormId::PLAYER_REF, FormId(CAPS), 100).unwrap();
+    source(&mut app, "FarTrunkRef.AddItem TestQuestTrinket 1");
+    assert!(offered_by(&mut app, "FarVendorRef", FAR_TRUNK).iter().any(|r| r.0 == QUEST_TRINKET));
+    // What the player carries so far is no news.
+    in_runtime(&mut app, |rt| rt.observe_inventory());
+    let sold = app.world_mut().resource_scope(|world, mut active: Mut<ActiveMenu>| {
+        let mut sim = world.resource_mut::<SimState>();
+        let m = active.0.as_mut().unwrap();
+        let row = m.list(Side::Container).rows.iter().position(|r| r.item.0 == QUEST_TRINKET).unwrap();
+        m.apply(&mut sim.world, Command::Hover(Side::Container, row));
+        m.apply(&mut sim.world, Command::One);
+        m.apply(&mut sim.world, Command::Accept).sold
+    });
+    assert_eq!(sold.iter().map(|s| (s.item.0, s.buyer)).collect::<Vec<_>>(), vec![(QUEST_TRINKET, FormId::PLAYER_REF)]);
+    in_runtime(&mut app, |rt| {
+        assert!(rt.game.menu_open(fnv_game::game::menus::BARTER));
+        rt.observe_inventory();
+    });
+    app.update();
+    with_game(&mut app, |g| {
+        let mut has = |item: u32| g.world.item_count(FormId::PLAYER_REF, FormId(item)).unwrap();
+        assert_eq!((has(QUEST_TRINKET), has(KEY), has(TOKEN)), (0, 1, 1));
+        assert!(has(CAPS) < 100, "it was paid for");
+    });
+    let menu = app.world().resource::<ActiveMenu>().0.as_ref().expect("the menu stays open");
+    let items = |side| menu.list(side).rows.iter().map(|r| r.item.0).collect::<Vec<_>>();
+    assert_eq!((items(Side::Player), items(Side::Container)), (vec![TOKEN], vec![VEST]), "the key is never listed");
 }
 
 #[test]

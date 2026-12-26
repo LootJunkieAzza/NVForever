@@ -576,8 +576,8 @@ pub(crate) fn open_menus(
                 }
                 let unlisted = m.unlisted_stock(&mut sim.world);
                 if !unlisted.is_empty() {
-                    let list: Vec<String> = unlisted.iter().map(|(i, why)| format!("{} ({why})", model::display_name(&sim.world, *i))).collect();
-                    info!("barter: {merchant} has {} item(s) in stock that barter never lists: {}", list.len(), list.join(", "));
+                    let list: Vec<String> = unlisted.iter().map(|i| model::display_name(&sim.world, *i)).collect();
+                    info!("barter: {merchant} has {} key(s) in stock, which barter never lists: {}", list.len(), list.join(", "));
                 }
                 // Its own items lying loose in its cell, offered too (`model::owned_loose`, #3350).
                 let loose = model::owned_loose(&sim.world, merchant);

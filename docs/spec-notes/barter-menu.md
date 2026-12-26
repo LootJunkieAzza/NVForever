@@ -185,8 +185,13 @@ screen's height):
   Accept is refused when the player has too few caps [hypothesis; the wording is ours:
   "You don't have enough caps."]. A sale beyond the merchant's caps goes through at the
   caps it holds, and the figure shows that amount [observed 2026-11-06: section 9].
-- **Quest items** cannot be sold [documented: GECK wiki Category:Items]; they are not
-  listed [hypothesis].
+- **Quest items** cannot be sold [documented: GECK wiki Category:Items]; the player's are
+  not listed [hypothesis]. A merchant's are listed and bought like its other goods
+  [hypothesis, #10010: a line's result script puts `VNovacSouvenirKeyMisc` 0x00090B7F, a
+  MISC with the Quest Item flag whose OnAdd turns it into a key, in Cliff Briscoe's
+  merchant container, which would do nothing if barter hid it; observed for a merchant's owned loose items,
+  §5.1; observer check 10010-quest-item-in-a-merchants-stock]. A bought item's OnAdd runs
+  with the menu open, and what it gives and takes shows in the lists at once [design].
 - **Keys (`KEYM`)** are not listed on either side of the barter menu (#3432)
   [hypothesis: issue #3432 reports that keys do not appear in barter in the original
   engine; not yet captured with a parity probe. Excluded from both player and merchant
@@ -194,8 +199,8 @@ screen's height):
   inventory (`Keyring` folder) and in container/pickpocket menus].
 - **What a script adds to a merchant's container** is offered though the container's cell
   was never loaded: it joins the base's own stock (`vendor_added_stock_tests.rs`, #10010).
-  Quest items and keys in a merchant's stock are logged as barter opens, with the reason
-  they are not listed (`MenuModel::unlisted_stock`) [design].
+  Keys in a merchant's stock are logged as barter opens (`MenuModel::unlisted_stock`)
+  [design].
 - **Restocking** on two days of the week [documented: "Merchant Restocking"] is the
   simulation's (`fnv-sim` merchant restock days), not the menu's.
 - **The menu's code** for `MenuMode` is 1053 [hypothesis: the GECK wiki's list as
