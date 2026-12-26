@@ -17,79 +17,17 @@ use crate::phase4a::{
 use crate::phase4b::{self, Phase4bCommand};
 use crate::phase4c_bridge::{self, Phase4cBridgeHost};
 use crate::phase4c_procedural::{self, Phase4cProceduralCommand, Phase4cProceduralHost};
+use crate::phase4c_world::{self, Phase4cWorldCommand, Phase4cWorldHost, Phase4cWorldResult};
 
-mod wit_v04 {
-    wasmtime::component::bindgen!({
-        path: "../../schemas/codemod/wit-v04",
-        world: "code-mod-host-v04",
-        exports: { default: async },
-        with: {
-            "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
-            "nvforever:api/log@0.1.0": crate::runtime::nvforever::api::log,
-            "nvforever:api/game-time@0.1.0": crate::runtime::nvforever::api::game_time,
-            "nvforever:api/random@0.1.0": crate::runtime::nvforever::api::random,
-            "nvforever:api/codemod@0.1.0": crate::runtime::nvforever::api::codemod,
-            "nvforever:api/forms@0.1.0": crate::runtime::nvforever::api::forms,
-            "nvforever:api/refs@0.1.0": crate::runtime::nvforever::api::refs,
-            "nvforever:api/actors@0.1.0": crate::runtime::nvforever::api::actors,
-            "nvforever:api/inventory@0.1.0": crate::runtime::nvforever::api::inventory,
-            "nvforever:api/quests@0.1.0": crate::runtime::nvforever::api::quests,
-            "nvforever:api/globals@0.1.0": crate::runtime::nvforever::api::globals,
-            "nvforever:api/script@0.1.0": crate::runtime::nvforever::api::script,
-            "nvforever:api/storage@0.1.0": crate::runtime::nvforever::api::storage,
-            "nvforever:api/events@0.1.0": crate::runtime::nvforever::api::events,
-            "nvforever:api/hooks@0.1.0": crate::runtime::nvforever::api::hooks,
-            "nvforever:api/config@0.1.0": crate::runtime::nvforever::api::config,
-            "nvforever:api/ui@0.1.0": crate::runtime::nvforever::api::ui,
-            "nvforever:api/visual-bones@0.1.0": crate::runtime::nvforever::api::visual_bones,
-            "nvforever:api/nif-data@0.1.0": crate::runtime::nvforever::api::nif_data,
-            "nvforever:api/world-query@0.1.0": crate::runtime::nvforever::api::world_query,
-            "nvforever:api/modifier-types@0.2.0": crate::runtime::v02::nvforever::api0_2_0::modifier_types,
-            "nvforever:api/mod-scope@0.2.0": crate::runtime::v02::nvforever::api0_2_0::mod_scope,
-            "nvforever:api/weather-sky@0.2.0": crate::runtime::v02::nvforever::api0_2_0::weather_sky,
-            "nvforever:api/vfx-render@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vfx_render,
-            "nvforever:api/audio-3d@0.2.0": crate::runtime::v02::nvforever::api0_2_0::audio_3d,
-            "nvforever:api/physics-movement@0.2.0": crate::runtime::v02::nvforever::api0_2_0::physics_movement,
-            "nvforever:api/input-camera@0.2.0": crate::runtime::v02::nvforever::api0_2_0::input_camera,
-            "nvforever:api/animations@0.2.0": crate::runtime::v02::nvforever::api0_2_0::animations,
-            "nvforever:api/spatial-query@0.2.0": crate::runtime::v02::nvforever::api0_2_0::spatial_query,
-            "nvforever:api/events-v02@0.2.0": crate::runtime::v02::nvforever::api0_2_0::events_v02,
-            "nvforever:api/hud-overlay@0.2.0": crate::runtime::v02::nvforever::api0_2_0::hud_overlay,
-            "nvforever:api/combat-pipeline@0.2.0": crate::runtime::v02::nvforever::api0_2_0::combat_pipeline,
-            "nvforever:api/content@0.2.0": crate::runtime::v02::nvforever::api0_2_0::content,
-            "nvforever:api/ai-patrols@0.2.0": crate::runtime::v02::nvforever::api0_2_0::ai_patrols,
-            "nvforever:api/dialogue-audio@0.2.0": crate::runtime::v02::nvforever::api0_2_0::dialogue_audio,
-            "nvforever:api/quests-world@0.2.0": crate::runtime::v02::nvforever::api0_2_0::quests_world,
-            "nvforever:api/rpg-economy@0.2.0": crate::runtime::v02::nvforever::api0_2_0::rpg_economy,
-            "nvforever:api/status-effects@0.2.0": crate::runtime::v02::nvforever::api0_2_0::status_effects,
-            "nvforever:api/vehicles@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vehicles,
-            "nvforever:api/coop-net@0.3.0": crate::runtime::v03::coop_net,
-            "nvforever:api/world-builder@0.3.0": crate::runtime::v03::world_builder,
-            "nvforever:api/render-fx@0.3.0": crate::runtime::v03::render_fx,
-            "nvforever:api/mod-interop@0.3.0": crate::runtime::v03::mod_interop,
-            "nvforever:api/anim-ik@0.3.0": crate::runtime::v03::anim_ik,
-            "nvforever:api/ui-menus@0.3.0": crate::runtime::v03::ui_menus,
-            "nvforever:api/world-sim@0.3.0": crate::runtime::v03::world_sim,
-            "nvforever:api/events-v03@0.3.0": crate::runtime::v03::events_v03,
-            "nvforever:api/pad-input@0.3.0": crate::runtime::v03::pad_input,
-            "nvforever:api/player-facing@0.3.0": crate::runtime::v03::player_facing,
-            "nvforever:api/visual-share@0.3.0": crate::runtime::v03::visual_share,
-            "nvforever:api/input-camera-ext@0.3.1": crate::runtime::v031::input_camera_ext,
-            "nvforever:api/assets@0.3.1": crate::runtime::v031::assets,
-            "nvforever:api/world-builder-ext@0.3.1": crate::runtime::v031::world_builder_ext,
-            "nvforever:api/anim-ik-ext@0.3.1": crate::runtime::v031::anim_ik_ext,
-            "nvforever:api/events-v031@0.3.1": crate::runtime::v031::events_v031,
-            "nvforever:api/audio-3d-ext@0.3.1": crate::runtime::v031::audio_3d_ext,
-            "nvforever:api/spatial-query-ext@0.3.1": crate::runtime::v031::spatial_query_ext,
-            "nvforever:api/world-sim-ext@0.3.1": crate::runtime::v031::world_sim_ext,
-            "nvforever:api/audio-live@0.3.1": crate::runtime::v031::audio_live,
-        },
-    });
-}
+use fnv_game::functions::AV_NAMES;
+use fnv_sim::{forms::ItemKind, FormId};
+
+use fnv_codemod_wit::v04 as wit_v04;
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, camera_cinematic, combat_vats, events_v04, external_bridge,
-    motion_debug, motion_kernels, motion_types, movement_control, physical_rig, pose_control,
-    procedural_gfx, radio_audio, world_destruct,
+    anim_assets, anim_events, anim_ik_v04, camera_cinematic, combat_vats, dialogue_v04,
+    events_v04, external_bridge, forms_v04, motion_debug, motion_kernels, motion_types, movement_control,
+    physical_rig, pose_control, procedural_gfx, radio_audio, vfx_render_v04, world_builder_v04,
+    world_destruct,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -1017,6 +955,8 @@ fn from_wit_event_kind_v04(kind: events_v04::EventV04Kind) -> phase4b::EventV04K
         events_v04::EventV04Kind::NetHttpResponse => phase4b::EventV04Kind::NetHttpResponse,
         events_v04::EventV04Kind::NetWsMessage => phase4b::EventV04Kind::NetWsMessage,
         events_v04::EventV04Kind::NetWsClosed => phase4b::EventV04Kind::NetWsClosed,
+        events_v04::EventV04Kind::DialogueChoice => phase4b::EventV04Kind::DialogueChoice,
+        events_v04::EventV04Kind::DialogueClosed => phase4b::EventV04Kind::DialogueClosed,
     }
 }
 
@@ -1143,6 +1083,34 @@ pub(super) fn to_wit_event_v04(event: &phase4b::EventV04) -> events_v04::EventV0
             code: *code,
             reason: reason.clone(),
         }),
+        phase4b::EventV04::DialogueChoice {
+            scene, choice_id, ..
+        } => events_v04::EventV04::DialogueChoice(events_v04::DialogueChoiceEvent {
+            scene: scene.get(),
+            choice_id: choice_id.clone(),
+        }),
+        phase4b::EventV04::DialogueClosed { scene, reason, .. } => {
+            events_v04::EventV04::DialogueClosed(events_v04::DialogueClosedEvent {
+                scene: scene.get(),
+                reason: match reason {
+                    phase4b::DialogueCloseReason::ChoiceClosed => {
+                        events_v04::DialogueCloseReason::ChoiceClosed
+                    }
+                    phase4b::DialogueCloseReason::ModClosed => {
+                        events_v04::DialogueCloseReason::ModClosed
+                    }
+                    phase4b::DialogueCloseReason::Escaped => {
+                        events_v04::DialogueCloseReason::Escaped
+                    }
+                    phase4b::DialogueCloseReason::OwnerRetired => {
+                        events_v04::DialogueCloseReason::OwnerRetired
+                    }
+                    phase4b::DialogueCloseReason::Interrupted => {
+                        events_v04::DialogueCloseReason::Interrupted
+                    }
+                },
+            })
+        }
     }
 }
 
@@ -1161,6 +1129,7 @@ impl Data {
     ) -> Result<HandleToken, types::Error> {
         let owner = self.scope.owner.clone();
         let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
         if state.handles().owner_kind_backends(&owner, kind).len() >= quota {
             return Err(failed(format!(
                 "{} quota exceeded (max {quota} per mod)",
@@ -1179,7 +1148,8 @@ impl Data {
     fn check_phase4b_handle(&self, raw: u64, kind: HandleKind) -> Result<HandleToken, types::Error> {
         let token = HandleToken::new(raw)
             .ok_or_else(|| invalid_arg(format!("invalid {} handle", kind.name())))?;
-        let state = self.scope.state();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
         if state.handles().get(&self.scope.owner, token, kind).is_err() {
             return Err(gameplay::error(
                 ErrorCode::NotFound,
@@ -1198,6 +1168,7 @@ impl Data {
             return Ok(None);
         };
         let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
         if state.handles().get(&self.scope.owner, token, kind).is_err() {
             return Ok(None);
         }
@@ -1654,6 +1625,13 @@ impl Data {
             .phase4c_bridge()
             .ok_or_else(|| "external-bridge host is not attached".to_owned())
     }
+
+    fn phase4c_world_host(&self) -> Result<std::sync::Arc<dyn Phase4cWorldHost>, types::Error> {
+        self.scope
+            .state()
+            .phase4c_world()
+            .ok_or_else(|| gameplay::error(ErrorCode::NotLoaded, "world-v04 host is not attached"))
+    }
 }
 
 fn from_wit_rgba8(c: procedural_gfx::Rgba8) -> phase4c_procedural::Rgba8 {
@@ -2004,6 +1982,599 @@ impl external_bridge::Host for Data {
         self.permit_mutation("net.localhost").map_err(|e| e.message)?;
         let host = self.phase4c_bridge_host()?;
         host.telemetry_broadcast(&self.scope.owner, channel, payload)
+    }
+}
+
+fn from_wit_rgb(c: crate::runtime::v02::nvforever::api0_2_0::weather_sky::Rgb) -> crate::phase2a::Rgb {
+    crate::phase2a::Rgb {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+    }
+}
+
+impl world_builder_v04::Host for Data {
+    fn define_worldspace(
+        &mut self,
+        spec: world_builder_v04::WorldspaceSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("world-builder-v04", "world.build")?;
+        let spec = phase4c_world::WorldspaceSpec {
+            key: spec.key,
+            name: spec.name,
+            parent_world_key: spec.parent_world_key,
+            climate: spec.climate,
+            default_cell_key: spec.default_cell_key,
+        };
+        phase4c_world::validate_worldspace_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::Worldspace,
+            phase4c_world::MAX_WORLDSPACES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::DefineWorldspace {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::Worldspace);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn define_cell(&mut self, spec: world_builder_v04::CellDefSpec) -> Result<u64, types::Error> {
+        self.v04_claim_stage("world-builder-v04", "world.build")?;
+        let spec = phase4c_world::CellDefSpec {
+            world_key: spec.world_key,
+            key: spec.key,
+            aliases: spec.aliases,
+            name: spec.name,
+            grid_x: spec.grid_x,
+            grid_y: spec.grid_y,
+            is_interior: spec.is_interior,
+            spawn_pos: [spec.spawn_pos.x, spec.spawn_pos.y, spec.spawn_pos.z],
+            spawn_yaw_deg: spec.spawn_yaw_deg,
+        };
+        phase4c_world::validate_cell_def_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token =
+            self.alloc_phase4b_handle(HandleKind::WorldCell, phase4c_world::MAX_CELLS_PER_MOD)?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::DefineCell {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::WorldCell);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn register_static_chunk(
+        &mut self,
+        spec: world_builder_v04::StaticChunkSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("world-builder-v04", "world.build")?;
+        let spec = phase4c_world::StaticChunkSpec {
+            world_key: spec.world_key,
+            cell_key: spec.cell_key,
+            chunk_key: spec.chunk_key,
+            placement_key: spec.placement_key,
+            visual_asset: spec.visual_asset,
+            collision_asset: spec.collision_asset,
+            position: [spec.position.x, spec.position.y, spec.position.z],
+            rotation_deg: [
+                spec.rotation_deg.x,
+                spec.rotation_deg.y,
+                spec.rotation_deg.z,
+            ],
+            scale: spec.scale,
+            stream_radius: spec.stream_radius,
+        };
+        phase4c_world::validate_static_chunk_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::StaticChunk,
+            phase4c_world::MAX_STATIC_CHUNKS_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::RegisterStaticChunk {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::StaticChunk);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn register_heightfield(
+        &mut self,
+        spec: world_builder_v04::HeightfieldSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("world-builder-v04", "world.build")?;
+        let spec = phase4c_world::HeightfieldSpec {
+            world_key: spec.world_key,
+            cell_key: spec.cell_key,
+            chunk_key: spec.chunk_key,
+            tile_x: spec.tile_x,
+            tile_y: spec.tile_y,
+            cols: spec.cols,
+            rows: spec.rows,
+            cell_size: spec.cell_size,
+            origin: [spec.origin.x, spec.origin.y, spec.origin.z],
+            heights: spec.heights,
+            register_collision: spec.register_collision,
+        };
+        phase4c_world::validate_heightfield_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::Heightfield,
+            phase4c_world::MAX_HEIGHTFIELDS_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::RegisterHeightfield {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::Heightfield);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn register_lighting_volume(
+        &mut self,
+        spec: world_builder_v04::LightingVolumeSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("world-builder-v04", "world.build")?;
+        let spec = phase4c_world::LightingVolumeSpec {
+            key: spec.key,
+            shape: match spec.shape {
+                world_builder_v04::LightingVolumeShape::BoxVolume => {
+                    phase4c_world::LightingVolumeShape::BoxVolume
+                }
+                world_builder_v04::LightingVolumeShape::SphereVolume => {
+                    phase4c_world::LightingVolumeShape::SphereVolume
+                }
+            },
+            center: [spec.center.x, spec.center.y, spec.center.z],
+            half_extents: [
+                spec.half_extents.x,
+                spec.half_extents.y,
+                spec.half_extents.z,
+            ],
+            radius: spec.radius,
+            priority: spec.priority,
+            feather: spec.feather,
+            ambient_color: spec.ambient_color.map(from_wit_rgb),
+            ambient_intensity: spec.ambient_intensity,
+            fog_color: spec.fog_color.map(from_wit_rgb),
+            fog_near: spec.fog_near,
+            fog_far: spec.fog_far,
+            probe_tint: spec.probe_tint.map(from_wit_rgb),
+            probe_intensity: spec.probe_intensity,
+        };
+        phase4c_world::validate_lighting_volume_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::LightingVolume,
+            phase4c_world::MAX_LIGHTING_VOLUMES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::RegisterLightingVolume {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::LightingVolume);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn current_place(&mut self) -> world_builder_v04::PlaceKey {
+        if self.v04_api("world-builder-v04").is_err()
+            || self.check_permission("world.build").is_err()
+        {
+            return world_builder_v04::PlaceKey {
+                mod_id: String::new(),
+                world_key: String::new(),
+                cell_key: String::new(),
+                chunk_key: None,
+            };
+        }
+        let place = self
+            .phase4c_world_host()
+            .map(|h| h.current_place())
+            .unwrap_or_default();
+        world_builder_v04::PlaceKey {
+            mod_id: place.mod_id,
+            world_key: place.world_key,
+            cell_key: place.cell_key,
+            chunk_key: place.chunk_key,
+        }
+    }
+}
+
+impl vfx_render_v04::Host for Data {
+    fn spawn_static_batch(
+        &mut self,
+        spec: vfx_render_v04::StaticBatchSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("vfx-render-v04", "vfx.draw")?;
+        let spec = phase4c_world::StaticBatchSpec {
+            key: spec.key,
+            asset: spec.asset,
+            instances: spec
+                .instances
+                .into_iter()
+                .map(|inst| phase4c_world::BatchInstance {
+                    position: [inst.position.x, inst.position.y, inst.position.z],
+                    rotation_deg: [
+                        inst.rotation_deg.x,
+                        inst.rotation_deg.y,
+                        inst.rotation_deg.z,
+                    ],
+                    scale: inst.scale,
+                })
+                .collect(),
+            cast_shadows: spec.cast_shadows,
+            max_draw_distance: spec.max_draw_distance,
+        };
+        phase4c_world::validate_static_batch_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::StaticBatch,
+            phase4c_world::MAX_STATIC_BATCHES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::SpawnStaticBatch {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::StaticBatch);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn register_reflection_probe(
+        &mut self,
+        spec: vfx_render_v04::ReflectionProbeSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("vfx-render-v04", "render.material")?;
+        let spec = phase4c_world::ReflectionProbeSpec {
+            key: spec.key,
+            center: [spec.center.x, spec.center.y, spec.center.z],
+            half_extents: [
+                spec.half_extents.x,
+                spec.half_extents.y,
+                spec.half_extents.z,
+            ],
+            priority: spec.priority,
+            feather: spec.feather,
+            sky_tint: from_wit_rgb(spec.sky_tint),
+            ground_tint: from_wit_rgb(spec.ground_tint),
+            intensity: spec.intensity,
+        };
+        phase4c_world::validate_reflection_probe_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::ReflectionProbe,
+            phase4c_world::MAX_REFLECTION_PROBES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::RegisterReflectionProbe {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::ReflectionProbe);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn texture_capabilities(&mut self) -> vfx_render_v04::TextureCaps {
+        let permitted = self.permissions.contains("assets.preload")
+            || self.permissions.contains("vfx.draw")
+            || self.permissions.contains("render.material");
+        let caps = if self.v04_api("vfx-render-v04").is_ok() && permitted {
+            self.phase4c_world_host()
+                .map(|h| h.texture_capabilities())
+                .unwrap_or_default()
+        } else {
+            phase4c_world::TextureCaps::default()
+        };
+        vfx_render_v04::TextureCaps {
+            bc7: caps.bc7,
+            astc: caps.astc,
+            etc2: caps.etc2,
+            ktx2: caps.ktx2,
+            dds: caps.dds,
+            max_texture_dim: caps.max_texture_dim,
+        }
+    }
+}
+
+impl anim_ik_v04::Host for Data {
+    fn move_rig_to_navmesh(
+        &mut self,
+        rig: u64,
+        goal: types::Vec3,
+        speed: f32,
+        max_replans: u32,
+    ) -> Result<bool, types::Error> {
+        self.v04_claim_stage("anim-ik-v04", "anim.rig")?;
+        if !(goal.x.is_finite() && goal.y.is_finite() && goal.z.is_finite()) {
+            return Err(invalid_arg("navmesh goal must have finite coordinates"));
+        }
+        if !speed.is_finite() || speed <= 0.0 || speed > 4096.0 {
+            return Err(invalid_arg("rig locomotion speed must be finite in (0, 4096]"));
+        }
+        if max_replans > phase4c_world::MAX_RIG_REPLANS {
+            return Err(invalid_arg(format!(
+                "max-replans exceeds {}",
+                phase4c_world::MAX_RIG_REPLANS
+            )));
+        }
+        let rig_token = self.check_phase4b_handle(rig, HandleKind::SkinnedRig)?;
+        let host = self.phase4c_world_host()?;
+        match host
+            .execute(Phase4cWorldCommand::MoveRigToNavmesh {
+                owner: self.scope.owner.clone(),
+                rig: rig_token,
+                goal: [goal.x, goal.y, goal.z],
+                speed,
+                max_replans,
+            })
+            .map_err(failed)?
+        {
+            Phase4cWorldResult::Bool(ok) => Ok(ok),
+            Phase4cWorldResult::Unit => Ok(true),
+        }
+    }
+
+    fn stop_rig_locomotion(&mut self, rig: u64) -> Result<bool, types::Error> {
+        self.v04_claim_stage("anim-ik-v04", "anim.rig")?;
+        let rig_token = self.check_phase4b_handle(rig, HandleKind::SkinnedRig)?;
+        let host = self.phase4c_world_host()?;
+        match host
+            .execute(Phase4cWorldCommand::StopRigLocomotion {
+                owner: self.scope.owner.clone(),
+                rig: rig_token,
+            })
+            .map_err(failed)?
+        {
+            Phase4cWorldResult::Bool(ok) => Ok(ok),
+            Phase4cWorldResult::Unit => Ok(true),
+        }
+    }
+
+    fn attach_rig_proxy(
+        &mut self,
+        rig: u64,
+        spec: anim_ik_v04::RigProxySpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("anim-ik-v04", "anim.rig")?;
+        if spec.vats_part {
+            self.permit("combat.vats")?;
+        }
+        let rig_token = self.check_phase4b_handle(rig, HandleKind::SkinnedRig)?;
+        let spec = phase4c_world::RigProxySpec {
+            part_id: spec.part_id,
+            display_name: spec.display_name,
+            joint: spec.joint,
+            shape: match spec.shape {
+                anim_ik_v04::ProxyShape::BoxShape => phase4c_world::ProxyShape::BoxShape,
+                anim_ik_v04::ProxyShape::CapsuleShape => phase4c_world::ProxyShape::CapsuleShape,
+            },
+            local_offset: [
+                spec.local_offset.x,
+                spec.local_offset.y,
+                spec.local_offset.z,
+            ],
+            half_extents: [
+                spec.half_extents.x,
+                spec.half_extents.y,
+                spec.half_extents.z,
+            ],
+            radius: spec.radius,
+            half_height: spec.half_height,
+            damage_mult: spec.damage_mult,
+            hit_chance_mod: spec.hit_chance_mod,
+            max_hp: spec.max_hp,
+            vats_part: spec.vats_part,
+        };
+        phase4c_world::validate_rig_proxy_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::RigHitProxy,
+            phase4c_world::MAX_RIG_PROXIES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::AttachRigProxy {
+            owner: self.scope.owner.clone(),
+            rig: rig_token,
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::RigHitProxy);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+}
+
+fn from_wit_dialogue_stage(stage: dialogue_v04::DialogueStageSpec) -> phase4c_world::DialogueStageSpec {
+    phase4c_world::DialogueStageSpec {
+        speaker: stage.speaker,
+        lines: stage.lines,
+        layout: match stage.layout {
+            dialogue_v04::DialogueLayout::ListLayout => phase4c_world::DialogueLayout::List,
+            dialogue_v04::DialogueLayout::WheelLayout => phase4c_world::DialogueLayout::Wheel,
+        },
+        choices: stage
+            .choices
+            .into_iter()
+            .map(|c| phase4c_world::DialogueChoiceSpec {
+                id: c.id,
+                label: c.label,
+                enabled: c.enabled,
+                closes_scene: c.closes_scene,
+            })
+            .collect(),
+        voice_asset: stage.voice_asset,
+        voice_actor: stage.voice_actor,
+        voice_duration_secs: stage.voice_duration_secs,
+    }
+}
+
+/// The BMDT biped flag bits in order [documented: xEdit ARMO BMDT; docs/spec-notes/actors.md].
+const BIPED_SLOTS: [forms_v04::BipedSlots; 20] = [
+    forms_v04::BipedSlots::HEAD,
+    forms_v04::BipedSlots::HAIR,
+    forms_v04::BipedSlots::UPPER_BODY,
+    forms_v04::BipedSlots::LEFT_HAND,
+    forms_v04::BipedSlots::RIGHT_HAND,
+    forms_v04::BipedSlots::WEAPON,
+    forms_v04::BipedSlots::PIP_BOY,
+    forms_v04::BipedSlots::BACKPACK,
+    forms_v04::BipedSlots::NECKLACE,
+    forms_v04::BipedSlots::HEADBAND,
+    forms_v04::BipedSlots::HAT,
+    forms_v04::BipedSlots::EYE_GLASSES,
+    forms_v04::BipedSlots::NOSE_RING,
+    forms_v04::BipedSlots::EARRINGS,
+    forms_v04::BipedSlots::MASK,
+    forms_v04::BipedSlots::CHOKER,
+    forms_v04::BipedSlots::MOUTH_OBJECT,
+    forms_v04::BipedSlots::BODY_ADDON1,
+    forms_v04::BipedSlots::BODY_ADDON2,
+    forms_v04::BipedSlots::BODY_ADDON3,
+];
+
+impl forms_v04::Host for Data {
+    async fn apparel(
+        &mut self,
+        f: u32,
+    ) -> wasmtime::Result<Result<forms_v04::ApparelStats, types::Error>> {
+        if let Err(e) = self.v04_api("forms-v04") {
+            return Ok(Err(e));
+        }
+        Ok(self.inspect(move |g| apparel_stats(g, FormId(f))).await)
+    }
+}
+
+/// What [`forms_v04`]'s `apparel` answers: the figures the game itself uses now, so a
+/// value a script or another mod changed this session is the changed one.
+fn apparel_stats(
+    g: &super::Game<'_>,
+    item: FormId,
+) -> Result<forms_v04::ApparelStats, types::Error> {
+    let Some(armor) = g.world.resolve_item(item) else {
+        let known = g.data.sig(item).is_some() || g.world.forms.get(item).is_some();
+        return Err(if known {
+            gameplay::error(ErrorCode::WrongType, "form is not apparel")
+        } else {
+            gameplay::error(ErrorCode::NotFound, "unknown form")
+        });
+    };
+    if armor.kind != ItemKind::Armor {
+        return Err(gameplay::error(ErrorCode::WrongType, "form is not apparel"));
+    }
+    let mask = g.world.effective_slots(item).unwrap_or(0);
+    Ok(forms_v04::ApparelStats {
+        damage_threshold: g.world.effective_armor_dt(item).unwrap_or(0.0),
+        damage_resistance: g.world.effective_armor_dr(item).unwrap_or(0.0),
+        slots: BIPED_SLOTS
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .fold(forms_v04::BipedSlots::empty(), |all, (_, slot)| all | *slot),
+        full_condition: g.world.effective_health(item).unwrap_or(0).max(0) as u32,
+        bonuses: g
+            .apparel_bonuses(item)
+            .into_iter()
+            .map(|b| forms_v04::ApparelBonus {
+                actor_value: AV_NAMES
+                    .get(usize::from(b.code))
+                    .map_or_else(|| b.code.to_string(), |n| (*n).to_owned()),
+                magnitude: b.amount as f32,
+                conditional: b.conditional,
+            })
+            .collect(),
+    })
+}
+
+impl dialogue_v04::Host for Data {
+    fn open_dialogue_scene(
+        &mut self,
+        spec: dialogue_v04::DialogueSceneSpec,
+    ) -> Result<u64, types::Error> {
+        self.v04_claim_stage("dialogue-v04", "dialogue.scene")?;
+        let spec = phase4c_world::DialogueSceneSpec {
+            key: spec.key,
+            stage: from_wit_dialogue_stage(spec.stage),
+            modal_input: spec.modal_input,
+            allow_escape: spec.allow_escape,
+        };
+        phase4c_world::validate_dialogue_scene_spec(&spec).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        let token = self.alloc_phase4b_handle(
+            HandleKind::DialogueScene,
+            phase4c_world::MAX_DIALOGUE_SCENES_PER_MOD,
+        )?;
+        if let Err(err) = host.execute(Phase4cWorldCommand::OpenDialogueScene {
+            owner: self.scope.owner.clone(),
+            token,
+            spec,
+        }) {
+            let _ = self.release_phase4b_handle(token.get(), HandleKind::DialogueScene);
+            return Err(failed(err));
+        }
+        Ok(token.get())
+    }
+
+    fn set_dialogue_stage(
+        &mut self,
+        scene: u64,
+        stage: dialogue_v04::DialogueStageSpec,
+    ) -> Result<bool, types::Error> {
+        self.v04_claim_stage("dialogue-v04", "dialogue.scene")?;
+        let scene_token = self.check_phase4b_handle(scene, HandleKind::DialogueScene)?;
+        let stage = from_wit_dialogue_stage(stage);
+        phase4c_world::validate_dialogue_stage_spec(&stage).map_err(invalid_arg)?;
+        let host = self.phase4c_world_host()?;
+        match host
+            .execute(Phase4cWorldCommand::SetDialogueStage {
+                owner: self.scope.owner.clone(),
+                scene: scene_token,
+                stage,
+            })
+            .map_err(failed)?
+        {
+            Phase4cWorldResult::Bool(ok) => Ok(ok),
+            Phase4cWorldResult::Unit => Ok(true),
+        }
+    }
+
+    fn close_dialogue_scene(&mut self, scene: u64) -> Result<bool, types::Error> {
+        self.v04_claim_stage("dialogue-v04", "dialogue.scene")?;
+        let Some(scene_token) = self.release_phase4b_handle(scene, HandleKind::DialogueScene)?
+        else {
+            return Ok(false);
+        };
+        let host = self.phase4c_world_host()?;
+        match host
+            .execute(Phase4cWorldCommand::CloseDialogueScene {
+                owner: self.scope.owner.clone(),
+                scene: scene_token,
+            })
+            .map_err(failed)?
+        {
+            Phase4cWorldResult::Bool(ok) => Ok(ok),
+            Phase4cWorldResult::Unit => Ok(true),
+        }
     }
 }
 

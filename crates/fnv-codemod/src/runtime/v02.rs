@@ -15,33 +15,7 @@ use crate::phase2c::{self, Phase2cCommand, Phase2cHost};
 use crate::phase2c1::{self, Phase2c1Command};
 use std::collections::BTreeSet;
 
-wasmtime::component::bindgen!({
-    path: "../../schemas/codemod/wit-v02",
-    world: "code-mod-host-v02",
-    exports: { default: async },
-    with: {
-        "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
-        "nvforever:api/log@0.1.0": crate::runtime::nvforever::api::log,
-        "nvforever:api/game-time@0.1.0": crate::runtime::nvforever::api::game_time,
-        "nvforever:api/random@0.1.0": crate::runtime::nvforever::api::random,
-        "nvforever:api/codemod@0.1.0": crate::runtime::nvforever::api::codemod,
-        "nvforever:api/forms@0.1.0": crate::runtime::nvforever::api::forms,
-        "nvforever:api/refs@0.1.0": crate::runtime::nvforever::api::refs,
-        "nvforever:api/actors@0.1.0": crate::runtime::nvforever::api::actors,
-        "nvforever:api/inventory@0.1.0": crate::runtime::nvforever::api::inventory,
-        "nvforever:api/quests@0.1.0": crate::runtime::nvforever::api::quests,
-        "nvforever:api/globals@0.1.0": crate::runtime::nvforever::api::globals,
-        "nvforever:api/script@0.1.0": crate::runtime::nvforever::api::script,
-        "nvforever:api/storage@0.1.0": crate::runtime::nvforever::api::storage,
-        "nvforever:api/events@0.1.0": crate::runtime::nvforever::api::events,
-        "nvforever:api/hooks@0.1.0": crate::runtime::nvforever::api::hooks,
-        "nvforever:api/config@0.1.0": crate::runtime::nvforever::api::config,
-        "nvforever:api/ui@0.1.0": crate::runtime::nvforever::api::ui,
-        "nvforever:api/visual-bones@0.1.0": crate::runtime::nvforever::api::visual_bones,
-        "nvforever:api/nif-data@0.1.0": crate::runtime::nvforever::api::nif_data,
-        "nvforever:api/world-query@0.1.0": crate::runtime::nvforever::api::world_query,
-    },
-});
+pub use fnv_codemod_wit::v02::*;
 
 pub(super) use nvforever::api0_2_0::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
@@ -139,7 +113,16 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             | H::Destructible
             | H::DynamicTexture
             | H::ProceduralMesh
-            | H::WebSocket => {
+            | H::WebSocket
+            | H::Worldspace
+            | H::WorldCell
+            | H::StaticChunk
+            | H::Heightfield
+            | H::LightingVolume
+            | H::StaticBatch
+            | H::ReflectionProbe
+            | H::RigHitProxy
+            | H::DialogueScene => {
                 unreachable!("API 0.3/0.4 handle is not part of API 0.2 modifier-types")
             }
         }
@@ -340,7 +323,7 @@ fn from_wit_post_patch(patch: vfx_render::PostProcessPatch) -> phase2a::PostProc
     }
 }
 
-fn from_wit_transform(t: types::Transform) -> phase2a::MeshTransform {
+pub(super) fn from_wit_transform(t: types::Transform) -> phase2a::MeshTransform {
     phase2a::MeshTransform {
         translation: from_wit_vec3(t.translation),
         rotation: [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w],
@@ -496,7 +479,7 @@ impl Data {
         Ok(token)
     }
 
-    fn mint_handle(
+    pub(super) fn mint_handle(
         &self,
         kind: owned_handles::HandleKind,
     ) -> Result<(HandleToken, modifier_types::OwnedHandle), types::Error> {
@@ -2258,6 +2241,7 @@ impl animations::Host for Data {
         self.scope.state().record_phase2b_command(
             &owner,
             Phase2bCommand::AttachPropToBone {
+                first_person: false,
                 owner: owner.clone(),
                 token,
                 target: r,
@@ -2410,7 +2394,7 @@ const HUD_SUBKIND_TEXT: u64 = 3;
 const HUD_SUBKIND_ICON: u64 = 4;
 const HUD_SUBKIND_RADIAL: u64 = 5;
 
-fn from_wit_rgba(c: hud_overlay::Rgba) -> phase2b1::Rgba {
+pub(super) fn from_wit_rgba(c: hud_overlay::Rgba) -> phase2b1::Rgba {
     phase2b1::Rgba::new(c.r, c.g, c.b, c.a)
 }
 
@@ -2555,7 +2539,7 @@ impl Data {
         Ok(())
     }
 
-    fn mint_bounded_handle(
+    pub(super) fn mint_bounded_handle(
         &self,
         kind: owned_handles::HandleKind,
         subkind: u64,

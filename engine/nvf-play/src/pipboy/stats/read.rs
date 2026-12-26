@@ -279,17 +279,18 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
     // the repository's own string-table label (menu::look::quantity_words).
     s.switch_limbs = match script.as_ref().and_then(|s| s.rt.as_ref()) {
         Some(rt) => fnv_game::ui_loading::game_string(&rt.game, "sSwitchLimbs"),
-        None => fnv_ui::strings::built_in("sSwitchLimbs").unwrap_or_default().to_owned(),
+        None => fnv_ui::strings::shown("sSwitchLimbs").unwrap_or_default().to_owned(),
     };
-    let xp_base = sim.forms.setting_f32("iXPBase").unwrap_or(200.0) as f64;
-    let xp_bump = sim.forms.setting_f32("iXPBumpBase").unwrap_or(150.0) as f64;
+    let xp_base = sim.world.setting_f32("iXPBase").unwrap_or(200.0) as f64;
+    let xp_bump = sim.world.setting_f32("iXPBumpBase").unwrap_or(150.0) as f64;
     // The karma titles the plugins hold (`model::karma_title`).
     let karma_titles: std::collections::HashMap<String, String> = sim
         .forms
         .settings
-        .iter()
-        .filter_map(|(k, v)| match v {
-            fnv_sim::settings::Setting::Str(t) if k.starts_with("skarmictitle") => Some((k.clone(), t.clone())),
+        .keys()
+        .filter(|k| k.starts_with("skarmictitle"))
+        .filter_map(|k| match sim.world.setting_value(k) {
+            Some(fnv_sim::settings::Setting::Str(t)) => Some((k.clone(), t.clone())),
             _ => None,
         })
         .collect();
@@ -387,9 +388,13 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
             // A perk no plugin has (NVForever's co-op perks, `fnv_game::coop_perks`): its
             // words and picture from the game's data.
             if t.name.is_empty() {
-                if let Some(p) = g.data.perks.get(&perk) {
+                if let Some(p) = g.data.perk(perk) {
                     t = Text { name: p.name.clone(), description: p.description.clone(), icon: p.icon.clone(), short: None };
                 }
+            }
+            // The icon a script gave it (SetTexturePath), as the items' (#9643).
+            if let Some(path) = g.icon_override(perk) {
+                t.icon = Some(path).filter(|p| !p.trim().is_empty());
             }
             // Skip unnamed helper perks (empty/whitespace FULL) so they never sort to row 0
             // and trigger a blank-row tile readiness fallback in StatsMenu [design].
@@ -409,9 +414,9 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
             }
             let scale = g.data.reputations.get(&rep).copied().unwrap_or(0.0) as f64;
             let t = forms.text(rep.0).clone();
-            let title = crate::reputation::title_shown(gf::reputation_level(fame, scale), gf::reputation_level(infamy, scale), |n| crate::reputation::string_setting(&sim.forms.settings, n));
+            let title = crate::reputation::title_shown(gf::reputation_level(fame, scale), gf::reputation_level(infamy, scale), |n| crate::reputation::string_setting(&g.world, n));
             // The player's tweak shows fame and infamy [design: docs/design/tweaks.md].
-            let name = if g.tweaks.show_fame_infamy { format!("{} (fame {fame:.0}, infamy {infamy:.0})", t.name) } else { t.name };
+            let name = if g.tweaks.show_fame_infamy { fnv_util::words::trf("{name} (fame {fame}, infamy {infamy})", &[("name", &t.name), ("fame", &format!("{fame:.0}")), ("infamy", &format!("{infamy:.0}"))]) } else { t.name };
             standings.push(Standing { form: rep, name, title, fame, infamy, icon: t.icon });
         }
         standings.sort_by(|a, b| a.name.cmp(&b.name));
@@ -439,7 +444,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
                 .filter_map(|x| {
                     let c = x.change?;
                     let (modifier, detrimental) = forms.effect(x.effect.0);
-                    modifier.then(|| Change { value: short(forms, c.code), amount: c.amount.abs(), detrimental: fnv_game::aid::written_minus(c.code, detrimental) })
+                    (modifier && shown_change(c.code, c.amount)).then(|| Change { value: short(forms, c.code), amount: c.amount.abs(), detrimental: fnv_game::aid::written_minus(c.code, detrimental) })
                 })
                 .collect();
             if changes.is_empty() {
@@ -480,7 +485,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
                     let code = forms.ench_code(e.source.0, x.index)?;
                     // The amount the game applied (potency included, `fnv_game::aid`).
                     let amount = x.change.map_or(x.magnitude as f64, |c| c.amount.abs());
-                    modifier.then(|| Change { value: short(forms, code), amount, detrimental: fnv_game::aid::written_minus(code, detrimental) })
+                    (modifier && shown_change(code, amount)).then(|| Change { value: short(forms, code), amount, detrimental: fnv_game::aid::written_minus(code, detrimental) })
                 })
                 .collect();
             // Script effects shown by name (Psycho's "Damage +25%"), after the values (#3119).
@@ -510,6 +515,21 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
 /// (INGR) none [hypothesis].
 fn listed_source(sig: Option<[u8; 4]>) -> bool {
     matches!(sig.as_ref().map(|s| &s[..]), Some(b"ALCH" | b"SPEL"))
+}
+
+/// The hidden actor values Variable01 to Variable10 (codes 62 to 71) [documented: GECK
+/// wiki Stats List; `fnv_script::table::AV_NAMES`].
+const HIDDEN_VARIABLES: std::ops::RangeInclusive<u16> = 62..=71;
+
+/// Whether the EFF list shows a value change of `amount` to actor value `code`: not one
+/// of amount 0, nor one to the hidden Variable01-10, which scripts and markers use (every
+/// addiction's AddictionEFFECT, MGEF `0x000963D7`, is a Value Modifier on Variable10 of
+/// magnitude 0 [observed: `fnvtool esm decode`, FalloutNV.esm, #9518]). The original's
+/// withdrawal line shows no Variable10 entry [hypothesis: from a player's report, #9518;
+/// not screen-checked]. An effect whose only change is left out adds nothing to its line,
+/// and a line left with nothing is not listed.
+fn shown_change(code: u16, amount: f64) -> bool {
+    amount != 0.0 && !HIDDEN_VARIABLES.contains(&code)
 }
 
 /// An item's effect text: its value changes, then the names of its effects shown by name

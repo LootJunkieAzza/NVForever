@@ -34,6 +34,7 @@ use crate::phase4a::{Phase4aAction, Phase4aCommand, Phase4aHost};
 use crate::phase4b::{Phase4bCommand, Phase4bHost};
 use crate::phase4c_bridge::Phase4cBridgeHost;
 use crate::phase4c_procedural::{Phase4cProceduralCommand, Phase4cProceduralHost};
+use crate::phase4c_world::{Phase4cWorldCommand, Phase4cWorldHost};
 use crate::phase3h::{
     ActiveReverbInfo, Phase3hAction, Phase3hCommand, Phase3hHost, ReverbPresetParams,
     SimAgentEvent, SimAgentSnapshot, SimAgentState, MAX_GLOBAL_REVERB_ZONES,
@@ -202,6 +203,7 @@ type StagedSimUpdate = (Option<[f32; 3]>, Option<Vec<u8>>);
 /// restores the registries and drops the events.
 #[derive(Default)]
 struct Transaction {
+    weather: crate::surface_weather::Pending,
     undo: Vec<Undo>,
     actions: Vec<ScopeAction>,
     staged_state_sets: BTreeSet<(String, String)>,
@@ -236,6 +238,7 @@ struct Transaction {
 
 /// Registries and adapter shared by every store of one host.
 pub struct ScopeState {
+    pub(super) weather: Option<crate::surface_weather::SurfaceWeather>,
     layers: LayeredModifierRegistry<ScopeTarget, f64>,
     handles: OwnedHandleRegistry,
     adapter: Box<dyn ScopeAdapter>,
@@ -259,6 +262,7 @@ pub struct ScopeState {
     phase4b: Option<Arc<dyn Phase4bHost>>,
     phase4c_procedural: Option<Arc<dyn Phase4cProceduralHost>>,
     phase4c_bridge: Option<Arc<dyn Phase4cBridgeHost>>,
+    phase4c_world: Option<Arc<dyn Phase4cWorldHost>>,
     committed_sim_agent_keys: BTreeMap<OwnerScope, BTreeMap<HandleToken, String>>,
     committed_reverb_layers: BTreeMap<OwnerScope, BTreeSet<String>>,
     interop: InteropRegistry,
@@ -297,9 +301,11 @@ impl ScopeState {
             audio_live_rules: AudioLiveRuleTracker::default(),
             new_sounds_this_frame: BTreeMap::new(),
             phase4a: None,
+            weather: None,
             phase4b: None,
             phase4c_procedural: None,
             phase4c_bridge: None,
+            phase4c_world: None,
             committed_sim_agent_keys: BTreeMap::new(),
             committed_reverb_layers: BTreeMap::new(),
             interop: InteropRegistry::default(),
@@ -417,6 +423,14 @@ impl ScopeState {
 
     pub(super) fn phase4c_procedural(&self) -> Option<Arc<dyn Phase4cProceduralHost>> {
         self.phase4c_procedural.clone()
+    }
+
+    pub(super) fn set_phase4c_world(&mut self, host: Arc<dyn Phase4cWorldHost>) {
+        self.phase4c_world = Some(host);
+    }
+
+    pub(super) fn phase4c_world(&self) -> Option<Arc<dyn Phase4cWorldHost>> {
+        self.phase4c_world.clone()
     }
 
     pub(super) fn set_phase4c_bridge(&mut self, host: Arc<dyn Phase4cBridgeHost>) {
@@ -1060,6 +1074,10 @@ impl ScopeState {
         self.interop.drain_pending_topics()
     }
 
+    pub(super) fn player_view(&self) -> Option<crate::phase3c::PlayerView> {
+        self.phase3c.as_deref()?.player_view()
+    }
+
     pub(super) fn shader_budget(&self) -> crate::phase3c::ShaderBudget {
         self.phase3c.as_deref().map(|host| host.shader_budget()).unwrap_or_default()
     }
@@ -1453,9 +1471,23 @@ impl ScopeState {
         }
     }
 
+    pub(super) fn surface_request(
+        &mut self,
+        owner: &OwnerScope,
+        op: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        let weather = self.weather.as_ref().ok_or("surface weather unavailable")?;
+        let tx = self.open.get_mut(owner).ok_or("no active guest transaction")?;
+        weather.request(owner, &mut tx.weather, op, bytes)
+    }
+
     /// Publish `owner`'s staged changes to the adapters in exact chronological order.
     pub(super) fn commit(&mut self, owner: &OwnerScope) {
         if let Some(transaction) = self.open.remove(owner) {
+            if let Some(weather) = &self.weather {
+                weather.commit(owner, transaction.weather);
+            }
             for action in transaction.actions {
                 match action {
                     ScopeAction::Phase2a(command) => {
@@ -1614,7 +1646,12 @@ impl ScopeState {
                             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                         }
                         forward_phase4b_release(&self.phase4b, &event);
-        forward_phase4c_release(&self.phase4c_procedural, &self.phase4c_bridge, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
                         if let Some(phase3h) = &self.phase3h {
                             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                         }
@@ -1685,6 +1722,11 @@ impl ScopeState {
         }
         if let Some(phase4a) = &self.phase4a {
             for (owner, token) in phase4a.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase4c_world) = &self.phase4c_world {
+            for (owner, token) in phase4c_world.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -1773,7 +1815,12 @@ impl ScopeState {
                     phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                 }
                 forward_phase4b_release(&self.phase4b, &event);
-        forward_phase4c_release(&self.phase4c_procedural, &self.phase4c_bridge, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
                 if let Some(phase3h) = &self.phase3h {
                     phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                 }
@@ -2011,6 +2058,12 @@ impl ScopeState {
                     Phase3cCommand::UpdatePostShaderUniforms { .. }
                     | Phase3cCommand::UpdateRenderCamera { .. }
                     | Phase3cCommand::BindRenderCameraToHud { .. }
+                    | Phase3cCommand::CameraShader { .. }
+                    | Phase3cCommand::CapturePipboy(_)
+                    | Phase3cCommand::HudHidden { .. }
+                    | Phase3cCommand::PipboyCamera(_)
+                    | Phase3cCommand::ViewmodelOffset { .. }
+                    | Phase3cCommand::SuppressVanillaScope(_)
                     | Phase3cCommand::BindRenderCameraToMesh { .. } => {}
                 }
                 transaction.actions.push(ScopeAction::Phase3c {
@@ -2383,6 +2436,9 @@ impl ScopeState {
             return false;
         }
         self.rollback(owner);
+        if let Some(weather) = &self.weather {
+            weather.retire(owner);
+        }
         let mut targets: Vec<_> = self
             .layers
             .remove_owner(owner)
@@ -2442,7 +2498,12 @@ impl ScopeState {
             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
         }
         forward_phase4b_release(&self.phase4b, &event);
-        forward_phase4c_release(&self.phase4c_procedural, &self.phase4c_bridge, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
         if let Some(phase3h) = &self.phase3h {
             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
         }
@@ -2818,6 +2879,7 @@ fn forward_phase4b_release(phase4b: &Option<Arc<dyn Phase4bHost>>, event: &Scope
 fn forward_phase4c_release(
     phase4c_procedural: &Option<Arc<dyn Phase4cProceduralHost>>,
     phase4c_bridge: &Option<Arc<dyn Phase4cBridgeHost>>,
+    phase4c_world: &Option<Arc<dyn Phase4cWorldHost>>,
     event: &ScopeEvent,
 ) {
     let (owner, released, is_owner_retire) = match event {
@@ -2864,6 +2926,38 @@ fn forward_phase4c_release(
         }
         if is_owner_retire {
             host.retire_owner(owner);
+        }
+    }
+    if let Some(host) = phase4c_world {
+        let filtered: Vec<_> = released
+            .iter()
+            .filter(|(_, res)| {
+                matches!(
+                    res.kind,
+                    HandleKind::Worldspace
+                        | HandleKind::WorldCell
+                        | HandleKind::StaticChunk
+                        | HandleKind::Heightfield
+                        | HandleKind::LightingVolume
+                        | HandleKind::StaticBatch
+                        | HandleKind::ReflectionProbe
+                        | HandleKind::RigHitProxy
+                        | HandleKind::DialogueScene
+                        | HandleKind::SkinnedRig
+                )
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            let _ = host.execute(Phase4cWorldCommand::ReleaseHandles {
+                owner: owner.clone(),
+                handles: filtered,
+            });
+        }
+        if is_owner_retire {
+            let _ = host.execute(Phase4cWorldCommand::RetireOwner {
+                owner: owner.clone(),
+            });
         }
     }
 }

@@ -39,6 +39,16 @@ fn talk_frames() -> u64 {
     7200
 }
 
+/// Decode an [`Input`] here so callers need not instantiate its serde visitors.
+pub fn parse_input_value(raw: &Json) -> Result<Input, serde_json::Error> {
+    serde_json::from_value(raw.clone())
+}
+
+/// Decode a single [`Action`] using the same value deserializer as the pilot.
+pub fn parse_action_value(raw: &Json) -> Result<Action, serde_json::Error> {
+    serde_json::from_value(raw.clone())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
@@ -521,12 +531,14 @@ fn save_and_load(g: &mut Game) -> Result<usize, String> {
     let body = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
     let bytes = fnv_save::encode(&fnv_save::SaveHeader::new(fnv_save::SaveKind::Quick), &[], &body);
     let file = fnv_save::decode(std::path::Path::new("runner save"), &bytes, true).map_err(|e| e.to_string())?;
-    let back: crate::game::GameSnapshot = serde_json::from_slice(&file.body).map_err(|e| e.to_string())?;
+    let mut back: crate::game::GameSnapshot = serde_json::from_slice(&file.body).map_err(|e| e.to_string())?;
+    back.drop_explosions(g.world.forms);
     let world = World::restore(g.world.forms, g.world.placed, &back.sim)?;
     let mut n = Game::restore(g.data, world, g.cfg, &back)?;
     n.world.put_session(g.world.take_session());
     n.put_session(g.take_session());
     n.set_code_mod_runtime(g.code_mod_runtime.take());
+    n.code_mods_may_attach = g.code_mods_may_attach;
     n.voice = g.voice.take();
     n.coverage = g.coverage.take();
     n.events = std::mem::take(&mut g.events);
@@ -1473,8 +1485,8 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             lab = l.clone();
         }
         Action::Query { script, label: l, text } => {
-            let step = crate::ext_probes::QueryStep { script: script.clone(), label: l.clone(), text: *text };
-            obs.extend(crate::ext_probes::run_step(g, &step));
+            let step = crate::ext_state::ext_probes::QueryStep { script: script.clone(), label: l.clone(), text: *text };
+            obs.extend((crate::ext_calls::EXTENDER.run_query_step)(g, &step));
             lab = Some(l.clone());
         }
         Action::CallUntil { line, max_frames, label: l } => {
@@ -1724,7 +1736,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 let dv = g.dialogue_view();
                 let def = dv.info(&i).ok_or_else(|| format!("{name} is not a dialogue line"))?;
                 let sp = s.or(def.speaker);
-                let conds = g.condition_list(crate::nvse_one111::ListKey::One(i), &def.conditions);
+                let conds = g.condition_list(crate::ext_state::nvse_one111::ListKey::One(i), &def.conditions);
                 let pass = g.conditions_pass(&conds, sp, Some(FormId::PLAYER_REF), &format!("INFO {i}"));
                 if pass {
                     g.run_info(i, s, true)?;
@@ -3177,7 +3189,8 @@ mod given_control_lock_tests {
     }
 
     #[test]
-    fn snapshot_restore_reconstructs_story_locked_and_reconciles_control_holds() {
+fn snapshot_restore_reconstructs_story_locked_and_reconciles_control_holds() {
+        use crate::traits::*;
         let f = fixture();
         let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
         assert!(g.set_stage(FormId(Q_B), 0));
@@ -3253,5 +3266,37 @@ mod given_control_lock_tests {
         assert_eq!(restored.player.controls_disabled, [false, false, false, false, true, false, false]);
         assert_eq!(restored.story_locked, [false; 7]);
         assert!(restored.player.controls_disabled_by.is_none());
+    }
+}
+
+#[cfg(test)]
+mod value_tests {
+    use super::*;
+
+    #[test]
+    fn runner_values_round_trip() {
+        let action = json!({"op": "trigger_enter", "trigger": "0x800"});
+        let doc = json!({"format": ACTIONS_FORMAT, "actions": [action]});
+        let raw: Json = serde_json::from_str(&doc.to_string()).unwrap();
+        let input = parse_input_value(&raw).unwrap();
+        assert_eq!(input.format, ACTIONS_FORMAT);
+        let single = parse_action_value(&raw["actions"][0]).unwrap();
+        for step in [&input.actions[0], &single] {
+            assert!(matches!(step, Action::TriggerEnter { trigger, .. } if trigger == "0x800"));
+        }
+    }
+
+    #[test]
+    fn runner_values_preserve_errors() {
+        let action = json!({"op": "trigger_enter"});
+        let doc = json!({"format": ACTIONS_FORMAT, "actions": [action]});
+        assert_eq!(
+            parse_input_value(&doc).unwrap_err().to_string(),
+            serde_json::from_value::<Input>(doc).unwrap_err().to_string()
+        );
+        assert_eq!(
+            parse_action_value(&action).unwrap_err().to_string(),
+            serde_json::from_value::<Action>(action).unwrap_err().to_string()
+        );
     }
 }
