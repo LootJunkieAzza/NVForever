@@ -1760,9 +1760,9 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
 - **The original's pace** [observed: campaign `creature_blows`, 2026-12-24, #9452; table in
   combat-rules.md §10.2]: against a player standing still, medians of 1.6 s (cazador,
   deathclaw) to 3.4 s (mole rat) between a creature's blows, a sledgehammer mutant 2.2 s,
-  with pauses that vary from blow to blow. Ours is the 1.2 s timer or the clip, so the
-  mole rat, the rat, the gecko and the mutant land 1.7 to 2.7 times the blows a second. Whether
-  to follow the original is the owner's call (docs/owner-review.md; #6083, #7297).
+  with pauses that vary from blow to blow. Ours was the 1.2 s timer or the clip, so the
+  mole rat, the rat, the gecko and the mutant landed 1.7 to 2.7 times the blows a second; now a
+  recovery follows each run of blows (§15.1).
 - **Variants**: each swing takes its `_a` or `_b` clip by a roll of its own (as the
   player's, `fnv_combat::melee::swing_stem`), on a random sequence of its own so other
   fights roll as before.
@@ -1782,6 +1782,50 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
 - Checks: unit tests in `npc_combat.rs` (the combo window, people's power attacks) and `attack_anims.rs` (a
   creature's chained clip first); smoke scenario `combat-melee-combo` (the `combat-block`
   fist fight: blows go on combos, `attackleft` clips play).
+
+### 15.1 The recovery after a run of blows (#6083, player report)
+
+A player found melee enemies relentless: a melee super mutant with a Super Sledge swung
+14 times 1.14-1.35 s apart, never holding back while in reach [observed: player report
+R-6U2SY7BV, 0.9.1, quoted in #6083]. The cause: every fighter in reach made the melee
+decision each 1.2 s (÷ attack speed; a creature's at its clip's key or end), and the
+Hold Timer came only after a failed attack roll. CSSupermutantMelee and CSDeathclaw have
+Attack 100 % [observed: FalloutNV.esm, `fnvtool esm decode`], so with the skill modifier
+the roll never fails; CSNVGecko's 60 % (+5 hand to hand, + the skill modifier) seldom does,
+and its Hold Timer is 0.1-0.35 s.
+
+Now [design; combat is not a parity target, combat.md]: after a **run of blows** (a blow,
+or a combo of up to `MAX_COMBO_BLOWS`, 3) the fighter **recovers** for a time drawn from
+its own style's Hold Timer before its next melee decision (`npc_combat::owes_recovery`,
+`hold_seconds`). The recovery is a hold: in reach it makes the maneuver decision (§17.1:
+a dodge or an idle, by the style's dodge chance), and the attack chance (§10.4) is rolled
+after it as before; out of reach (a chase) it runs at once, so a chase counts towards it.
+A blow decided in its clip's `a:` window still goes on the combo without one, and is never
+a power attack (`in_combo_window`; a power attack cut in at the key began a new run
+without a recovery); a hold, a block or a recoil clears it. The recovery begins once the
+swing has played out (`swing_rest`: the rest of its clip, and at least the base 1.2 s ÷
+attack speed), so a run cut off at a creature's early `a:` key (a gecko's at about 0.5 s)
+does not recover from mid-swing; a hold decided in the window (a failed attack roll) ends
+the run the same way, after the swing. So the pace comes from the records: a super mutant (Hold
+0.5-0.75) begins a new run once its 1.65 s swing has played out plus 0.5-0.75 s, 2.2-2.4 s after its last blow [observed: smoke melee-pace-recovery, CrSuperMutant3MeleeA, 2026-12-10]; a deathclaw
+(0.2-0.4) its clip's end plus 0.2-0.4 s; a gecko (0.1-0.35, a quick biter by its data);
+a molerat (0.5-2.0, attack 40 %) much slower. The original's pause after a radscorpion's
+attack (observer check 244: 0.1-2.1 s after its follow-through) fits a Hold-Timer pause
+[hypothesis].
+
+Against the original (the owner's ruling of 2026-12-11: match it): a super mutant with a
+super sledge struck every 2.24 s in the median, 1.64 to 6.81, over three fights of 60 s
+[observed: campaign `creature_blows`, 2026-12-24, combat-rules.md §10.2]; the smoke
+scenario's mutant is the same base. An earlier single fight of 8 blows with a sledgehammer
+gave 1.87 s [observed: campaign `o38_melee_pace`, 2026-12-11, observer check
+6083-melee-attack-pace]; the 1.9 s of the ruling is that one. Whether the weapon or the
+short run makes the difference is not known. The original's long pauses, and the mole rat's
+and the gecko's slow pace, are not reproduced: what sets them was not found.
+
+Log: `npc combat: … recovers from its blows for … s after its swing's last … s`, the swing line's `…; N s
+after its last blow`, and the summary `npc melee pace: N blows began a new run (median …,
+least …), M went on a combo (…); K recoveries after a run of blows`. Smoke scenario
+`melee-pace-recovery` (a super mutant on a standing god-mode player) and `melee-pace-recovery-gecko`.
 
 ## 16. A gun's reach and the distance it fights from (owner request 2026-10-18)
 
