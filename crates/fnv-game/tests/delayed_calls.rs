@@ -502,3 +502,32 @@ fn repeated_lambda_creation_reclaims_and_bounds_capture_slots() {
         restored.ext.arrays.len(),
     );
 }
+
+/// Two hitstop scripts in one frame (one swing hitting two actors): the second stores the
+/// speed the frame began with, not the first's 0.1, so the world comes back to normal
+/// speed instead of staying at 10 % (from forever-sunset 4f9758e7f).
+#[test]
+fn a_hitstop_run_twice_in_one_frame_still_gives_the_speed_back() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    let hit = r#"
+        Player.AuxVarSetFlt "GlobalTimeMultiplier" (GetGlobalTimeMultiplier)
+        SetGlobalTimeMultiplier 0.1 1
+        CallAfterSeconds 0.003 ({} => SetGlobalTimeMultiplier (Player.AuxVarGetFlt "GlobalTimeMultiplier")) 1
+    "#;
+    run(&mut g, hit);
+    run(&mut g, hit);
+    assert_eq!(g.ui.time_multiplier, Some(0.1));
+    for _ in 0..3 {
+        g.tick();
+    }
+    assert_eq!(g.ui.time_multiplier, Some(1.0), "the speed the frame began with comes back");
+    // A later frame reads the speed as it is: a slowing another script left stays readable.
+    run(&mut g, "SetGlobalTimeMultiplier 0.5");
+    g.tick();
+    run(&mut g, r#"Player.AuxVarSetFlt "Seen" (GetGlobalTimeMultiplier)"#);
+    assert_eq!(
+        g.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"Seen\")\nEnd", Default::default()),
+        Ok(fnv_script::vm::XVal::Num(0.5))
+    );
+}

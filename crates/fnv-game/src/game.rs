@@ -7932,6 +7932,13 @@ impl<'a> Game<'a> {
     /// plugins' message boxes, which opened one at a time as their start-game quests
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
+        self.tick_frame();
+        // The frame's start speed ([`UiRequests::time_multiplier_before`]) is for the scripts of
+        // the frame; whoever asks after it (a query, the next tick) reads the speed as it is.
+        self.ui.time_multiplier_frame = None;
+    }
+
+    fn tick_frame(&mut self) {
         self.frame += 1;
         // A death from a hit whose dismemberment roll did not come in its frame.
         self.run_held_deaths();
@@ -8654,6 +8661,11 @@ impl<'a> Game<'a> {
     /// is, so a menu a block opens (ShowMessage, ShowTutorialMenu) stays open [design:
     /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
+        self.page_tick_frame(code);
+        self.ui.time_multiplier_frame = None;
+    }
+
+    fn page_tick_frame(&mut self, code: u16) {
         self.frame += 1;
         self.expire_temp_refs();
         self.page_time += self.cfg.frame_seconds;
