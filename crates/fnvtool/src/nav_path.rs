@@ -176,7 +176,7 @@ impl<'a> Nav<'a> {
     /// Cut by what is solid of the obstacles' models, as the game does
     /// (`NavGraph::fit_obstacles`); the models come from the archives
     /// of the plugins loaded.
-    fn fit_obstacles(&mut self, w: &crate::main::WorldArgs) -> anyhow::Result<()> {
+    fn fit_obstacles(&mut self, w: &crate::WorldArgs) -> anyhow::Result<()> {
         if let Some(m) = Meshes::open_for(&w.lo.data_dir, &w.schema, None, &w.lo.resolved()?)? {
             self.graph.fit_obstacles_to_models(self.lo, self.schema, |path| fnv_collide::nif::still_bounds(&m.vfs.read(path)?.ok()?, &m.schema));
         }
@@ -340,7 +340,7 @@ pub fn graph_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>) -> anyhow:
 /// of its footprint's middle over the navmesh (`Obstacle::cover`), the triangles under it
 /// and their area over its footprint's (`ObstacleCut::spread`), whether
 /// it ever cuts and whether it cuts at the start; sorted by space and reference.
-pub fn obstacles_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>, w: &crate::main::WorldArgs) -> anyhow::Result<Value> {
+pub fn obstacles_cmd(lo: &LoadOrder, schema: &Schema, only: Option<&str>, w: &crate::WorldArgs) -> anyhow::Result<Value> {
     let mut nav = Nav::open(lo, schema, false);
     let by_bounds: BTreeMap<u32, usize> = nav.graph.obstacles.iter().map(|(&r, c)| (r, c.tris.len())).collect();
     nav.fit_obstacles(w)?;
@@ -464,7 +464,7 @@ pub fn near_cmd(lo: &LoadOrder, schema: &Schema, at: &str, space: &str, radius: 
     }))
 }
 
-pub fn path_cmd(lo: &LoadOrder, schema: &Schema, ends: &Ends, opts: &PathOpts, w: &crate::main::WorldArgs) -> anyhow::Result<Value> {
+pub fn path_cmd(lo: &LoadOrder, schema: &Schema, ends: &Ends, opts: &PathOpts, w: &crate::WorldArgs) -> anyhow::Result<Value> {
     let mut nav = Nav::open(lo, schema, true);
     nav.fit_obstacles(w)?;
     if let Some(&o) = opts.obstacles.iter().find(|o| !nav.graph.obstacles.contains_key(o)) {
