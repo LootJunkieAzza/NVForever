@@ -567,6 +567,7 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
     }
     let started_over = std::mem::take(&mut coop.started_over);
     if !started_over.is_empty() {
+        tables.actions_in.retain(|(from, _, game_id, _)| *game_id != game::PARTY || !started_over.contains(from));
         // A replacement guest must never inherit its predecessor's answers.
         tables.actions_out.retain(|(table, g, _)| *g != game::PARTY || !started_over.iter().any(|&id| u32::from(id) == *table));
         tables.party_restarted.extend(started_over);
