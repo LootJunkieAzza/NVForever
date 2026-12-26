@@ -27,6 +27,7 @@ pub const ON_COMPLETE_OBJECTIVE: &str = "showoff:oncompleteobjective";
 pub const ON_DISPLAY_OBJECTIVE: &str = "showoff:ondisplayobjective";
 pub const ON_WEAPON_UNHOLSTER: &str = "showoff:onweaponunholster";
 pub const ON_FIRE_WEAPON: &str = "showoff:onfireweapon";
+pub const ON_SHOW_CORNER_MESSAGE: &str = "showoff:onshowcornermessage";
 
 /// Safety cap on unconsumed `ForceWeaponJamAnim` requests in headless runs where no engine
 /// drains `ShowOffState::force_jam_requests` [design].

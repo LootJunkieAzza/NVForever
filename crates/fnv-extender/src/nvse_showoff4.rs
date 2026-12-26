@@ -317,6 +317,9 @@ pub fn dump_lines(id: u32, m: Option<&Matrix>) -> Vec<String> {
 
 // ---- the rest -------------------------------------------------------------------------
 
+/// The icon of a corner message without one [documented: GECK wiki, "Message" page].
+const DEFAULT_CORNER_ICON: &str = "Interface\\Icons\\Message Icons\\glow_message_vaultboy_neutral.dds";
+
 /// The `Game` methods of this module that only this crate uses.
 pub(crate) trait NvseShowoff4Own {
     fn corner_handlers_run(&mut self);
@@ -340,8 +343,19 @@ impl NvseShowoff4Own for Game<'_> {
     /// meta value are 0, the sound "" and an empty icon "" (not "<void>") [hypothesis:
     /// no page gives their meaning; ext-itr.md, observer check
     /// 9041-itr-corner-message-arguments]. Next frame, as ShowOff's [hypothesis].
+    ///
+    /// And `ShowOff:OnShowCornerMessage`'s handlers, with the text, the icon path, the
+    /// sound path and the seconds [observed: the parameters of Smooth Notifications' handler
+    /// for it, read in the Forever-Sunset author's modlist files, 2026-12-13; exact file
+    /// and tool not recorded here]. A message without an icon gives the default one's
+    /// path, which such a handler puts in an image of its own [hypothesis: the message on
+    /// screen has that icon, GECK wiki "Message" page].
     fn corner_handlers_run(&mut self) {
         self.itr_corner_messages_run();
+        for (msg, icon, secs) in std::mem::take(&mut self.showoff.corner_shown) {
+            let icon = if icon.is_empty() { DEFAULT_CORNER_ICON.to_string() } else { icon };
+            self.dispatch_event("ShowOff:OnShowCornerMessage", vec![XVal::Str(msg), XVal::Str(icon), XVal::Str(String::new()), XVal::Num(secs)], None);
+        }
         if self.showoff.corner_pending.is_empty() {
             return;
         }

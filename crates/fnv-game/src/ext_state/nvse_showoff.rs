@@ -44,6 +44,8 @@ pub struct ShowOffState {
     /// since the last frame for them: (text, icon path, seconds) (`nvse_showoff4`).
     pub corner_handlers: Vec<XVal>,
     pub corner_pending: Vec<(String, String, f64)>,
+    /// The corner messages of the `ShowOff:OnShowCornerMessage` event due next frame.
+    pub corner_shown: Vec<(String, String, f64)>,
     /// SetItemHotkeyIconPath's paths, by item base.
     pub hotkey_icons: std::collections::HashMap<FormId, String>,
     /// FreezeAmmoRegen: no regenerating weapon gains rounds (`fnv_combat::attack::Cycle`).

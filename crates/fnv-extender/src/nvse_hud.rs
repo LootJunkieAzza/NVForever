@@ -51,12 +51,14 @@ impl NvseHudGame for Game<'_> {
         if self.handled("itr:oncornermessage") {
             self.other.itr.corner_pending.push((text.to_string(), icon.to_string(), seconds));
         }
+        self.note_corner_shown(text, icon, seconds);
     }
 }
 
 /// The `Game` methods of this module that only this crate uses.
 pub(crate) trait NvseHudOwn {
     fn queue_corner_message(&mut self, text: &str, icon: &str, seconds: f64);
+    fn note_corner_shown(&mut self, text: &str, icon: &str, seconds: f64);
     fn count_corner_message(&mut self);
     fn hud_tick(&mut self);
     fn compass_hostiles(&self) -> Vec<(FormId, f32)>;
@@ -64,6 +66,13 @@ pub(crate) trait NvseHudOwn {
 }
 
 impl NvseHudOwn for Game<'_> {
+    /// Queue ShowOff's `ShowOff:OnShowCornerMessage` event for a corner message, run on
+    /// the next frame (`corner_handlers_run`). No-op when nothing listens for it.
+    fn note_corner_shown(&mut self, text: &str, icon: &str, seconds: f64) {
+        if self.handled(crate::nvse_showoff::ON_SHOW_CORNER_MESSAGE) {
+            self.showoff.corner_shown.push((text.to_string(), icon.to_string(), seconds));
+        }
+    }
     /// A corner message joins the queue (MessageEx, ShowMessage without a box)
     /// [documented: GetNumQueuedCornerMessages counts the one shown too; observed: hud1,
     /// three MessageEx calls raise the count by 3 in their frame].

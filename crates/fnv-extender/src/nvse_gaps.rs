@@ -1786,6 +1786,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             if !text.trim().is_empty() {
                 g.count_corner_message();
+                g.note_corner_shown(&text, icon.as_deref().unwrap_or(""), f64::from(seconds));
             }
             g.emit(fnv_game::trace::EventKind::NoteShown { text, icon, seconds });
             zero
