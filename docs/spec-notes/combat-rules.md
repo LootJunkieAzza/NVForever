@@ -788,6 +788,15 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   - Health's damage part grows (as `DamageAV`).
   - The last hit (location, critical, attacker, weapon) is kept for `GetHitLocation`,
     which is now implemented.
+  - It is kept before the hit handlers run, and again after the damage: inside JIP's hit
+    handlers and the xNVSE `OnHit` and `OnHitWith` events, `GetHitLocation` and
+    `GetLastHitCritical` read the hit being handled [documented: GetHitLocation, "it works
+    in the event handlers" (jip-hit-info.md §1); jip-hit-info.md §5, JIP's own getters
+    read the firing in progress] (#9364). Until then they read the hit before it, and
+    the first hit read none [observed: NVForever's source, the record was written after
+    the handlers]. Live Dismemberment and Critical Damage Overhaul read the location in
+    their hit handlers to choose what happens to the limb hit [observed: the mods' script
+    source].
   - OnHit runs with the attacker, then OnHitWith with the weapon.
   - Order within the hit: JIP's hit handlers, then the xNVSE `OnHit` and `OnHitWith`
     events (SetEventHandler), then the damage, then the target's OnHit and OnHitWith

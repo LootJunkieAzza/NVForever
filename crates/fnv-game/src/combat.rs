@@ -1190,6 +1190,14 @@ impl Game<'_> {
             hit_pos,
             hit_dir,
         };
+        // The base game's hit getters (GetHitLocation, GetLastHitCritical, ShowOff's
+        // GetHitLocationLingering) read the hit being handled in the hit handlers below,
+        // as JIP's getters read `rec` [documented: GetHitLocation, "it works in the event
+        // handlers"; jip-hit-info.md §5, "the getters read the record of the firing in
+        // progress"]: recorded before them, as a corpse's hit is (`corpse_hit`), and again
+        // after the damage below (combat-rules.md, "A hit").
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
+        self.extra.entry(target).or_default().last_hit = Some(this_hit);
         self.jip.hits.insert(target, rec);
         self.run_ammo_impact_script(target, &info);
         self.jip_event("hit", Some(target), Vec::new());
@@ -1207,7 +1215,6 @@ impl Game<'_> {
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
-        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);

@@ -11514,7 +11514,11 @@ impl<'a> Game<'a> {
             return;
         }
         let before = std::mem::replace(&mut self.effect_elapsed, elapsed);
-        if ev == event::SCRIPT_EFFECT_UPDATE {
+        // One per-frame run a frame for GetSecondsPassed: ScriptEffectUpdate's, or the
+        // GameMode block's in a script without one (scripts.md, the effect timing).
+        let per_frame = ev == event::SCRIPT_EFFECT_UPDATE
+            || (ev == event::GAME_MODE && !self.data.enabled_script(script).is_some_and(|u| u.has_block(event::SCRIPT_EFFECT_UPDATE)));
+        if per_frame {
             self.mark_run(InstKey::Effect { id }, Some(script));
         }
         self.run_event(InstKey::Effect { id }, script, ev, None, RunCtx { self_ref: Some(target), action_ref: caster, quest: None });
@@ -11668,6 +11672,11 @@ impl<'a> Game<'a> {
             e.elapsed += dt;
             self.tick_change_at(id, Some(i), before);
             self.effect_event_at(id, Some(i), event::SCRIPT_EFFECT_UPDATE, dt);
+            // An effect script's GameMode block runs each frame of the effect too, after
+            // its ScriptEffectUpdate [hypothesis, fit to the mods' design: Critical Damage
+            // Overhaul, Live Dismemberment and Legendary NPCs keep their per-frame work in
+            // effect scripts' GameMode blocks; the masters have none].
+            self.effect_event_at(id, Some(i), event::GAME_MODE, dt);
             if done {
                 if let Some(mode) = aid_expiry.filter(|_| !aid_expiries.is_empty()) {
                     self.settle_aid_expiries(

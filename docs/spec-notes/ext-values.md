@@ -142,6 +142,17 @@ the same messages to its own log, never to `nvse.log` in the game folder.
   TestExpr]. ToNumber with `reportError` raises one on purpose [documented: ToNumber].
 - **Calling a function on an unset ref** stops the script silently [documented: Ref
   Variable] (a base-game rule the extender keeps).
+- **Inside a Let, a call on an empty ref is one of the Let's errors**: it is "reported
+  against the Let command" [documented: NVSE Error], so that Let is skipped and the script
+  carries on with the next line, as with any failing Let (above) (#9364). Any other
+  statement that calls on an empty ref still stops the script, a bare call line and a
+  `SetFunctionValue` line among them, as the `null_call_context`, `string_settings` and
+  `small_libs` tests expect [observed: those tests; the captures behind them end on a
+  `SetFunctionValue` line, so they do not tell a stop from a skipped Let]. Strict runs
+  (tests) stop. Fit to Critical Damage Overhaul, whose melee branches come after a Let
+  that reads the base form of the hit's projectile, which a melee hit lacks [observed:
+  the mod's script source; a player's logs of 2026-12-17 and 18, where its script stopped
+  on that Let about 90 times].
 - **A missing array key**: functions report Ar_BadNumericIndex (-99999) or
   Ar_BadStringIndex ("") [documented: Ar BadNumericIndex; Ar BadStringIndex]; reading
   `a[k]` for a missing key is an error that TestExpr can catch [documented: TestExpr

@@ -1094,7 +1094,14 @@ impl<'t, 'h> Vm<'t, 'h> {
                 }
                 // A failing extended statement reports its error and the script carries on
                 // with the next line [documented: Let; NVSE Error]; strict runs (tests)
-                // stop.
+                // stop. A call on an empty reference in a Let is one of those errors here,
+                // "reported against the Let command" [documented: NVSE Error], so that Let
+                // is skipped too (ext-values.md §5; the captures behind
+                // `VmError::NoReference` end on a SetFunctionValue line, so they do not
+                // tell a stop from a failed Let; fit to Critical Damage Overhaul's melee
+                // branches, which come after a Let that reads the base form of the hit's
+                // projectile, and a melee hit has none). Any other statement that makes
+                // one still stops the script.
                 Stmt::Let { expr } | Stmt::Eval { expr } => {
                     match self.xeval(expr) {
                         Ok(v) => {
@@ -1105,6 +1112,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                         Err(e @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
                             self.skip(&e)
                         }
+                        Err(e @ VmError::NoReference(_)) if !self.opts.strict && matches!(stmts[i], Stmt::Let { .. }) => self.skip(&e),
                         Err(e) => return Err(e),
                     }
                     if self.host.take_return() {
