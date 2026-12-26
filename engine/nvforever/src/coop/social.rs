@@ -528,6 +528,9 @@ pub(super) fn pump(
         Vec::new()
     };
     if !started_over.is_empty() {
+        // Retire both directions before appending the new run's inbox.
+        tables.actions_in.retain(|(from, _, game_id, _)| *game_id != game::PARTY || !started_over.contains(from));
+        tables.actions_out.retain(|(to, game_id, _)| *game_id != game::PARTY || !started_over.iter().any(|&id| u32::from(id) == *to));
         tables.started_over.extend(started_over);
     }
     if tables.mechanism_peers != mechanism_peers {
@@ -623,6 +626,14 @@ pub(super) fn pump(
     // for simulation without any model on the host to advance the animation.
     if host {
         let tables = &mut *tables;
+        // A stand-in can outlive its last pose. Only a live sender may use a rig.
+        let agreed = &tables.mechanism_peers;
+        tables.actions_in.retain(|(from, _, game_id, blob)| {
+            if *game_id != game::PARTY || !matches!(PartyMsg::decode(blob), Some(PartyMsg::Mechanism { .. })) {
+                return true;
+            }
+            agreed.contains(from) && mechanism_sender(coop, *from)
+        });
         tables.mechanism_rigs.clear();
         for (from, _, game_id, blob) in &tables.actions_in {
             if *game_id != game::PARTY || !tables.mechanism_peers.contains(from) {
@@ -635,6 +646,12 @@ pub(super) fn pump(
             }
         }
     }
+}
+
+fn mechanism_sender(coop: &Coop, from: u8) -> bool {
+    from != 0 && coop.peers.get(&from).is_some_and(|p| {
+        !p.lost && p.newest().is_some_and(|s| !s.loading() && !s.has(nvf_coop::net::flag::DOWN))
+    })
 }
 
 #[cfg(test)]
