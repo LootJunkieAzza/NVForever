@@ -3351,6 +3351,12 @@ impl<'a> World<'a> {
         let had = inv.is_some();
         if had {
             s.inventory = with_live(s.inventory.as_ref(), inv);
+            // ResetInventory can refill just one placed container without a cell reset.
+            if let Some(ids) = &mut self.guest_refills {
+                if self.placed.get(id).is_some() && self.forms.get(base).is_some_and(|b| matches!(&b.data, BaseData::Container(_))) {
+                    ids.insert(id);
+                }
+            }
         }
         Ok(had)
     }

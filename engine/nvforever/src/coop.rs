@@ -826,6 +826,7 @@ impl Plugin for CoopPlugin {
         app.insert_resource(coop)
             .init_resource::<HoldLeave>()
             .add_message::<PuppetShot>()
+            .add_message::<nvf_play::crime::ItemsTaken>()
             .add_message::<nvf_play::terminal::TerminalLockedOut>()
             .add_message::<nvf_play::coop_voice::VoiceOut>()
             .add_message::<nvf_play::coop_voice::VoiceIn>()
@@ -908,7 +909,6 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, loot::tick.after(replication::replicate).before(follow_looks))
             // Always, for the same reason: what a guest takes for itself is kept with its save.
             .init_resource::<nvf_play::save::GuestLoot>()
-            .add_message::<nvf_play::crime::ItemsTaken>()
             .add_systems(
                 Update,
                 nvf_play::save::remember_guest_loot

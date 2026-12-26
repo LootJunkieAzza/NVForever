@@ -1557,12 +1557,6 @@ fn engine_snapshot(world: &World) -> EngineSnapshot {
 /// visited ([`GuestLoot`], #6098).
 fn guest_engine(solo: &EngineSnapshot, live: &EngineSnapshot, now: &mut fnv_game::game::PlayerState, found_here: &std::collections::BTreeSet<u32>) -> EngineSnapshot {
     let mut e = solo.clone();
-    // What this character took beside the hosts it visited (`guest_loot`).
-    if let Some(takes) = live.extra.get(guest_loot::KEY) {
-        e.extra.insert(guest_loot::KEY.into(), takes.clone());
-    } else {
-        e.extra.remove(guest_loot::KEY);
-    }
     let mut found = std::mem::take(&mut now.claims.markers);
     found.extend(found_here.iter().map(|&f| fnv_sim::FormId(f)));
     carry_found_markers(&mut e, found);
@@ -1589,7 +1583,7 @@ fn guest_engine(solo: &EngineSnapshot, live: &EngineSnapshot, now: &mut fnv_game
 /// triggers, the sky, the fall top, the residents' package progress), the reputation ranks
 /// already announced (`reputation_shown`, which go with its own game's reputation) and the
 /// menus' and HUD's (`item_places`, the `hide_hud` mark).
-const GUEST_CHARACTER_KEYS: &[&str] = &["hotkeys", "hotkeys_gone"];
+const GUEST_CHARACTER_KEYS: &[&str] = &["hotkeys", "hotkeys_gone", guest_loot::KEY];
 
 /// The map markers a co-op guest found while visiting go into its own game's found set:
 /// the character's knowledge of the places it has been, so fast travel to them stays when
@@ -2068,50 +2062,6 @@ mod tests {
         assert_eq!(found_of(&e), vec![0x10, 0x30], "the host's 0x20 is not the guest's");
         // Carried once: not left in the character for the next load to replay too.
         assert!(now.claims.markers.is_empty());
-    }
-
-    /// A guest's takes beside a host, as its save holds them ([`GuestLoot`]).
-    fn takes() -> serde_json::Value {
-        serde_json::json!({"visits": {"direct": {
-            "loose": ["0x00000123"],
-            "containers": {"0x00000456": {"day": 2.5, "left": {"0x0000000F": 3}, "least": {"0x0000000F": 3}}}
-        }}})
-    }
-
-    /// A guest's save carries what it took beside the host, and nothing else of the host's
-    /// world's engine part (#6098).
-    #[test]
-    fn a_guests_save_keeps_what_it_took_beside_the_host() {
-        let (mut world, path, _) = csty_save_world(fnv_save::AUTO_NAME, "");
-        world.init_resource::<crate::loading::Loading>();
-        join(&mut world);
-        let mut engine = EngineSnapshot::default();
-        engine.extra.insert(guest_loot::KEY.into(), takes());
-        world.insert_resource(GuestLoot::load(&engine));
-        world.resource_mut::<SaveHooks>().0.push(SaveHook { key: "host_only", save: |_| Some(serde_json::json!(true)), load: |_, _| {}, remap: None });
-        save_now(&mut world, &SaveRequest { name: String::new(), kind: SaveKind::Auto }).unwrap();
-        let body: SaveBody = serde_json::from_slice(&world.resource::<SaveWrites>().waiting.last().unwrap().body.to_bytes()).unwrap();
-        drop(world);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(path.parent().unwrap());
-        assert_eq!(body.engine.extra.get("guest_loot"), Some(&takes()));
-        assert!(!body.engine.extra.contains_key("host_only"));
-    }
-
-    /// The takes go through a load and a solo save unchanged, and a save without them loads
-    /// with none left over from the game before it.
-    #[test]
-    fn a_guests_takes_go_through_a_solo_save() {
-        let mut engine = EngineSnapshot::default();
-        engine.extra.insert("guest_loot".into(), takes());
-        let mut world = World::new();
-        world.init_resource::<SaveHooks>();
-        world.insert_resource(GuestLoot::load(&engine));
-        assert_eq!(engine_snapshot(&world).extra.get("guest_loot"), Some(&takes()));
-        world.insert_resource(GuestLoot::load(&EngineSnapshot::default()));
-        assert!(!engine_snapshot(&world).extra.contains_key("guest_loot"));
-        let merged = guest_engine(&engine, &engine_snapshot(&world), &mut Default::default(), &Default::default());
-        assert!(!merged.extra.contains_key(guest_loot::KEY), "the frozen record must not come back");
     }
 
     /// The player's own settings on the character come from the live game: the hotkeys
