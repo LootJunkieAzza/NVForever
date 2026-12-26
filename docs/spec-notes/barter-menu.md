@@ -189,8 +189,10 @@ screen's height):
   not listed [hypothesis]. A merchant's are listed and bought like its other goods
   [hypothesis, #10010: a line's result script puts `VNovacSouvenirKeyMisc` 0x00090B7F, a
   MISC with the Quest Item flag whose OnAdd turns it into a key, in Cliff Briscoe's
-  merchant container, which would do nothing if barter hid it; observed for a merchant's owned loose items,
-  §5.1; observer check 10010-quest-item-in-a-merchants-stock]. A bought item's OnAdd runs
+  merchant container, which would do nothing if barter hid it, and that container holds
+  another quest item, `VMS01RocketSouvenir` 0x0008E665, from the start [observed: the
+  maintainer's scan of the base game's merchant containers, #10095]; observed for a
+  merchant's owned loose items, §5.1; observer check 10010-quest-item-in-a-merchants-stock]. A bought item's OnAdd runs
   with the menu open, and what it gives and takes shows in the lists at once [design].
 - **Keys (`KEYM`)** are not listed on either side of the barter menu (#3432)
   [hypothesis: issue #3432 reports that keys do not appear in barter in the original

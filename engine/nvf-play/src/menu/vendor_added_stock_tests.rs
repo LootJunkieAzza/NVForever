@@ -171,6 +171,15 @@ fn barter_lists_what_a_script_adds_to_a_container_in_an_unloaded_cell() {
     assert_eq!(model.unlisted_stock(&mut sim.world), vec![FormId(KEY)]);
 }
 
+/// A merchant with a container sells from it alone: a quest item it carries itself is not
+/// for sale, though its container's would be (#10010).
+#[test]
+fn a_merchant_with_a_container_never_offers_the_quest_item_it_carries() {
+    let mut app = in_the_shop();
+    app.world_mut().resource_mut::<SimState>().world.add_item(FormId(VENDOR), FormId(QUEST_TRINKET), 1).unwrap();
+    assert_eq!(offered(&mut app), vec![(VEST, 1, Some(1.0))]);
+}
+
 /// The player's side leaves the player's own quest items out: they cannot be sold
 /// [documented: GECK wiki Category:Items].
 #[test]
