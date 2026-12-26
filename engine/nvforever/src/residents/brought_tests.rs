@@ -177,3 +177,56 @@ fn followers_keep_apart_and_come_onto_the_navmesh_without_physics() {
     s.core.take_moved(&mut s.game, true, &s.nav, None);
     assert_eq!(s.game.world.peek(s.follower).unwrap().pos, [-160.0, 0.0, 0.0]);
 }
+
+/// #10058: a map marker far over the ground. The follower is put at the marker's height,
+/// the player drops to the ground and the follower with it.
+#[test]
+fn a_follower_brought_to_a_marker_in_the_air_is_put_on_the_ground() {
+    for up in [76.0, 120.0, 200.0] {
+        let mut s = scene([LEFT[0], LEFT[1], up]);
+        s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL)), [0.0, 0.0, up], 0.0).unwrap();
+        // The game moves them before the collision there is loaded.
+        let mut before = PhysState::default();
+        before.space = PhysSpace::Interior(0x999);
+        s.take(&mut before);
+        // The player may still be counted at the marker's height once it is.
+        let mut p = phys(&[GROUND]);
+        let at = s.take(&mut p);
+        assert_eq!([at[0], at[1]], [LEFT[0], LEFT[1]], "{up} up");
+        can_follow(&mut p, s.follower, at);
+    }
+}
+
+/// #10013: a door in a cliff whose way out has no navmesh for its first 300 units, rock on
+/// both sides. The follower is put on the navmesh down the way.
+#[test]
+fn a_follower_is_put_down_the_way_out_of_a_door_off_the_navmesh() {
+    let mut s = scene(LEFT);
+    let mesh = NavMeshRecord {
+        form_id: 0x830,
+        vertices: vec![[-300.0, 300.0, 0.0], [300.0, 300.0, 0.0], [300.0, 600.0, 0.0], [-300.0, 600.0, 0.0]],
+        triangles: vec![Triangle { v: [0, 1, 2], edges: [-1, -1, 1], flags: 0, cover: 0 }, Triangle { v: [0, 2, 3], edges: [0, -1, -1], flags: 0, cover: 0 }],
+        ..Default::default()
+    };
+    s.nav = NavGraph::assemble(&[(&mesh, Some(CELL), Some(Space::Interior(CELL)))]);
+    let second = s.game.world.place(OTHER, Some(FormId(CELL)), [160.0, 0.0, 33.0], [0.0; 3], 1).unwrap();
+    s.core.ai.add(&s.game, second).unwrap();
+    s.game.teleported.insert(second);
+    s.game.brought_along.insert(second);
+    let mut p = phys(&[GROUND, ([-260.0, -200.0, 150.0], [200.0, 450.0, 200.0]), ([260.0, -200.0, 150.0], [200.0, 450.0, 200.0])]);
+    let a = s.take(&mut p);
+    let b = s.game.world.peek(second).unwrap().pos;
+    for (id, at) in [(s.follower, a), (second, b)] {
+        assert!(at[1] > 300.0 && at[0].abs() < 300.0, "on the navmesh: {at:?}");
+        can_follow(&mut p, id, at);
+    }
+    assert!((a[0] - b[0]).hypot(a[1] - b[1]) >= 64.0, "{a:?} {b:?}");
+}
+
+/// With no navmesh anywhere near, a follower is left where the game put it.
+#[test]
+fn a_follower_with_no_navmesh_near_is_left_beside_the_player() {
+    let mut s = scene(LEFT);
+    s.nav = NavGraph::assemble(&[]);
+    assert_eq!(s.take(&mut phys(&[GROUND])), LEFT);
+}

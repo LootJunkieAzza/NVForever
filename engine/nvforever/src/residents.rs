@@ -2539,6 +2539,53 @@ const BROUGHT_REACH: [f32; 3] = [fnv_game::followers::BESIDE, 112.0, 64.0];
 /// about a body's radius; two bodies' width].
 const BROUGHT_CLEAR: f32 = 18.0;
 const BROUGHT_APART: f32 = 64.0;
+/// How far under or over a player off the navmesh the navmesh is looked for, and, with
+/// none there, how far across the ground, game units [design, #10058, #10013: RobCo
+/// Facility's map marker is about 76 units over the navmesh; Vault 11's door puts the
+/// player 504 units from the nearest triangle, down the way out (both `fnvtool nav near`)].
+const BROUGHT_DROP: f32 = 256.0;
+const BROUGHT_FAR: f32 = 1024.0;
+/// The steps into its triangle the nearest navmesh point is moved until it keeps
+/// [`BROUGHT_CLEAR`] from the edge [design].
+const BROUGHT_IN: [f32; 5] = [0.0, 24.0, 48.0, 96.0, 192.0];
+
+/// Where on the navmesh the places for the actors brought along are looked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Beside {
+    /// The place they are around: the player's own, or the navmesh's nearest to it.
+    pos: [f32; 3],
+    tri: u32,
+    /// Where a body has to be able to walk to them from.
+    from: [f32; 3],
+}
+
+impl Beside {
+    /// Around `player`, on the navmesh there; with the navmesh further under or over it (a
+    /// map marker in the air), around that spot of it; with none there either (a door whose
+    /// way out has no navmesh yet), around the nearest place of it.
+    fn of(nav: &NavGraph, player: fnv_nav::Place) -> Option<Beside> {
+        let p = player.pos;
+        if let Some(tri) = nav.locate(player.space, p, 64.0) {
+            return Some(Beside { pos: p, tri, from: p });
+        }
+        if let Some(tri) = nav.locate(player.space, p, BROUGHT_DROP) {
+            let pos = [p[0], p[1], nav.height_on(tri, p[0], p[1])];
+            return Some(Beside { pos, tri, from: pos });
+        }
+        let (tri, near) = nav.nearest(player.space, p, BROUGHT_FAR).filter(|(_, q)| (q[2] - p[2]).abs() <= BROUGHT_DROP)?;
+        let mid = nav.centre(tri);
+        let (dx, dy) = (mid[0] - near[0], mid[1] - near[1]);
+        let len = dx.hypot(dy).max(1e-3);
+        let inside = BROUGHT_IN.iter().map(|&d| {
+            let f = (d / len).min(1.0);
+            let (x, y) = (near[0] + dx * f, near[1] + dy * f);
+            [x, y, nav.height_on(tri, x, y)]
+        });
+        let clear = |q: &[f32; 3]| nav.walkable_line(player.space, tri, *q, *q, BROUGHT_CLEAR, &fnv_nav::PathParams::default()).is_some();
+        let pos = inside.clone().find(clear).or_else(|| inside.last())?;
+        Some(Beside { pos, tri, from: p })
+    }
+}
 
 /// An actor brought along through a door whose body is still to be tried where it was put:
 /// the game moves the player and its followers before the physics has loaded the place
@@ -2556,18 +2603,21 @@ struct Brought {
 #[derive(Debug, Default)]
 struct BroughtAlong(Vec<Brought>);
 
-/// The places around `player` an actor brought along can take, in their order: `at`, where
-/// it was put, first, then those of [`BROUGHT_AROUND`]. Each on the navmesh within a
-/// straight walk of the player, at the navmesh's height, and clear of `taken`.
-fn brought_places<'a>(nav: &'a NavGraph, player: fnv_nav::Place, heading: f32, at: [f32; 3], taken: &'a [[f32; 3]]) -> impl Iterator<Item = [f32; 3]> + 'a {
+/// The places around `beside` an actor brought along can take, in their order: `at`, where
+/// it was put, first, then those of [`BROUGHT_AROUND`], and `beside` itself when the
+/// player stands elsewhere. Each on the navmesh within a straight walk of `beside`, at the
+/// navmesh's height, and clear of `taken`.
+fn brought_places<'a>(nav: &'a NavGraph, space: Space, beside: Beside, heading: f32, at: [f32; 3], taken: &'a [[f32; 3]]) -> impl Iterator<Item = [f32; 3]> + 'a {
     let (right, ahead) = ([heading.cos(), -heading.sin()], [heading.sin(), heading.cos()]);
     let around = BROUGHT_REACH.iter().flat_map(move |&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]));
-    let around = around.map(move |d| [player.pos[0] + d[0], player.pos[1] + d[1], player.pos[2]]);
-    let from = nav.locate(player.space, player.pos, 64.0);
-    std::iter::once(at).chain(around).filter_map(move |p| {
-        let t = nav.locate(player.space, p, 96.0)?;
+    let around = around.map(move |d| [beside.pos[0] + d[0], beside.pos[1] + d[1], beside.pos[2]]);
+    let own = (beside.pos != beside.from).then_some(beside.pos);
+    // Where it was put is at the player's height, which can be far over the navmesh.
+    let put = nav.locate(space, at, 96.0).map_or([at[0], at[1], beside.pos[2]], |_| at);
+    std::iter::once(put).chain(around).chain(own).filter_map(move |p| {
+        let t = nav.locate(space, p, 96.0)?;
         let q = [p[0], p[1], nav.height_on(t, p[0], p[1])];
-        nav.walkable_line(player.space, from?, player.pos, q, BROUGHT_CLEAR, &fnv_nav::PathParams::default())?;
+        nav.walkable_line(space, beside.tri, beside.pos, q, BROUGHT_CLEAR, &fnv_nav::PathParams::default())?;
         (!taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).then_some(q)
     })
 }
@@ -2589,7 +2639,10 @@ impl BroughtAlong {
     /// Boone, brought out of the Freeside gate's door, was put 160 units to the player's
     /// left, inside a building's wall, 44 units off the navmesh [observed: player report
     /// R-U46HUZHD and `fnvtool nav near`, #5860]. An actor with no such place is left where
-    /// it was put, and a player off the navmesh changes nothing. Then their bodies are
+    /// it was put. With the player off the navmesh the places are looked for around the
+    /// navmesh under it or nearest to it ([`Beside::of`]): until #10058 and #10013 nothing
+    /// was done, and followers stood in the air beside RobCo Facility's marker and in the
+    /// rock outside Vault 11 [observed: player reports R-LCMFCM7N, R-Y955VW74]. Then their bodies are
     /// tried ([`BroughtAlong::give_room`]).
     fn brought_onto_navmesh(&mut self, game: &mut Game, nav: &NavGraph, phys: Option<&mut PhysState>) {
         if game.brought_along.is_empty() && self.0.is_empty() {
@@ -2597,12 +2650,16 @@ impl BroughtAlong {
         }
         let Some(player) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF) else { return };
         let heading = game.world.peek(FormId::PLAYER_REF).map_or(0.0, |s| s.rot[2]);
-        if nav.locate(player.space, player.pos, 64.0).is_some() {
+        let beside = Beside::of(nav, player);
+        if beside.is_none() && !game.brought_along.is_empty() {
+            info!("followers: no navmesh near the player at ({:.0}, {:.0}, {:.0}): those brought along are left beside them", player.pos[0], player.pos[1], player.pos[2]);
+        }
+        if let Some(beside) = beside {
             let mut taken: Vec<[f32; 3]> = Vec::new();
             for id in game.brought_along.iter().copied().collect::<Vec<_>>() {
                 let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player.space).map(|p| p.pos) else { continue };
                 let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
-                let Some(q) = brought_places(nav, player, heading, at, &taken).next() else {
+                let Some(q) = brought_places(nav, player.space, beside, heading, at, &taken).next() else {
                     info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
                     continue;
                 };
@@ -2642,15 +2699,19 @@ impl BroughtAlong {
         if !loaded_space(player.space, phys) || !phys.ready_around(player.pos) {
             return;
         }
+        let Some(beside) = Beside::of(nav, player) else {
+            self.0.clear();
+            return;
+        };
         let mut taken: Vec<[f32; 3]> = Vec::new();
         for b in std::mem::take(&mut self.0) {
             let Some(at) = fnv_ai::goal::place_of_ref(game, b.id).filter(|p| p.space == b.space).map(|p| p.pos) else { continue };
             if (0..3).map(|i| (at[i] - b.at[i]).powi(2)).sum::<f32>() > BROUGHT_APART * BROUGHT_APART {
                 continue;
             }
-            let places: Vec<[f32; 3]> = brought_places(nav, player, heading, at, &taken).collect();
+            let places: Vec<[f32; 3]> = brought_places(nav, player.space, beside, heading, at, &taken).collect();
             let Some(&first) = places.first() else { continue };
-            let found = phys.npc_beside(b.id.0, player.pos, &places);
+            let found = phys.npc_beside(b.id.0, beside.from, &places);
             let q = found.map_or(first, |(_, feet)| feet);
             taken.push(q);
             let moved = (q[0] - at[0]).hypot(q[1] - at[1]) > 1.0;
