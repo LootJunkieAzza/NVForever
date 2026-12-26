@@ -782,7 +782,7 @@ pub fn kill_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let limb = a.int(1).ok().filter(|location| (0..=14).contains(location) && r != FormId::PLAYER_REF);
     let cause = a.int(2).ok();
     let death = if r == FormId::PLAYER_REF && !g.is_dead(r) {
-        g.scripted_death_snapshot(ctx.quest, ctx.inst)
+        g.scripted_death_snapshot(ctx)
     } else {
         None
     };

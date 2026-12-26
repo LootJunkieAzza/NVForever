@@ -85,8 +85,9 @@
 //!   The world goes on while the player lies there, so only the script's own work after the
 //!   kill is undone: the same state is kept again when the run that killed is over, and what
 //!   differs from that copy at the revive was changed later, by others, and stays. A run
-//!   counts with everything it called, and with what follows its ScriptWait; a wait it is
-//!   still in at the revive is dropped. The later runs of the same script's per-frame blocks
+//!   includes its callees through the end of the killing event or stage. Work the caller
+//!   does after that stays. A ScriptWait continues that run unless another block replaces
+//!   it or the player comes back first. The later runs of the same script's per-frame blocks
 //!   while the player is down are its own work too (it may tear down a frame later, or every
 //!   frame); its event blocks are not, others cause them. A variable both changed keeps the
 //!   later value; one that was only counted up or down (`set n to n - 1`) keeps that step,
@@ -102,7 +103,8 @@
 //!   what other scripts tell it (the player left, a count went down) reaches its variables.
 //!   When the hold ends it runs on from the state before the kill: a condition that has
 //!   cleared stays cleared, and one that still holds kills again, as it would a player who
-//!   stayed there after a reload.
+//!   stayed there after a reload. Removed instances stay gone. For a repeatable stage,
+//!   only the killing entry (result and flags) is held for the same time.
 //! - **A living actor** (scripts call it from OnHit when Health is below 0, decompiled)
 //!   is only healed: nothing is rolled again [hypothesis: generating a living actor again
 //!   would strip a companion of its gear].
@@ -144,14 +146,19 @@ pub struct ScriptedDeath {
     /// The quest's state and the instance's variables when the run that killed was over;
     /// `None` while it runs.
     after: Option<(QuestState, BTreeMap<u16, Value>)>,
-    /// The instance already had a block in a ScriptWait at the kill, or when a later run of
-    /// its own began, that is not its own.
-    waited: bool,
-    /// The run that killed ended on a ScriptWait: it goes on later.
+    /// Depth of the event, stage or standalone script that owns the open run.
+    owner: u32,
+    /// The result of a repeatable stage has temporary locals only.
+    result: Option<crate::data::UnitId>,
+    /// The instance's current ScriptWait belongs to the killing run.
     waits: bool,
 }
 
 impl ScriptedDeath {
+    fn owns(&self, key: InstKey) -> bool {
+        self.instance.as_ref().is_some_and(|(k, _)| *k == key)
+    }
+
     /// Take what changed since the run that killed was over, by others, into the copies from
     /// before the kill: `quest` and `vars` are the state now.
     fn settle(&mut self, quest: &QuestState, vars: &BTreeMap<u16, Value>) {
@@ -459,43 +466,45 @@ impl Game<'_> {
         if !active {
             self.scripted_death = None;
             self.scripted_holds.clear();
+            self.scripted_stage_holds.clear();
         }
     }
 
     /// Capture a killing script's state before pre-death callbacks. The kill path
     /// publishes it only once the death is accepted.
-    pub(crate) fn scripted_death_snapshot(&self, quest: Option<FormId>, inst: Option<InstKey>) -> Option<ScriptedDeath> {
+    pub(crate) fn scripted_death_snapshot(&self, ctx: &crate::functions::Ctx) -> Option<ScriptedDeath> {
         if !self.coop_game {
             return None;
         }
-        let quest = quest.map(|q| (q, self.quest_state(q)));
-        let instance = inst.and_then(|k| self.instances.get(&k).map(|i| (k, i.clone())));
+        let quest = ctx.quest.map(|q| (q, self.quest_state(q)));
+        let instance = ctx.inst.and_then(|k| self.instances.get(&k).map(|i| (k, i.clone())));
         if quest.is_none() && instance.is_none() {
             return None;
         }
-        let waited = inst.is_some_and(|k| self.jip.waits.contains_key(&k));
-        Some(ScriptedDeath { quest, instance, after: None, waited, waits: false })
+        let result = ctx.quest.filter(|q| self.data.quests.get(q).is_some_and(|d| d.repeated_stages()))
+            .and_then(|_| self.data.unit_by_key.get(ctx.unit.as_ref()).copied())
+            .filter(|&u| matches!(self.data.unit(u).unit.owner, fnv_script::UnitOwner::QuestStage { .. }));
+        Some(ScriptedDeath { quest, instance, after: None, owner: self.script_runs, result, waits: false })
     }
 
     /// A run that can kill the player begins: a script's statements, all blocks of an event,
-    /// a quest stage with its flags. They nest; the outermost is the run that killed.
+    /// a quest stage with its flags. A nested kill belongs to the innermost such run.
     pub(crate) fn script_run_begins(&mut self) {
         self.script_runs += 1;
     }
 
     /// The run of [`Game::script_run_begins`] is over.
     pub(crate) fn script_run_ends(&mut self) {
-        self.script_runs -= 1;
-        if self.script_runs == 0 && self.scripted_death.is_some() {
+        if self.scripted_death.as_ref().is_some_and(|d| d.owner == self.script_runs && d.after.is_none()) {
             self.close_scripted_death();
         }
+        self.script_runs -= 1;
     }
 
     /// Keep the second copy of the killing script's state, if its run was still open.
     fn close_scripted_death(&mut self) {
         let Some(mut kept) = self.scripted_death.take_if(|d| d.after.is_none()) else { return };
         kept.after = Some(self.scripted_death_now(&kept));
-        kept.waits = !kept.waited && kept.instance.as_ref().is_some_and(|(k, _)| self.jip.waits.contains_key(k));
         self.scripted_death = Some(kept);
     }
 
@@ -506,38 +515,51 @@ impl Game<'_> {
         (quest, vars)
     }
 
-    /// `key`'s script runs on, in a per-frame block or (not `per_frame`) after a ScriptWait:
-    /// when it is the script that killed the player, what it does in this run is its own work
-    /// too. What others changed since its last run is taken in first, so it stays.
-    pub(crate) fn scripted_death_goes_on(&mut self, key: InstKey, per_frame: bool) {
-        let Some(mut kept) = self.scripted_death.take_if(|d| (per_frame || d.waits) && d.instance.as_ref().is_some_and(|(k, _)| *k == key)) else { return };
-        let (quest, vars) = self.scripted_death_now(&kept);
-        kept.settle(&quest, &vars);
-        kept.after = None;
-        // A wait an event block began since is not this run's.
-        kept.waited = !kept.waits && self.jip.waits.contains_key(&key);
-        self.scripted_death = Some(kept);
-    }
-
-    /// How far a variable's value before the kill is from its value now (0 when it is no
-    /// variable of a script that killed the player and whose run is over).
-    pub(crate) fn scripted_death_gap(&self, key: InstKey, index: u16) -> f64 {
-        match &self.scripted_death {
-            Some(ScriptedDeath { instance: Some((k, before)), after: Some(_), .. }) if *k == key => {
-                before.vars.get(&index).copied().unwrap_or_default().num() - self.var(key, index).num()
-            }
-            _ => 0.0,
+    /// One wait per instance. Replacing it also replaces its ownership.
+    pub(crate) fn scripted_death_waits(&mut self, key: InstKey) {
+        if let Some(d) = self.scripted_death.as_mut().filter(|d| d.owns(key)) {
+            d.waits = d.after.is_none();
         }
     }
 
-    /// A variable was written. When the script that killed the player owns it and its run is
-    /// over, the value stays at the revive, even one the script itself had left there; `gap`
-    /// ([`Game::scripted_death_gap`] before the write) is added for a step up or down.
-    pub(crate) fn scripted_death_wrote(&mut self, key: InstKey, index: u16, gap: f64) {
+    /// The matching block consumed the wait. A later wait must claim ownership anew.
+    pub(crate) fn scripted_death_resumes(&mut self, key: InstKey) {
+        if let Some(d) = self.scripted_death.as_mut().filter(|d| d.waits && d.owns(key)) {
+            d.waits = false;
+            self.scripted_death_goes_on(key);
+        }
+    }
+
+    /// `key`'s script runs on, in a per-frame block or after its ScriptWait:
+    /// when it is the script that killed the player, what it does in this run is its own work
+    /// too. What others changed since its last run is taken in first, so it stays.
+    pub(crate) fn scripted_death_goes_on(&mut self, key: InstKey) {
+        let Some(mut kept) = self.scripted_death.take_if(|d| d.after.is_some() && d.owns(key)) else { return };
+        let (quest, vars) = self.scripted_death_now(&kept);
+        kept.settle(&quest, &vars);
+        kept.after = None;
+        kept.owner = self.script_runs;
+        self.scripted_death = Some(kept);
+    }
+
+    /// A guest's live read may be the host's. Apply the same operand independently
+    /// to the saved counter, then convert it just as a normal store would.
+    pub(crate) fn scripted_death_step(&self, key: InstKey, index: u16, step: f64, letter_int: bool) -> Option<Value> {
+        let ScriptedDeath { instance: Some((k, before)), after: Some(_), .. } = self.scripted_death.as_ref()? else { return None };
+        if *k != key {
+            return None;
+        }
+        let n = before.vars.get(&index).copied().unwrap_or_default().num() + step;
+        let int = self.integer_slot(before.script, index).unwrap_or(letter_int);
+        Some(Value::Num(if int { f64::from(fnv_script::vm::to_int_storage(n)) } else { n }))
+    }
+
+    /// Keep the later write (or its rebased step) even if the live value did not change.
+    pub(crate) fn scripted_death_wrote(&mut self, key: InstKey, index: u16, restored: Value) {
         let now = self.var(key, index);
         let Some(ScriptedDeath { instance: Some((k, before)), after: Some((_, after)), .. }) = &mut self.scripted_death else { return };
         if *k == key {
-            before.vars.insert(index, if gap == 0.0 { now } else { Value::Num(now.num() + gap) });
+            before.vars.insert(index, restored);
             after.insert(index, now);
         }
     }
@@ -552,19 +574,35 @@ impl Game<'_> {
         kept.settle(&was, &vars);
         if let Some((q, state)) = kept.quest {
             *self.quest(q) = state;
-            if !was.running && self.quest_state(q).running {
+            let key = InstKey::Quest { quest: q };
+            if !was.running && self.quest_state(q).running && kept.instance.as_ref().is_none_or(|(k, _)| *k != key) {
                 // Running again, its clock starts now (as `Game::start_quest` does).
-                if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
+                // A killing instance has its own clock and identity check below.
+                if let Some(inst) = self.instances.get_mut(&key) {
                     inst.run_last = Some(now);
                     (inst.run_prev, inst.page_last, inst.page_prev) = (None, None, None);
                 }
             }
             tracing::info!("resurrect: the player's death was a script's: quest {q} is back as it stood before the kill (running {} -> {})", was.running, self.quest_state(q).running);
         }
+        if let Some(unit) = kept.result {
+            self.scripted_stage_holds.retain(|_, until| now < *until);
+            self.scripted_stage_holds.insert(unit, now + SCRIPTED_DEATH_HOLD);
+        }
         if let Some((k, before)) = kept.instance {
+            // A finished effect has already dropped its instance. A replacement script
+            // on the same key owns its own variables and clock.
+            let Some(inst) = self.instances.get_mut(&k).filter(|i| i.script == before.script) else { return true };
             tracing::info!("resurrect: the player's death was a script's: its variables ({}) are back as they stood before the kill; its per-frame blocks are held for {SCRIPTED_DEATH_HOLD} s", k.label());
-            let inst = self.instances.entry(k).or_insert_with(|| before.clone());
-            inst.vars = before.vars;
+            let mut restored = before.vars;
+            if matches!(k, InstKey::Quest { .. }) {
+                // Guests merge story pages. Omission would leave a post-kill write in
+                // their copy even after every page had been sent again.
+                for &index in inst.vars.keys() {
+                    restored.entry(index).or_default();
+                }
+            }
+            inst.vars = restored;
             // Preserve the locals without charging the script for the time spent dead.
             inst.run_last = Some(now);
             (inst.run_prev, inst.page_last, inst.page_prev) = (None, None, None);

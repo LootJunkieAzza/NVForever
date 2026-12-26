@@ -2894,6 +2894,8 @@ pub struct Game<'a> {
     pub(crate) script_runs: u32,
     /// Per-instance deadlines for the holds after a co-op revive or respawn. Not saved.
     pub scripted_holds: BTreeMap<InstKey, f64>,
+    /// Repeatable stage entries have a result unit but no persistent instance.
+    pub(crate) scripted_stage_holds: BTreeMap<UnitId, f64>,
     /// A co-op game in which another player is still in play: a menu or conversation of this
     /// player does not stop game time or the GameMode blocks (`Game::time_held`). Set by the
     /// co-op layer each frame; single player never sets it.
@@ -4805,6 +4807,7 @@ impl<'a> Game<'a> {
             scripted_death: None,
             script_runs: 0,
             scripted_holds: BTreeMap::new(),
+            scripted_stage_holds: BTreeMap::new(),
             world_runs_in_menu: false,
             shot_for_player: None,
             coop_effects: None,
@@ -5154,6 +5157,7 @@ impl<'a> Game<'a> {
     pub fn new_game(&mut self) {
         self.scripted_death = None;
         self.scripted_holds.clear();
+        self.scripted_stage_holds.clear();
         self.clear_console_locals();
         // IsNewGame (`crate::nvse_unlisted2`): until a save is loaded.
         self.other.unlisted2.new_game = true;
@@ -5317,6 +5321,10 @@ impl<'a> Game<'a> {
         let label = format!("QUST {q} stage {stage}");
         let mut ran = Vec::new();
         for (i, e) in entries.iter().enumerate() {
+            // Keep the result and its flags together. Other entries can still run.
+            if repeated && e.unit.is_some_and(|u| self.scripted_stage_holds.get(&u).is_some_and(|until| self.time < *until)) {
+                continue;
+            }
             // Stage conditions run on the player [hypothesis].
             if self.conditions_pass(&e.conditions, player, player, &label) {
                 ran.push(i);
@@ -5335,7 +5343,7 @@ impl<'a> Game<'a> {
                 // (`crate::coop_rewards::Gift`).
                 let outer = self.coop_rewards.stage.replace((q, stage));
                 let from = self.coop_source.replace(source);
-                self.run_result(u, RunCtx { quest: Some(q), ..Default::default() });
+                self.run_result_in_scope(u, RunCtx { quest: Some(q), ..Default::default() });
                 self.coop_source = from;
                 self.coop_rewards.stage = outer;
             }
@@ -5522,7 +5530,17 @@ impl<'a> Game<'a> {
     pub fn store_raw(&mut self, key: InstKey, script: Option<FormId>, index: u16, v: Value) {
         self.instance(key, script).vars.insert(index, v);
         if self.scripted_death.is_some() {
-            self.scripted_death_wrote(key, index, 0.0);
+            self.scripted_death_wrote(key, index, v);
+        }
+    }
+
+    /// Added variables keep the value as given. Only an undeclared slot falls back
+    /// to the letter in the instruction.
+    pub(crate) fn integer_slot(&self, script: Option<FormId>, index: u16) -> Option<bool> {
+        let s = script?;
+        match self.data.script(s).and_then(|c| c.var_type(index)) {
+            Some(ty) => Some(matches!(ty, VarType::Int)),
+            None => self.added_var_name(s, index).map(|_| false),
         }
     }
 
@@ -5533,18 +5551,11 @@ impl<'a> Game<'a> {
     /// `array_var` type is a `String`); this runs for every `Set` into an instance's
     /// variable [observed: 2026-12-12, the script profiler, 244-plugin load order].
     pub fn store(&mut self, key: InstKey, script: Option<FormId>, index: u16, v: Value, unit: &str, letter_int: bool) {
-        let data = self.data;
-        let decl = script.and_then(|s| data.script(s)).and_then(|c| c.var_type(index));
-        let is_added = script.is_some_and(|s| self.added_var_name(s, index).is_some());
-        if script.is_some() && decl.is_none() && !is_added {
+        let int = self.integer_slot(script, index);
+        if script.is_some() && int.is_none() {
             self.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit: unit.to_string() });
         }
-        let int = match decl {
-            Some(VarType::Int) => true,
-            Some(_) => false,
-            None => !is_added && letter_int,
-        };
-        let v = if int { Value::Num(to_int_storage(v.num()) as f64) } else { v };
+        let v = if int.unwrap_or(letter_int) { Value::Num(to_int_storage(v.num()) as f64) } else { v };
         self.store_raw(key, script, index, v);
     }
 
@@ -5690,7 +5701,10 @@ impl<'a> Game<'a> {
     /// Run statements; returns whether the run ended with `Return` (or a function that
     /// acts as one).
     fn exec(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx) -> bool {
-        self.exec_at(unit, stmts, locals, ctx, None).0
+        self.script_run_begins();
+        let returned = self.exec_at(unit, stmts, locals, ctx, None).0;
+        self.script_run_ends();
+        returned
     }
 
     /// [`Game::exec`], from the start or (`resume`) after the place a ScriptWait left;
@@ -5704,7 +5718,6 @@ impl<'a> Game<'a> {
             self.emit(EventKind::ScriptError { unit: unit.key(), error: format!("nesting deeper than {MAX_DEPTH}") });
             return (false, None);
         }
-        self.script_run_begins();
         self.depth += 1;
         self.open_run();
         let opts = self.opts();
@@ -5724,7 +5737,6 @@ impl<'a> Game<'a> {
         if self.depth == 0 {
             self.run_deferred_deaths();
         }
-        self.script_run_ends();
         match r {
             Ok(exit) => (exit == fnv_script::vm::Exit::Returned, wait),
             Err(e) => {
@@ -5737,13 +5749,20 @@ impl<'a> Game<'a> {
     /// Run a result script (quest stage, dialogue, package, terminal): the top-level
     /// statements, with temporary locals.
     pub fn run_result(&mut self, unit: UnitId, ctx: RunCtx) {
+        self.script_run_begins();
+        self.run_result_in_scope(unit, ctx);
+        self.script_run_ends();
+    }
+
+    /// A stage owns all its entries and flags through the end of SetStage.
+    fn run_result_in_scope(&mut self, unit: UnitId, ctx: RunCtx) {
         let c = self.data.unit(unit);
         self.cover_result(|| c.key());
         // What it gives the player is its quest's co-op reward (`crate::coop_rewards`).
         let before = self.coop_rewards.paying(ctx.quest);
         let caps = |g: &Self| g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.count(crate::coop_rewards::CAPS));
         let caps_before = if self.coop_rewards.on { caps(self) } else { 0 };
-        self.exec(c, &c.program.top, Locals::Temp(BTreeMap::new()), ctx);
+        self.exec_at(c, &c.program.top, Locals::Temp(BTreeMap::new()), ctx, None);
         if self.coop_rewards.on && before.is_none() {
             let bought = caps(self) < caps_before;
             self.coop_rewards.handed_out(bought);
@@ -7585,7 +7604,9 @@ impl<'a> Game<'a> {
         }
         self.script_run_begins();
         // The script that killed the player runs on while the player is down.
-        self.scripted_death_goes_on(key, crate::resurrect::per_frame(event));
+        if crate::resurrect::per_frame(event) {
+            self.scripted_death_goes_on(key);
+        }
         let outer_quest_pass = self.guest_quest_pass;
         let quest = matches!(key, InstKey::Quest { .. });
         self.guest_quest_pass |= self.coop_guest && quest && matches!(event, event::GAME_MODE | event::MENU_MODE);
@@ -7611,7 +7632,7 @@ impl<'a> Game<'a> {
                     continue;
                 }
                 resume = self.jip.waits.remove(&key).map(|w| w.at);
-                self.scripted_death_goes_on(key, false);
+                self.scripted_death_resumes(key);
             }
             self.instance(key, Some(script));
             self.cover_block(|| unit.key(), i);
@@ -7631,6 +7652,7 @@ impl<'a> Game<'a> {
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
                 self.jip.waits.insert(key, crate::jip_events::Waiting { script, block: i, left: n.max(1), at });
+                self.scripted_death_waits(key);
             }
             // Return ends the script for this run, not just its block: a later block
             // of the same event does not run [documented: GECK wiki Adding an Options
@@ -13001,19 +13023,22 @@ impl Host for Exec<'_, '_> {
         }
     }
 
-    fn step_var(&mut self, var: &VarRef, value: Value) -> Result<(), String> {
-        // The step counts from the value before the kill, too (`crate::resurrect`).
-        let at = match var.var {
-            VarSlot::Local { index, .. } if self.game.scripted_death.is_some() => match var.on {
-                Some(r) => Some((self.remote(r)?.0, index)),
-                None => self.inst_key().map(|k| (k, index)),
-            },
-            _ => None,
+    fn step_var(&mut self, var: &VarRef, value: Value, step: f64) -> Result<(), String> {
+        let VarSlot::Local { index, letter } = var.var else { return self.set_var(var, value) };
+        if self.game.scripted_death.is_none() {
+            return self.set_var(var, value);
+        }
+        let key = match var.on {
+            Some(r) => Some(self.remote(r)?.0),
+            None => self.inst_key(),
         };
-        let gap = at.map_or(0.0, |(k, i)| self.game.scripted_death_gap(k, i));
+        let saved = key.and_then(|k| {
+            let short = matches!(letter, fnv_script::ir::VarLetter::Short);
+            self.game.scripted_death_step(k, index, step, short).map(|v| (k, v))
+        });
         self.set_var(var, value)?;
-        if let Some((k, i)) = at {
-            self.game.scripted_death_wrote(k, i, gap);
+        if let Some((k, v)) = saved {
+            self.game.scripted_death_wrote(k, index, v);
         }
         Ok(())
     }

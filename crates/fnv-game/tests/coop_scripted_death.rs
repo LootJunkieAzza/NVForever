@@ -53,8 +53,8 @@ impl fnv_script::compile::Env for Env {
     fn local_form(&self, _: u32) -> Option<u32> {
         None
     }
-    fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
-        None
+    fn script_vars(&self, form: u32) -> Option<Vec<fnv_script::VarDecl>> {
+        (form == QUEST.0).then(|| vec![fnv_script::VarDecl { index: 1, name: "left".into(), ty: VarType::Int }])
     }
 }
 
@@ -107,6 +107,8 @@ fn fixture_of(source: &str) -> Fixture {
     q.push(sub(b"INDX", 10i16.to_le_bytes().to_vec()));
     q.push(sub(b"QSDT", vec![fnv_game::quest::STAGE_FAIL]));
     q.extend(script_unit(&table, 0, "player.KillActor\n"));
+    q.push(sub(b"QSDT", vec![0]));
+    q.extend(script_unit(&table, 0, "set SynthBeeps to SynthBeeps + 1\n"));
     for stage in [20i16, 30, 40] {
         q.push(sub(b"INDX", stage.to_le_bytes().to_vec()));
         q.push(sub(b"QSDT", vec![0]));
@@ -286,6 +288,106 @@ fn a_failure_stage_kills_once_and_stays_done_after_revive() {
         was_dead = dead;
     }
     assert_eq!(deaths, 0, "the stage result killed the revived player again");
+}
+
+#[test]
+fn a_callers_next_stage_survives_the_killing_result() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    g.run_source("SetStage SynthFuseQuest 10\nSetStage SynthFuseQuest 20", Default::default()).unwrap();
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.quest_state(QUEST).failed);
+    assert!(g.quest_state(QUEST).stages_done.contains(&20));
+    g.resurrect_coop_player();
+    let q = g.quest_state(QUEST);
+    assert!(!q.failed);
+    assert!(q.stages_done.contains(&10));
+    assert!(q.stages_done.contains(&20));
+    assert!(!g.set_stage(QUEST, 20));
+}
+
+#[test]
+fn only_the_killing_entry_of_a_repeatable_stage_is_held() {
+    for repeat in [false, true] {
+        let mut f = fixture();
+        if repeat {
+            f.data.quests.get_mut(&QUEST).unwrap().flags |= fnv_game::quest::ALLOW_REPEATED_STAGES;
+        }
+        let mut g = game(&f, true);
+        assert!(g.set_stage(QUEST, 10));
+        assert!(g.is_dead(FormId::PLAYER_REF));
+        assert_eq!(glob(&g, BEEPS), 1.0);
+        g.resurrect_coop_player();
+        assert_eq!(g.set_stage(QUEST, 10), repeat);
+        assert!(!g.is_dead(FormId::PLAYER_REF));
+        assert!(!g.quest_state(QUEST).failed);
+        assert_eq!(glob(&g, BEEPS), if repeat { 2.0 } else { 1.0 });
+        g.time += SCRIPTED_DEATH_HOLD;
+        assert_eq!(g.set_stage(QUEST, 10), repeat);
+        assert_eq!(g.is_dead(FormId::PLAYER_REF), repeat);
+    }
+}
+
+#[test]
+fn a_guests_repeatable_stage_hold_ends_on_load_or_leaving_the_lobby() {
+    let mut f = fixture();
+    f.data.quests.get_mut(&QUEST).unwrap().flags |= fnv_game::quest::ALLOW_REPEATED_STAGES;
+    let mut g = game(&f, true);
+    g.coop_guest = true;
+    assert!(g.set_stage(QUEST, 10));
+    g.resurrect_coop_player();
+    assert!(g.set_stage(QUEST, 10));
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut loaded = fnv_extender::restore(&f.data, world, GameConfig::default(), &g.snapshot()).unwrap();
+    loaded.set_coop_game(true);
+    assert!(loaded.set_stage(QUEST, 10));
+    assert!(loaded.is_dead(FormId::PLAYER_REF));
+    g.set_coop_game(false);
+    assert!(g.set_stage(QUEST, 10));
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_death.is_none());
+}
+
+#[test]
+fn a_finished_effect_stays_gone_after_revive() {
+    let f = fixture_of("scn SynthFuseScript\nint left\nBegin ScriptEffectFinish\nset left to 3\nplayer.KillActor\nEnd\n");
+    let mut g = game(&f, true);
+    let id = g.next_effect;
+    g.next_effect += 1;
+    let key = InstKey::Effect { id };
+    g.effects.push(fnv_game::game::ActiveEffect {
+        id, target: FormId(0x902), source: FormId(0x903), effect: FormId(0x904), index: 0,
+        magnitude: 1, duration: 1.0, elapsed: 1.0, permanent: false, caster: None,
+        script: Some(SCRIPT), change: None, usage: 0.0, worn: None, inactive: false, aid_state: Default::default(),
+    });
+    g.finish_effect(id, true);
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_death.as_ref().unwrap().instance.is_some());
+    assert!(!g.instances.contains_key(&key));
+    g.resurrect_coop_player();
+    assert!(!g.instances.contains_key(&key));
+    assert!(!g.scripted_holds.contains_key(&key));
+    assert!(!g.snapshot().instances.iter().any(|(k, _)| *k == key));
+}
+
+#[test]
+fn a_replacement_script_keeps_its_locals_but_the_quest_is_restored() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    let key = InstKey::Quest { quest: QUEST };
+    let inst = g.instances.get_mut(&key).unwrap();
+    inst.script = Some(FormId(0x905));
+    inst.vars.insert(1, Value::Num(8.0));
+    inst.run_last = Some(1.0);
+    g.resurrect_coop_player();
+    assert!(g.quest_state(QUEST).running);
+    assert_eq!(g.instances[&key].run_last, Some(1.0));
+    assert_eq!(left(&g), 8.0);
+    assert_eq!(var(&g, 3), 1.0);
+    assert!(!g.scripted_holds.contains_key(&key));
 }
 
 /// Only the killing script is held. An ordinary death and revive during that hold
@@ -505,6 +607,57 @@ fn play_until_dead(g: &mut Game<'_>) {
     panic!("the script did not kill the player");
 }
 
+#[test]
+fn revive_publishes_zero_for_a_quest_local_first_written_after_the_kill() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    let mut heard = g.story_view().vars;
+    assert_eq!(heard.get(&(QUEST, 3)), Some(&Value::Num(1.0)));
+    revive(&mut g);
+    let page = g.story_view().vars;
+    heard.extend(page.clone());
+    assert_eq!(heard.get(&(QUEST, 3)), Some(&Value::ZERO));
+    assert_eq!(heard, page, "an existing guest and a late joiner agree");
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let loaded = fnv_extender::restore(&f.data, world, GameConfig::default(), &g.snapshot()).unwrap();
+    assert_eq!(loaded.story_view().vars.get(&(QUEST, 3)), Some(&Value::ZERO));
+    assert!(loaded.scripted_holds.is_empty());
+}
+
+#[test]
+fn a_guest_reference_steps_the_saved_counter_independently_of_the_host() {
+    let f = fixture_of(&format!("{SOURCE}Begin OnActivate\nset SynthFuseQuest.left to SynthFuseQuest.left - 1\nEnd\n"));
+    let mut g = game(&f, true);
+    g.coop_guest = true;
+    g.coop_host_story.vars.insert((QUEST, 1), Value::Num(5.0));
+    play_to_the_blast(&mut g);
+    let reference = FormId(0x902);
+    let ctx = RunCtx { self_ref: Some(reference), ..Default::default() };
+    assert!(g.run_event(InstKey::Ref { reference }, SCRIPT, event::ON_ACTIVATE, None, ctx));
+    assert_eq!(left(&g), 4.0, "the live read used the host's five");
+    g.resurrect_coop_player();
+    assert_eq!(left(&g), 2.0, "the saved three was stepped down once");
+    assert_eq!(g.coop_host_story.vars[&(QUEST, 1)], Value::Num(5.0));
+}
+
+#[test]
+fn a_saved_integer_is_converted_after_the_step() {
+    for (start, op, live, restored) in [
+        (3, "- 0.5", 0.0, 2.0),
+        (i32::MAX, "+ 1", 1.0, f64::from(i32::MIN)),
+    ] {
+        let f = fixture_of(&SOURCE.replace("set left to 3", &format!("set left to {start}")));
+        let mut g = game(&f, true);
+        play_until_dead(&mut g);
+        assert_eq!(left(&g), 0.0);
+        g.run_source(&format!("set SynthFuseQuest.left to SynthFuseQuest.left {op}"), Default::default()).unwrap();
+        assert_eq!(left(&g), live);
+        g.resurrect_coop_player();
+        assert_eq!(left(&g), restored);
+    }
+}
+
 /// A stage and an objective set by others while the player is down stay; what the killing
 /// script did itself (its counter, its stopped quest) is still undone.
 #[test]
@@ -550,6 +703,38 @@ const WAITING: &str = "scn SynthFuseScript\nint left\nref who\nint done\nBegin G
 if SynthNear == 1 && done == 0\nset left to 3\nplayer.KillActor\nset done to 1\nset left to 0\n\
 set who to SynthFuseQuest\nSetStage SynthFuseQuest 20\nSetObjectiveDisplayed SynthFuseQuest 1 1\n\
 ScriptWait 4\nset left to 7\nSetStage SynthFuseQuest 30\nendif\nEnd\n";
+
+#[test]
+fn replacing_a_wait_transfers_ownership_in_both_orders() {
+    let f = fixture_of(&format!("{WAITING}Begin OnActivate\nScriptWait 1\nset left to 8\nEnd\n"));
+    let key = InstKey::Quest { quest: QUEST };
+    let ctx = RunCtx { quest: Some(QUEST), ..Default::default() };
+    let activate = |g: &mut Game<'_>| assert!(g.run_event(key, SCRIPT, event::ON_ACTIVATE, None, ctx));
+    let mut g = game(&f, true);
+    play_until_dead(&mut g);
+    activate(&mut g);
+    g.resurrect_coop_player();
+    assert!(g.jip.waits.contains_key(&key));
+    activate(&mut g);
+    assert_eq!(left(&g), 8.0);
+
+    let mut g = game(&f, true);
+    play_until_dead(&mut g);
+    activate(&mut g);
+    activate(&mut g);
+    g.resurrect_coop_player();
+    assert_eq!(left(&g), 8.0, "the event resumed while down and kept its write");
+
+    let mut g = game(&f, true);
+    activate(&mut g);
+    assert!(g.jip.waits.contains_key(&key));
+    play_until_dead(&mut g);
+    g.resurrect_coop_player();
+    assert!(!g.jip.waits.contains_key(&key));
+    g.world.set_global(NEAR, 0.0).unwrap();
+    play(&mut g, SCRIPTED_DEATH_HOLD + 4.0);
+    assert_eq!(left(&g), 3.0);
+}
 
 #[test]
 fn a_revive_during_the_scripts_wait_undoes_its_work_and_drops_the_rest() {
