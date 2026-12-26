@@ -2379,8 +2379,15 @@ impl<'a> Game<'a> {
     /// starts her lines to him, and without the hold walked back out under her exit
     /// patrol while they talked. A SayTo line to the player does not hold: Ringo walking
     /// on his package went on walking through one, observer check 218].
+    ///
+    /// Nor while its package has it charge ([`Game::package_charges`]), whichever of the
+    /// two it is: it shouts on the run and is in no talk. The other one still stands
+    /// [design, #9214: MQ01AmbushMutantREF (0x06020777, Tale of Two Wastelands) says one
+    /// line after another to the man it is sent to run at, so it was held for good and the
+    /// scene waited].
     pub fn in_say_to_between_actors(&self, actor: FormId) -> bool {
         self.awareness.state(actor) != crate::awareness::State::Combat
+            && !self.package_charges(actor)
             && self.speech.iter().any(|s| {
                 s.say_to
                     && s.conversation.is_none()
