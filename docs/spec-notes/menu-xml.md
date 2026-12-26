@@ -438,6 +438,14 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   (`fnv_ui::input::mark_clip_windows`, the private trait `_NVFClipWindow`): today the
   tutorial menu alone, while drawn from tiles. Off, every menu lays out and takes the
   pointer as before. Reading it everywhere is a follow-up, with the other menus' checks.
+  [design] In the HUD every `clipwindow` is read, by the rule observed below (a tile with
+  `clips` under it is cut to the window, a tile without is not), for the drawing and the
+  pointer alike: the engine marks each one (`_NVFClipWindowByClips`,
+  `tiles::layout::mark_hud_clip_windows`) when the HUD's tree changes shape, so a window a
+  script injects or a template makes later is read too, and the window's live `clipwindow`
+  still decides. Until #10007 only Modern Minimap's window had the mark (#7017), and a
+  turning picture under another mod's window was drawn past it. The stock HUD's files have
+  no `clipwindow`, so they are as before.
   - [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
     FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
     isolated staging copy, zero third-party mods] Under a `<clipwindow>1</clipwindow>`

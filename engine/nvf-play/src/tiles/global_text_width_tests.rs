@@ -165,3 +165,24 @@ fn explicit_globals_width_survives_later_font_and_text_changes() {
         assert_eq!(ui.get_float("StatsMenu/Modifier/x"), Some(100.0 - 2.0 * explicit_width));
     }
 }
+
+/// [design] `tiles::write` itself turns on a `clipwindow` a mod adds to the HUD (#10007), in
+/// a name of this test's own.
+#[test]
+fn write_marks_a_hud_clipwindow_a_mod_adds() {
+    let (mut app, _files) = globals_width_app();
+    app.update();
+    let window = {
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let ui = &mut script.rt.as_mut().unwrap().game.ui_tree;
+        assert!(ui.inject_text(&MemSource::default(), "HUDMainMenu", r#"<rect name="Dial"> <clipwindow> 1 </clipwindow> </rect>"#));
+        ui.find_tile("HUDMainMenu/Dial").unwrap()
+    };
+    let mark = |app: &App| {
+        let ui = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.ui_tree;
+        ui.tile(window).get(fnv_ui::input::CLIP_WINDOW_BY_CLIPS).cloned()
+    };
+    assert_eq!(mark(&app), None);
+    app.update();
+    assert_eq!(mark(&app), Some(Value::Num(1.0)));
+}

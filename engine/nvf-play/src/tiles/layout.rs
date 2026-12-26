@@ -280,6 +280,35 @@ pub(super) fn mark_zoom_scaled_texts(ui: &mut Ui, texts: &[TileId]) {
     }
 }
 
+/// Turn on, by the window rule, every `clipwindow` the HUD has: under one, a tile with a
+/// true `clips` is cut to the window and a tile without is not [observed: menu-xml.md
+/// §3.1.1, the original with three tiles of the probe's own under a `clipwindow` in
+/// `hud_main_menu.xml`]. The mark is `fnv_ui::input::CLIP_WINDOW_BY_CLIPS`, which the
+/// drawing and the pointer both read, and the window's live `clipwindow` still decides.
+/// `marked_at` is the tree and its shape at the last walk: while they stand this is one
+/// comparison a frame, and a walk writes only the windows that have no mark yet, so a
+/// window a script injects or a template makes later is found when it changes the shape
+/// [design: as `mark_zoom_scaled_texts` and `modern_minimap::mark_window`, an
+/// engine-written mark; the stock HUD's files have no `clipwindow`, menu-xml.md §3.1.1].
+pub(super) fn mark_hud_clip_windows(ui: &mut Ui, marked_at: &mut Option<(u64, u64)>) {
+    if *marked_at == Some((ui.instance_id(), ui.shape())) {
+        return;
+    }
+    let mark = fnv_ui::input::CLIP_WINDOW_BY_CLIPS;
+    let mut stack: Vec<TileId> = ui.menu(super::draw::HUD_MENU).into_iter().collect();
+    while let Some(t) = stack.pop() {
+        let tile = ui.tile(t);
+        if !tile.live {
+            continue;
+        }
+        stack.extend(tile.children.iter().copied());
+        if tile.get("clipwindow").is_some() && !tile.get(mark).is_some_and(Value::truthy) {
+            ui.set_trait(t, mark, Value::Num(1.0));
+        }
+    }
+    *marked_at = Some((ui.instance_id(), ui.shape()));
+}
+
 /// Resolve a marked text tile's scale from its zoom trait (100 = 1.0, non-positive or
 /// omitted = 1.0). Unmarked tiles return 1.0 whatever their zoom: stock text ignores
 /// zoom in the original (menu-xml.md T12e: the Hardcore HUD words at zoom 75 draw full
@@ -1249,6 +1278,93 @@ mod tests {
         let sub_items = layout_hud_overlay(&ui, child_root, &measure, false);
         assert_eq!(sub_items.len(), 1);
         assert_eq!(sub_items[0].alpha, 255.0);
+    }
+
+    /// [design] A HUD window in names and numbers of this test's own: a `clipwindow` 100 by 50
+    /// at (200, 100) over a picture three times its size with `clips`, a frame past its edges
+    /// without, and a second picture inside a rect of the window.
+    fn hud_window(extra: &str) -> (Ui, TileId) {
+        let (mut ui, root) = tree(r#"<menu name="HUDMainMenu"> <rect name="Stock"/> </menu>"#);
+        let added = format!(
+            r#"<rect name="Dial"> <x> 200 </x> <y> 100 </y> <width> 100 </width> <height> 50 </height> {extra}
+              <image name="Turning"> <target> 1 </target> <x> -100 </x> <y> -50 </y> <width> 300 </width> <height> 150 </height> <clips> 1 </clips> </image>
+              <image name="Frame"> <target> 1 </target> <x> -20 </x> <y> -20 </y> <width> 140 </width> <height> 90 </height> <depth> -1 </depth> </image>
+              <rect name="Hands"> <image name="Hand"> <x> 90 </x> <width> 40 </width> <height> 10 </height> <clips> 1 </clips> </image> </rect>
+            </rect>"#
+        );
+        assert!(ui.inject_text(&MemSource::default(), "HUDMainMenu", &added));
+        ui.update();
+        (ui, root)
+    }
+
+    fn hud_crops(ui: &Ui, root: TileId) -> Vec<(String, Option<Rect>)> {
+        let dial = ui.find_tile("HUDMainMenu/Dial").unwrap();
+        assert!(ui.mod_added_tiles(root).contains(&dial), "drawn as a mod's HUD tile");
+        layout_hud_overlay(ui, dial, &unmeasured, false).into_iter().map(|i| (ui.tile(i.tile).name.clone(), i.clip)).collect()
+    }
+
+    #[test]
+    fn a_hud_clipwindow_cuts_its_clips_tiles_and_not_the_others_in_the_drawing() {
+        let (mut ui, root) = hud_window("<clipwindow> 1 </clipwindow>");
+        let crop = |ui: &Ui, name: &str| hud_crops(ui, root).into_iter().find(|(n, _)| n == name).unwrap().1;
+        // Unmarked, as before: nothing cuts the turning picture.
+        assert_eq!(crop(&ui, "Turning"), None);
+        let mut at = None;
+        mark_hud_clip_windows(&mut ui, &mut at);
+        ui.update();
+        let window = Rect { left: 200.0, top: 100.0, width: 100.0, height: 50.0 };
+        assert_eq!(crop(&ui, "Turning"), Some(window), "`clips`: cut to the window");
+        assert_eq!(crop(&ui, "Hand"), Some(window), "`clips` further down too");
+        assert_eq!(crop(&ui, "Frame"), None, "no `clips`: whole");
+        // The window's own `clipwindow` still decides, as a file or a script sets it.
+        let dial = ui.find_tile("HUDMainMenu/Dial").unwrap();
+        ui.set_trait(dial, "clipwindow", Value::Num(0.0));
+        ui.update();
+        assert_eq!(crop(&ui, "Turning"), None);
+    }
+
+    #[test]
+    fn a_hud_clipwindow_cuts_its_clips_tiles_and_not_the_others_under_the_pointer() {
+        let (mut ui, root) = hud_window("<clipwindow> 1 </clipwindow>");
+        let under = |ui: &Ui, at| fnv_ui::input::hit(ui, &[root], at, &fnv_ui::input::no_measure).map(|h| ui.tile(h.tile).name.clone());
+        assert_eq!(under(&ui, (110.0, 60.0)).as_deref(), Some("Turning"), "unmarked, as before");
+        let mut at = None;
+        mark_hud_clip_windows(&mut ui, &mut at);
+        ui.update();
+        assert_eq!(under(&ui, (250.0, 125.0)).as_deref(), Some("Turning"), "inside the window");
+        assert_eq!(under(&ui, (110.0, 60.0)), None, "`clips`: cut outside the window");
+        assert_eq!(under(&ui, (190.0, 125.0)).as_deref(), Some("Frame"), "no `clips`: whole, past the window");
+    }
+
+    #[test]
+    fn hud_clip_windows_are_walked_once_a_shape_and_found_when_added_later() {
+        let (mut ui, root) = hud_window("");
+        let mark = fnv_ui::input::CLIP_WINDOW_BY_CLIPS;
+        let dial = ui.find_tile("HUDMainMenu/Dial").unwrap();
+        let mut at = None;
+        mark_hud_clip_windows(&mut ui, &mut at);
+        // No `clipwindow`: no mark, and the tree is as it was.
+        assert!(ui.tile(dial).get(mark).is_none() && ui.tile(root).get(mark).is_none());
+        assert_eq!(at, Some((ui.instance_id(), ui.shape())));
+        // A `clipwindow` a script writes later is a new trait, so a new shape: walked again.
+        ui.set_trait(dial, "clipwindow", Value::Num(1.0));
+        mark_hud_clip_windows(&mut ui, &mut at);
+        assert_eq!(ui.tile(dial).get(mark), Some(&Value::Num(1.0)));
+        // The same shape: not walked, so nothing is written.
+        let (shape, values) = (ui.shape(), ui.value_gen());
+        mark_hud_clip_windows(&mut ui, &mut at);
+        assert_eq!((ui.shape(), ui.value_gen()), (shape, values));
+        // A window a script adds later.
+        assert!(ui.inject_text(&MemSource::default(), "HUDMainMenu/Dial", r#"<rect name="Late"> <clipwindow> &true; </clipwindow> </rect>"#));
+        mark_hud_clip_windows(&mut ui, &mut at);
+        let late = ui.find_tile("HUDMainMenu/Dial/Late").unwrap();
+        assert_eq!(ui.tile(late).get(mark), Some(&Value::Num(1.0)));
+        // Another menu's window is not the HUD's.
+        let (mut other, menu) = tree(r#"<menu name="OtherMenu"> <rect name="Window"> <clipwindow> 1 </clipwindow> </rect> </menu>"#);
+        let shape = other.shape();
+        mark_hud_clip_windows(&mut other, &mut None);
+        assert_eq!(other.shape(), shape);
+        assert!(other.tile(other.find_tile("OtherMenu/Window").unwrap()).get(mark).is_none() && other.tile(menu).get(mark).is_none());
     }
 
     #[test]
