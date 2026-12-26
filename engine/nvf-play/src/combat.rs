@@ -157,6 +157,7 @@ use crate::sim::SimState;
 use crate::{space, PlaySet, PlayState, PlayWorld};
 
 pub(crate) mod hit_effects;
+mod live_settings;
 pub mod held_grenade_probe;
 mod projectile_launch;
 mod script_weapon_stats;
@@ -1725,6 +1726,11 @@ const AIM_REACH: f32 = 100_000.0;
 pub struct Combat {
     pub forms: CombatForms,
     pub rules: Rules,
+    /// The `World::settings_generation` `forms.settings` were read at (`live_settings`).
+    settings_at: Option<u64>,
+    /// Goes up when a game setting combat reads changed: what is kept from `forms.settings`
+    /// elsewhere (mines, dismemberment) is read again.
+    pub(crate) settings_revision: u64,
     pub tuning: CombatTuning,
     /// The weapon in use: the equipped one, else the Fists.
     weapon: Option<FormId>,
@@ -1935,11 +1941,13 @@ impl Combat {
     pub(crate) fn from_forms(forms: CombatForms) -> Self {
         let rules = Rules::from_forms(&forms);
         // A thrown grenade's restitution (combat-rules.md §5).
-        let grenade_restitution = forms.setting("fGrenadeRestitution").unwrap_or(CombatTuning::default().grenade_restitution);
+        let grenade_restitution = forms.setting(live_settings::GRENADE_RESTITUTION).unwrap_or(CombatTuning::default().grenade_restitution);
         let fists = forms.by_edid("Fists");
         Combat {
             forms,
             rules,
+            settings_at: None,
+            settings_revision: 0,
             tuning: CombatTuning {
                 grenade_restitution,
                 ..CombatTuning::default()
@@ -3030,6 +3038,10 @@ impl Plugin for CombatPlugin {
             // Last in the frame's play: the marks of this frame's shots, the hit effects the
             // scripts ended (#7899).
             .add_systems(Update, (draw_marks, watch_hit_effects).after(PlaySet::Sync).run_if(resource_exists::<Combat>))
+            // Before Activation, so the hits see what the console, a load or the last frame's
+            // scripts set; after Scripts, so the menus show this frame's.
+            .add_systems(Update, live_settings::sync.in_set(TakeScriptChanges::BeforeAttacks(Taken::Settings)).run_if(resource_exists::<Combat>))
+            .add_systems(Update, live_settings::sync.in_set(TakeScriptChanges::BeforeMenus(Taken::Settings)).run_if(resource_exists::<Combat>))
             // The frame a crossing's swap trades the physics worlds (end of PlaySet::Physics),
             // before the shots step in PlaySet::Activation (#5771). Its message registered here
             // too: apps built without the seamless plugin (tests) still run the system.
@@ -11255,6 +11267,8 @@ mod tests {
             let mut combat = Combat {
                 forms: CombatForms::default(),
                 rules: Rules::defaults(),
+                settings_at: None,
+                settings_revision: 0,
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),
                 blood_chance_logged: false,
@@ -11545,6 +11559,8 @@ mod tests {
             let combat = Combat {
                 forms,
                 rules: Rules::defaults(),
+                settings_at: None,
+                settings_revision: 0,
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),
                 blood_chance_logged: false,
@@ -11984,6 +12000,8 @@ mod tests {
             Combat {
                 forms,
                 rules: Rules::defaults(),
+                settings_at: None,
+                settings_revision: 0,
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),
                 blood_chance_logged: false,
@@ -12335,6 +12353,8 @@ mod tests {
             let combat = Combat {
                 forms: cforms,
                 rules: Rules::defaults(),
+                settings_at: None,
+                settings_revision: 0,
                 tuning: CombatTuning::default(),
                 blood_rng: SplitMix(6),
                 blood_chance_logged: false,
