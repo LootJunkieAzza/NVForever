@@ -46,6 +46,16 @@ impl BoundSurfaces {
         self.entries.is_empty()
     }
 
+    /// Whether a projected interface is on this surface.
+    pub(crate) fn contains(&self, entity: Entity) -> bool {
+        self.entries.contains_key(&entity)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_for_test(&mut self, entity: Entity) {
+        self.entries.insert(entity, BoundSurface { original: Handle::default(), owned: Handle::default(), image: Handle::default() });
+    }
+
     /// A native Pip-Boy menu taking this surface needs its underlying material as the restore
     /// target because a projection can be withdrawn while the menu is up.
     pub(crate) fn underlying_material(&self, entity: Entity, current: &Handle<NifMaterial>) -> Option<Handle<NifMaterial>> {
