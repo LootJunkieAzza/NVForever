@@ -481,3 +481,31 @@ No texts are printed.
   Pip-Boy's order of stations, what it plays out of range and in a static band, and
   whether Black Mountain Radio is received at Goodsprings; what a second
   StartRadioConversation does while a conversation plays.
+
+## 12. Dead Money's collar and its speakers (#8275)
+
+A radio or speaker sets the collar off by its own script, not by the radio's range or its
+sound's reach.
+
+- **The range** belongs to the base: 512 units for the radios (`NVDLC01Radio`, the ham
+  radios), 768 for the speakers (`NVDLC01SpeakerINV`, `NVDLC01SpeakerINVOff`,
+  `NVDLC01SpeakerDest`) [observed: DeadMoney.esm SCPT `01006E8E`]. The player is in range
+  while GetDistance from the reference to them is at most that: a distance in three
+  dimensions between the two references' positions, the same going in and coming out
+  [observed in the original: job `o45o_collar_range_8275`, NVDLC01Suites, 8-unit steps:
+  radio `0100A826` in at 508.0 and 512.0, out at 516 and 520; speaker `0100A844` in at
+  764.9, out at 768.9; at 400 to the side, 300 up or down is in and 400 is out].
+- **The count**: a reference that the player comes in range of adds one to the collar
+  quest's `iNumRadii`, and takes it off when they leave its range. While the count is
+  above 0 a timer runs, 10 s (15 s with Christine), each gap between beeps 0.9 of the one
+  before, and at its end the collar goes off; at 0 the timer starts over. So the beeps get
+  faster with time in range, not with nearness [observed: SCPT `01006E92` and the globals'
+  values, same job].
+- **Ours** gives the same edges on a made-up speaker (`speaker_radius.rs`). The two
+  references of the job are measured in game by the smoke test `dead-money-collar-radius`.
+- **Leaving by a door in range** [open]: the script runs only while its reference's cell is
+  loaded, so in ours a player who goes through a door (or is moved) inside a radius stays
+  counted, and the collar goes on beeping in the next place with no speaker near
+  [observed in ours for a MoveTo: mq-walkthrough-2026-10-27.md §8]. That would sound like
+  a range that is too wide [hypothesis]. What the original does then is not known: observer check
+  8275-collar-count-through-a-door.

@@ -191,6 +191,7 @@ mod showoff_on_add;
 mod showoff_quest_imod_events;
 mod softlock;
 mod spawn_placeholders;
+mod speaker_radius;
 mod source_metadata;
 mod spell_alch_mgef_overrides;
 mod script_profile;
