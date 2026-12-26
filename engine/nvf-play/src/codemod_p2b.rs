@@ -424,7 +424,6 @@ impl DynamicInputRegistry {
         &self.events
     }
 
-    /// Snapshot all currently registered action states `(pressed, just_pressed, just_released)`.
     /// Read every game control this frame (`game-controls.state`, #8650): nothing is
     /// pressed while mod input is not allowed (out of play, unfocused), as with actions.
     pub fn snapshot_controls(&mut self, allowed: bool, mut pressed: impl FnMut(Control) -> bool) {
@@ -449,6 +448,7 @@ impl DynamicInputRegistry {
         self.controls.clone()
     }
 
+    /// Snapshot all currently registered action states `(pressed, just_pressed, just_released)`.
     pub fn snapshot_action_states(&self) -> BTreeMap<String, (bool, bool, bool)> {
         self.actions
             .iter()
