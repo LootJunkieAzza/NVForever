@@ -3,12 +3,13 @@
 Priority: P2
 Needs: the original with "Fixed ESMs" as its masters (FalloutNV.esm to LonesomeRoad.esm, Lonesome
 Road loaded last), unattended; no TTW
-Spec: #3199, [dialogue.md](../../spec-notes/dialogue.md) ง4 rule 2
+Spec: #3199, [dialogue.md](../../spec-notes/dialogue.md) ยง4 rule 2
 
 Between quests of equal priority the one listed first in the topic's quest list (the DIAL
 record's QSTI entries) speaks [observed]. NVForever reads the winning record's list, then
-adds the quests only earlier plugins list [hypothesis]. Every pair measured so far comes
-out the same in every plugin's list.
+adds the quests only earlier plugins list [hypothesis]. On every pair measured so far the
+first and the last plugin's lists agree. House's panel on TTW (job
+p81a_house_at_the_dam_ttw_3199, 2026-12-26) adds only that lists between them do not decide.
 
 "Fixed ESMs" has a pair that does not [observed: records]: in GREETING, FalloutNV.esm and
 OldWorldBlues.esm list VDialogueVickyVance before VHDLegionBattle; DeadMoney.esm,
