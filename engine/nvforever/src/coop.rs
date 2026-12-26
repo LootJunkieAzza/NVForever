@@ -1393,7 +1393,7 @@ impl Coop {
         self.host_options = o;
         match connect::network_side(&service, connect::online_port(), &self.name, &self.host_options, &self.place, self.friendly_fire) {
             Ok((transport, admission, control)) => {
-                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission)) {
+                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission, &self.host_options.password)) {
                     self.control = Some(control);
                     self.online_pending = true;
                     self.code = None;
@@ -2953,6 +2953,13 @@ fn take_events(
             Event::Refused => {
                 notes.push(tr("The host's game is full").into());
                 refusal = Some(nvf_coop::join_error::JoinError::lobby_full());
+            }
+            Event::WrongPassword => {
+                notes.push(tr("Wrong password for this lobby").into());
+                refusal = Some(nvf_coop::join_error::JoinError::auth_or_code(
+                    nvf_coop::join_error::AuthOrCodeKind::WrongPassword,
+                    tr("Wrong password for this lobby."),
+                ));
             }
             Event::Incompatible(reason) => {
                 let host_build = coop.link.as_ref().and_then(Link::host_build);

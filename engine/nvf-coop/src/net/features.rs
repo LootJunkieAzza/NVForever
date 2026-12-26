@@ -46,6 +46,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         ACTS => Some("Attack and Reload Animations"),
         6661 => Some("Code Mod Sync"),
         7447 => Some("Shared Faction Standing"),
+        7452 => Some("Lobby Password"),
         7518 => Some("Party Force Greet"),
         7747 => Some("Revive Prompt"),
         ITEM_USE => Some("Item Use Animations"),

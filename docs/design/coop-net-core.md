@@ -61,6 +61,17 @@ before accepting gameplay. A lost Welcome is retried via Hello. A mismatch
 uses kind 41, refusal proof and u32 reason (zero for core, otherwise feature
 ID), without allocating a slot. Full and banned remain separate outcomes.
 
+Required feature 7452 revision 1 keeps family 256 and the Hello layout.
+After admission and feature selection, a password-protected host sends
+PasswordRequest (kind 43, u64 refusal proof) before assigning or reusing a
+slot. The guest verifies the host and sends PasswordReply (kind 44, the Hello
+body followed by a u64 password proof keyed by the guest token). The host
+checks admission and the offer again, so it stores no pending join. A wrong
+or empty password gets WrongPassword (kind 42, u64 refusal proof). The guest
+verifies that refusal and stops joining. Lost packets retry via Hello.
+Only the split-screen player authenticated by the local admission secret
+skips this exchange. Network joins from loopback still need the password.
+
 ## What it does
 
 - A host opens a lobby and up to five guests join it (`net::MAX_GUESTS`).

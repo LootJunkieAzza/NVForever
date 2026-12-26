@@ -13,7 +13,7 @@
 //!   it is dropped. The reliable stream's items have one per guest and item kind, for
 //!   the kinds that have a rate ([`Guard::admit_item`]; kept until the guest says Hello
 //!   again or leaves).
-//! - **Host-only messages** (Welcome, Full, Who, Names, and the world's: Npcs, Lines,
+//! - **Host-only messages** (Welcome, Full, WrongPassword, Who, Names, and the world's: Npcs, Lines,
 //!   Presence, Wear, Clock, Scene, Actors) from a guest are dropped.
 //! - **Hello**: the name keeps its printable characters only, cut to
 //!   [`crate::net::NAME_MAX`] bytes. (The lobby's proof is the session's
@@ -512,7 +512,7 @@ impl Guard {
             return Err(Reason::Rate);
         }
         match msg {
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Restarting | Msg::RewardEarly(_) | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::Welcome { .. } | Msg::PasswordRequest { .. } | Msg::WrongPassword { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Restarting | Msg::RewardEarly(_) | Msg::Names { .. } => Err(Reason::HostOnly),
             Msg::JoinDiag(crate::net::DiagPacket::ProfileReq { .. }) => Ok(None),
             Msg::JoinDiag(_) => Err(Reason::HostOnly),
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } | Msg::Sneak(_) | Msg::Stealth(_) | Msg::OutCold(_) => Err(Reason::HostOnly),
@@ -523,7 +523,7 @@ impl Guard {
             Msg::ReviveAnswer { answer, .. } => bounded(*answer <= revive_answer::MAX),
             // Their checks are the world's rules (`crate::world`).
             Msg::Hit { .. } | Msg::Unlock { .. } | Msg::Lockout { .. } | Msg::Door { .. } => Ok(None),
-            Msg::Hello { name, .. } => {
+            Msg::Hello { name, .. } | Msg::PasswordReply { name, .. } => {
                 *name = clean_name(name);
                 Ok(None)
             }
@@ -1146,11 +1146,11 @@ mod tests {
     fn messages_only_the_host_sends_are_dropped() {
         let mut g = Guard::default();
         let now = Instant::now();
-        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }, Msg::Stealth(Default::default())] {
+        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::PasswordRequest { proof: 0 }, Msg::WrongPassword { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }, Msg::Stealth(Default::default())] {
             assert_eq!(check(&mut g, &mut msg, now), refused(Reason::HostOnly), "{msg:?}");
         }
-        assert_eq!(g.bad(1), 5);
-        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 5);
+        assert_eq!(g.bad(1), 7);
+        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 7);
         for mut msg in [Msg::Ping, Msg::Bye { id: 1 }] {
             assert_eq!(check(&mut g, &mut msg, now), Verdict::Accept);
         }
