@@ -709,6 +709,14 @@ pub fn engine_menu_opened_in_world(script: Option<&mut ScriptState>, sim: Option
     }
 }
 
+/// The engine shows a container menu the scripts have open already
+/// (`Game::open_held_container`): only the container's OnOpen is left to queue.
+pub fn container_opened(script: Option<&mut ScriptState>, mode: Mode) {
+    if let (Some(rt), Mode::Container(c)) = (script.and_then(|s| s.rt.as_mut()), mode) {
+        rt.game.queue_ref_event(c, event::ON_OPEN, Some(FormId::PLAYER_REF));
+    }
+}
+
 /// The container or inventory menu closed (menu.rs): `Game::close_menu` when it is still
 /// the runtime's open menu (the Pip-Boy by any of its page codes; a message box shown
 /// meanwhile then opens), or forgotten when it waits under the tutorial menu
