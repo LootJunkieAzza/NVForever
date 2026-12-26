@@ -483,7 +483,7 @@ fn glow(
         // A shape only part of which is the part's (a body under several parts): its
         // share, in white, from the mesh as it is drawn now where the main world still
         // holds it, else from its first one.
-        let base: Mesh = drawn.and_then(|d| meshes.get(&d.0)).filter(|m| m.try_indices().is_ok()).cloned().unwrap_or_else(|| (*shape.cpu).clone());
+        let base: Mesh = drawn.and_then(|d| meshes.get(&d.0)).filter(|m| m.try_indices().is_ok()).cloned().unwrap_or_else(|| shape.mesh().into_owned());
         let all = mesh_indices(&base);
         let vertices = base.count_vertices();
         let (kept, share) = match (&part, skin_weights(&base)) {
