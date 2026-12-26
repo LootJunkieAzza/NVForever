@@ -1360,6 +1360,23 @@ fn companion_fixture() -> Fixture {
 }
 
 #[test]
+fn a_direct_party_pick_pays_with_the_guests_items() {
+    let mut f = companion_fixture();
+    let payment = f.data.infos.get_mut(&FormId(I_DELIVER)).unwrap().end.take();
+    f.data.infos.get_mut(&FormId(I_HIRE)).unwrap().begin = payment;
+    let (mut host, hirer, _) = host_with_two_guests(&f);
+    host.world.add_item(FormId::PLAYER_REF, FormId(KEY), 1).unwrap();
+    let r = open(&mut host, hirer, &[(KEY, 1)]);
+    let at = choices(&r).iter().position(|i| *i == FormId(I_HIRE)).unwrap();
+    let mut reply = host.party_pick(1, Some(hirer), &items(&[(KEY, 1)]), at, FormId(I_HIRE));
+    assert_eq!(host.coop_party.leader_of(clerk()), Some(HIRER));
+    assert_eq!(count(&mut host, FormId::PLAYER_REF, KEY), 1);
+    assert_eq!(count(&mut host, FormId::PLAYER_REF, CASH), 0);
+    reply.items.sort();
+    assert_eq!(reply.items, [(FormId(KEY), -1), (FormId(CASH), 50)]);
+}
+
+#[test]
 fn a_companion_hired_in_party_mode_joins_the_guest_and_stays_friendly_to_every_player() {
     let f = companion_fixture();
     let (mut host, hirer, other) = host_with_two_guests(&f);

@@ -1117,7 +1117,7 @@ impl Game<'_> {
         };
         let actor = talk.conv.actor;
         // A companion's own hire or fire line is the guest's, not the host's (module notes).
-        if let Some(r) = self.party_companion_pick(guest, at, talk.speaker, info) {
+        if let Some(r) = self.party_companion_pick(guest, at, items, talk.speaker, info) {
             return r;
         }
         let before = talk.conv.lines;
@@ -1226,19 +1226,22 @@ impl Game<'_> {
     /// line ends the talk without Party mode; refused, the talk stays and the line is left
     /// out. A guest whose character the host does not know is refused: the line is never
     /// run as the host's.
-    fn party_companion_pick(&mut self, guest: u8, at: Option<FormId>, speaker: FormId, info: FormId) -> Option<Reply> {
+    fn party_companion_pick(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, speaker: FormId, info: FormId) -> Option<Reply> {
         self.coop_companion_lines().lines.get(&info)?;
         let name = self.data.name(speaker);
         let Some(leader) = self.party_leader(at) else {
             tracing::info!("party mode: guest {guest} picked {name}'s companion line {info}, but no character is known for its actor {at:?}: refused");
             return Some(Reply::refused(Refusal::NotAvailable));
         };
-        match self.coop_companion_line(leader, speaker, info) {
+        self.party.acting_at = at;
+        let (result, _, changes) = self.party_swap(guest, items, None, |g| g.coop_companion_line(leader, speaker, info));
+        self.party.acting_at = None;
+        match result {
             Ok(joined) => {
                 self.party.talks.remove(&guest);
                 let what = if joined { "joins" } else { "leaves" };
                 tracing::info!("party mode: guest {guest} picked {name}'s companion line {info}: {name} {what} its party");
-                Some(Reply { lines: Vec::new(), then: Then::Ended, items: Vec::new() })
+                Some(Reply { lines: Vec::new(), then: Then::Ended, items: changes })
             }
             Err(why) => {
                 tracing::info!("party mode: guest {guest} picked {name}'s companion line {info}: refused ({why})");
