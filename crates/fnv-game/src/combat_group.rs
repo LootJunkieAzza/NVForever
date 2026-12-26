@@ -28,7 +28,9 @@
 //! On top, NVForever's own design [design]:
 //! - an actor that **notices** a hostile (Normal → Alert) alarms its allies near it too,
 //!   so a camp wakes as one (the owner's list 2: "alerting their friends when they sense
-//!   an enemy presence");
+//!   an enemy presence"). It reaches as far as the combat alarm ([`Game::alarm_reach`]);
+//!   whether the original's does, or whether one that only notices calls at all, was not
+//!   measured (#8021);
 //! - an actor whose current package skips Fallout behaviour without Observe Combat
 //!   Behavior takes no alarm [observed: HELIOS One's stasis protectrons on
 //!   ProtectronNotActive stay on their pods while one of them fights, #1977];
@@ -268,13 +270,29 @@ impl GroupSettings {
     }
 }
 
-/// Allies within this distance of an actor that starts fighting or notices a hostile hear
-/// its alarm, game units [design: the wiki gives none. Half a cell (2,048) until the
-/// owner's playtest list 5 item 31, a whole cell (4,096) until #972; now the farthest
-/// pair of combat allies the original listed in the Goodsprings gunfight, 9,026 units
-/// (median 1,044, 95th percentile 4,864) [observed: observer-jip-audit-2026-10-25.md
-/// §3.5], rounded up to a quarter cell; docs/spec-notes/combat-groups.md §1].
-pub const ALARM_RADIUS: f32 = 9216.0;
+/// How far an actor's alarm reaches outdoors, game units, from the actor that sends it
+/// [observed: capture jobs `p53A_alarm_reach_8021` and `p53B_alarm_pinned_8021`,
+/// 2026-12-24, docs/spec-notes/combat-groups.md §1: a lone comrade joined in all 10 trials
+/// from 2,000 to 3,000 units, in 4 of 9 from 3,200 to 3,600, in none while it stood 4,000
+/// or more away; design: one sharp distance, the farthest at which all came].
+pub const ALARM_REACH_EXTERIOR: f32 = 3000.0;
+
+/// How far it reaches in an interior [observed: capture jobs `p53C_indoors_8021_9443` and
+/// `p53D_indoor_reach_8021`, 2026-12-24, combat-groups.md §1: comrades joined from about
+/// 1,000 to 1,640 units, none of 9 from 1,750 to 4,110; design: one sharp distance between
+/// the 1,390 at which all came and the 1,640 of a single trial].
+pub const ALARM_REACH_INTERIOR: f32 = 1500.0;
+
+/// The reach the combat alarm had until #8021, game units, kept for what is not the combat
+/// alarm: the foes a teammate takes up against (`Game::teammates_assist`, #3456), an Evil
+/// faction's area (`crate::provocation`, the owner's decision on #1538) and how near an
+/// actor in a fight beside the player holds the level-up menu (`Game::in_players_fight`,
+/// #9444). [design: the farthest pair of combat allies the
+/// original listed in the Goodsprings gunfight, 9,026 units (median 1,044, 95th
+/// percentile 4,864) [observed: observer-jip-audit-2026-10-25.md §3.5], rounded up to a
+/// quarter cell. That measures who was in one combat group, not how far one alarm
+/// carries; docs/spec-notes/combat-groups.md §1]
+pub const FAR_ALARM_RADIUS: f32 = 9216.0;
 
 /// The groups' state: strengths, posts, flights, boosts, searches done. Not saved
 /// (fights are not saved).
@@ -437,6 +455,18 @@ impl Game<'_> {
                 self.awareness.tactics.settings = Some(s);
                 s
             }
+        }
+    }
+
+    /// How far `actor`'s alarm reaches from where it stands, game units (#8021):
+    /// [`ALARM_REACH_INTERIOR`] in an interior, [`ALARM_REACH_EXTERIOR`] outdoors or where
+    /// its cell is not known. The same for one that starts fighting (measured) and one that
+    /// only notices a hostile [design: the latter was not measured].
+    pub fn alarm_reach(&self, actor: FormId) -> f32 {
+        if self.cell_of(actor).is_none_or(|c| crate::functions::fo3::exterior(self, c)) {
+            ALARM_REACH_EXTERIOR
+        } else {
+            ALARM_REACH_INTERIOR
         }
     }
 
@@ -784,8 +814,8 @@ impl Game<'_> {
 
     /// After a round of measurements and [`Game::settle_awareness`]: every actor that
     /// started fighting (→ Combat) or noticed a hostile (Normal → Alert) since the
-    /// engine last took the changes alarms its comrades within [`ALARM_RADIUS`] (module
-    /// notes): those measured in this round (`near`: drawn, in the high process) and the
+    /// engine last took the changes alarms its comrades within [`Game::alarm_reach`]
+    /// (module notes): those measured in this round (`near`: drawn, in the high process) and the
     /// other actors of the loaded cells (`alarm_hearers`). The alarm names the
     /// first of the foe's side to start ([`Game::first_starter`]). An alarm passed on by
     /// an ally is not passed on again. Returns how many were alarmed.
@@ -843,8 +873,9 @@ impl Game<'_> {
                     continue;
                 }
             }
+            let reach = self.alarm_reach(c.actor);
             for (&receiver, &where_) in &hearers {
-                if receiver == c.actor || receiver == about || receiver == FormId::PLAYER_REF || (where_[0] - from[0]).hypot(where_[1] - from[1]) > ALARM_RADIUS {
+                if receiver == c.actor || receiver == about || receiver == FormId::PLAYER_REF || (where_[0] - from[0]).hypot(where_[1] - from[1]) > reach {
                     continue;
                 }
                 if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) || self.is_frenzied(receiver) {

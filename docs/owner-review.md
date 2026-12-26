@@ -24,6 +24,15 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 1: felt in every fight or every session
 
+- **Should an enemy that only notices you call others as far as one that fights (#8021)?**
+  The combat alarm now reaches as far as measured in the original, 3,000 units outdoors and
+  1,500 indoors [observed: 2026-12-24], where it was 9,216. Indoors that is less than your
+  playtest list 5 item 31 set (4,096); your ruling of 2026-12-16 allowed that once measured.
+  Not measured: whether an enemy that only notices the player calls anyone. Your list 2 asked
+  for it ("alert their friends"), so it stays, at the same distances [design]. Options: (a) as
+  built until observer check 8021-does-noticing-call-others is answered; (b) hold the whole
+  change until then, as you ruled on 2026-12-15; (c) no call on noticing
+  ([combat groups](spec-notes/combat-groups.md) §1).
 - **A melee creature barely faster than you cannot keep hitting you when you back away
   (#3256).** [observed: runs on the Searchlight Airport runway, main 069ef9bde,
   2026-11-21, the player backing away at a run for 12 s, 20,000 health, no god mode]
@@ -38,15 +47,18 @@ the bullet and note the ruling in the spec it links to.
   ordinary blow; (c) leave it, if the original is the same. Observer check 253 asks the
   original. Until you rule, nothing changes
   ([combat rules](spec-notes/combat-rules.md), "Knockback").
-- **How often should creatures and melee fighters strike (#9452, #6083)?** Measured in the
-  original against a player standing still [observed: campaign `creature_blows`,
-  2026-12-24]: a mole rat every 3.4 s, a gecko 2.6 s, a radscorpion 2.4 s, a super mutant
-  with a sledge 2.2 s, a deathclaw 1.6 s, with uneven pauses. Ours: 1.2, 0.7, 1.5, 1.2 and
-  1.5 s. Each blow does the same damage as in the original, so a mole rat hurts you 2.4
-  times and a gecko 2.6 times as fast. Options: (a) the original's pace per creature; (b) the
-  recovery after a run of blows in PR #7297, whose mutant struck every 2.2 to 2.4 s;
-  (c) leave it. Until you rule, nothing changes ([combat rules](spec-notes/combat-rules.md)
-  §10.2).
+- **How fast should melee fighters strike after a run of blows (#6083, #9452)?** Your ruling
+  of 2026-12-11 was to match the original, then read as 1.9 s for the super mutant (8 blows,
+  one fight, a sledgehammer). A longer measurement since, three fights of 60 s against a
+  player standing still, gives a super mutant with a super sledge 2.2 s in the median, uneven
+  [observed: campaign `creature_blows`, 2026-12-24]. Built now: after a blow, or a combo of up
+  to 3, each melee fighter lets its swing play out and waits its combat style's Hold Timer
+  [design]; the super-sledge mutant's runs then begin 2.2 to 2.4 s apart [observed in
+  NVForever, 2026-12-10], as in the longer measurement. Options: (a) as built; (b) 1.9 s, the
+  shorter one. Still open after either: in the original a mole rat strikes every 3.4 s, a
+  gecko 2.6 s, a radscorpion 2.4 s, and what sets those pauses is not known; the rule brings
+  creatures nearer but was not fitted to them, and their pace with it has not been measured
+  ([combat AI](design/combat-ai.md) §15.1, [combat rules](spec-notes/combat-rules.md) §10.2).
 - **Should hits on a foe already fighting you stop being sneak criticals for 10 s after it
   last detected you (#9215)?** Your rule of 2026-10-25, "all unseen hits from a sneaking
   player are criticals", stands and nothing about it changed: a foe that turns its back in

@@ -446,8 +446,8 @@ on the player as soon as the player attacks one. Built as `Game::evil_area_alert
 - **The area**: the loaded cells. Indoors the victim's own cell (Vault 3 is three
   interior cells, Vault3a Recreation Area, Vault3b Living Quarters, Vault3c Maintenance
   Wing [observed: `fnvtool world cells`], and only the one the player is in is loaded);
-  outdoors the exterior within the alarm radius (9,216 units, combat-groups.md §1) of
-  the victim.
+  outdoors the exterior within `FAR_ALARM_RADIUS` (9,216 units, the combat alarm's reach
+  before #8021, combat-groups.md §1) of the victim.
 - **What they do**: each holds a grudge against the player (`Assist`) and gets an alarm
   at the player's position (`Cause::Ally`), as an assisting ally does (§10.3), so it is
   Alert at once and fights when it detects the player:
@@ -885,8 +885,9 @@ out, and with no other the comrades are called [design]. An actor that
 **noticed** a hostile (Normal → Alert) alarms them too [design: the owner's "alerting
 their friends when they sense an enemy presence"]. Who hears it: the actors measured in
 that round (drawn, near the player) and the other actors of the loaded cells, within
-`ALARM_RADIUS` (9,216 units [design on the original's farthest combat allies, 9,026];
-2,048 until the owner's playtest list 5 item 31, 4,096 until #972), that are
+`Game::alarm_reach` of the sender: 3,000 units outdoors, 1,500 indoors [observed: where the
+original's comrades joined a fight, 2026-12-24, #8021; design: the same for one that only
+notices]; 9,216 units until #8021 (combat-groups.md §1), that are
 its own kind (§12.4) or an ally or friend whose Assistance helps it; never against their
 own ally or friend. Its own kind that never starts a fight and helps nobody (Aggression
 Unaggressive, Assistance Helps Nobody) does not hear it: it fights only for itself
@@ -1760,9 +1761,9 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
 - **The original's pace** [observed: campaign `creature_blows`, 2026-12-24, #9452; table in
   combat-rules.md §10.2]: against a player standing still, medians of 1.6 s (cazador,
   deathclaw) to 3.4 s (mole rat) between a creature's blows, a sledgehammer mutant 2.2 s,
-  with pauses that vary from blow to blow. Ours is the 1.2 s timer or the clip, so the
-  mole rat, the rat, the gecko and the mutant land 1.7 to 2.7 times the blows a second. Whether
-  to follow the original is the owner's call (docs/owner-review.md; #6083, #7297).
+  with pauses that vary from blow to blow. Ours was the 1.2 s timer or the clip, so the
+  mole rat, the rat, the gecko and the mutant landed 1.7 to 2.7 times the blows a second; now a
+  recovery follows each run of blows (§15.1).
 - **Variants**: each swing takes its `_a` or `_b` clip by a roll of its own (as the
   player's, `fnv_combat::melee::swing_stem`), on a random sequence of its own so other
   fights roll as before.
@@ -1782,6 +1783,50 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
 - Checks: unit tests in `npc_combat.rs` (the combo window, people's power attacks) and `attack_anims.rs` (a
   creature's chained clip first); smoke scenario `combat-melee-combo` (the `combat-block`
   fist fight: blows go on combos, `attackleft` clips play).
+
+### 15.1 The recovery after a run of blows (#6083, player report)
+
+A player found melee enemies relentless: a melee super mutant with a Super Sledge swung
+14 times 1.14-1.35 s apart, never holding back while in reach [observed: player report
+R-6U2SY7BV, 0.9.1, quoted in #6083]. The cause: every fighter in reach made the melee
+decision each 1.2 s (÷ attack speed; a creature's at its clip's key or end), and the
+Hold Timer came only after a failed attack roll. CSSupermutantMelee and CSDeathclaw have
+Attack 100 % [observed: FalloutNV.esm, `fnvtool esm decode`], so with the skill modifier
+the roll never fails; CSNVGecko's 60 % (+5 hand to hand, + the skill modifier) seldom does,
+and its Hold Timer is 0.1-0.35 s.
+
+Now [design; combat is not a parity target, combat.md]: after a **run of blows** (a blow,
+or a combo of up to `MAX_COMBO_BLOWS`, 3) the fighter **recovers** for a time drawn from
+its own style's Hold Timer before its next melee decision (`npc_combat::owes_recovery`,
+`hold_seconds`). The recovery is a hold: in reach it makes the maneuver decision (§17.1:
+a dodge or an idle, by the style's dodge chance), and the attack chance (§10.4) is rolled
+after it as before; out of reach (a chase) it runs at once, so a chase counts towards it.
+A blow decided in its clip's `a:` window still goes on the combo without one, and is never
+a power attack (`in_combo_window`; a power attack cut in at the key began a new run
+without a recovery); a hold, a block or a recoil clears it. The recovery begins once the
+swing has played out (`swing_rest`: the rest of its clip, and at least the base 1.2 s ÷
+attack speed), so a run cut off at a creature's early `a:` key (a gecko's at about 0.5 s)
+does not recover from mid-swing; a hold decided in the window (a failed attack roll) ends
+the run the same way, after the swing. So the pace comes from the records: a super mutant (Hold
+0.5-0.75) begins a new run once its 1.65 s swing has played out plus 0.5-0.75 s, 2.2-2.4 s after its last blow [observed: smoke melee-pace-recovery, CrSuperMutant3MeleeA, 2026-12-10]; a deathclaw
+(0.2-0.4) its clip's end plus 0.2-0.4 s; a gecko (0.1-0.35, a quick biter by its data);
+a molerat (0.5-2.0, attack 40 %) much slower. The original's pause after a radscorpion's
+attack (observer check 244: 0.1-2.1 s after its follow-through) fits a Hold-Timer pause
+[hypothesis].
+
+Against the original (the owner's ruling of 2026-12-11: match it): a super mutant with a
+super sledge struck every 2.24 s in the median, 1.64 to 6.81, over three fights of 60 s
+[observed: campaign `creature_blows`, 2026-12-24, combat-rules.md §10.2]; the smoke
+scenario's mutant is the same base. An earlier single fight of 8 blows with a sledgehammer
+gave 1.87 s [observed: campaign `o38_melee_pace`, 2026-12-11, observer check
+6083-melee-attack-pace]; the 1.9 s of the ruling is that one. Whether the weapon or the
+short run makes the difference is not known. The original's long pauses, and the mole rat's
+and the gecko's slow pace, are not reproduced: what sets them was not found.
+
+Log: `npc combat: … recovers from its blows for … s after its swing's last … s`, the swing line's `…; N s
+after its last blow`, and the summary `npc melee pace: N blows began a new run (median …,
+least …), M went on a combo (…); K recoveries after a run of blows`. Smoke scenario
+`melee-pace-recovery` (a super mutant on a standing god-mode player) and `melee-pace-recovery-gecko`.
 
 ## 16. A gun's reach and the distance it fights from (owner request 2026-10-18)
 
@@ -2403,6 +2448,22 @@ bloatfly and protectron folders also keep stance clips there.
   holds for every Melee Only creature is a [hypothesis]. Other styles are left out:
   Securitrons and holograms (Ranged Only) can never carry rounds for their guns, and do
   fire them.
+- **The combat style's Max Range multiplier** (#7143): a gun's Max Range in this choice is
+  multiplied by its style's Ranged Weapon Max Range Mult, as the reach it fires and closes
+  in by already was (§16) [documented: GECK wiki Combat Style], not for a Range - Fixed
+  weapon. Before, a style that shortens the ranges could choose a launcher where it then
+  held its fire. The Min Range multiplier is left out [design]. A creature without its
+  weapons' stances (`npc_combat::embedded_gun`) chooses by the same rule instead of taking
+  its first gun.
+- **A gun that lobs its rounds gives way to one that shoots straight** (#7143,
+  `body_weapon::Arm::lobs`: gravity bends its projectile, the test of "An NPC's lobbed shot"):
+  it is chosen only for a target no straight-shooting gun suits, put away as soon as one does,
+  and takes no turns with it. So a Securitron Mk I launches grenades from beyond its submachine
+  gun's reach and then keeps to that gun, as the original's did [observed: observer check
+  7143-securitron-mk1-grenade-launcher]; missiles, which fly straight, still take turns with a
+  second gun. That the lobbed flight is what the original goes by is a [hypothesis]. How
+  this stands against the securitrons watched in the original, and the row it misses:
+  spec-notes/creature-weapon-list.md §5.
 - **A gun suits no target within its own blast** [design, #1621]: a gun whose projectile
   explodes counts its explosion radius as one more Min Range (a fresh choice wants the
   target 15 % beyond it, the arm in use keeps to the radius itself), unless the

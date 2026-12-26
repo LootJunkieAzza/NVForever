@@ -2212,7 +2212,7 @@ impl Game<'_> {
     /// the player ([`Game::hunts_player`]), or it is in the fight without having the
     /// player on its lists ([`Game::in_fight_beside_player`]) and would attack the player
     /// at its last settle, takes part, is not with the player, and stands within
-    /// [`crate::combat_group::ALARM_RADIUS`] of the player where its fight can reach it
+    /// [`crate::combat_group::FAR_ALARM_RADIUS`] of the player where its fight can reach it
     /// [design, #9444: the owner's rule of 2026-10-16, no level-up menu until the player
     /// is out of combat and nobody looks for them; when one enemy dies, the next holds
     /// the menu whomever of the player's side it was called about]. An actor whose alarm
@@ -2223,7 +2223,7 @@ impl Game<'_> {
             return true;
         }
         let near = || match (position(self, actor), position(self, FormId::PLAYER_REF)) {
-            (Some(a), Some(p)) => (a[0] - p[0]).hypot(a[1] - p[1]) <= crate::combat_group::ALARM_RADIUS,
+            (Some(a), Some(p)) => (a[0] - p[0]).hypot(a[1] - p[1]) <= crate::combat_group::FAR_ALARM_RADIUS,
             _ => true,
         };
         self.in_fight_beside_player(actor)
