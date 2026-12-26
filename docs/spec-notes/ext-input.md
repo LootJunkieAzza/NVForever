@@ -184,6 +184,21 @@ The player's report behind it: paging the Pip-Boy with LT, with an aim-down-sigh
 mod loaded, played the mod's scope fade (a fade from black) on the page change
 [observed: player report R-T293QMEP, #9216].
 
+## 3c. Confirming on the World Map (#10087)
+
+[documented: `engine/nvf-play/src/pad.rs`, `IN_MENUS` and `menu_taken_buttons`,
+`pipboy/data.rs` and `script_input.rs`, `sync_pad_state`] A (South) sends Enter on
+the World Map. It can select a marker and confirm travel. The shared-button rule
+in §3b leaves A visible to button queries. Once the menu closes a held A can also
+read as Activate to a script whose Activate binding uses A.
+
+[design, #10087] Make an exception for an A press that starts on the World Map.
+Keep the menu's Enter. Hide that press from the script button mask and from the
+pad controls bound to it through the return to play, until release. A fresh press
+in play counts immediately. Keep the latch in the game's input system so a
+second split-screen game has its own state. Leave other tabs, other buttons,
+keyboard input and the trigger rule in §3b alone.
+
 ## 4. Session tests
 
 **GetGameLoaded** and **GetGameRestarted** are ext-save.md §1's: true once per script
