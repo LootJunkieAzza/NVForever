@@ -418,3 +418,99 @@ fn force_weapon_jam_anim_checks_weapon_jam_capability_overrides_and_cap() {
     let queued = g.take_force_jam_requests();
     assert_eq!(queued.len(), MAX_FORCE_JAM_REQUESTS, "headless queue caps at MAX_FORCE_JAM_REQUESTS");
 }
+
+/// `ShowOff:OnProjectileCreate` and `ShowOff:OnProjectileDestroy` run for every projectile
+/// of a shot, on its own reference, which still reads as a shot in both (#10037).
+#[test]
+fn showoff_projectile_create_and_destroy_run_for_each_projectile() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(
+        &mut g,
+        "SetEventHandlerAlt \"ShowOff:OnProjectileCreate\" (Begin Function {ref rOwner, ref rWeapon}\n\
+           PlayerREF.AuxVarSetRef \"*c_self\" (GetSelfAlt) -1\n\
+           PlayerREF.AuxVarSetRef \"*c_owner\" rOwner -1\n\
+           PlayerREF.AuxVarSetRef \"*c_weapon\" rWeapon -1\n\
+           SetProjectileRefDamage 77\n\
+         End)\n\
+         SetEventHandlerAlt \"ShowOff:OnProjectileCreate\" (Begin Function {ref rOwner, ref rWeapon}\n\
+           PlayerREF.AuxVarSetFlt \"*c_player\" 1 -1\n\
+         End) 0::TestBullet 1::Player\n\
+         SetEventHandlerAlt \"ShowOff:OnProjectileDestroy\" (Begin Function {ref rOwner, ref rWeapon}\n\
+           PlayerREF.AuxVarSetRef \"*d_self\" (GetSelfAlt) -1\n\
+           PlayerREF.AuxVarSetRef \"*d_owner\" rOwner -1\n\
+           PlayerREF.AuxVarSetRef \"*d_weapon\" rWeapon -1\n\
+           PlayerREF.AuxVarSetFlt \"*d_damage\" (GetProjectileRefDamage) -1\n\
+         End)",
+    );
+
+    let pellets: Vec<FormId> = (0..3).map(|_| g.projectile_fired(FormId(BULLET), GUARD_REF, FormId(SHOTGUN), 5.0, [0.0; 3]).unwrap()).collect();
+    assert_eq!(aux_size(&mut g, "*c_self"), 3.0, "every pellet");
+    for (k, &r) in pellets.iter().enumerate() {
+        assert_eq!(aux_ref(&mut g, "*c_self", k as u32), r);
+    }
+    assert_eq!((aux_ref(&mut g, "*c_owner", 0), aux_ref(&mut g, "*c_weapon", 0)), (GUARD_REF, FormId(SHOTGUN)));
+    assert_eq!(aux_size(&mut g, "*c_player"), 0.0, "filtered on the owner");
+    let own = g.projectile_fired(FormId(BULLET), FormId::PLAYER_REF, FormId(PISTOL), 5.0, [0.0; 3]).unwrap();
+    assert_eq!(aux_size(&mut g, "*c_player"), 1.0);
+    assert_eq!(aux_size(&mut g, "*d_self"), 0.0, "all still fly");
+
+    // It hits: its reference stays for the impact's frame and goes after it.
+    assert!(g.projectile_impact(own, RAIDER_REF, None).is_some());
+    assert_eq!(aux_size(&mut g, "*d_self"), 0.0);
+    g.projectiles_tick(1.0);
+    assert_eq!((aux_ref(&mut g, "*d_self", 0), aux_ref(&mut g, "*d_owner", 0), aux_ref(&mut g, "*d_weapon", 0)), (own, FormId::PLAYER_REF, FormId(PISTOL)));
+    assert_eq!(aux_flt(&mut g, "*d_damage", 0), 77.0, "what the creation handler set");
+    // Expired, and deleted by a script: once each.
+    assert!(g.projectile_gone(pellets[0]).is_some());
+    assert!(g.projectile_gone(pellets[0]).is_none());
+    g.world.set_deleted(pellets[1], true).unwrap();
+    assert!(g.retire_deleted_projectile(pellets[1]));
+    g.retire_deleted_projectile(pellets[1]);
+    assert_eq!(aux_size(&mut g, "*d_self"), 3.0);
+}
+
+/// `ShowOff:OnWeaponHolster` runs once as a weapon that was out is put away, by the body
+/// or by a script (#10037).
+#[test]
+fn showoff_weapon_holster_runs_once_as_the_weapon_goes_away() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(
+        &mut g,
+        "SetEventHandler \"ShowOff:OnWeaponHolster\" (Begin Function {ref rWeapon}\n\
+           PlayerREF.AuxVarSetRef \"*h_self\" (GetSelfAlt) -1\n\
+           PlayerREF.AuxVarSetRef \"*h_weapon\" rWeapon -1\n\
+           PlayerREF.AuxVarSetFlt \"*h_out\" (IsWeaponOut) -1\n\
+         End)",
+    );
+    g.world.add_item(GUARD_REF, FormId(PISTOL), 1).unwrap();
+    g.world.equip(GUARD_REF, FormId(PISTOL)).unwrap();
+    g.set_weapon_out(GUARD_REF, false);
+    g.set_weapon_out(GUARD_REF, true);
+    assert_eq!(aux_size(&mut g, "*h_self"), 0.0, "neither standing holstered nor drawing");
+    g.set_weapon_out(GUARD_REF, false);
+    g.set_weapon_out(GUARD_REF, false);
+    assert_eq!(aux_size(&mut g, "*h_self"), 1.0);
+    assert_eq!((aux_ref(&mut g, "*h_self", 0), aux_ref(&mut g, "*h_weapon", 0)), (GUARD_REF, FormId(PISTOL)));
+    assert_eq!(aux_flt(&mut g, "*h_out", 0), 1.0, "IsWeaponOut has not changed yet");
+
+    // By script, the body telling the same later.
+    g.set_weapon_out(GUARD_REF, true);
+    q(&mut g, "GuardRef.SetWeaponOut 0");
+    for _ in 0..200 {
+        g.tick();
+    }
+    g.set_weapon_out(GUARD_REF, false);
+    assert_eq!(aux_size(&mut g, "*h_self"), 2.0, "SetWeaponOut 0");
+    g.set_weapon_out(GUARD_REF, true);
+    q(&mut g, "GuardRef.HolsterWeapon");
+    q(&mut g, "GuardRef.HolsterWeapon");
+    g.set_weapon_out(GUARD_REF, false);
+    assert_eq!(aux_size(&mut g, "*h_self"), 3.0, "HolsterWeapon");
+
+    g.set_weapon_out(GUARD_REF, true);
+    assert!(g.kill(GUARD_REF, None));
+    g.set_weapon_out(GUARD_REF, false);
+    assert_eq!(aux_size(&mut g, "*h_self"), 3.0, "a dead actor holsters nothing");
+}

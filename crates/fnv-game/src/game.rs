@@ -11006,6 +11006,13 @@ impl<'a> Game<'a> {
         // form does not fire xNVSE OnAdd; OnDrop is sent by Drop with the dropped reference.
         if ev == event::ON_ADD {
             (crate::ext_calls::EXTENDER.showoff_on_add)(self, holder, item, world_ref);
+            // xNVSE's own OnAdd: a pickup from the world only, with the item's reference
+            // and the container [observed: `w6d1_09_on_drop_and_xnvse_on_add`,
+            // ext-events.md; design: no calling reference, as OnActorEquip has none].
+            if let Some(r) = world_ref {
+                use fnv_script::vm::XVal;
+                self.dispatch_event("OnAdd", vec![XVal::Ref(r.0), XVal::Ref(holder.0)], None);
+            }
         }
         if ev == event::ON_UNEQUIP {
             use fnv_script::vm::XVal;

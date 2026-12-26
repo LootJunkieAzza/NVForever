@@ -268,12 +268,19 @@ impl NvseKnvseOwn for Game<'_> {
     }
 }
 
+/// The sequence type of an attack, a reload and the rest of the weapon's clips
+/// [documented: GetAnimationAttributes' Sequence Type list, Weapon].
+pub(crate) const WEAPON_SEQUENCE: i64 = 4;
+
 /// The sequence type of a movement group: Idle 0, any other locomotion group Movement 1
 /// [documented: GetAnimationAttributes' Sequence Type list; hypothesis: the body's clip is
 /// one of the two]. A sequence that is not the body's: -1, None.
 fn sequence_type(g: &Game, a: Option<FormId>, path: &str) -> i64 {
     let Some(st) = a.and_then(|a| g.senses.anim.get(&a)) else { return -1 };
     if !st.clip.as_deref().is_some_and(|c| same(c, path)) {
+        if st.weapon_clip.as_ref().is_some_and(|c| same(&c.path, path)) {
+            return WEAPON_SEQUENCE;
+        }
         return -1;
     }
     match st.group {
@@ -299,7 +306,14 @@ fn attributes(g: &mut Game, a: Option<FormId>, path: &str) -> XVal {
         cycle: 0,
         text_keys: Vec::new(),
     });
-    let group = a.and_then(|a| g.senses.anim.get(&a)).filter(|s| s.clip.as_deref().is_some_and(|c| same(c, path))).and_then(|s| s.group).unwrap_or("");
+    let group = a.and_then(|a| g.senses.anim.get(&a)).and_then(|s| {
+        if s.clip.as_deref().is_some_and(|c| same(c, path)) {
+            s.group.map(str::to_string)
+        } else {
+            s.weapon_clip.as_ref().filter(|c| same(&c.path, path)).map(|c| c.group.to_string())
+        }
+    });
+    let group = group.unwrap_or_default();
     let keys = g.text_keys_of(a, path);
     let weight = a.and_then(|a| {
         let first = a == FormId::PLAYER_REF && g.senses.first_person;
@@ -317,7 +331,7 @@ fn attributes(g: &mut Game, a: Option<FormId>, path: &str) -> XVal {
         ("sequenceType", XVal::Num(sequence_type(g, a, path) as f64)),
         // Clamp 0, looping 1 [documented: Key Type list; hypothesis: from the cycle].
         ("keyType", XVal::Num(if info.cycle == 2 { 0.0 } else { 1.0 })),
-        ("animGroupName", XVal::Str(group.to_string())),
+        ("animGroupName", XVal::Str(group)),
         ("sequenceName", XVal::Str(info.name.clone())),
         ("seqWeight", XVal::Num(weight)),
         ("cycleType", XVal::Num(info.cycle as f64)),
@@ -346,6 +360,8 @@ fn attributes(g: &mut Game, a: Option<FormId>, path: &str) -> XVal {
                 let scaled = g.script_sequence_time(a, path);
                 (sequence.clock_offset, unscaled, scaled)
             }
+        } else if let Some(now) = g.weapon_clip_at(a, first, path).map(|c| f64::from(c.time)) {
+            (now - g.anim_clock(a, first), now, now)
         } else {
             let global = g.anim_clock(a, false);
             let offset = g.knvse.offsets.get(&(a, k.clone())).copied().unwrap_or(0.0);

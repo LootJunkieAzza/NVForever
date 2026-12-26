@@ -364,6 +364,24 @@ pub fn attack_clips(stance: Stance, prefix: &str, attack: &str, sights: bool) ->
     out
 }
 
+/// The animation group of a weapon's clip, from its sequence's name (`AttackRightIS`,
+/// `ReloadA`; a melee form's ending off: `AttackLeft_B` is `AttackLeft`), else from its
+/// file's (`1hpattackright.kf`); `None` when neither names a weapon's group [observed: the
+/// sequence names of the base game's attack, reload, jam and block clips are the groups'
+/// names, fnvtool nif anim].
+pub fn weapon_group<'a>(sequence: &'a str, path: &'a str) -> Option<&'a str> {
+    const FIRST: [&str; 6] = ["attack", "reload", "jam", "placemine", "block", "recoil"];
+    let plain = |n: &'a str| n.split('_').next().unwrap_or(n);
+    let starts = |n: &str, w: &str| n.get(..w.len()).is_some_and(|h| h.eq_ignore_ascii_case(w));
+    if FIRST.iter().any(|w| starts(sequence, w)) {
+        return Some(plain(sequence));
+    }
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let at = (0..stem.len()).filter(|&i| stem.is_char_boundary(i)).find(|&i| FIRST.iter().any(|w| starts(&stem[i..], w)))?;
+    Some(plain(&stem[at..]))
+}
+
 /// Reloading weapon `prefix` with WEAP reload animation `reload` (`ReloadA` →
 /// `1hpreloada.kf`) [observed: file lists; the DNAM enum names], sneaking first.
 pub fn reload_clips(stance: Stance, prefix: &str, reload: &str) -> Vec<String> {
@@ -608,6 +626,19 @@ impl WeaponHands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weapon_clip_names_its_group() {
+        let g = weapon_group;
+        assert_eq!(g("AttackRightIS", "x.kf"), Some("AttackRightIS"));
+        assert_eq!(g("AttackLeft_B", r"meshes\characters\_male\1hmattackleft_b.kf"), Some("AttackLeft"));
+        assert_eq!(g("ReloadXStart", ""), Some("ReloadXStart"));
+        // A mod's clip whose sequence has a name of its own: its file's.
+        assert_eq!(g("MyShot", r"meshes\x\1hpAttackRight_fast.kf"), Some("AttackRight"));
+        assert_eq!(g("", "h2hblockhit.kf"), Some("blockhit"));
+        assert_eq!(g("Equip", "1hpequip.kf"), None);
+        assert_eq!(g("\u{e9}", "\u{e9}\u{e9}.kf"), None);
+    }
 
     #[test]
     fn attack_and_reload_clips() {

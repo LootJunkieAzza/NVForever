@@ -99,7 +99,7 @@ use fnv_actor::first_person::{self, is_first_person_shape, shape_shows, ArmsSour
 use fnv_actor::player_clips::{
     aim_clips, aim_variant, aim_weights, attack_clips, attack_stem, block_clips, blocks, direction_weights, equip_clips, holster_clips, idle_clips, jump_clips,
     limping_idle_clips, limping_move_clips, limping_turn_clips, move_clips, reload_clips, reload_open_clips, toddler_idle_clips, toddler_move_clips,
-    toddler_turn_clips, turn_clips, Aim, ClipKeys, Dir, HandEvent, Stance, Transition, WeaponHands, WeaponPhase, UNARMED,
+    toddler_turn_clips, turn_clips, weapon_group, Aim, ClipKeys, Dir, HandEvent, Stance, Transition, WeaponHands, WeaponPhase, UNARMED,
 };
 use fnv_actor::weapon::AnimType;
 use fnv_actor::Appearance;
@@ -1249,6 +1249,9 @@ struct Rig {
     wound_up: Option<Arc<Clip>>,
     /// The wound-up clip's `Hit` key, from its start (where a held throw waits).
     wound_hit: Option<f32>,
+    /// The group of the weapon clip this pose started, taken each frame
+    /// ([`PlayerBody::weapon_play`]).
+    began: Option<Arc<str>>,
     /// The attack clip last started and its `Eject` key, seconds into the clip, when it
     /// has one; and whether its layer passed the key in the last pose.
     attack_eject: Option<(Arc<Clip>, f32)>,
@@ -2074,6 +2077,8 @@ struct Motion {
     bed_eye_pulled: bool,
     /// The attack, reload, reload round and spin-up counts last acted on (`WeaponAnim`).
     attacks_seen: u32,
+    /// How many weapon clips started and the last one's group ([`PlayerBody::weapon_play`]).
+    weapon_play: Option<(u32, Arc<str>)>,
     reloads_seen: u32,
     reload_rounds_seen: u32,
     jams_seen: u32,
@@ -2199,6 +2204,7 @@ impl Default for Motion {
             lying: None,
             bed_eye_pulled: false,
             attacks_seen: 0,
+            weapon_play: None,
             reloads_seen: 0,
             reload_rounds_seen: 0,
             jams_seen: 0,
@@ -2364,6 +2370,30 @@ impl PlayerBody {
         self.body.as_ref().is_some_and(|b| b.third.animator.layers.iter().any(|l| l.tag == TAG_LAND && !l.finished()))
     }
 
+    /// In the air long enough for the jump loop (JIP's play-group event, `anim_state`).
+    pub fn falling(&self) -> bool {
+        self.motion.falling
+    }
+
+    /// The last attack, reload or jam clip started in the rig in view: how many started,
+    /// and its animation group (JIP's play-group event, `anim_state`).
+    pub fn weapon_play(&self) -> Option<(u32, Arc<str>)> {
+        self.motion.weapon_play.clone()
+    }
+
+    /// The attack, reload, jam, draw or holster clip playing in that view's rig, the last
+    /// started first, as the animation getters read it (`anim_state`).
+    pub fn weapon_clip(&self, first_person: bool) -> Option<(fnv_game::anim_state::WeaponClip, &Arc<Clip>)> {
+        let b = self.body.as_ref()?;
+        let rig = if first_person { b.first.as_ref().unwrap_or(&b.third) } else { &b.third };
+        let layer = rig.animator.layers.iter().filter(|l| matches!(l.tag, TAG_ATTACK | TAG_RELOAD | TAG_EQUIP) && !l.finished() && !l.is_leaving())
+            .min_by(|a, b| a.time.total_cmp(&b.time))?;
+        let info = rig.clips.values().flatten().find(|c| Arc::ptr_eq(&c.clip, &layer.clip))?;
+        let group = weapon_group(&info.clip.name, &info.path).unwrap_or(&info.clip.name);
+        let told = fnv_game::anim_state::WeaponClip { path: crate::anim_state::strip_meshes(&info.path).into(), group: group.into(), time: info.clip.start + layer.time };
+        Some((told, &info.clip))
+    }
+
     /// The rigs built with their animators and any held weapon's own idle/free material
     /// clip + elapsed clock (`actor_materials::pose_player`) [design].
     pub(crate) fn material_rigs(&self) -> Vec<MaterialRig<'_>> {
@@ -2467,7 +2497,7 @@ impl PlayerBody {
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
-            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None, began: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         Self {
@@ -2591,7 +2621,7 @@ impl PlayerBody {
                 casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
                 use_lens: false, no_first_person_is: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
                 furniture: None, furniture_over: None, since_attack: f32::INFINITY, attack_loop: None,
-                wound_up: None, wound_hit: None, sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
+                wound_up: None, wound_hit: None, began: None, sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
             }
         }
         Self {
@@ -4361,7 +4391,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         since_attack: f32::INFINITY,
         attack_loop: None,
         wound_up: None,
-        wound_hit: None,
+        wound_hit: None, began: None,
         attack_eject: None,
         ejected: false,
         carry: None,
@@ -4918,6 +4948,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
                     rig.animator.smooth_jump();
                 }
                 rig.animator.layers[l].rate = f.attack_rate;
+                rig.began = weapon_group(&c.clip.name, &c.path).map(Arc::from);
                 debug!("player {:?} rig: {} moves the weapon's {:?}", rig.view, c.path, rig.animator.extra_driven(&c.clip));
                 // The attack's own up and down forms keep the body bent with the pitch while
                 // it plays, as the aim's do [observed: `2hrattackleftup.kf`, §9.6].
@@ -4956,6 +4987,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             }
             // At the player's reload rate, as the cycle times it (Agility, Rapid Reload).
             rig.animator.layers[layer].rate = f.reload_rate;
+            rig.began = weapon_group(&c.clip.name, &c.path).map(Arc::from);
             // The weapon shapes whose material it drives (That Gun's `##Lights:0` glow, #5822).
             let colours: Vec<&str> = c.clip.materials.iter().map(|m| m.shape.as_str()).collect();
             info!("player {:?} rig: {} moves the weapon's {:?} and drives the material of {colours:?} (reload at x{:.2})", rig.view, c.path, rig.animator.extra_driven(&c.clip), f.reload_rate);
@@ -4969,6 +5001,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             if first_inertia {
                 rig.animator.smooth_jump();
             }
+            rig.began = weapon_group(&c.clip.name, &c.path).map(Arc::from);
             debug!("player {:?} rig: jam clip {}", rig.view, c.path);
         }
     }
@@ -7374,6 +7407,11 @@ fn drive_body(
         f.animator.smooth_seams(smooth.then_some(SEAM_SECONDS));
     }
     let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents, &script_edited)));
+    // The weapon clip that started, in the rig in view.
+    let (third_began, first_began) = (body.third.began.take(), body.first.as_mut().and_then(|f| f.began.take()));
+    if let Some(group) = if third_view { third_began } else { first_began.or(third_began) } {
+        m.weapon_play = Some((m.weapon_play.as_ref().map_or(0, |p| p.0).wrapping_add(1), group));
+    }
     if let Some(clip) = body.first.as_ref().and_then(|f| f.clips.get(&ClipKey::PipBoy(body.female))).and_then(|c| c.as_ref()) {
         let next_timing = pipboy_clip_timing(&clip.clip);
         if pip.timing != next_timing {
@@ -8943,7 +8981,7 @@ mod tests {
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
-            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None, began: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         let mut first_rig = Rig {
@@ -8958,7 +8996,7 @@ mod tests {
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
-            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None, began: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         first_rig.clips.insert(ClipKey::Idle(Stance::Stand, false, false), Some(Arc::new(ClipInfo::new("idle".into(), idle, None))));
@@ -9056,7 +9094,7 @@ mod tests {
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
-            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None, began: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         let pb = PlayerBody {
@@ -10497,7 +10535,7 @@ mod tests {
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, no_first_person_is: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
-            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None, began: None,
             sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         let pb = PlayerBody {

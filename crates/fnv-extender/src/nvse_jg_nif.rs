@@ -282,7 +282,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let stem = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string();
             let stem = |p: &str| { let f = stem(p); match f.len().checked_sub(3) { Some(k) if f.is_char_boundary(k) && f[k..].eq_ignore_ascii_case(".kf") => f[..k].to_string(), _ => f } };
             let playing = g.playing_sequences(r).iter().any(|p| stem(p).eq_ignore_ascii_case(&want) || p.eq_ignore_ascii_case(&want));
-            let group = g.senses.anim.get(&r).and_then(|s| s.group).is_some_and(|gr| gr.eq_ignore_ascii_case(&want));
+            let group = g.senses.anim.get(&r).is_some_and(|s| s.plays_group(&want));
             XVal::Num(f64::from(u8::from(playing || group)))
         }
         // `slot`: the anim group playing in that sequence slot, 0 idle … 7 special idle
@@ -297,8 +297,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let Some(r) = on else { return Some(Ok(XVal::Num(-1.0))) };
             let slot = num(args, 0, -1.0) as i64;
             let code = if slot == 4 {
-                let action = g.senses.anim.get(&r).and_then(|s| s.action);
+                let state = g.senses.anim.get(&r);
+                let action = state.and_then(|s| s.action);
+                // The group of the weapon clip playing (an attack, a reload) first
+                // [documented: slot 4, the weapon's].
+                let clip = state.and_then(|s| s.weapon_clip.as_ref()).and_then(|c| g.anim_group_code(&c.group));
                 match action {
+                    _ if clip.is_some() => clip,
                     Some(fnv_game::anim_state::AnimAction::Jam) => {
                         let w = fnv_game::functions::items::equipped_weapon(g, r)
                             .or_else(|| g.extra.get(&r).and_then(|e| e.held_weapon));
