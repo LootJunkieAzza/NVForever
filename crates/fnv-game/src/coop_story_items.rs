@@ -138,6 +138,15 @@ pub(crate) struct StoryRun {
     pub left: bool,
 }
 
+/// What the host knows at the instant of a guest's take [design].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pickup {
+    /// Units taken so far from this guest's own copy of the stack.
+    Private(i32),
+    /// Units left in the shared copy immediately after the grant.
+    Shared(i32),
+}
+
 impl Game<'_> {
     /// `item`'s script and the functions its `OnAdd` blocks call, when they move the story
     /// (module notes).
@@ -188,29 +197,27 @@ impl Game<'_> {
         }
     }
 
-    /// The host: a guest took `count` of `item` from `source` (the loose reference, or the
-    /// container or body that held it), checked by the network side. `gone`: the units left
-    /// the host's copy too (shared loot); else the guest took its own. The item's story
-    /// half runs here unless it was counted already. `None`: the item moves no story;
-    /// else whether it ran.
-    pub fn guest_took(&mut self, source: FormId, item: FormId, count: i32, gone: bool) -> Option<bool> {
+    /// The host: a guest took `count` of `item` from `source`, checked by the network side.
+    /// `None`: the item moves no story. Otherwise, whether its story half ran.
+    pub fn guest_took(&mut self, source: FormId, item: FormId, count: i32, pickup: Pickup) -> Option<bool> {
         let (script, calls) = self.story_script(item)?;
-        let count = count.max(1);
-        let held = self.story_held(source, item).unwrap_or(0).max(0);
         let counted = self.coop_story_counted.get(&(source, item)).copied().unwrap_or(0);
-        let (new, back) = if gone {
-            // Of the units that left, those counted before.
-            let spent = (counted - held).clamp(0, count);
-            self.set_story_counted(source, item, counted.min(held));
-            (count - spent, spent)
-        } else {
-            let n = count.min(held - counted).max(0);
-            self.set_story_counted(source, item, counted + n);
-            (n, 0)
+        let (new, back) = match pickup {
+            Pickup::Shared(held) => {
+                let spent = (counted - held).clamp(0, count);
+                self.set_story_counted(source, item, counted.min(held));
+                (count - spent, spent)
+            }
+            Pickup::Private(through) => {
+                let held = self.story_held(source, item).unwrap_or(0);
+                ((through.min(held) - counted).clamp(0, count), 0)
+            }
         };
         let ran = if new > 0 { self.run_item_story(item, script, calls, count) } else { None };
-        // What guests hold counted now: these, but one the script took away again, and the
-        // marked units that left with them.
+        if ran.is_some() && matches!(pickup, Pickup::Private(_)) {
+            self.set_story_counted(source, item, counted + new);
+        }
+        // A script can take one of the new units away again.
         self.add_story_credit(item, back + ran.map_or(0, |left| new - i32::from(left)));
         Some(ran.is_some())
     }
@@ -307,13 +314,17 @@ impl Game<'_> {
         spent
     }
 
+    /// A drop may already be deleted when its take is still waiting in this batch.
+    /// Reclaim stale marks only after all the takes have returned their credit.
+    pub fn finish_guest_loot(&mut self) {
+        let world = &self.world;
+        self.coop_story_counted.retain(|(s, _), _| !s.is_dynamic() || world.peek(*s).is_some_and(|x| !x.deleted()));
+    }
+
     /// The host: a guest put `count` of `item` into the host's world as `source` (its drop
     /// made here) or into the container `source` (shared loot). The story had as many of them
     /// as guests hold counted ([`Game::coop_story_credit`]); the rest is new to it.
     pub fn guest_put(&mut self, source: FormId, item: FormId, count: i32) {
-        // Drops and bodies that are gone keep no count.
-        let world = &self.world;
-        self.coop_story_counted.retain(|(s, _), _| !s.is_dynamic() || world.peek(*s).is_some_and(|x| !x.deleted()));
         let credit = self.coop_story_credit.get(&item).copied().unwrap_or(0);
         let known = count.min(credit);
         if known <= 0 {

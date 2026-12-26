@@ -281,22 +281,31 @@ moves too, once for each item of the host's world, whoever takes it (issue #6105
   once whoever takes them, as they do for one player. The host's player still gets its own part. A script that also
   removes its own item (the weapon schematics) starts afresh with the next copy, as for one player,
   so each further copy improves the note whoever takes it.
-- **Once.** The host keeps how many of its own copy of the item were counted for guests, by where the
-  item lay. A second guest's copy, a guest that comes back and takes its copy again, and a copy the
-  host took first count nothing. The count is in the host's save (`coop-save.md` §5).
+- **Once.** The host saves how many units at each source it counted for guests (`coop-save.md` §5).
+  Each guest starts at the first unit of its private stack. Two guests taking their first unit count
+  once. The next unit counts when either reaches it. A fresh stream starts that guest at the first
+  unit again and keeps the saved count. A private pickup marks units only if a block ran.
 - **What a guest drops or puts into a shared container** is known to the story only for as many as
   guests took and the host counted. When the host picks up more than that (an item the guest bought or
   brought along), the script runs in full, as for any item new to the host.
-- **Who keeps the item** is as before, with Shared loot on or off. With it on, the host counts the
-  takes it grants. With it off, the guest tells the host only about such items, and the host's copy
-  stays where it is. The guest remembers the last 32 such takes it told the host of
-  (`OWN_TAKES_MAX` in nvforever `coop/loot.rs`) [design: more than are ever under way at once].
+- **Shared loot on.** Quick Loot on a body or container uses the same host decisions as the full
+  menu, including ordinary items. The host counts only grants, using the stock left at each move.
+  It processes takes, puts and drops in receive order and clears deleted drops after the batch.
+- **Shared loot off.** The guest reports successful transfers of story items from either list.
+  A weapon lying beside a body goes through the loose pickup path. The host keeps its copy.
+  The guest remembers up to 32 recent private container or body requests (`OWN_TAKES_MAX`) to
+  recognize refusals. It tracks loose references separately until answered or the stream resets.
+- **While scripts load.** The host admits up to 1,024 moves per guest (`WAITING_MAX`). Further
+  shared requests are refused, drops stay local and private reports can be lost. A new game or
+  a successful restore clears pending work from the old world.
 - **The host decides.** It checks that the item is there in its own world and that the guest is in
   reach, as for any take. A guest names a reference and, for a container, an item. It never names a
   script, a quest or a variable.
 - **On the wire** nothing is new: `Loose::Took` for a loose item, `Loot::Request` for a container or
-  a body. A host of an older build ignores the second and answers the first with a refusal of
-  nothing, so the guest keeps its item and the quest does not move, as before.
+  a body. Private reports split at 64 moves and 65,535 units per move. A full request made up
+  of one base continues in the next request, so even a large stack runs one block. With sharing
+  off, an older host ignores container reports and refuses loose ones for zero units. An older
+  guest sends no private reports. Shared requests still use the usual grants and refusals.
 - **Not covered.** A condition in the script that asks about the player asks the host's player. An
   item the host put back into the same container can count again. An item that never lay in the host's
   world (bought, pickpocketed, given by a script) is not told to the host. If a container's reset takes

@@ -12,6 +12,7 @@ use crate::common;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::coop_story_items::Pickup;
 use fnv_game::game::{event, ActMode, Game, GameConfig, GameSnapshot, InstKey};
 use fnv_game::trace::EventKind;
 use fnv_game::GameData;
@@ -213,7 +214,7 @@ fn host_takes(g: &mut Game, r: u32) {
 
 /// A guest's take with per-player loot: the host's copy stays.
 fn guest_takes(g: &mut Game, source: u32, item: u32) -> Option<bool> {
-    g.guest_took(FormId(source), FormId(item), 1, false)
+    g.guest_took(FormId(source), FormId(item), 1, Pickup::Private(1))
 }
 
 #[test]
@@ -269,14 +270,46 @@ fn a_shared_item_counts_once_when_the_hosts_copy_goes_with_it() {
     let mut g = game(&f);
     // Shared loot: the network side deleted the host's copy as it granted the take.
     g.world.set_deleted(FormId(R_TAPE_A), true).unwrap();
-    assert_eq!(g.guest_took(FormId(R_TAPE_A), FormId(TAPE), 1, true), Some(true));
+    assert_eq!(g.guest_took(FormId(R_TAPE_A), FormId(TAPE), 1, Pickup::Shared(0)), Some(true));
     assert_eq!(taken(&g), 1.0);
     // Counted with shared loot off, then taken again with it on: once.
     assert_eq!(guest_takes(&mut g, R_TAPE_B, TAPE), Some(true));
     g.world.set_deleted(FormId(R_TAPE_B), true).unwrap();
-    assert_eq!(g.guest_took(FormId(R_TAPE_B), FormId(TAPE), 1, true), Some(false));
+    assert_eq!(g.guest_took(FormId(R_TAPE_B), FormId(TAPE), 1, Pickup::Shared(0)), Some(false));
     assert_eq!(taken(&g), 2.0);
     assert!(g.coop_story_counted.is_empty(), "nothing left to remember");
+}
+
+#[test]
+fn a_restored_private_stack_keeps_the_furthest_counted_unit() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (source, item) = (FormId(R_BOX), FormId(TAPE));
+    g.world.add_item(source, item, 1).unwrap();
+    assert_eq!(g.guest_took(source, item, 1, Pickup::Private(1)), Some(true));
+    let saved = g.snapshot();
+    let world = World::restore(&f.forms, &f.refs, &saved.sim).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, GameConfig::default(), &saved).unwrap();
+    assert_eq!(h.guest_took(source, item, 1, Pickup::Private(1)), Some(false));
+    assert_eq!(h.guest_took(source, item, 1, Pickup::Private(2)), Some(true));
+    assert_eq!(taken(&h), 2.0);
+    assert_eq!(h.coop_story_counted[&(source, item)], 2);
+}
+
+#[test]
+fn a_disabled_pickup_does_not_mark_the_hosts_copy() {
+    let f = fixture();
+    let mut g = game(&f);
+    let item = FormId(TAPE);
+    assert_eq!(guest_takes(&mut g, R_TAPE_A, TAPE), Some(true));
+    g.other.jip10.disabled_events.entry(item).or_default().insert(event::ON_ADD);
+    assert_eq!(guest_takes(&mut g, R_TAPE_B, TAPE), Some(false));
+    assert_eq!(g.snapshot().coop_story_counted, vec![(FormId(R_TAPE_A), item, 1)]);
+    assert_eq!(g.coop_story_credit[&item], 1);
+    g.other.jip10.disabled_events.remove(&item);
+    host_takes(&mut g, R_TAPE_B);
+    host_takes(&mut g, R_TAPE_A);
+    assert_eq!(taken(&g), 2.0);
 }
 
 #[test]

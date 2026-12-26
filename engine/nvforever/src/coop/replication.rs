@@ -75,7 +75,9 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
+use super::loot::{Incoming, Story};
 use fnv_extender::nvse_data::is_clone_alias;
+use fnv_game::coop_story_items::Pickup;
 use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Impact, ItemData, Loose, PoseBone, Shadow, Shot, ShotGate, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -262,7 +264,7 @@ pub(super) struct Repl {
     pub(super) shared_items: bool,
     /// Shared loot's messages heard this frame (the sender; 0 for the host's), and what the
     /// host and this guest keep of it.
-    pub(super) loot_in: Vec<(u8, nvf_coop::loot::Loot)>,
+    pub(super) loot_in: Vec<(u8, Incoming)>,
     pub(super) loot: super::loot::State,
     /// The host's: each guest's perks as its game last told them, until the guest's actor
     /// holds them (`fnv_game::Game::set_coop_perks`).
@@ -847,7 +849,11 @@ pub(super) fn replicate(
         return;
     };
     let host = link.is_host();
-    let Some(sim) = sim.as_deref_mut() else { return };
+    let Some(sim) = sim.as_deref_mut() else {
+        coop.repl.loot.reset();
+        coop.repl.loot_in.clear();
+        return;
+    };
     // What this game's physics carries goes to the other players: a guest's to the host,
     // the host's to every guest.
     send_carry(coop, &sim.world, grab.as_deref(), phys.as_deref(), now);
@@ -958,6 +964,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
     let shared_items = r.shared_items;
+    let world = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.runtime_id(), rt.session_epoch()));
+    r.loot.begin_frame(world);
     // Drop and pickup answers a full stream refused go first, in order.
     r.loose_out.flush(|to, item| link.send_reliable(to, item));
     let host_checks = &mut coop.checks;
@@ -1181,7 +1189,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 r.rules_sent = None;
                 r.hit_companions_sent = None;
                 r.games_sent = None;
-                r.loot.stream_restarted(id);
+                r.loot_in.push((id, Incoming::Restart));
                 r.lobby_sent = None;
                 r.standing_sent = None;
                 if !r.anims_for.contains(&id) {
@@ -1234,10 +1242,17 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         }
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
+                    if !r.loot.admit(id, 1) {
+                        // A refused drop stays local. A pickup must release its held units.
+                        if let Loose::Took { reference } = l {
+                            send_loose(link, &mut r.loose_out, Some(id), &Loose::Refused { reference, base: 0, count: 0, data: ItemData::default() });
+                        }
+                        continue;
+                    }
                     host_loose(link, r, (host_checks, guest.as_ref(), phys), sim, id, l, now);
                 } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
                     // Shared loot (`super::loot::tick` decides it after the checks there).
-                    r.loot_in.push((id, l));
+                    r.loot_in.push((id, Incoming::Menu(l)));
                 } else if let Some(t) = repl::unpack_trap(&item) {
                     if let repl::Trap::Disarm { reference, pick_up } = t {
                         // Concurrent requests / repeated input for an already spent mine are benign.
@@ -1723,7 +1738,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
                 } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
-                    r.loot_in.push((0, l));
+                    r.loot_in.push((0, Incoming::Menu(l)));
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     r.blasts_in.push(b);
                 } else if let Some(i) = repl::unpack_impact(&item) {
@@ -2109,7 +2124,7 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                     info!("replication: player {} dropped {} x{count}{} at {pos:?} in cell {:#010X}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).as_deref().unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") }, cell_of.map_or(0, |c| c.0));
                     // Its collision and drawing at once, as a drop of this game's own.
                     r.refreshed.push(made.0);
-                    r.loot.story.push(super::loot::Story::Put { source: made.0, item: base, count });
+                    r.loot_in.push((id, Incoming::Loose(Story::Put { source: made.0, item: base, count })));
                     send_loose(link, &mut r.loose_out, Some(id), &Loose::Made { local, host: made.0 });
                     // A guest's drops lying here are bounded: its oldest goes.
                     if let Some(old) = host_checks.dropped(id, made.0) {
@@ -2126,7 +2141,7 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
         Loose::Took { reference } if !r.shared_items && world_item(sim, reference).is_some() => match story_take(sim, guest, phys, reference) {
             Ok(took) => {
                 if let Some((item, count)) = took {
-                    r.loot.story.push(super::loot::Story::Took { guest: id, source: reference, item, count, gone: false });
+                    r.loot_in.push((id, Incoming::Loose(Story::Took { guest: id, source: reference, item, count, pickup: Pickup::Private(count) })));
                 } else {
                     info!("replication: player {} took its own copy of {reference:#010X}, gone from this world already", id + 1);
                 }
@@ -2152,9 +2167,9 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                     // Gone here: its collision and drawing go with it.
                     r.refreshed.push(reference);
                     if let Some(w) = of_world {
-                        r.loot.story.push(super::loot::Story::Took { guest: id, source: reference, item: w.base, count, gone: true });
+                        r.loot_in.push((id, Incoming::Loose(Story::Took { guest: id, source: reference, item: w.base, count: count.max(1), pickup: Pickup::Shared(0) })));
                     } else if let Some(s) = sim.world.peek(FormId(reference)) {
-                        r.loot.story.push(super::loot::Story::TookDrop { source: reference, item: s.base.0 });
+                        r.loot_in.push((id, Incoming::Loose(Story::TookDrop { source: reference, item: s.base.0 })));
                     }
                     send_loose(link, &mut r.loose_out, Some(id), &Loose::Granted { reference });
                 }
