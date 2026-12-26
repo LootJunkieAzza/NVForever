@@ -1833,10 +1833,13 @@ impl SkyState {
             }
         }
         let (source, idx) = self.hour_index_now();
-        // Not indoors: there is no sky to change, and a new game's clock jump (Tale of Two
-        // Wastelands' start sets 06:00) rolled the climate's list before any script had
-        // gated it (from forever-sunset 5a582008b).
-        if why.is_none() && self.climate.volatility > 0 && self.interior.is_none() {
+        // Narrowed per maintainer decision (#9390): skip volatility rolls only during a
+        // new game's initial indoor clock jump (first day, still on the initial roll,
+        // indoors — e.g. TTW's start setting 06:00 before weather mods gate their DLC
+        // lists). Later indoor waits/sleeps still roll as before [design; observed:
+        // Tale of Two Wastelands start in the Forever-Sunset author's modlist].
+        let new_game_indoor_jump = self.interior.is_some() && self.days_passed < 1.0 && self.rolls <= 1;
+        if why.is_none() && self.climate.volatility > 0 && !new_game_indoor_jump {
             if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
                 for _ in prev..idx.min(prev + 24) {
                     if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
@@ -5365,18 +5368,27 @@ mod tests {
     }
 
     #[test]
-    fn indoor_hours_do_not_consume_weather_rolls() {
+    fn only_new_game_indoor_clock_jump_skips_weather_rolls() {
         let (mut sky, regions) = region_test_sky();
         sky.place_outdoors(&regions, 11, 150.0, 150.0);
         sky.climate.volatility = 255;
         sky.set_interior(Some(Default::default()));
+        sky.days_passed = 0.0;
+        sky.rolls = 1;
         let (source, hour) = sky.hour_index_now();
         sky.hour_index = Some((source, hour - 6));
         let rng = sky.rng;
         sky.follow_climate(true);
-        assert_eq!(sky.rng, rng);
+        assert_eq!(sky.rng, rng, "new game day-0 indoor jump skips volatility roll");
         assert_eq!(sky.hour_index, Some((source, hour)));
 
+        // After the first day (normal indoor sleep/wait), volatility rolls resume indoors.
+        sky.days_passed = 2.0;
+        sky.hour_index = Some((source, hour - 6));
+        sky.follow_climate(true);
+        assert_ne!(sky.rng, rng, "later indoor wait/sleep still rolls");
+
+        let rng = sky.rng;
         sky.set_interior(None);
         sky.hour_index = Some((source, hour - 1));
         sky.follow_climate(true);
