@@ -12,13 +12,15 @@
 //!
 //! Safety nets ([`safe`]): an interior start or door destination with nothing under it
 //! moves to the nearest door arrival into the cell; a player who falls out of an
-//! interior's geometry goes back to where they last stood. Test aid
+//! interior's geometry goes back to where they last stood; a guest put beside the host of a
+//! co-op game goes to the host's spot first ([`beside`]). Test aid
 //! `NVF_PLAY_TEST_NEAR=<reference FormID, hex, or its editor id>`: start on a standing spot from which that
 //! reference can be activated, looking at it.
 
 mod jump_event;
 #[cfg(test)]
 mod root_motion_tests;
+pub mod beside;
 pub mod safe;
 
 #[cfg(test)]
@@ -572,6 +574,7 @@ impl Plugin for PlayerPlugin {
             .init_resource::<Controls>()
             .init_resource::<Status>()
             .init_resource::<Net>()
+            .init_resource::<beside::BesideHost>()
             .init_resource::<PlayerControl>()
             .init_resource::<crate::control::ControlLocks>()
             .init_resource::<crate::control::LockStats>()
@@ -1865,6 +1868,7 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// physics, so it is read here in the next frame, before that frame's step [design, #5771].
 /// A script's move within the interior (`PhysState::moved_within`) is an arrival too: where
 /// the player stood before it is not where a fall at its target goes back to (#9791).
+#[allow(clippy::too_many_arguments)]
 fn interior_net(
     (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
@@ -1873,10 +1877,18 @@ fn interior_net(
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
+    mut beside: Option<ResMut<beside::BesideHost>>,
 ) {
     // Taken whatever else arrived, so that none is left for a later place.
     let within = std::mem::take(&mut phys.moved_within);
-    if travel.read().count() + swaps.read().count() > 0 || within {
+    let swapped = swaps.read().count() > 0;
+    if swapped || within {
+        // A door walked through, or a script's move: no longer where the host was joined.
+        if let Some(b) = beside.as_mut() {
+            b.arrived_by = None;
+        }
+    }
+    if travel.read().count() > 0 || swapped || within {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -1896,7 +1908,13 @@ fn interior_net(
     if std::mem::take(&mut net.check_arrival) {
         let h = safe::params(&phys).height;
         if phys.ground_below(feet, h / 2.0, 100_000.0).is_none() {
-            if let Some((spot, at)) = rescue(&mut phys, &sim, cell, feet, "the door's destination has nothing under it") {
+            let host = beside.as_ref().and_then(|b| b.arrived_by);
+            if let Some(at) = host.and_then(|h| beside::back_to_host(&mut phys, cell, h, feet, beside::WHY)) {
+                player.feet = at;
+                return;
+            }
+            let why = if host.is_some() { beside::WHY } else { "the door's destination has nothing under it" };
+            if let Some((spot, at)) = rescue(&mut phys, &sim, cell, feet, why) {
                 (player.feet, player.heading) = (at, spot.heading);
             }
             return;
@@ -1927,6 +1945,11 @@ fn interior_net(
         }
         None => {
             let why = format!("player fell out of the interior (lowest collision z {floor:.0})");
+            let host = beside.as_ref().and_then(|b| b.arrived_by);
+            if let Some(at) = host.and_then(|h| beside::back_to_host(&mut phys, cell, h, feet, &why)) {
+                player.feet = at;
+                return;
+            }
             let found = if net.hopeless == Some(cell) { None } else { rescue(&mut phys, &sim, cell, feet, &why) };
             match found {
                 Some((spot, at)) => (player.feet, player.heading) = (at, spot.heading),
@@ -4206,5 +4229,37 @@ mod tests {
         };
         assert!(falls_to(true)[0] > 1900.0, "caught at the target");
         assert!(falls_to(false)[0].abs() < 1.0, "a plain fall still goes back to where they stood");
+    }
+
+    /// #9549: a co-op guest put beside the host with nothing under it goes to the host's
+    /// spot, not to a marker of the cell.
+    #[test]
+    fn the_interior_net_takes_a_joining_guest_to_the_hosts_spot() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        let (host, outside) = ([500.0, 0.0, 0.0], [572.0, 0.0, 0.0]);
+        for joined in [true, false] {
+            let mut phys = PhysState::default();
+            phys.space = Space::Interior(7);
+            phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), default());
+            assert!(phys.world.add_static_box(0x100, [500.0, 0.0, -10.0], [40.0, 40.0, 10.0]));
+            phys.place_player(outside, 60.0, 200.0);
+            let mut app = App::new();
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+                .insert_resource(Net { check_arrival: true, ..default() })
+                .insert_resource(phys)
+                .insert_resource(beside::BesideHost::arrived(joined.then_some(host)))
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: outside, body_eye: None, body_view: None, placed: None })
+                .insert_resource(NoClip(false))
+                .add_message::<Travel>()
+                .add_message::<crate::seamless::PlaceSwap>()
+                .add_systems(Update, interior_net);
+            app.update();
+            let feet = app.world().resource::<Player>().feet;
+            assert_eq!(feet[0], if joined { host[0] } else { outside[0] }, "joined: {joined}");
+        }
     }
 }

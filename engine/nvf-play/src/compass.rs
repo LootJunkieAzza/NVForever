@@ -9,7 +9,9 @@
 //!   C:\fnv-private\Creature Markers, a red tick over a gecko, an amber one over an NCR
 //!   trooper; the pictures are the HUD file's `compass_npc_icon`, `glow_hud_tick_mark.dds`].
 //!   An actor that sneaks (as IsSneaking reads it) gets none (`fnv_game::Game::compass_shows`)
-//!   [observed: the owner, 2026-10-23].
+//!   [observed: the owner, 2026-10-23]. On a co-op guest, neither does one of the host's
+//!   actors that the host's compass gives none ([`CoopOffCompass`], #9276): the host runs
+//!   the scripts and packages that decide it [design].
 //! - **Map markers**: every map marker of the worldspace within the game setting
 //!   `iMapMarkerVisibleDistance` ([`marker_range`]; 10000 without it, the executable's
 //!   default [documented: GECK wiki "Complete List of GameSettings"]), found or not and
@@ -231,6 +233,12 @@ pub struct CompassRise(pub Vec<i8>);
 #[derive(Resource, Default, Debug, Clone)]
 pub struct CompassNear(pub Vec<Near>);
 
+/// A co-op guest's: the host's actors that the host's compass gives no mark (set unconscious
+/// by a script, sneaking under a package the guest does not run), from the host's newest
+/// snapshot (`coop::out_cold`, #9276). Empty everywhere else: the game's own rule alone.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct CoopOffCompass(pub std::collections::HashSet<u32>);
+
 /// The marks of `near` on the compass for a player at `here` facing `heading`
 /// (degrees), each actor at its body's feet in `bodies` when it has one, sorted by kind
 /// then place [design]. A quest target outside the visible band stays on the compass,
@@ -319,6 +327,7 @@ impl Plugin for CompassPlugin {
         // The marks are placed after the player and the camera move and before the tile
         // HUD's writes (`crate::tiles`), so both drawings put them with this frame's strip.
         app.init_resource::<CompassView>()
+            .init_resource::<CoopOffCompass>()
             .init_resource::<CompassAlpha>()
             .init_resource::<CompassRise>()
             .init_resource::<CompassNear>()
@@ -480,7 +489,7 @@ fn gather(
     mut graph: Local<Option<DoorGraph>>,
     mut logged_quest: Local<Option<(usize, usize)>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>),
+    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c, coop_off): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<CoopOffCompass>>),
 ) {
     // The player's tweak leaves hostile actors off the compass [design: docs/design/tweaks.md].
     let hide_foes = tweaks.as_ref().is_some_and(|t| t.hide_enemy_markers);
@@ -542,7 +551,7 @@ fn gather(
                     continue;
                 }
                 let shown = on_compass(offset(heading, here, [at[0], at[1]]));
-                if !g.compass_shows(r) {
+                if !g.compass_shows(r) || coop_off.as_ref().is_some_and(|o| o.0.contains(&r.0)) {
                     sneakers += usize::from(shown);
                     continue;
                 }

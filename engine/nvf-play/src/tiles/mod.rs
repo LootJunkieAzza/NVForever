@@ -50,6 +50,7 @@ mod item_menu;
 pub mod dialog_menu;
 pub mod draw;
 mod global_image_metrics;
+mod hud_mod_states;
 pub mod input;
 pub mod inventory_menu;
 pub mod item_card;
@@ -1400,6 +1401,7 @@ impl Plugin for TilesPlugin {
             // After the character menus' sync, so the trait menu's decision reads this frame's.
             .add_systems(Update, (draw::draw, draw::scroll, model::animate).chain().in_set(PlaySet::Ui).after(crate::pipboy::frame::draw).after(crate::chargen::ChargenSet))
             .add_systems(Update, projected_ui::draw.in_set(PlaySet::Ui).after(draw::draw))
+            .add_systems(Update, hud_mod_states::tell.in_set(PlaySet::Ui).after(draw::draw))
             .add_systems(PostUpdate, vanilla::hide_hand_built.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
     }
 }

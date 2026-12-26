@@ -2772,6 +2772,26 @@ impl Ui {
         out
     }
 
+    /// [design] The top-most live tiles of `menu` that were put into it: injected ones, those
+    /// made from templates, and UIO's includes. Unlike [`Ui::mod_added_tiles`] it looks inside
+    /// a loose replacement of the menu's file, whose own tiles are none of these.
+    pub fn put_in_tiles(&self, menu: TileId) -> Vec<TileId> {
+        let mut out = Vec::new();
+        let mut stack = vec![menu];
+        while let Some(id) = stack.pop() {
+            let tile = self.tile(id);
+            if !tile.live {
+                continue;
+            }
+            if matches!(tile.origin, Origin::Injected | Origin::Template) || self.uio_tiles.contains(&id) {
+                out.push(id);
+            } else {
+                stack.extend(tile.children.iter().rev().copied());
+            }
+        }
+        out
+    }
+
     /// [design] Whether [`Ui::mod_added_tiles`] of `menu` has any, without walking it:
     /// from the count kept as tiles are made, unloaded or change origin, so the engine may
     /// ask every frame [design: #938].

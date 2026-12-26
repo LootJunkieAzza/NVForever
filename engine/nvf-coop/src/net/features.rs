@@ -10,6 +10,7 @@ pub(super) const GUEST_PLACE: u32 = 5942;
 pub(super) const RESTART: u32 = 5908;
 pub(super) const PARTY_GUEST_MENU: u32 = 8122;
 pub(super) const ITEM_USE: u32 = 7758;
+pub(super) const SNEAK: u32 = 8176;
 pub(super) const CHAT: u32 = 8124;
 /// Early quest completion rewards (#8652): host-only [`super::Msg::RewardEarly`] on the
 /// kind-32 lane, sent in three copies so guests get quest XP/caps at once, and the award
@@ -23,6 +24,16 @@ pub(super) const ACTS: u32 = 6398;
 /// (#9950, `nvf_play::coop_party::Msg::Show`, party message 11). A guest without it is never
 /// sent one.
 pub(super) const PARTY_USE: u32 = 9950;
+/// The host's actors' stealth fields and script shaders (#9147, [`crate::stealth`]): host to
+/// guest only. A guest without it draws them from its own game, as before.
+pub(super) const STEALTH: u32 = 9147;
+/// A terminal's lockout (#9277): [`super::Msg::Lockout`], a terminal reference on the lane.
+/// Optional: a build without it is told of no lockout and tells none, so its own terminals
+/// stay as they are, as before [design].
+pub(super) const LOCKOUT: u32 = 9277;
+/// The host's out-cold and compass-hidden actors (#9276, [`crate::out_cold`]): host to
+/// guest only. A guest without it draws them from its own game, as before.
+pub(super) const OUT_COLD: u32 = 9276;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);
@@ -60,6 +71,10 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         REWARD_EARLY => Some("Early Quest Rewards"),
         VATS_STYLE_LOCK => Some("V.A.T.S. Style Lock"),
         PARTY_USE => Some("Party Talks From Objects"),
+        SNEAK => Some("Guest Sneak"),
+        STEALTH => Some("Stealth Fields"),
+        LOCKOUT => Some("Terminal Lockout"),
+        OUT_COLD => Some("Out-Cold Actors"),
         _ => None,
     }
 }
@@ -170,6 +185,10 @@ impl Offer {
 
     pub(crate) fn without_item_use(&mut self) {
         self.features.retain(|f| f.id != ITEM_USE);
+    }
+
+    pub(crate) fn without_sneak(&mut self) {
+        self.features.retain(|f| f.id != SNEAK);
     }
 
     pub(crate) fn without_reward_early(&mut self) {

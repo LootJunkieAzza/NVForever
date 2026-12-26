@@ -2835,13 +2835,15 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - Its choices: Anyone, Vote, Host only (the default). A list of three.
 - In full: what can be skipped is the host's: a film (a script's PlayBink, or the intro) or a
   script scene that holds the host's movement (an add-on's opening slideshow, the endings'
-  slides). Anyone: the first player's press skips it for the whole party. Vote: each press is
+  slides); an open conversation is none, and Jump's key there skips the spoken line only
+  (#8972). Anyone: the first player's press skips it for the whole party. Vote: each press is
   a vote and it is skipped once more than half the players in the session have pressed; every
   player sees the count ("Skip: 1 of 2"), and a player who leaves takes its vote with it.
   Host only: only the host's press. The press is Jump while the scene holds the player (Esc
   too, on the host's own film). A film ends at once; a script scene is not cut but runs ten
-  times as fast until it lets the players go, so the game ends up where the scene would have
-  left it. The host's row decides for its session; a guest's row is kept for when it hosts.
+  times as fast (less while the host's frames take over 50 ms, down to its own pace) until it
+  lets the players go, so the game ends up where the scene would have left it. The host's row
+  decides for its session; a guest's row is kept for when it hosts.
 - Greyed while Co-op is off.
 - Registered in `engine/nvf-play/src/coop_skip.rs`
 
