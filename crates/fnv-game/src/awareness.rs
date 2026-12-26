@@ -2672,6 +2672,12 @@ impl Game<'_> {
         }
     }
 
+    /// A departed stand-in can neither be detected nor raise a deferred alarm.
+    pub fn forget_guest_detection(&mut self, guest: FormId) {
+        self.awareness.found_out.retain(|&(_, of)| of != guest);
+        self.provocations.held_alarms.retain(|&(_, of)| of != guest);
+    }
+
     /// Whether a StartCombat set `actor` on `player`: the player, or a guest's stand-in,
     /// which an order on the player covers too (`Game::hostility`).
     fn ordered_against(&self, actor: FormId, player: FormId) -> bool {

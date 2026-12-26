@@ -2192,6 +2192,12 @@ fn a_new_order_forgets_a_guest_who_left() {
     sees_guest(&mut g, own);
     assert!(!g.unprovoked_scripted_fight(own, guest));
     g.coop_actors.remove(&guest);
+    assert!(g.provocations.held_alarms.contains(&(own, guest)));
+    g.provocations.held_alarms.insert((own, FormId::PLAYER_REF));
+    g.forget_guest_detection(guest);
+    assert!(!g.provocations.held_alarms.contains(&(own, guest)));
+    assert!(g.provocations.held_alarms.contains(&(own, FormId::PLAYER_REF)));
+    assert!(!g.awareness.found_out.contains(&(own, guest)));
     g.stop_combat(own);
     g.start_combat(own, FormId::PLAYER_REF);
     g.coop_actors.insert(guest, String::new());
