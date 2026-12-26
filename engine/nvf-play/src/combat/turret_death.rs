@@ -42,7 +42,7 @@ pub(super) fn blow_up(c: &mut Combat, parts: &ActorParts, sim: &mut SimState, rt
     let what = format!("explosion {}, {pieces} pieces of debris {} (its destruction stage)", id(ch.explosions.first().copied()), id(ch.debris.first().map(|&(d, _)| d)));
     match at {
         Some(at) => {
-            c.boom.extend(ch.explosions.iter().map(|&x| QueuedBlast { id: x, at, cause: None, normal: None, source: Some(actor), emitter: None, placed: None }));
+            c.boom.extend(ch.explosions.iter().map(|&x| QueuedBlast { id: x, at, cause: None, normal: None, source: Some(actor), emitter: None, placed: None, turn: None }));
             c.debris.extend(ch.debris.iter().filter(|&&(_, n)| n > 0).map(|&(d, n)| ObjectDebris { reference: actor, at, debris: d, count: n, outlives: true }));
         }
         None => info!("turret death: {name} {actor}: nowhere in the world to explode"),
@@ -77,8 +77,8 @@ mod tests {
             PosedParts {
                 data: FormId(0x900),
                 segments: vec![
-                    PartSegment { part: 0, limb: Limb::Torso, a: [0.0, 0.0, 100.0], b: [0.0, 0.0, 60.0], radius: None },
-                    PartSegment { part: 1, limb: Limb::Torso, a: [20.0, 0.0, 60.0], b: [20.0, 0.0, 20.0], radius: None },
+                    PartSegment { part: 0, limb: Limb::Torso, a: [0.0, 0.0, 100.0], b: [0.0, 0.0, 60.0], radius: None, fitted: false },
+                    PartSegment { part: 1, limb: Limb::Torso, a: [20.0, 0.0, 60.0], b: [20.0, 0.0, 20.0], radius: None, fitted: false },
                 ],
                 weapon: None,
             },

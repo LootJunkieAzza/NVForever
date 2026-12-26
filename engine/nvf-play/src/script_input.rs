@@ -5,6 +5,7 @@
 //! `bindings::ControlInput` leaves out, so the player's controls ignore them), and the
 //! keys scripts tapped are pressed for one frame.
 
+use fnv_extender::traits::*;
 use crate::bindings::{dik_key, Binding, Bindings, Control, ControlInput, GAME_CONTROLS, GAME_INI_CONTROLS};
 use bevy::prelude::*;
 use bevy::input::mouse::MouseWheel;
@@ -162,7 +163,7 @@ fn console_tab_stays_hidden_from_script_polling_and_handlers_until_release() {
         app.update();
         let mut state = app.world_mut().resource_mut::<ScriptState>();
         let game = &mut state.rt.as_mut().unwrap().game;
-        let value = fnv_game::nvse::call(game, &RunCtx::default(), "iskeypressed", None, &[XVal::Num(f64::from(code))]).unwrap().unwrap();
+        let value = fnv_extender::nvse::call(game, &RunCtx::default(), "iskeypressed", None, &[XVal::Num(f64::from(code))]).unwrap().unwrap();
         assert_eq!(value, XVal::Num(pressed));
         assert_eq!(game.ui_tree.get_float("HUDMainMenu/_Downs"), Some(downs));
     };
@@ -322,15 +323,19 @@ fn script_input(
     let (taken, own) = crate::pad::menu_open_at(play.as_deref(), paused.as_deref(), top_menu, &pages)
         .filter(|_| controller)
         .map_or_else(Default::default, |at| crate::pad::menu_taken_buttons(at, pages.wasd()));
+    let mut pad_controls = 0u32;
     input.event_controls = bindings.as_deref().map(|b| {
         let keys = !controller || crate::bindings::keys_with_pad();
         GAME_CONTROLS.iter().take(fnv_game::script_input::CONTROLS).enumerate().fold(0, |mask, (c, (control, _, _))| {
             let keyboard = keys && input.bindings.get(c).is_some_and(|(k, m)| [*k, *m].into_iter().flatten().any(|code| input.held.contains(&code)));
             let menu_has = taken.iter().any(|x| crate::bindings::pad_buttons_of(b, *control).1.contains(x));
             let pad = controller && !menu_has && crate::bindings::pad_control_held(b, *control, resolver.as_deref(), &pads, sticks.as_deref());
+            pad_controls |= u32::from(pad) << c;
             mask | (u32::from(keyboard || pad) << c)
         })
     });
+    // IsControlPressed reads the controller too [documented: ext-input.md §2; #9280].
+    input.pad_controls = pad_controls;
     let codes = input.blocked();
     blocked.keys = codes.iter().filter(|&&c| c < MOUSE_BASE).filter_map(|&c| dik_key(c as u8)).collect();
     blocked.mouse = codes.iter().filter_map(|&c| mouse_of(c)).collect();
@@ -338,6 +343,10 @@ fn script_input(
     // (`ControlInput`'s pad path reads them) [documented: ext-input.md §3, §3a; #8723].
     blocked.controls = input.disabled_controls.iter().filter_map(|&c| GAME_CONTROLS[..GAME_INI_CONTROLS].get(usize::from(c)).map(|(c, _, _)| *c)).collect();
     blocked.pad_buttons = rt.game.jip2.told.pad.disabled_buttons;
+    input.pad_closed = bindings.as_deref().map_or(0, |b| {
+        GAME_CONTROLS.iter().take(fnv_game::script_input::CONTROLS).enumerate()
+            .fold(0, |mask, (c, (control, _, _))| mask | (u32::from(crate::bindings::script_closes_pad(b, &blocked, *control)) << c))
+    });
     if let Some(b) = bindings.as_deref() {
         let down = |x: GamepadButton| pads.iter().any(|g| g.pressed(x) || g.just_released(x));
         let latched = std::mem::take(&mut blocked.pad_latched);
@@ -385,7 +394,7 @@ fn tell_magazine(mut combat: Option<ResMut<crate::combat::Combat>>, mut script: 
 /// The player's speed resources script_moves reads back for GetRunSpeed.
 type PlayerSpeeds<'w> = (Option<Res<'w, crate::player::MoveSpeeds>>, Option<Res<'w, crate::player::StatSpeed>>, Option<Res<'w, crate::player::PerkSpeed>>);
 
-/// What scripts ask of the player's and actors' moves (`fnv_game::nvse_jg9`: Jump,
+/// What scripts ask of the player's and actors' moves (`fnv_extender::nvse_jg9`: Jump,
 /// SetAutoMove, SetPlayerMovementFlags, SetVelEx), after the controls are read so this
 /// frame's moves carry them; and what those functions read back: the player's run speed,
 /// spread, grenade hold and view.
@@ -453,7 +462,7 @@ fn script_moves(
 /// not `SetActorVelocity`'s one-frame override (`PhysState::apply_script_velocity`): no
 /// documented source says SetVelEx holds for one frame only. Speeds are clamped to
 /// `fnv_phys::MAX_CHAR_SPEED` as SetVel's are [design]; non-finite ones never arrive
-/// (`fnv_game::nvse_jg9` drops them).
+/// (`fnv_extender::nvse_jg9` drops them).
 fn set_vel_ex(who: FormId, v: [f32; 3], phys: Option<&mut crate::phys::PhysState>, knocks: Option<&mut Messages<crate::combat::Knockback>>) -> String {
     let Some(p) = phys else { return "SetVelEx: no physics in this run".into() };
     let id = who.0;
@@ -513,7 +522,7 @@ mod set_vel_ex_tests {
 }
 
 /// The pad's buttons as the extender's controller functions number them
-/// (`fnv_game::nvse_jip2::Pad`).
+/// (`fnv_extender::nvse_jip2::Pad`).
 const PAD_BITS: [(GamepadButton, u32); 14] = [
     (GamepadButton::DPadUp, 0x1),
     (GamepadButton::DPadDown, 0x2),
@@ -769,7 +778,7 @@ mod kill_cam_state_tests {
     fn is_in_kill_cam(app: &mut App) -> XVal {
         let mut state = app.world_mut().resource_mut::<ScriptState>();
         let game = &mut state.rt.as_mut().unwrap().game;
-        fnv_game::nvse::call(game, &RunCtx::default(), "isinkillcam", None, &[])
+        fnv_extender::nvse::call(game, &RunCtx::default(), "isinkillcam", None, &[])
             .expect("IsInKillCam handler")
             .expect("IsInKillCam result")
     }
@@ -808,7 +817,7 @@ mod kill_cam_state_tests {
     fn is_in_air(app: &mut App, subject: Option<FormId>) -> XVal {
         let mut state = app.world_mut().resource_mut::<ScriptState>();
         let game = &mut state.rt.as_mut().unwrap().game;
-        fnv_game::nvse::call(game, &RunCtx::default(), "isinair", subject, &[])
+        fnv_extender::nvse::call(game, &RunCtx::default(), "isinair", subject, &[])
             .expect("IsInAir handler")
             .expect("IsInAir result")
     }
@@ -1027,7 +1036,7 @@ mod pad_trigger_event_tests {
     fn trigger_getter(app: &mut App, name: &str) -> f64 {
         let mut state = app.world_mut().resource_mut::<ScriptState>();
         let game = &mut state.rt.as_mut().unwrap().game;
-        match fnv_game::nvse::call(game, &RunCtx::default(), name, None, &[]).unwrap().unwrap() {
+        match fnv_extender::nvse::call(game, &RunCtx::default(), name, None, &[]).unwrap().unwrap() {
             XVal::Num(n) => n,
             v => panic!("{name}: {v:?}"),
         }
@@ -1217,6 +1226,57 @@ mod pad_trigger_event_tests {
         app.update();
         assert!(app.world().resource::<MenuPadButtons>().0.is_empty());
         assert_eq!(trigger_getter(&mut app, "getlefttrigger"), 1.0);
+    }
+
+    /// #9280: a script polling IsControlPressed sees the controller's hold as the control
+    /// events do: Aim on LT, not in a menu that has LT, not once closed.
+    #[test]
+    fn is_control_pressed_reads_the_controllers_controls() {
+        use crate::pad::{binding::PadBinding, PadInput};
+        let mut app = setup_app(false);
+        app.insert_resource(State::new(crate::PlayState::Playing)).init_resource::<MenuPadButtons>();
+        {
+            let mut b = app.world_mut().resource_mut::<Bindings>();
+            b.device = InputDevice::Controller;
+            b.automatic_input_switching = false;
+            b.set_pad_binding(Control::Block, Some(PadBinding::Press(PadInput::Button(GamepadButton::LeftTrigger2))));
+        }
+        let run = |app: &mut App, body: &str| {
+            let mut state = app.world_mut().resource_mut::<ScriptState>();
+            state.rt.as_mut().unwrap().game.run_query(&format!("Begin Function {{}}\n{body}\nEnd"), RunCtx::default()).unwrap()
+        };
+        let aim = |app: &mut App| run(app, "SetFunctionValue (IsControlPressed 6)") == XVal::Num(1.0);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        assert!(!aim(&mut app));
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().press(GamepadButton::LeftTrigger2);
+        app.update();
+        assert!(aim(&mut app), "LT held is Aim held");
+        assert_eq!(run(&mut app, "SetFunctionValue (IsControlPressed 5)"), XVal::Num(0.0));
+
+        // DisableControl 6 closes Aim, for a plain query.
+        run(&mut app, "DisableControl 6");
+        app.update();
+        assert!(!aim(&mut app));
+        assert_eq!(run(&mut app, "SetFunctionValue (IsControlPressed 6 2)"), XVal::Num(1.0), "disabled ones asked for");
+        run(&mut app, "EnableControl 6");
+        app.update();
+        assert!(aim(&mut app));
+
+        // The Pip-Boy has LT for its pages (#9216).
+        app.insert_resource(State::new(crate::PlayState::Menu));
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.open_menu(menus::INVENTORY);
+        app.update();
+        assert!(!aim(&mut app), "paging the Pip-Boy is no Aim");
+        app.insert_resource(State::new(crate::PlayState::Playing));
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.menu = None;
+        app.update();
+        assert!(aim(&mut app));
+
+        // On the keyboard and mouse the controller is not the selected device.
+        app.world_mut().resource_mut::<Bindings>().device = InputDevice::KeyboardMouse;
+        app.update();
+        assert!(!aim(&mut app));
     }
 
     #[test]
