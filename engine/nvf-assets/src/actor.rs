@@ -220,8 +220,8 @@ pub struct PreparedPart {
     /// lobby]).
     pub projectile_nodes: Vec<(String, Affine3A)>,
     /// Where a held weapon's shots leave: the first node named as in [`MUZZLE_NODES`],
-    /// in the part's space, root transform included (as nvforever `weapons::spawn_muzzle`
-    /// placed it from the file prepared again as a model). Read here, on the part's
+    /// placed below the root, whose own transform a held weapon leaves out (nvforever
+    /// `weapons::spawn_model`, `weapons::spawn_muzzle`; #9461). Read here, on the part's
     /// worker thread, for the same reason as `projectile_nodes` (#3057: 28-30 ms of the
     /// frame an armed NPC was drawn in [observed 2026-11-20, `profile hitch` spans]).
     pub muzzle: Option<Affine3A>,
@@ -940,17 +940,7 @@ impl ActorCtx<'_, '_> {
         if let Some(p) = self.cache.parts.get(&key) {
             return p.clone();
         }
-        let named: Vec<(Option<&str>, usize)> = plain.shapes.iter().map(|s| (s.name.as_deref(), s.geometry_index)).collect();
-        let mut set_of: Vec<Option<&[Option<String>; 6]>> = vec![None; plain.shapes.len()];
-        for e in swaps {
-            let to = fnv_world::alt_textures::targets(e, &named);
-            if to.is_empty() {
-                info!("{path}: texture swap: no shape {:?} (index {}) for texture set {:08X}", e.shape, e.index, e.texture_set);
-            }
-            for i in to {
-                set_of[i] = Some(&e.textures);
-            }
-        }
+        let set_of = swap_sets(path, &plain, swaps);
         let mut part = (*plain).clone();
         let mut done = Vec::new();
         for (i, set) in set_of.iter().enumerate() {
@@ -1066,6 +1056,23 @@ impl ActorCtx<'_, '_> {
     }
 }
 
+/// The texture set each shape of the part at `path` takes from a record's list
+/// (`fnv_world::alt_textures::list_targets`), entries later in the list winning.
+fn swap_sets<'s>(path: &str, part: &PreparedPart, swaps: &'s [fnv_world::alt_textures::AltTexture]) -> Vec<Option<&'s [Option<String>; 6]>> {
+    use fnv_world::alt_textures::{list_targets, ModelShape};
+    let shapes: Vec<ModelShape> = part.shapes.iter().map(|s| ModelShape::new(s.name.as_deref(), s.geometry_index, s.is_skin(), s.base_texture())).collect();
+    let mut set_of = vec![None; shapes.len()];
+    for (e, to) in swaps.iter().zip(list_targets(swaps, &shapes)) {
+        if to.is_empty() {
+            info!("{path}: texture swap: no shape {:?} (index {}) for texture set {:08X}", e.shape, e.index, e.texture_set);
+        }
+        for i in to {
+            set_of[i] = Some(&e.textures);
+        }
+    }
+    set_of
+}
+
 /// Prepare the part at `path` from its file `nif` into `sink`: the main thread's stores
 /// ([`ActorCtx::part`]) or a worker thread's ([`ActorCtx::parts_ready`], #3072). Textures
 /// that could not be loaded are added to `failures`.
@@ -1113,7 +1120,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
     let muzzle_named = |n: &str| MUZZLE_NODES.iter().any(|m| n.eq_ignore_ascii_case(m));
     if objects.iter().any(|o| o.is_node && o.name.as_deref().is_some_and(muzzle_named)) {
         let (nodes, _) = crate::model::model_nodes(&objects);
-        out.muzzle = crate::model::node_path(&nodes, &MUZZLE_NODES).map(|path| path.iter().fold(out.root, |m, &j| m * nodes[j].local));
+        out.muzzle = crate::model::node_path(&nodes, &MUZZLE_NODES).map(|path| path.iter().fold(Affine3A::IDENTITY, |m, &j| m * nodes[j].local));
     }
     let mut upb = HashMap::new();
     for o in objects.iter().filter(|o| o.is_node) {
@@ -1544,8 +1551,10 @@ pub fn spawn_actor(commands: &mut Commands, parent: Entity, transform: Transform
 }
 
 /// On a drawn shape of an actor's part: the shape's name in its model, lower case (what
-/// `SwapTexture` names; nvforever `texture_swap.rs`).
+/// `SwapTexture` names; nvforever `texture_swap.rs`). Immutable: a new name is a new insert,
+/// which is how nvforever's `actor_materials` learns that a shape it missed has come.
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
+#[component(immutable)]
 pub struct ShapeName(pub String);
 
 /// Spawn every part's shapes on the skeleton nodes of `out` (an actor spawned already:
@@ -2295,6 +2304,34 @@ mod tests {
         // A cap of the skin type does not make the part a skin part.
         assert_eq!(texture_targets(&[(false, false), (true, true)]), [true, false]);
         assert_eq!(texture_targets(&[]), Vec::<bool>::new());
+    }
+
+    /// #9323: a jumpsuit's list over a body replacer's mesh, whose shape at the list's
+    /// `pipboyoff` index is bare skin.
+    #[test]
+    fn a_replaced_outfits_swap_leaves_its_skin_shape_alone() {
+        let shape = |name: &str, at: usize, skin: bool| {
+            let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            let mut s = PartShape::skinned_cpu(Some(name.into()), Arc::new(mesh), vec![], vec![]);
+            s.geometry_index = at;
+            s.props.skin = skin;
+            s
+        };
+        let entry = |shape: &str, index| fnv_world::alt_textures::AltTexture {
+            shape: shape.into(), index, texture_set: 1, textures: [Some(format!("armor\\made\\{index}.dds")), None, None, None, None, None],
+        };
+        let swaps = [entry("Arms", 0), entry("pipboyoff", 1), entry("pipboyon", 2), entry("UpperBody", 3)];
+        let diffuse = |shapes: Vec<PartShape>| -> Vec<Option<String>> {
+            let part = PreparedPart { shapes, ..default() };
+            swap_sets("made.nif", &part, &swaps).into_iter().map(|s| s.and_then(|s| s[0].clone())).collect()
+        };
+        let file = |i: i32| Some(format!("armor\\made\\{i}.dds"));
+        // Replaced: the suit is first and the list's `UpperBody` index is an undershirt.
+        let got = diffuse(vec![shape("UpperBody", 0, false), shape("Skin", 1, true), shape("PipBoyOn", 2, false), shape("undershirt", 3, false)]);
+        assert_eq!(got, [file(3), None, file(2), None]);
+        // Stock: each entry at its index.
+        let got = diffuse(vec![shape("Arms:0", 0, false), shape("PipBoyOff", 1, false), shape("PipBoyOn", 2, false), shape("UpperBody", 3, false)]);
+        assert_eq!(got, [file(0), file(1), file(2), file(3)]);
     }
 
     #[test]

@@ -455,6 +455,8 @@ pub struct Written {
     crop: Option<CropKept>,
     /// The menu whose row template was tried.
     probed: Option<TileId>,
+    /// This conversation's menu was drawn whole at least once ([`set_aside`]).
+    whole: bool,
     /// The reasons warned already: once each, as long as the run lasts.
     warned: std::collections::HashSet<String>,
     /// Tests stand in for the real file's expressions ([`evaluate`]).
@@ -482,6 +484,7 @@ impl Written {
         release_crop(ui, self);
         self.published = None;
         self.placed = None;
+        self.whole = false;
         self.moved = false;
         self.sizes.clear();
         self.scroll = RowScroll::default();
@@ -494,6 +497,7 @@ impl Written {
             None => {
                 self.published = None;
                 self.placed = None;
+                self.whole = false;
                 self.crop = None;
             }
         }
@@ -1047,16 +1051,49 @@ impl DialogTiles {
     }
 }
 
+/// Whether a main part of the menu, or a tile above it, is hidden (`visible` 0 or `alpha` 0)
+/// though the model has something for it to show. The menu's own tile does not count.
+///
+/// [design, #9606] In a menu already drawn whole in this conversation ([`Written::whole`]) only a
+/// script does that: Dialogue History puts the menu's parts away while its own list, which
+/// lives in the same tree, is up [hypothesis: read from a player's log, where the speaker's name
+/// drew nothing]. The tree is then drawn as the script left it. A menu never drawn whole
+/// is a broken file's as before, and so is a picture lost from a part that is not hidden.
+fn set_aside(ui: &Ui, view: &MenuView, menu: TileId) -> bool {
+    let hidden = |path: &str| {
+        let mut at = ui.find_tile(path);
+        while let Some(t) = at.filter(|&t| t != menu) {
+            let tile = ui.tile(t);
+            if tile.get("visible").is_some_and(|v| !v.truthy()) || (tile.get("alpha").is_some() && num(ui, t, "alpha") <= 0.0) {
+                return true;
+            }
+            at = tile.parent;
+        }
+        false
+    };
+    let line = !view.line.as_deref().map_or("", str::trim).is_empty();
+    (!view.speaker.trim().is_empty() && hidden(NAME))
+        || if view.choices.is_empty() { line && (hidden(BAND) || hidden(LINE)) } else { hidden(BAND) || hidden(LIST) }
+}
+
 /// The tree as it is to be drawn: still whole ([`check_drawn`], whatever changed it since it was
-/// placed: a script, a gradient), and then what can be hit, for the next frame's input. Otherwise
-/// the whole hand-built menu, from this very frame's drawing.
+/// placed: a script, a gradient) or put aside by a script ([`set_aside`]), and then what can be
+/// hit, for the next frame's input. Otherwise the whole hand-built menu, from this very frame's
+/// drawing.
 fn finish_frame(ui: &mut Ui, state: &mut DialogTiles, written: &mut Written) {
     if !state.drawn() {
         return;
     }
     let moved = std::mem::take(&mut written.moved);
     let checked = match (state.menu, written.published.as_ref()) {
-        (Some(menu), Some(p)) => check_drawn(ui, &p.view, menu),
+        (Some(menu), Some(p)) => match check_drawn(ui, &p.view, menu) {
+            Ok(()) => {
+                written.whole = true;
+                Ok(())
+            }
+            Err(_) if written.whole && set_aside(ui, &p.view, menu) => Ok(()),
+            broken => broken,
+        },
         _ => Ok(()),
     };
     match checked {
@@ -1124,6 +1161,8 @@ pub(crate) fn boundary(game: &mut fnv_game::Game<'_>, written: &mut Written) {
     if game.ui_files.is_none() {
         return;
     }
+    // `screen()` in the menus' units from the first line on: this frame's was written for the HUD (#9909).
+    fnv_game::ui_loading::raise_menu_screen(game, fnv_game::game::menus::DIALOGUE);
     if game.ui_tree.menu(DIALOG_MENU).is_none() && !written.build_asked {
         written.build_asked = true;
         // Scripts run: the pause and main menus are not up.
@@ -2158,6 +2197,51 @@ mod tests {
         assert!(written.warned.contains(&format!("{TOP_BRACKET} draws nothing")));
     }
 
+    /// #9606: Dialogue History hides the menu's own parts while its list is up.
+    #[test]
+    fn a_script_hiding_parts_of_a_menu_drawn_whole_keeps_it() {
+        let state_of = |ui: &Ui, now: &Shown| DialogTiles { menu: ui.menu(DIALOG_MENU), shown: true, list: Some(now.list.clone()), ..DialogTiles::default() };
+        for (part, name) in [(NAME, "visible"), (NAME, "alpha"), (BAND, "visible"), (LIST, "visible")] {
+            let mut ui = menu();
+            let mut written = fresh();
+            let now = shown(&ui, choosing(vec![row("A."), row("B.")]), 1, 0);
+            frame(&mut ui, &mut written, &now);
+            let mut state = state_of(&ui, &now);
+            finish_frame(&mut ui, &mut state, &mut written);
+            assert!(state.by_tiles(), "{part} {name}: whole");
+            let tile = ui.find_tile(part).unwrap();
+            let before = ui.tile(tile).get(name).cloned().unwrap_or(Value::Num(if name == "alpha" { 255.0 } else { 1.0 }));
+            ui.set_trait(tile, name, Value::Num(0.0));
+            ui.update();
+            assert!(check_drawn(&ui, &now.view, now.menu).is_err(), "{part} {name}: missed by the check");
+            for _ in 0..2 {
+                finish_frame(&mut ui, &mut state, &mut written);
+                assert!(state.by_tiles() && state.drawn(), "{part} {name}: still from the tiles");
+            }
+            assert!(written.warned.is_empty() && rows(&ui).len() == 2, "{part} {name}");
+            // The history closes: whole again.
+            ui.set_trait(tile, name, before);
+            ui.update();
+            assert_eq!(check_drawn(&ui, &now.view, now.menu), Ok(()), "{part} {name}");
+            finish_frame(&mut ui, &mut state, &mut written);
+            assert!(state.by_tiles(), "{part} {name}: open again");
+            // The next conversation is judged afresh: hidden from its start, it is not whole.
+            written.forget(Some(&mut ui));
+            assert!(!written.whole);
+        }
+        // Never drawn whole: a file whose name is hidden still gives the hand-built menu.
+        let mut ui = menu();
+        let mut written = fresh();
+        let now = shown(&ui, choosing(vec![row("A."), row("B.")]), 1, 0);
+        write_layout(&mut ui, &now, &mut written, &mut round).unwrap();
+        ui.set_trait(ui.find_tile(NAME).unwrap(), "visible", Value::Num(0.0));
+        ui.update();
+        let mut state = state_of(&ui, &now);
+        finish_frame(&mut ui, &mut state, &mut written);
+        assert!(!state.by_tiles());
+        assert!(written.warned.contains(&format!("{NAME} draws nothing")));
+    }
+
     #[test]
     fn a_target_over_a_row_takes_its_clicks_and_the_view_falls_back() {
         let mut ui = menu();
@@ -2254,6 +2338,30 @@ mod tests {
         game.menu = Some(fnv_game::game::menus::MESSAGE);
         game.dialogue_transition();
         assert_eq!(f(&game.ui_tree, DIALOG_MENU, "_DialogVisible"), 0.0);
+    }
+
+    /// #9909: the conversation starts after the frame's write for the HUD: `screen()` is in the
+    /// menus' units as the menu is built and published, and the HUD's again when it ends at once.
+    #[test]
+    fn a_conversation_starting_in_mid_frame_has_screen_in_the_menus_units() {
+        use fnv_game::ui_loading::{MenuScreen, ScreenView};
+        let mut state = crate::script::ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_files = Some(Box::new(MemSource::default()));
+        game.ui_tree = menu();
+        let hud = ScreenView { width: 2400.0, height: 1350.0, converter: 1.875 };
+        let menu = ScreenView { width: 1706.0, height: 960.0, converter: 1.5 };
+        hud.write(&mut game.ui_tree);
+        game.ui_extra.menu_screen = Some(MenuScreen { menu, hud, menus: vec![fnv_game::game::menus::DIALOGUE], over_hud: false });
+        let mut written = fresh();
+        let height = |game: &fnv_game::Game<'_>| num(&game.ui_tree, game.ui_tree.screen(), "height");
+        boundary(game, &mut written);
+        assert_eq!(height(game), 1350.0, "no conversation: nothing to do");
+        game.dialogue = Some(fnv_game::dialogue::Conversation { actor: fnv_sim::FormId(0x14), through: None, line: None, choices: Vec::new(), topic_list: false, lines: 1, then: None, ending: false });
+        boundary(game, &mut written);
+        assert_eq!(height(game), 960.0);
+        assert!(game.end_dialogue());
+        assert_eq!(height(game), 1350.0);
     }
 
     #[test]
