@@ -8,7 +8,11 @@ otherwise. What they showed is in the spec notes, cited by the job's name.
 
 Traps met here:
 - a job file over about 10 MB stops the plugin with "out of memory" (24.5 MB failed, 8.8 MB ran);
-- a shooter made by SetRestrained stands in combat and never fires;
+- Boone in the save nvfBoone, set on somebody by StartCombat, stands in combat and never fires;
+- a weapon's reload and draw rates are fixed when it is equipped: equip it again after a change of
+  Agility;
+- goods placed and given an owner by script are taken with the Steal prompt but count as no theft;
+- an actor killed with SetActorsAI 0 never falls over;
 - an hour in the Wait menu makes the game write its autosave while bSaveOnWait is 1, so that
   job is written only with --wait-job: read the save folder's INI first, and leave it when the
   owner's autosave matters;
@@ -285,6 +289,40 @@ def agility_again():
     save("p61g_agility_times_reequipped_9672","Pistol times by Agility: equipped again after the change, and drawn by the key (#9672)",s)
 
 
+def agility_at_equip():
+    """#9672: the same with the weapon equipped again after each change; the rate is fixed then."""
+    def an(l): return rq(l,["GameHour","player.GetAnimAction","player.IsWeaponOut","player.GetCurrentAmmoRounds","player.GetAV Agility","player.GetWeaponHealthPerc"])
+    def N(l,n): return [an(l) for _ in range(n)]
+    def gun(w,a): return [do("gun",["player.AddItem rW 1 1","player.AddItem rA 300 1","player.EquipItem rW 0 1"],[TT("rW",w),TT("rA",a)]),fr(120),do("out",["player.SetWeaponOut 1"]),fr(200),do("hp",["player.SetWeaponHealthPerc 100"])]
+    def rep(l,nr=260,shots=2):
+        s=[]
+        for _ in range(shots): s+=[FIRE,fr(75)]
+        return s+[act(f"TapControl {READY}")]+N(l+".reload",nr)+[do("in",["player.SetWeaponOut 0"])]+N(l+".holster",170)+[do("out",["player.SetWeaponOut 1"])]+N(l+".draw",170)
+    def ag(v): return [c(f"player.SetAV Agility {v}"),fr(40)]
+    def re_eq(w): return [c(f"player.UnequipItem {w:08X} 0 1"),fr(90),c(f"player.EquipItem {w:08X} 0 1"),fr(120),do("out",["player.SetWeaponOut 1"]),fr(150)]
+    P=0x434F
+    s=S0+RUN+gun(P,0x4241)
+    for r in range(2):
+        for v in (3,5,8,14): s+=ag(v)+re_eq(P)+rep(f"pistol.eq{v}.r{r}")
+    s+=ag(5)+[c("player.ModAV Agility 3"),fr(40)]+re_eq(P)+rep("pistol.eq5plus3.r0")+[c("player.ModAV Agility -3")]
+    s+=ag(8)+[c("player.DamageAV Agility 3"),fr(40)]+re_eq(P)+rep("pistol.eq8less3.r0")+[c("player.RestoreAV Agility 3")]
+    for pk,n in ((0x1377FD,"rapid"),(0x1377FE,"quick")):
+        s+=[do("ap",["player.AddPerk rR"],[TT("rR",pk)]),fr(60)]
+        for r in range(2): s+=ag(5)+re_eq(P)+rep(f"{n}.eq5.r{r}")
+        s+=[do("rp",["player.RemovePerk rR"],[TT("rR",pk)]),fr(60)]
+    s+=gun(0x8ED0B,0x8ECF5)
+    for r in range(2):
+        for v in (1,10): s+=ag(v)+re_eq(0x8ED0B)+rep(f"shotgun.eq{v}.r{r}",620,3)
+    s+=mk("t57",0x16BA69,500,0,["rA.RemoveAllItems","rA.SetRestrained 1","rA.RemoveFromAllFactions","rA.SetAV Aggression 0","rA.SetAV Health 5000"])
+    s+=mk("s57",0x16BA69,150,60,["rA.RemoveAllItems","rA.RemoveFromAllFactions","rA.SetAV Aggression 0","rA.SetAV Health 5000"])
+    s+=[do("sg",["rA.AddItem rW 1 1","rA.AddItem rM 900 1","rA.EquipItem rW 0 1"],[G("rA","s57"),TT("rW",P),TT("rM",0x4241)]),fr(60)]
+    for v in (1,10):
+        d=[G("rS","s57"),G("rA","t57")]
+        s+=[do("nu",[f"rS.SetAV Agility {v}","rS.UnequipItem rW 0 1"],[G("rS","s57"),TT("rW",P)]),fr(120),do("ne",["rS.EquipItem rW 0 1"],[G("rS","s57"),TT("rW",P)]),fr(120)]
+        s+=[do("nv",["rA.RestoreAV Health 5000","rS.StartCombat rA"],d),fr(60)]+[rq(f"npc.eq{v}.r0",["GameHour","rS.GetAnimAction","rS.IsWeaponOut","rS.GetCurrentAmmoRounds","rS.GetAV Agility","rS.IsInCombat"],d) for _ in range(2700)]
+    save("p61k_agility_times_at_equip_9672","Reload, draw and holster times by the Agility at the time the weapon is equipped (#9672)",s)
+
+
 def resistances():
     """#9672: the resistances Endurance gives (the job's karma and addiction parts were run again as p61f and p61i)."""
     AV=lambda a:[f"player.GetAV {a}",f"player.GetBaseAV {a}",f"player.GetPermanentActorValue {a}"]
@@ -402,6 +440,49 @@ def infamy_long():
     save("p61h_infamy_long_9672","Infamy for seen thefts over 45 s, kills in self-defence and before strangers, and a hit (#9672)",s)
 
 
+def infamy_store():
+    """#9672: real thefts in Chet's store, and the kills and hits p61h did not reach. Written, not run."""
+    REP=TT("rRep",0x104C22); SET=0x104F07; FAC=TT("rFac",0x104C6E)
+    def inf(l,dec=(),extra=()): return rq("inf."+l,["GetReputation rRep 0","GetReputation rRep 1","player.GetAV Karma"]+list(extra),[REP]+list(dec))
+    def reset(): return [do("rs",["RemoveReputationExact rRep 0 500","RemoveReputationExact rRep 1 500"],[REP]),fr(5)]
+    SX=["rA.SetAV Aggression 1","rA.SetAV Confidence 3","rA.SetAV Health 500","rA.SetAV Perception 10"]
+    def wit(d,az,facing="toward"): 
+        return mk("w57",SET,d,az,SX)+[do("wf",["rA.SetAngle Z (rA.GetAngle Z + (rA.GetHeadingAngle player))"],[G("rA","w57")]),fr(120)]
+    W=G("rW","w57")
+    def st(l): return inf(l,[W],["rW.GetDetected player","rW.IsInCombat","rW.GetDead","rW.GetDistance player","player.IsInCombat"])
+    def after(l,secs=8): return [x for i in range(secs*2) for x in (st(f"{l}.t{i:03d}"),fr(29))]
+    def stand(): return [player_sneaks(False),put("player",SPOT,HEADING),fr(30)]
+    def killcase(l,seen,fight=False,stranger=False):
+        V=G("rA","v57")
+        s=stand()+reset()+mk("v57",SET,300,20,SX)+(mk("w57",0x16BA69 if stranger else SET,450,340,SX) if seen else mk("w57",SET,350,0,SX)+[do("far",["rA.SetPos X 40000"],[G("rA","w57")])])
+        if stranger: s+=[do("sf",["rA.RemoveFromAllFactions"],[G("rA","w57")])]
+        if not seen: s+=[do("vb",["rA.SetAngle Z (rA.GetAngle Z + (rA.GetHeadingAngle player) + 180)","player.SetAV Sneak 100"],[V]),player_sneaks(True)]
+        else: s+=[do("vf",["rA.SetAngle Z (rA.GetAngle Z + (rA.GetHeadingAngle player))"],[V]),do("wf",["rA.SetAngle Z (rA.GetAngle Z + (rA.GetHeadingAngle player))"],[G("rA","w57")])]
+        s+=[fr(150)]
+        if fight: s+=[do("fi",["rA.StartCombat player"],[V]),fr(240)]
+        s+=[st(l+".before"),rq("inf."+l+".victim",["rA.GetDetected player","rA.IsInCombat","rA.GetAV Karma"],[V])]
+        s+=[do("ki",["rA.Kill player"],[V])]
+        return s+after(l,8)+rm("v57","w57")+[c("player.SetAV Sneak 50"),fr(200)]
+    CH=TT("rW",0x104C79)
+    def sh(l): return rq("inf."+l,["GetReputation rRep 0","GetReputation rRep 1","player.GetAV Karma","rW.GetDetected player","rW.IsInCombat","rW.GetCurrentAIProcedure","rW.GetDistance player"],[REP,CH])
+    def rob(l,ids,secs):
+        s=[sh(l+".before")]+[do("ro",["rI.Activate player"],[TT("rI",i)]) for i in ids]
+        return s+[x for i in range(secs*2) for x in (sh(f"{l}.t{i:03d}"),fr(29))]
+    # a real theft in Chet's store, he looking on
+    s=S0+[c("tgm"),c("coc GSGeneralStore"),fr(700),CLM,fr(60),CLM,fr(60),do("hh",["SetGameHour 12"]),fr(120)]+reset()
+    s+=[do("pp",["player.SetPos X -400","player.SetPos Y 540","player.SetPos Z 560"]),fr(60),do("cp",["rA.SetPos X -594","rA.SetPos Y 538","rA.SetAngle Z (rA.GetAngle Z + (rA.GetHeadingAngle player))"],[TT("rA",0x104C79)]),fr(60),do("lo",["player.SetAngle Z (player.GetAngle Z + (player.GetHeadingAngle rA))"],[TT("rA",0x104C79)]),fr(90),shot("store")]
+    s+=rob("chet_carton",[0x106D34],8)+rob("chet_pistol",[0x178DB2],8)+rob("chet_two",[0x10A4A6,0x10A4A3],8)+rob("chet_wait",[],30)
+    s+=[do("cd",["rA.Disable"],[TT("rA",0x104C79)]),fr(120)]+reset()+[fr(60)]+rob("alone",[0x10A4AA],20)
+    s+=RUN+reset()
+    s+=killcase("kill_selfdefence0",True,fight=True)+killcase("kill_stranger0",True,stranger=True)
+    s+=killcase("kill_selfdefence1",True,fight=True)+killcase("kill_stranger1",True,stranger=True)
+    for r in range(2):
+        l=f"hit{r}"
+        s+=stand()+reset()+(give(NOR) if r==0 else [])+mk("v57",SET,250,0,SX+["rA.SetRestrained 1","rA.SetAV Health 5000"])+wit(450,340)
+        s+=[do("am",["player.SetAngle Z (player.GetAngle Z + (player.GetHeadingAngle rA))","player.SetAngle X 7"],[G("rA","v57")]),fr(40),rq("inf."+l+".health0",["rA.GetAV Health","rA.GetDetected player"],[G("rA","v57")]),st(l+".before"),shot(l),FIRE]+after(l,25)+[rq("inf."+l+".health1",["rA.GetAV Health"],[G("rA","v57")])]+rm("v57","w57")+[fr(120)]
+    save("p61l_infamy_store_and_kills_9672","Infamy for thefts seen by Chet, kills in self-defence and before strangers, and a hit (#9672)",s)
+
+
 def karma():
     """#9148: the limits of karma; #9321: radiation sickness dispelled."""
     K=lambda l:rq("karma."+l,["player.GetAV Karma","player.GetBaseAV Karma","player.GetPermanentActorValue Karma"])
@@ -492,6 +573,21 @@ def corpse_raised():
     save("p62c_setpos_corpse_6119","A corpse in view raised by SetPos (#6119)",s)
 
 
+def corpse_raised_again():
+    """#6119: the same with a body that fell first (AI off had left it standing). Written, not run."""
+    def gp(l): return rq("pos."+l,["rA.GetPos X","rA.GetPos Y","rA.GetPos Z","player.GetLineOfSight rA","rA.GetDistance player","rA.GetDead","rA.GetDisabled"],[G("rA","c57")])
+    def corpse(n,base):
+        A=G("rA","c57"); l=f"{n}_setpos"; x,y,z=OUT_L.at(330)
+        s=[put("player",SPOT,HEADING),act("player.SetAngle X 4"),fr(60)]+mk("c57",base,100)+[do("pl",["rA.SetRestrained 1",f"rA.SetPos X {num(x)}",f"rA.SetPos Y {num(y)}",f"rA.SetPos Z {num(z)}"],[A]),fr(90),shot(l+".alive"),do("k",["rA.SetRestrained 0","rA.Kill"],[A]),fr(300),gp(l+".lies"),shot(l+".lies"),do("mv",["float fZ = (rA.GetPos Z) + 200","rA.SetPos Z fZ"],[A]),fr(1),gp(l+".f1"),shot(l+".f1")]
+        for w,t in ((8,"f10"),(20,"f30"),(60,"f90"),(120,"f210"),(300,"f510")): s+=[fr(w),gp(l+"."+t),shot(l+"."+t)]
+        # a push wakes the ragdoll
+        s+=[do("pu",["player.PushActorAway rA 1"],[A]),fr(180),gp(l+".pushed"),shot(l+".pushed")]
+        return s+rm("c57")+[fr(60)]
+    s=S0+RUN+[c("tgm"),fr(600)]
+    for n,b in (("gecko",0x10CD73),("person",0x104F07)): s+=corpse(n,b)
+    save("p62d_setpos_corpse_6119","A corpse in view raised by SetPos (#6119)",s)
+
+
 def gunman():
     """#9221: what gunmen do with the player at arm's length."""
     # ---- 9221 a gunman and a melee attacker
@@ -510,8 +606,66 @@ def gunman():
         save(f"p62b_gunman_against_{K}_9221",f"What a protectron and a rifleman do with a {K} player at arm's length (#9221)",s)
 
 
+def nerve_dealt():
+    """#9672: Boone's damage by the player's Charisma (--save nvfBoone). He never fired: no result."""
+    BOO=0x96BCE
+    def hs(l,dec): return rq(l,["GameHour","rA.GetAV Health","rA.GetHitLocation","rA.GetHitHealthDamage","rA.GetHitExtendedFlag 1","rA.GetHitExtendedFlag 7","rS.IsInCombat","rS.GetWeaponHealthPerc","rA.GetAV DamageThreshold","rA.GetAV DamageResist","player.GetAV Charisma","rA.GetDistance rS"],dec)
+    DUM=["rA.RemoveAllItems","rA.SetRestrained 1","rA.RemoveFromAllFactions","rA.SetAV Aggression 0","rA.SetAV Health 5000","rA.SetAV DamageResist 0","rA.SetAV DamageThreshold 0"]
+    def arm(l,sdec,secs=35):
+        d=[G("rA","t57"),sdec]
+        return [do("rd",["rA.RestoreAV Health 5000","rS.SetWeaponHealthPerc 100","rS.StartCombat rA"],d),fr(30)]+[x for _ in range(secs*15) for x in (hs(l,d),fr(3))]+[do("st",["rS.StopCombat"],d),fr(30)]
+    def cha(v): return [c(f"player.SetAV Charisma {v}"),fr(90)]
+    RB=TT("rS",BOO)
+    s=S0+[c("tgm"),fr(20),do("go",["player.MoveTo rMk"],[TT("rMk",0x13E74E)]),fr(600),POP,c("CloseAllMenus"),fr(60),c("killall"),fr(30),do("bo",["rS.MoveTo player 60 0 0","SetGameHour 12"],[RB]),fr(120),
+     rq("team",["rS.GetPlayerTeammate","rS.GetDead","rS.GetAV Guns","rS.GetLevel","GetGameDifficulty","player.GetAV Charisma"],[RB])]
+    s+=mk("t57",0x16BA69,450,0,DUM)+[fr(60),shot("setup")]
+    for r in range(2):
+        for v in (1,5,10): s+=cha(v)+arm(f"deal_c{v}_r{r}",RB)
+    s+=cha(14)+arm("deal_c14",RB)+cha(5)+[do("mt",["player.AddItem rM 1 1","player.EquipItem rM 0 1"],[TT("rM",0x146CCB)]),fr(120)]+arm("deal_c5mentats",RB)+[c("player.DispelAllSpells"),fr(60)]
+    save("p61a1_companion_damage_dealt_9672","Boone's damage dealt by the player's Charisma (#9672)",s)
+
+
+def nerve_taken():
+    """#9672: the damage he takes (--save nvfBoone). No result, as above."""
+    BOO=0x96BCE; RB=TT("rS",BOO); STAY=TT("rPk",0x12A22B)
+    RUNB=[c("tgm"),fr(20),do("go",["player.MoveTo rMk"],[TT("rMk",0x13E74E)]),fr(600),POP,c("CloseAllMenus"),fr(60),c("killall"),fr(30),do("hh",["SetGameHour 12"]),put("player",SPOT,HEADING),fr(60),do("bo",["rS.MoveTo player 60 0 0"],[RB]),fr(120),
+     rq("team",["rS.GetPlayerTeammate","rS.GetDead","rS.GetAV Guns","GetReputation rNc 0","GetReputation rNc 1","GetReputation rGs 0"],[RB,TT("rNc",0xF43DE),TT("rGs",0x104C22)])]
+    def by(key,base,at,face,extra=()):
+        x,y,z=at
+        return [do("mkb",["ref rNew = player.PlaceAtMe rB 1 0 0",f'player.AuxVarSetRef "*{key}" rNew',f"rNew.SetPos X {num(x)}",f"rNew.SetPos Y {num(y)}",f"rNew.SetPos Z {num(z)}",f"rNew.SetAngle Z {face}"],[TT("rB",base)]),fr(40),do("mkx",["rA.AddScriptPackage rPk","rA.SetAV Health 3000"]+list(extra),[G("rA",key),STAY]),fr(60),do("mkf",[f"rA.SetPos X {num(x)}",f"rA.SetPos Y {num(y)}",f"rA.SetAngle Z {face}"],[G("rA",key)])]
+    VE=G("rV","v57"); EN=G("rE","e57")
+    def hs(l,dec): return rq(l,["GameHour","rA.GetAV Health","rA.GetHitLocation","rA.GetHitHealthDamage","rA.GetHitExtendedFlag 1","rA.GetHitExtendedFlag 7","rS.IsInCombat","rS.GetWeaponHealthPerc","rA.GetAV DamageThreshold","rA.GetAV DamageResist","player.GetAV Charisma","rA.GetDistance rS","rS.IsAttacking"],dec)
+    def cha(v): return [c(f"player.SetAV Charisma {v}"),fr(90)]
+    def away(): return [put("player",OUT_L.at(-200,-500),HEADING),fr(30)]
+    def at(var,dec,d,face,extra=()):
+        x,y,z=OUT_L.at(d)
+        return [do("at",[f"{var}.SetPos X {num(x)}",f"{var}.SetPos Y {num(y)}",f"{var}.SetPos Z {num(z)}",f"{var}.SetAngle Z {face:g}"]+list(extra),[dec]),fr(20)]
+    VT,SH=G("rA","v57"),G("rS","s57")
+    def arm(l,tgt,sho,secs,setup=()):
+        d=[tgt,sho]
+        return [do("rd",["rA.RestoreAV Health 20000","rS.SetWeaponHealthPerc 100"]+list(setup)+["rS.StartCombat rA"],d),fr(30)]+[x for _ in range(secs*10) for x in (hs(l,d),fr(5))]+[do("st",["rS.StopCombat"],d),fr(30)]
+    # the target: a hostile without a weapon that stays where it stands
+    s=S0+RUNB+away()+[do("bx",["rS.SetRestrained 1","rS.SetAV Health 3000"],[RB])]+at("rS",RB,0,HEADING)
+    s+=by("v57",0x16BA69,OUT_L.at(400),HEADING+180,["rA.RemoveAllItems","rA.RemoveFromAllFactions","rA.SetRestrained 1","rA.SetAV Health 20000","rA.SetAV Aggression 3","rA.SetAV DamageResist 0","rA.SetAV DamageThreshold 0"])+[do("hs",["rA.StartCombat player"],[VT]),fr(60),shot("setup")]
+    for r in range(2):
+        for v in (1,5,10): s+=cha(v)+arm(f"deal_c{v}_r{r}",VT,RB,28)
+    s+=cha(14)+arm("deal_c14",VT,RB,28)
+    # somebody who is no companion, beside him
+    s+=at("rS",RB,-300,HEADING)+by("s57",0x16BA69,OUT_L.at(0),HEADING,["rA.RemoveAllItems","rA.RemoveFromAllFactions","rA.SetRestrained 1","rA.SetAV Aggression 1","rA.SetAV Guns 100"])+[do("sg",["rA.AddItem rW 1 1","rA.AddItem rM 900 1","rA.EquipItem rW 0 1"],[G("rA","s57"),TT("rW",0x434F),TT("rM",0x4241)]),fr(90)]
+    for v in (1,10): s+=cha(v)+arm(f"other_c{v}",VT,SH,20)
+    s+=rm("v57")
+    # the same shooter at Boone, his own armour, then none and a DR of 40
+    s+=[do("ai",["rA.SetActorsAI 0","rA.SetAV Health 20000"],[TT("rA",BOO)])]+at("rS",RB,350,HEADING+180)+[shot("taken")]
+    for r in range(2):
+        for v in (1,5,10): s+=cha(v)+arm(f"taken_dt_c{v}_r{r}",TT("rA",BOO),SH,15)
+    s+=[do("na",["ref rO = rA.GetEquippedObject 2","if rO","  rA.UnequipItem rO 0 1","endif","rA.SetAV DamageResist 40"],[TT("rA",BOO)]),fr(90)]
+    for r in range(2):
+        for v in (1,5,10): s+=cha(v)+arm(f"taken_dr_c{v}_r{r}",TT("rA",BOO),SH,15)
+    save("p61a2_companion_damage_taken_9672","Boone's damage dealt and taken by the player's Charisma (#9672)",s)
+
+
 def companion():
-    """#6310 and #9672: Boone and a bystander, and his damage by the player's Charisma (--save nvfBoone)."""
+    """#6310 and #9672: Boone and a bystander, and his damage by the player's Charisma (--save nvfBoone). Boone never fired: no result."""
     BOO=0x96BCE; RB=TT("rS",BOO); STAY=TT("rPk",0x12A22B)
     RUNB=[c("tgm"),fr(20),do("go",["player.MoveTo rMk"],[TT("rMk",0x13E74E)]),fr(600),POP,c("CloseAllMenus"),fr(60),c("killall"),fr(30),do("hh",["SetGameHour 12"]),put("player",SPOT,HEADING),fr(60),do("bo",["rS.MoveTo player 60 0 0"],[RB]),fr(120),
      rq("team",["rS.GetPlayerTeammate","rS.GetDead","rS.GetAV Guns","GetReputation rNc 0","GetReputation rNc 1","GetReputation rGs 0"],[RB,TT("rNc",0xF43DE),TT("rGs",0x104C22)])]
@@ -657,7 +811,7 @@ def wait_menu():
     save("p64a_rad_child_wait_3471","Rad Child over an hour in the Wait menu (#3471)",s)
 
 
-FAMILIES = (gunfire, agility, agility_again, resistances, infamy, infamy_long, karma, addiction, corpse, corpse_raised, gunman, companion, greetings, support)
+FAMILIES = (gunfire, agility, agility_again, agility_at_equip, resistances, infamy, infamy_long, infamy_store, karma, addiction, corpse, corpse_raised, corpse_raised_again, gunman, nerve_dealt, nerve_taken, companion, greetings, support)
 
 
 def main():

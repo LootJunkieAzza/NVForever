@@ -207,7 +207,7 @@ Settings]. A tagged skill gains `fAVDTagSkillBonus` (15) [documented].
 | 46 | Inventory Weight | the weight the actor carries | an actor value [documented: GetCalculatedMaxCarryWeight]; that it is the carried weight [hypothesis] |
 | 18, 76 | Damage Resistance, Damage Threshold | 0 | worn armour is added by the engine's combat, outside the actor value |
 | — | Companion Nerve | a teammate's damage and armour × (1 + 0.05 × the player's Charisma) | [hypothesis: observer check 9672-companion-nerve; the player's Charisma does not change a teammate's DT or DR actor values, observed: `w6d6p2_10`, Wave 6D-6 below]; no setting in the masters [observed]; not an actor value. `Game::companion_nerve`; combat-rules.md §2 says where it applies [hypothesis] |
-| — | Reload speed | the reload clips play at (0.5 + 0.1 × Agility) × the Reload Speed perks (Rapid Reload × 1.25) | Agility's part [hypothesis: observer check 9672-agility-weapon-handling-times], Rapid Reload's [observed: its PRKE, entry point 37, Multiply Value 1.25]; no setting in the masters [observed]. `fnv_combat::attack::reload_rate`; combat-rules.md §2 |
+| — | Reload speed | the reload clips play at (0.5 + 0.1 × Agility) × the Reload Speed perks (Rapid Reload × 1.25) | Agility's part [observed 2026-12-26: `p61k_agility_times_at_equip_9672`, #9672; read when the weapon is equipped, NPCs too], Rapid Reload's [observed: its PRKE, entry point 37, Multiply Value 1.25]; no setting in the masters [observed]. `fnv_combat::attack::reload_rate`; combat-rules.md §2 |
 
 Settings not in the load order take the number in brackets: the wiki's default where it
 gives one [documented], else the masters' value [observed].

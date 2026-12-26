@@ -537,7 +537,7 @@ highway patrol station; "should be good"). AI observer campaigns `functions_roun
   - **A change cut short** is noted as what it did: at the limit it is 0 and shows no corner
     message [design]. The original shows its message all the same: a kill at 1000 did
     [observed: `p61f_karma_addiction`, pictures]. Whether a sound plays was not checked.
-    Still open, in observer check 9148-karma-limits: a save, a theft in the game's own
+    Still open, in observer check 9148-karma-limits: a theft in the game's own
     cells, and the Speech challenge at 1000.
   - **A save from before this** may hold more (a player's report: 3852.5). It comes to the
     limit once, at the first crime tick after the load (within a quarter second of game
