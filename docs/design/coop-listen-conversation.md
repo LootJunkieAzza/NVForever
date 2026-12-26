@@ -34,20 +34,20 @@ did not answer is asked again. The
 host's own listeners lend to the host's own conversation only: a guest's run on the host
 sets the host's boost and offered line aside (`Game::party_swap`).
 
-**On the wire** the game is the optional co-op feature 5218, revision 4 (nvf-coop
+**On the wire** the game is the optional co-op feature 5218, revision 5 (nvf-coop
 `features/coop-listen.wire`, #7719; revisions 1 and 2 were test builds of this feature and are
-not used again). A build without it joins, and nothing of it goes to or is taken from such a
-build:
+not used again; until 4 the Party mode message below was number 10, now another message's). A
+build without it joins, and nothing of it goes to or is taken from such a build:
 
 - `LISTEN` messages (§3) are sent, relayed and read only between games that agreed to the
   feature (`Tables::listen` on each side, `Tables::listen_peers` on the host).
 - The guest's `Stats` message in Party mode is the one it was before. What the listeners lend
-  goes in party message 10, `Listeners`, only to a host with the feature, and the host takes it
+  goes in party message 13, `Listeners`, only to a host with the feature, and the host takes it
   only from a guest with it:
 
   | Bytes | Field |
   |---|---|
-  | 1 | the message's number, 10 |
+  | 1 | the message's number, 13 |
   | 4 | the request's sequence |
   | 1 | 1: this is the request to build the list again; 0: the request follows |
   | 1 | how many values, at most 40 |

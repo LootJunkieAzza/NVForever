@@ -221,6 +221,12 @@ pub enum Request {
     /// listening to this guest's conversation, so the values it stands with changed
     /// (`crate::coop_listen`, #5218).
     Refresh,
+    /// Item `item` of terminal `base` picked, `base` the terminal `reference` is or one of its
+    /// sub menus (`crate::coop_party_menu`).
+    Terminal { reference: FormId, base: FormId, item: usize },
+    /// This player's quest weapon sets off `explosion` at `at` in the host's world, Party mode
+    /// or not (`crate::coop_quest_tools`).
+    Blast { explosion: FormId, at: [f32; 3] },
 }
 
 /// The host's record of one guest's conversation.

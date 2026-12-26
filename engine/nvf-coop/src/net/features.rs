@@ -68,6 +68,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         PARTY_GUEST_MENU => Some("Party Guest Menu"),
         CHAT => Some("Co-op Chat"),
         8167 => Some("Party Host Busy"),
+        10012 => Some("Guest Quest Tools"),
         REWARD_EARLY => Some("Early Quest Rewards"),
         VATS_STYLE_LOCK => Some("V.A.T.S. Style Lock"),
         SNEAK => Some("Guest Sneak"),
@@ -261,10 +262,10 @@ mod tests {
     fn listen_to_conversation_is_optional_and_selected_only_by_both() {
         let current = Offer::default();
         let id = 5218;
-        assert!(current.features.iter().any(|f| f.id == id && f.revision == 4 && !f.required));
+        assert!(current.features.iter().any(|f| f.id == id && f.revision == 5 && !f.required));
         assert!(current.select(&current).unwrap().has(id));
         let mut older = current.clone();
-        older.features.iter_mut().find(|f| f.id == id).unwrap().revision = 3;
+        older.features.iter_mut().find(|f| f.id == id).unwrap().revision = 4;
         assert!(!current.select(&older).unwrap().has(id));
         assert!(!older.select(&current).unwrap().has(id));
         older.without(id);
