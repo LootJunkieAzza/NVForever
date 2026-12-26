@@ -31,6 +31,16 @@ cargo build --release -p fnvtool            # the command-line tool: target/rele
 (cd engine && cargo build --release)        # Bevy viewer and game (first build takes a while)
 ```
 
+Nix and NixOS (#6629): `flake.nix` builds the four programs with the pinned Rust
+(`rust-toolchain.toml`, #7907) and lays them out as the Linux release archive does (beside
+`schemas/` and `lang/`), each wrapped with the libraries Bevy and the launcher open at run
+time (Vulkan, X11, Wayland, xkbcommon, ALSA, udev, GL). `nix build` builds them (one
+package); `nix run` starts the launcher, `nix run .#nvforever -- --data ~/FalloutNV` the
+game, `.#nvf-viewer` and `.#fnvtool` the others; `nix develop` opens a shell with the
+toolchain, `pkg-config` and those libraries for the `cargo` commands above. The package runs no tests (CI does), and no
+CI job builds the flake yet: a full `nix build` of the engine half has not been seen to pass.
+`flake.lock` pins nixpkgs and rust-overlay; `nix flake update` moves them.
+
 Optional, for several worktrees or a cold `target/`: [kache](https://github.com/kunobi-ninja/kache)
 caches compiled crates (and, where eligible, executables) in one store that every checkout
 reuses. It is a machine setup, never in the repository's Cargo config, so builds without it
