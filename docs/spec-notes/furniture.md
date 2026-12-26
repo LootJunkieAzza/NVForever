@@ -217,17 +217,29 @@ in the engine: §7.
 
 1. **Which marker an actor takes** when several are enabled, and whether it must be
    reachable on the navmesh (level-design.md §6 says the approach side needs navmesh).
-   Here: the nearest enabled one [design].
+   Here: the nearest enabled one [design]; for a bed a Sleep package names with radius 0,
+   the one with the shortest way over the navmesh (§7, The way to a bed, #9162) [design].
 2. **Whether the player walks to the marker** or is put there. Here: put there [design].
 3. **Occupied furniture**: one user per marker, per seat or per reference? Benches have
    one marker per seat; chairs three markers for one seat. Here: one user per reference
    unless every marker has ID 14 or 15 (benches, tables of stools), where it is one per
-   marker [design]. The AI's choices count the same way, the player included: such a
-   piece is open while fewer actors than its enabled markers hold it, anything else
-   while nobody does (`fnv_ai::furniture::Held`, `FurnitureFacts::users_at_once`; #5544)
-   [design]. A bed in use is therefore never the player's to use, and the
-   crosshair on it targets its sleeper (simulation.md §5, crosshair activation; #3231)
-   [design].
+   marker, or every marker is a bed's (IDs 1–9), where it is one per sleeping place
+   [design]. A bed marker's sleeping place is the spot its getting-in clip leaves the
+   body, taken as 68.4 units ahead of the marker (`bedleft_enter`'s forward travel, §4);
+   markers whose spots are under 40 units apart (about a body's width lying on its side,
+   an engineering number), or whose spots crossed (each carried past the other: sides
+   nearer each other than the reach), are one place (`fnv_actor::furniture::one_sleeping_place`):
+   a twin bed's two sides lead to its middle and take one sleeper, a queen bed with both
+   sides enabled (`BedQueenBothSides`) takes two, one per half [design, #9016: in a player
+   report Johnson and Ruby Nash both had `PrimmNashSleepPackage` on one
+   `BedQueenBothSides`; Johnson lay down and Ruby, refused the bed, stood in it and read
+   as crouching on the mattress; the marker positions were not to hand, observer check
+   9016-two-sleepers-one-bed]. The AI's choices count the same way, the player included:
+   such a piece is open while fewer actors than its enabled markers (on a bed, its
+   enabled markers' sleeping places) hold it, anything else while nobody does
+   (`fnv_ai::furniture::Held`, `FurnitureFacts::users_at_once`; #5544) [design]. A
+   one-sleeper bed in use is therefore never the player's to use, and the crosshair on
+   it targets its sleeper (simulation.md §5, crosshair activation; #3231) [design].
 4. **GetSitting 1**, and whether the loop is chosen once or looked up again.
 5. **The blend keys** and how the game crosses from clip to loop.
 6. **Camera**: what the first-person view does while getting on. Here the view is the
@@ -285,7 +297,24 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   marker before sitting (owner's playtest 2026-10-16: "moonwalks"). `GetUp`, or `stay` seconds on the furniture, starts getting off. When
   it is off, the components are removed and a traveller's position and heading are
   updated. One user per reference, except where every marker has ID 14 or 15 (one per
-  marker) [design, §5 item 3].
+  marker) or every marker is a bed's (one per sleeping place, #9016) [design, §5 item 3].
+- **The way to a bed** (`fnv_ai::carry`, `Ai::bedside`; #9162) [design]. A Sleep package
+  whose place is a bed itself with radius 0 (by reference or as the actor's linked
+  reference) walks its actor to the bed's entry marker, over the navmesh and so round the
+  frame, and the last steps above start there. The marker is the enabled, free one with
+  the shortest way to it whose way ends within 64 units of it; one the navmesh gets to
+  (within 32 units) comes before one it only gets near, which may be against a wall. The
+  markers of the sleeping places that others in the bed, or on their way to it, have are
+  passed over (§5 question 3), so two sleepers of a queen bed walk to a side each; when
+  they have them all, the actor stops at a marker and not in the occupied bed. With no
+  marker in reach of the navmesh, or none known, it goes to the bed's origin as before.
+  Before, it always did: the origin is the bed's middle, so it stopped at whichever edge
+  of the bed the navmesh came nearest to the middle, and the last steps took it straight
+  through the frame to the marker [observed: player report R-T4WP6P5F, Andale's
+  JackSmithREF on AndaleJackSmithSleep23x6, which walked to the bed's origin and took its
+  last steps from 139 units off]. How the original goes to a bed: observer check
+  9162-way-to-a-named-bed. Seats, a Sleep package with a radius or "in cell", a Travel
+  package to a bed and a sandbox's own bed are walked to as before.
 - **Leaving the cell and coming back** [design; owner's playtest 2026-10-11]. An actor
   whose visual is taken away while it is on furniture (or walking up to it) gives the
   furniture up at once (log: `is off … unseen (no longer drawn)`), so the furniture is
@@ -299,6 +328,15 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   0x0010618E activated at 14 s and ProspectorSaloonDoor at 24 s; `--cell Goodsprings
   --play --hour 11.9` with Pete on 0010634A, the saloon entered, two hours waited inside
   and the saloon left].
+  A script's MoveTo ends the seat: the actor is off its furniture at once wherever its
+  package has it, also when the move comes while a loading screen, a menu or a
+  conversation holds the game and nobody has thought since. If the package still gives it
+  that furniture it goes there as anyone does, from where the script put it, and is not
+  put on at once [design, #9249]. Before, the furniture noted at the last update before
+  the hold still counted as wanted, so the move left the seat and the redrawn actor was
+  put `back on` it: Joshua Graham, moved beside the player for Crush the White Legs, sat
+  again at The Narrows 14,373 units away [observed: player report R-6DT2NKAC's log].
+  What the original does with an actor moved right beside its own seat is not observed.
   Put back on at once, the loop does not start at its beginning but at the actor's own
   place in it, from its reference (`fnv_actor::furniture::stay_offset`; log: `starts its
   … loop N% in (on at once)`), so two actors drawn on like furniture in one frame do not
@@ -334,7 +372,17 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   package's progress across a knockout is not observed, hypothesis]. A Use Weapon
   package whose place is furniture would start its weapon use afresh; no such package
   is known [hypothesis]. SetUnconscious alone does none of this: the scheduled sleepers set it while
-  lying in bed (unconscious.md §5.1) [hypothesis].
+  lying in bed (unconscious.md §5.1) [hypothesis]. One its own OnLoad block made unconscious
+  beside the bed its Sleep package gives it is put on that bed at once (unconscious.md §5.2
+  rule 6a, #9541) [hypothesis].
+- **A seat taken before the actor comes** [design, #8204]. The AI leaves out furniture
+  others hold (packages.md §3.1 "What others hold", #5544), so an actor whose package's
+  furniture is all taken is not sent to it and no refusal follows. It stands at its
+  package's place and looks again every 5 s (`fnv_ai::Ai::look_for_freed_seat`), the wait
+  of a refused one below, and takes the furniture once it is free. Before, it settled
+  without furniture for good: Easy Pete stood beside his empty chair [observed in
+  NVForever: smoke `resident-furniture-refusal-retry`]. What the original does is not
+  captured.
 - **A refused resident** [design, #1506; an NVForever choice, not checked against the
   original game]. `Furnishings::plan` says why it refuses (`furniture_retry::Refusal`);
   the words stay those of the log and the player's message. `drive_actors` takes the
@@ -362,6 +410,18 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
     the second gets no furniture and no `SitOn`, so nothing here happens for it, and it
     does not reconsider while its activity lasts. A resident blocked for good also keeps
     its AI reservation until its AI's intent changes.
+  - **A seat another package names** (#8373, `fnv_ai::Ai::spoken_for`) [design]: a sandbox
+    passes over furniture that another present, living, unrooted actor's current package
+    (not a Sandbox or Wander) names as its place, directly or as its linked reference, as
+    it passes over furniture held. So it is kept for that actor while it walks there:
+    Colin Moriarty's bar sandbox (Fallout 3's MegMoriartyWatchBarPackage13x1) took Billy
+    Creel's stool (MegMoriartysBillysChairRef), which Billy's Eat package names, and Billy
+    then stood inside him [observed: a player's log and screenshots, TTW, as #8373
+    reports them]. Not part of `Ai::held`, so two packages naming one seat do not each
+    keep it from the other. Whether the original's sandbox avoids such a seat is not
+    known [hypothesis]. Still open (#8373 part 2): an actor whose named seat someone
+    already sits on stands at its place rather than beside it, and does not take the seat
+    once it is freed.
   The 5 s spacing and the eligible frame are proved by the unit tests of
   `crates/fnv-actor/src/furniture_retry.rs`. Smoke `resident-furniture-refusal-retry` shows
   the recovery in the running engine; its range of repeats catches excess retries and does
@@ -381,7 +441,9 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
 - **A bed with Lie down in beds off** (the default) [a contributor's request 2026-12-11,
   #7423; off by default: maintainer decision 2026-12-13, on #7427]: furniture whose base sets
   marker-flag bit 31 ("sleep", §1) opens the Sleep menu at once for a sleep in that bed
-  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused.
+  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused, a
+  two-sided bed with someone in one sleeping place too, though its other place is free
+  (only Lie down in beds lets the player lie there) [design, #9016].
 - **The player on a bed** (Lie down in beds on) [owner request 2026-10-10; engineering
   choices, the original's player never lies down]. Activating a bed is a use like any other: the entry point is
   the nearest enabled marker (IDs 1–6), the clips are the ones the IDLE tree names under
@@ -635,7 +697,7 @@ into it.
 
 **Compatibility** (`fnv_actor::furniture_facts`) has three answers. What the actor is comes
 from its own record, a leveled base's pick if its base is a list: `NPC_` is a person and `CREA`
-a creature, whatever template its model comes from (`fnv_game::nvse_nx::is_creature`). Its
+a creature, whatever template its model comes from (`fnv_extender::nvse_nx::is_creature`). Its
 skeleton is the one that template gives.
 
 | | Skeleton found, tree gives a clip from its folder | Skeleton found, no such clip | Skeleton not found, or the actor or the model not read |
@@ -701,7 +763,10 @@ stages were not searched.
 **Reporting.** The AI's event `furniture_eligibility` is written once per actor and piece
 when a piece was excluded, and once per actor, with reason `no-evidence`, when an answer was
 Unknown. The game logs `ai furniture eligibility: actor=<ref> furniture=<ref>
-decision=excluded|unknown reason=casual-marker-10|no-clips-for-skeleton|no-evidence`.
+decision=excluded|unknown reason=casual-marker-10|no-clips-for-skeleton|no-evidence`. A
+sandbox leaves out a reference flagged Ignored By Sandbox (XIBS, #7351) before these rules
+are asked, and says so with reason `ignored-by-sandbox`, once per actor and piece of
+furniture within its reach (#8893) [design].
 `fnvtool ai run` gives the same events, and for each actor `furniture`: its `starts` per
 piece and its `excluded_pieces` per reason over the whole run (not capped as `events` is),
 and `unknown`, null when the run has no facts. The facts are read once for a run, the models
