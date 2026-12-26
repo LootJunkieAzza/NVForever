@@ -24,6 +24,15 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 1: felt in every fight or every session
 
+- **Should an enemy that only notices you call others as far as one that fights (#8021)?**
+  The combat alarm now reaches as far as measured in the original, 3,000 units outdoors and
+  1,500 indoors [observed: 2026-12-24], where it was 9,216. Indoors that is less than your
+  playtest list 5 item 31 set (4,096); your ruling of 2026-12-16 allowed that once measured.
+  Not measured: whether an enemy that only notices the player calls anyone. Your list 2 asked
+  for it ("alert their friends"), so it stays, at the same distances [design]. Options: (a) as
+  built until observer check 8021-does-noticing-call-others is answered; (b) hold the whole
+  change until then, as you ruled on 2026-12-15; (c) no call on noticing
+  ([combat groups](spec-notes/combat-groups.md) §1).
 - **A melee creature barely faster than you cannot keep hitting you when you back away
   (#3256).** [observed: runs on the Searchlight Airport runway, main 069ef9bde,
   2026-11-21, the player backing away at a run for 12 s, 20,000 health, no god mode]

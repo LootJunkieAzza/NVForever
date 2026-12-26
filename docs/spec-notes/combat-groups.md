@@ -78,9 +78,23 @@ town's side.
     is not ruled out; `p53A` and `p53B` had 16 and more in a row with no such change.
   - Behind the wagon, with outfit and pistol, both joined in one trial (1.4 and 1.6 s) and
     neither in the other (21 s): as uneven as in §5.
-- **NVForever** [design]: an actor that starts fighting or notices a hostile alarms
-  comrades within `ALARM_RADIUS`, **9,216 units** (the farthest observed pair rounded up
-  to a quarter cell; 2,048 until playtest list 5 item 31, 4,096 until #972).
+- **NVForever** (#8021): an alarm reaches **3,000 units outdoors** (also where the sender's
+  cell is not known) and **1,500 units in an interior**, from the actor that sends it
+  (`Game::alarm_reach`, `ALARM_REACH_EXTERIOR`, `ALARM_REACH_INTERIOR`) [observed: the tables
+  above; design: one sharp distance each. The original is not sure from 3,200 to 3,600 units,
+  where ours never calls, and one comrade at about 1,000 units indoors did not join in 20 s,
+  where ours does].
+  - An actor that only **notices** a hostile (Normal → Alert) calls as far as one that starts
+    fighting [design: whether the original's calls at all then was not measured; observer
+    check 8021-does-noticing-call-others].
+  - A receiver that detects the foe itself goes to Combat and sends its own alarm, so a fight
+    still spreads group by group as its members see the player.
+  - Before #8021 both reached 9,216 units (the farthest observed pair rounded up to a quarter
+    cell; 2,048 until playtest list 5 item 31, 4,096 until #972), so one enemy sent every one
+    of its kind in an area to the player. That distance stays, as `FAR_ALARM_RADIUS`, for the
+    foes a teammate takes up against (#3456), an Evil faction's area (#1538, the owner's
+    decision) and how near an actor in a fight beside the player holds the level-up menu
+    (#9444); all three are unchanged.
 - Hearers are the actors measured in that detection round (drawn, in the high process)
   **and** the other actors of the loaded cells, at the position the world keeps for them
   [design: the original's allies reached past the actors near the player; our engine
@@ -267,7 +281,5 @@ killed Gibson's dogs.
   the original [observed: capture job `p53C_indoors_8021_9443`, 2026-12-24, #9892: called
   without having detected the player they joined after about 2 s or more, and stayed out when
   the first was dead by then].
-- **Not as observed yet**: a call reaches everyone within §1's radius, so comrades much
-  farther off than the original's (about 3,000 units, #8021) join as those near do; #8067 is
-  about that. One that joined and never detected the player searches after the fight as any
+- **Not as observed yet**: one that joined and never detected the player searches after the fight as any
   Lost fighter does, up to 5 minutes [hypothesis].

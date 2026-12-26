@@ -192,9 +192,9 @@ fn an_enemy_called_about_the_players_companion_is_in_the_fight() {
     assert_eq!(g.awareness.state(SECOND), State::Alert);
     assert!(!g.hunts_player(SECOND) && g.in_players_fight(SECOND));
     assert_ne!(g.player_sneak_state(), (SneakState::Caution, Some(SECOND)));
-    // Beyond the alarms' reach it holds nothing.
+    // Too far from the player it holds nothing.
     let at = g.world.get(SECOND).unwrap().pos;
-    g.world.get(SECOND).unwrap().pos = [100.0 + fnv_game::combat_group::ALARM_RADIUS + 1.0, 0.0, 0.0];
+    g.world.get(SECOND).unwrap().pos = [100.0 + fnv_game::combat_group::FAR_ALARM_RADIUS + 1.0, 0.0, 0.0];
     assert!(!g.in_players_fight(SECOND));
     g.world.get(SECOND).unwrap().pos = at;
     assert!(g.in_players_fight(SECOND));
