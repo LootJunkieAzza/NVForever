@@ -484,6 +484,11 @@ pub struct Echo {
 }
 
 impl GuestTalk {
+    /// The host finished the talk, but its final lines are still playing here.
+    pub fn finishing(&self) -> bool {
+        matches!(self.then, Some(Then::Ended))
+    }
+
     /// The line being said is one this game runs itself.
     pub fn is_local(&self) -> bool {
         self.local.is_some()
@@ -970,6 +975,12 @@ impl Game<'_> {
     /// names one (StartConversation's topic) [design: the host's world says what the
     /// guest's script asked for, #7518].
     pub fn party_open_topic(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, actor: FormId, topic: Option<FormId>) -> Reply {
+        self.party_begin_topic(guest, at, items, actor, topic, None)
+    }
+
+    /// A follow-up gets no further end hook. The guest may still be announcing
+    /// its previous speaker while the last line plays.
+    pub(crate) fn party_begin_topic(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, actor: FormId, topic: Option<FormId>, previous: Option<FormId>) -> Reply {
         let (speaker, through) = self.talker(actor);
         let place = through.unwrap_or(speaker);
         if let Err(why) = self.party_reach(guest, at, place, TALK_REACH) {
@@ -978,7 +989,7 @@ impl Game<'_> {
         if self.party_held() {
             return Reply::refused(Refusal::HostBusy);
         }
-        let already = self.party.talks.get(&guest).is_some_and(|t| t.speaker == speaker);
+        let already = previous == Some(speaker) || self.party.talks.get(&guest).is_some_and(|t| t.speaker == speaker);
         let heard: Vec<FormId> = self.coop_talking.iter().map(|t| self.talker(*t).0).collect();
         if !talk_free(speaker, &self.party_speakers(guest), &heard, already) {
             return Reply::refused(Refusal::Busy);
@@ -1029,8 +1040,8 @@ impl Game<'_> {
             r if conv.is_some() || (r.is_ok() && !lines.is_empty()) => {
                 let then = self.party_then(guest, conv, speaker);
                 self.party_echo(guest, speaker, at, &lines);
-                if matches!(then, Then::Ended) {
-                    self.party_after_talk(guest, items, &items_after, through);
+                if previous.is_none() && matches!(then, Then::Ended) {
+                    self.party_after_talk(guest, at, items, &items_after, (speaker, through));
                 }
                 Reply { lines, then, items: items_after }
             }
@@ -1126,7 +1137,7 @@ impl Game<'_> {
                 let then = self.party_then(guest, conv, talk.speaker);
                 self.party_echo(guest, talk.speaker, at, &lines);
                 if matches!(then, Then::Ended) {
-                    self.party_after_talk(guest, items, &items_after, through);
+                    self.party_after_talk(guest, at, items, &items_after, (talk.speaker, through));
                 }
                 Reply { lines, then, items: items_after }
             }

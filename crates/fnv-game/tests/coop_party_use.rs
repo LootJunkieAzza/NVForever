@@ -72,7 +72,7 @@ fn topic(form: u32, edid: &str, ty: u8, flags: u8, info: u32, goodbye: u16, end:
     [record(b"DIAL", 0, form, &subs), group(form.to_le_bytes(), 7, &record(b"INFO", 0, info, &line))].concat()
 }
 
-fn plugin_bytes() -> Vec<u8> {
+fn plugin_bytes(source: &str) -> Vec<u8> {
     let scpt = |form: u32, edid: &str, source: &str| {
         let mut subs = vec![sub(b"EDID", z(edid))];
         subs.extend(unit(0, &script(&[(0, None, Vec::new())]), VARS, &[]));
@@ -111,7 +111,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"QUST", &record(b"QUST", 0, QUEST, &quest)),
         top(b"ACTI", &record(b"ACTI", 0, PANEL_BASE, &[sub(b"EDID", z("TestPanel")), sub(b"SCRI", id(PANEL_SCRIPT))])),
         top(b"TACT", &record(b"TACT", 0, SINK_BASE, &[sub(b"EDID", z("TestSink")), sub(b"SCRI", id(SCRIPT))])),
-        top(b"SCPT", &[scpt(SCRIPT, "TestSinkScript", SOURCE), scpt(PANEL_SCRIPT, "TestPanelScript", &panel)].concat()),
+        top(b"SCPT", &[scpt(SCRIPT, "TestSinkScript", source), scpt(PANEL_SCRIPT, "TestPanelScript", &panel)].concat()),
         top(b"DIAL", &dial),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cells))),
     ]
@@ -125,7 +125,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "CoopPartyUse.esm".into()).unwrap()];
+    fixture_with(SOURCE)
+}
+
+fn fixture_with(source: &str) -> Fixture {
+    let plugins = vec![Plugin::parse(&plugin_bytes(source), "CoopPartyUse.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -279,6 +283,39 @@ fn a_talk_a_guests_use_begins_opens_for_the_guest_and_its_box_trades_the_guests_
 }
 
 #[test]
+fn the_last_choice_can_lead_straight_to_another_talk_for_the_same_guest() {
+    let f = fixture_with(&SOURCE.replace("ShowMessage TestSinkMsg", "Activate"));
+    let (mut g, r) = in_the_talk(&f);
+    g.coop_talking.insert(FormId(NPC_REF));
+    assert_eq!(pick(&mut g, &r, &items(&[]), I_MENU).then, Then::Ended);
+    let next = talk(&mut g);
+    assert!(matches!(next.then, Then::Choices { .. }));
+    assert!(g.party.talks.contains_key(&1) && !opens_here(&mut g));
+    g.party.spots.insert(2, g.party.spots[&1]);
+    assert_eq!(g.party_open(2, None, &items(&[]), FormId(SINK)).then, Then::Refused(Refusal::Busy));
+    assert!(matches!(pick(&mut g, &next, &items(&[]), I_CHAT).then, Then::Choices { .. }));
+}
+
+#[test]
+fn a_direct_talk_that_ends_at_once_gets_one_follow_up_frame() {
+    let source = SOURCE.replace("\nActivate\n", "\nStartConversation player TestMenu\n");
+    let f = fixture_with(&source);
+    let mut g = host(&f, true);
+    g.party_activate(1, None, &items(&[]), FormId(SINK));
+    assert!(matches!(&g.party.shows[..], [
+        (1, Shown::Talk { reply: Reply { then: Then::Ended, .. }, .. }),
+        (1, Shown::Box(MenuReply { then: MenuThen::Shown { message: FormId(MSG), .. }, .. }))
+    ]), "{:?}", g.party.shows);
+    assert!(!opens_here(&mut g));
+    // Even a script that keeps requesting the same short talk stops after one more.
+    let f = fixture_with(&source.replace("set iTalk to 1", "set iTalk to 3"));
+    let mut g = host(&f, true);
+    g.party_activate(1, None, &items(&[]), FormId(SINK));
+    assert_eq!(g.party.shows.len(), 2);
+    assert_eq!(var(&g, "iTalk"), 1.0);
+}
+
+#[test]
 fn the_hosts_own_use_and_a_game_with_party_mode_off_are_as_they_were() {
     let f = fixture();
     for party in [true, false] {
@@ -377,20 +414,47 @@ fn a_guest_that_loaded_or_is_down_or_far_gives_the_object_back() {
 #[test]
 fn the_hosts_use_during_a_guests_box_is_not_lost() {
     let f = fixture();
+    for tick_first in [false, true] {
+        let mut g = at_the_box(&f);
+        g.activate(FormId::PLAYER_REF, FormId(SINK), ActMode::Hand).unwrap();
+        if tick_first {
+            g.tick();
+        }
+        let mut r = g.party_button(1, None, &items(&[(SCRAP, 3)]), 1);
+        r.items.sort();
+        assert_eq!(r.items, vec![(FormId(SCRAP), -3), (FormId(PAY), 3)]);
+        assert_eq!(count(&mut g, PAY), 0);
+        assert!(g.party.shows.is_empty() && g.party.talks.is_empty());
+        if !tick_first {
+            g.tick();
+        }
+        assert_eq!(g.script_talks, vec![FormId(SINK)]);
+        g.script_talks.clear();
+        g.party_use_tick(|_| true, |_| true);
+        g.party_activate(1, None, &items(&[]), FormId(SINK));
+        talk(&mut g);
+        set(&mut g, "iTalk", 1.0);
+        assert!(!opens_here(&mut g));
+    }
+}
+
+#[test]
+fn a_button_during_loading_offers_the_box_again_and_trades_once() {
+    let f = fixture();
     let mut g = at_the_box(&f);
-    g.activate(FormId::PLAYER_REF, FormId(SINK), ActMode::Hand).unwrap();
-    g.tick();
-    assert_eq!(g.script_talks, vec![FormId(SINK)]);
-    g.script_talks.clear();
-    let mut r = g.party_button(1, None, &items(&[(SCRAP, 3)]), 1);
-    r.items.sort();
-    assert_eq!(r.items, vec![(FormId(SCRAP), -3), (FormId(PAY), 3)]);
-    assert_eq!(count(&mut g, PAY), 0);
-    g.party_use_tick(|_| true, |_| true);
-    g.party_activate(1, None, &items(&[]), FormId(SINK));
-    talk(&mut g);
-    set(&mut g, "iTalk", 1.0);
-    assert!(!opens_here(&mut g));
+    let mine = items(&[(SCRAP, 3)]);
+    g.loading = true;
+    let retry = g.party_button(1, None, &mine, 1);
+    assert_eq!(retry, MenuReply { then: MenuThen::Shown { message: FormId(MSG), buttons: 2, hidden: vec![] }, items: vec![] });
+    assert_eq!(g.party_button_busy(1), retry);
+    g.party.menu.boxes.insert(2, panel_box());
+    assert_eq!(g.party_button_busy(2), MenuReply::refused(Refusal::Busy));
+    g.loading = false;
+    let mut paid = g.party_button(1, None, &mine, 1);
+    paid.items.sort();
+    assert_eq!(paid.items, vec![(FormId(SCRAP), -3), (FormId(PAY), 3)]);
+    assert_eq!(g.party_button(1, None, &mine, 1), MenuReply::refused(Refusal::NoTalk));
+    assert_eq!(g.party.menu.boxes.get(&2), Some(&panel_box()));
 }
 
 /// A loading screen, or a box of another object, in the way of what the talk set.

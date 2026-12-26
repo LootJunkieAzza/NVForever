@@ -46,7 +46,7 @@
 //! [`PartyState::shows_to`]: crate::coop_party::PartyState::shows_to
 //! [`MenuState::owed`]: crate::coop_party_menu::MenuState::owed
 
-use crate::coop_party::{talk_free, within, Reply, PICK_REACH};
+use crate::coop_party::{talk_free, within, Reply, Then, PICK_REACH};
 use crate::coop_party_menu::{MenuReply, MenuThen, HOST_BOX};
 use crate::dialogue::Conversation;
 use crate::game::{event, Game, InstKey, MessageBox};
@@ -93,11 +93,7 @@ fn after(items: &BTreeMap<FormId, i32>, changed: &[(FormId, i32)]) -> BTreeMap<F
 impl Game<'_> {
     // ---- the host ------------------------------------------------------------------
 
-    /// This module is for `reference` (module notes): a talking activator whose script shows a
-    /// box and reads its button. Six scripts of the game and its add-ons are on such an object,
-    /// one object each: the Sink's five appliances that talk and trade (OldWorldBlues.esm SCPT
-    /// `0x0100D36B`, `0x0100F05A`, `0x0100F05D`, `0x0100F072`, `0x0100F077`) and
-    /// FalloutNV.esm's SCPT `0x001554E1` [observed: the records of the six master files].
+    /// A talking activator that passes the same script checks as a guest's use.
     fn party_use_object(&self, reference: FormId) -> bool {
         self.is_talking_activator(reference) && self.party_menu_object(reference)
     }
@@ -137,25 +133,29 @@ impl Game<'_> {
 
     /// Open `started` for guest `guest` (at `at`; `items` before its run, `changed` by it).
     /// Refused as a talk it asks for would be; the guest is told why.
-    pub(crate) fn party_show_talk(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, changed: &[(FormId, i32)], started: Started) {
+    pub(crate) fn party_show_talk(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, changed: &[(FormId, i32)], started: Started, previous: Option<FormId>) {
         // A guest that uses an object or answers its box is in no talk: one still recorded is
         // let go ([`Game::party_activate`] does so before its run).
         self.party_talk_dropped(guest);
         // A box the talk leads to is told after the talk.
         let place = self.party.shows.len();
+        let now = after(items, changed);
         let (actor, through, reply) = match started {
             Started::Activated(target) => {
                 let (actor, through) = self.talker(target);
-                (actor, through, self.party_open_topic(guest, at, &after(items, changed), target, None))
+                (actor, through, self.party_begin_topic(guest, at, &now, target, None, previous))
             }
             Started::Speaking { actor, through, lines, conv } => {
                 let heard: Vec<FormId> = self.coop_talking.iter().map(|t| self.talker(*t).0).collect();
-                if self.party_reach(guest, at, through.unwrap_or(actor), PICK_REACH).is_err() || !talk_free(actor, &self.party_speakers(guest), &heard, false) {
+                if self.party_reach(guest, at, through.unwrap_or(actor), PICK_REACH).is_err() || !talk_free(actor, &self.party_speakers(guest), &heard, previous == Some(actor)) {
                     tracing::info!("party mode: the talk with {} that guest {guest}'s use began is dropped: too far, or in another talk", self.data.name(actor));
                     return;
                 }
                 let then = self.party_then(guest, conv.map(|c| *c), actor);
                 self.party_echo(guest, actor, at, &lines);
+                if previous.is_none() && matches!(then, Then::Ended) {
+                    self.party_after_talk(guest, at, &now, &[], (actor, through));
+                }
                 (actor, through, Reply { lines, then, items: Vec::new() })
             }
         };
@@ -166,12 +166,12 @@ impl Game<'_> {
     /// Guest `guest`'s talk `through` an object is over: what its lines set the object's
     /// script to do is done for the guest (module notes). `items` before its last request,
     /// `changed` by that.
-    pub(crate) fn party_after_talk(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, changed: &[(FormId, i32)], through: Option<FormId>) {
+    pub(crate) fn party_after_talk(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, changed: &[(FormId, i32)], (speaker, through): (FormId, Option<FormId>)) {
         let Some(reference) = through.filter(|&r| self.party_shows(guest, r)) else { return };
         let boxed = self.party.menu.boxes.get(&guest).map(|b| b.reference);
         // The box it answers is this object's: its pick runs what the talk set, and the object
         // waits until then.
-        if boxed == Some(reference) {
+        if boxed == Some(reference) || self.party.menu.host_uses.contains(&reference) {
             return;
         }
         // A guest that walked off is shown no box it could not answer, and one that has
@@ -180,29 +180,30 @@ impl Game<'_> {
             self.party_use_dropped(guest, through);
             return;
         }
-        let (again, left, items) = self.party_box_swap(guest, &after(items, changed), None, |g| {
+        let now = after(items, changed);
+        let (started, left, delta) = self.party_box_swap(guest, &now, None, |g| {
             let from = g.events.len();
             g.party_use_frame(reference);
-            g.party_talk_started(from).is_some()
+            g.party_talk_started(from)
         });
-        if again {
-            tracing::info!("party mode: {} began another talk in guest {guest}'s: dropped", self.data.name(reference));
-        }
-        if left.is_none() && items.is_empty() {
-            return;
-        }
         let then = self.party_box_then(guest, reference, left);
-        tracing::info!("party mode: guest {guest}'s talk through {} leads to {then:?}", self.data.name(reference));
-        self.party.shows.push((guest, Shown::Box(MenuReply { then, items })));
+        let place = self.party.shows.len();
+        if let Some(started) = started {
+            self.party_show_talk(guest, at, &now, &delta, started, Some(speaker));
+        }
+        if !matches!(then, MenuThen::Done) || !delta.is_empty() {
+            // The frame's items precede anything the next greeting takes.
+            self.party.shows.insert(place, (guest, Shown::Box(MenuReply { then, items: delta })));
+        }
     }
 
     /// Guest `guest` left its conversation ([`Game::party_leave`]), with `items` as it last
     /// told them: a talk through an object is over as any other is.
     pub fn party_left(&mut self, guest: u8, items: &BTreeMap<FormId, i32>) -> bool {
-        let through = self.party.talks.get(&guest).and_then(|t| t.conv.through);
+        let talk = self.party.talks.get(&guest).map(|t| (t.speaker, t.conv.through));
         let left = self.party_leave(guest);
-        if left {
-            self.party_after_talk(guest, items, &[], through);
+        if let Some(talk) = talk {
+            self.party_after_talk(guest, None, items, &[], talk);
         }
         left
     }
@@ -274,14 +275,14 @@ impl Game<'_> {
     }
 
     /// Guest `guest`'s box is given up ([`Game::party_use_dropped`]).
-    pub(crate) fn party_box_dropped(&mut self, guest: u8) {
+    pub fn party_box_dropped(&mut self, guest: u8) {
         let reference = self.party.menu.boxes.remove(&guest).map(|b| b.reference);
         self.party_use_dropped(guest, reference);
     }
 
     /// Guest `guest`'s talk is given up: over as when it leaves it, and what its object had left
     /// to do is done for nobody.
-    pub(crate) fn party_talk_dropped(&mut self, guest: u8) {
+    pub fn party_talk_dropped(&mut self, guest: u8) {
         let through = self.party.talks.get(&guest).and_then(|t| t.conv.through);
         if self.party_leave(guest) {
             self.party_use_dropped(guest, through);
@@ -350,12 +351,6 @@ impl Game<'_> {
 
     // ---- the guest -----------------------------------------------------------------
 
-    /// This game has a talk or a box of the host's open, waiting or asked for.
-    pub fn party_has_open(&self) -> bool {
-        let (party, boxed) = (&self.party, self.message_box.as_ref().is_some_and(|b| b.owner.as_deref() == Some(HOST_BOX)));
-        party.guest.is_some() || party.opening.is_some() || party.menu.waiting.is_some() || party.menu.later.is_some() || party.menu.box_serial.is_some() || boxed
-    }
-
     /// The host opens a talk with `actor` (`through` an activator) for this player, whose use
     /// of an object began it: taken as one this game asked for, so its lines and choices come
     /// as any talk's ([`Game::party_reply`]). `false`: not taken, because this game is no
@@ -378,15 +373,18 @@ impl Game<'_> {
     /// The host's script shows this player a box this game did not ask for: its item changes are
     /// taken now, the box when the player is free (`Game::party_box_due`). With no box, one
     /// from before, waiting or up, is nobody's to answer any more: it goes.
-    pub fn party_box_shown(&mut self, reply: MenuReply) {
+    /// Returns false when the guest cannot show the box and the host must release it.
+    pub fn party_box_shown(&mut self, reply: MenuReply) -> bool {
         self.party_menu_reply_late(&reply);
         match &reply.then {
             MenuThen::Shown { message, .. } if self.coop_guest && self.party.remote && self.data.messages.contains_key(message) => {
                 self.party.menu.later = Some(reply.then);
             }
+            MenuThen::Shown { .. } => return false,
             MenuThen::Done => self.party_box_closed(),
             _ => {}
         }
+        true
     }
 
     /// The box waiting for this player ([`Game::party_box_shown`]) opens once no talk, menu or

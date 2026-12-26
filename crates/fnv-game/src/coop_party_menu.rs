@@ -80,6 +80,14 @@ impl MenuReply {
     }
 }
 
+fn shown(state: &MessageBox) -> MenuThen {
+    MenuThen::Shown {
+        message: state.message,
+        buttons: state.buttons.min(BUTTONS_MAX) as u8,
+        hidden: state.hidden.iter().filter(|&&h| h < BUTTONS_MAX).map(|&h| h as u8).collect(),
+    }
+}
+
 /// The host's record of a box shown for a guest, waiting for its button.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostBox {
@@ -298,11 +306,7 @@ impl Game<'_> {
     pub(crate) fn party_box_then(&mut self, guest: u8, reference: FormId, left: Option<MessageBox>) -> MenuThen {
         match left {
             Some(state) => {
-                let then = MenuThen::Shown {
-                    message: state.message,
-                    buttons: state.buttons.min(BUTTONS_MAX) as u8,
-                    hidden: state.hidden.iter().filter(|&&h| h < BUTTONS_MAX).map(|&h| h as u8).collect(),
-                };
+                let then = shown(&state);
                 self.party.menu.boxes.insert(guest, HostBox { reference, state });
                 then
             }
@@ -345,9 +349,18 @@ impl Game<'_> {
         tracing::info!("party mode: guest {guest} used {}: {r:?}, box {:?}", self.data.name(reference), left.as_ref().map(|b| b.message));
         let then = self.party_box_then(guest, reference, left);
         if let Some(started) = started {
-            self.party_show_talk(guest, at, items, &changed, started);
+            self.party_show_talk(guest, at, items, &changed, started, None);
         }
         MenuReply { then, items: changed }
+    }
+
+    /// The guest dismissed the box when it sent the button. Offer a held box again
+    /// so its script is not left waiting for a button nobody can press.
+    pub fn party_button_busy(&self, guest: u8) -> MenuReply {
+        match self.party.menu.boxes.get(&guest) {
+            Some(b) if self.party_shows(guest, b.reference) => MenuReply { then: shown(&b.state), items: Vec::new() },
+            _ => MenuReply::refused(Refusal::Busy),
+        }
     }
 
     /// Guest `guest` picks button `index` of the box shown for it: the script that showed it
@@ -362,7 +375,7 @@ impl Game<'_> {
             return MenuReply::refused(why);
         }
         if self.loading {
-            return MenuReply::refused(Refusal::Busy);
+            return self.party_button_busy(guest);
         }
         let Ok(button) = i32::try_from(index) else { return MenuReply::refused(Refusal::NotAvailable) };
         // A box without buttons has OK, button 0.
@@ -379,8 +392,9 @@ impl Game<'_> {
             if in_menu {
                 g.ref_blocks(hb.reference, event::MENU_MODE, Some(Value::Num(f64::from(menus::MESSAGE))), None);
             }
-            // A next box is up: the game is still in its menu, and no GameMode block runs.
-            let ran = !g.message_box.as_ref().is_some_and(MessageBox::waiting) && g.ref_blocks(hb.reference, event::GAME_MODE, None, None);
+            // Between the host's activation and its tick, only the trade is the guest's.
+            let host_turn = shows && in_menu && g.party.menu.host_uses.contains(&hb.reference);
+            let ran = !host_turn && !g.message_box.as_ref().is_some_and(MessageBox::waiting) && g.ref_blocks(hb.reference, event::GAME_MODE, None, None);
             if shows {
                 started = g.party_talk_started(from);
             }
@@ -389,7 +403,7 @@ impl Game<'_> {
         tracing::info!("party mode: guest {guest} picked button {index} of {} on {}: MenuMode ran {in_menu}, GameMode ran {ran}, next box {:?}", self.data.name(hb.state.message), self.data.name(hb.reference), left.as_ref().map(|b| b.message));
         let then = self.party_box_then(guest, hb.reference, left);
         if let Some(started) = started {
-            self.party_show_talk(guest, at, items, &changed, started);
+            self.party_show_talk(guest, at, items, &changed, started, None);
         }
         MenuReply { then, items: changed }
     }
