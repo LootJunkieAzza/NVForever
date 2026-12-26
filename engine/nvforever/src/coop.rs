@@ -615,6 +615,8 @@ pub(crate) struct Coop {
     /// Players whose game started again, for the staked matches (`social::pump` takes them;
     /// `nvf_play::coop_tables::Tables::new_run`).
     new_runs: Vec<u8>,
+    /// Vacated seats whose next occupant has no stake in the last match.
+    vacant_seats: HashSet<u8>,
     /// How often each player's game started again (a guest: the host's own, as it found it).
     restarts: BTreeMap<u8, u8>,
     /// The host: guests whose stream started again, to be told every player's restart again.
@@ -751,6 +753,7 @@ impl Coop {
             repl_hud: None,
             ended: false,
             new_runs: Vec::new(),
+            vacant_seats: HashSet::new(),
             restarts: BTreeMap::new(),
             told_again: Vec::new(),
             leaving: Default::default(),
@@ -1602,6 +1605,17 @@ fn guest_started_over(e: &Event, is_host: bool) -> Option<u8> {
     match *e {
         Event::Joined { id, .. } | Event::Left(id) | Event::Restarted { id } if is_host && id != 0 => Some(id),
         _ => None,
+    }
+}
+
+fn seat_replaced(vacant: &mut HashSet<u8>, event: &Event) -> bool {
+    match *event {
+        Event::Left(id) => {
+            vacant.insert(id);
+            false
+        }
+        Event::Joined { id, .. } => vacant.remove(&id),
+        _ => false,
     }
 }
 
@@ -2943,6 +2957,9 @@ fn take_events(
     for e in link.events() {
         if let Some(id) = guest_started_over(&e, is_host) {
             forget_player(&coop.social_open, id);
+            if seat_replaced(&mut coop.vacant_seats, &e) {
+                coop.new_runs.push(id);
+            }
         }
         match e {
             Event::Welcomed(id) => {
@@ -6051,6 +6068,18 @@ fn state_line(id: u8, s: &PlayerState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reused_slot_ends_its_old_match_once() {
+        let mut vacant = HashSet::new();
+        let joined = Event::Joined { id: 2, name: String::new() };
+        assert!(!seat_replaced(&mut vacant, &joined));
+        assert!(!seat_replaced(&mut vacant, &Event::Back(2)));
+        assert!(!seat_replaced(&mut vacant, &Event::Left(2)));
+        assert!(!seat_replaced(&mut vacant, &Event::Joined { id: 1, name: String::new() }));
+        assert!(seat_replaced(&mut vacant, &joined));
+        assert!(!seat_replaced(&mut vacant, &joined));
+    }
 
     #[test]
     fn a_restarted_guests_stand_in_uses_only_the_new_run() {
