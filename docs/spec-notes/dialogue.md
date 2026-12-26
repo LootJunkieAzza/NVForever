@@ -605,18 +605,23 @@ for every topic with lines of more than one quest, not GREETING alone:
   other add-ons' quests would be in no list.
 - *A quest no list names* goes after the listed ones of its priority; several of them keep
   the stored order among themselves [design].
-- **The measured pairs do not tell which plugin's list counts** [observed: records]. Every
-  list that names both quests of a pair, in the load order it was measured on, gives the
-  measured winner (for TTW, VDialogueVickyVance before VEFR02LegionBad2CaesarsFoe and MS08
-  before MS08Fin). Observer check 3199-which-plugins-quest-list has a pair that would tell.
+- **The measured pairs do not tell whether the first or the last plugin's list counts**
+  [observed: records]: the two agree on every pair, in the load order it was measured on. A
+  list between them does not decide: for the dam's panel on TTW (below) four plugins in the
+  middle list the losing quest first. Observer check 3199-which-plugins-quest-list has a pair
+  on which first and last differ.
 - *Retail lists fall by quest priority, with FalloutNV.esm's equal quests in one order in all four
   add-ons; sorted by FormID* are the lists of FalloutNV.esm and OldWorldBlues.esm in "Fixed
   ESMs" and in TTW 3.4, and of most of TTW's own masters. "Fixed ESMs" leaves
   Lonesome Road's list in retail order, so loaded last its list puts the dam's
   panel (VHDHouseBattle) before House's generic line. In TTW, YUPTTW.esm's sorted list
   wins, so there the panel says the generic line 0x00125EBD and All or Nothing stays at stage
-  10 on House's path [observed in NVForever: `house.actions.json` on the TTW load order]. By rule 2
-  the original does the same on that data [hypothesis; not run].
+  10 on House's path [observed in NVForever: `house.actions.json` on the TTW load order]. The
+  original says House's generic greetings on that data too, three talks of three, and the
+  quest does not move [observed: job p81a_house_at_the_dam_ttw_3199, 2026-12-26; staged in
+  Goodsprings with the dam quest at stage 0, #3199]. The same three talks here: generic
+  greetings on TTW; on the retail files the dam line, then two generic ones, as in p65a
+  [observed in NVForever: Lucky38MrHouseREF, `fnvtool script run`]. So the stop is TTW's data, not the engine.
 - *How much it changes* against the stored order [observed: the topics summary's
   `quest_order`, 2026-12-26]: on the base game with its story add-ons 73 of the 102 topics
   with several quests are tried in another order; for 3 speakers the first line that names
@@ -1428,8 +1433,9 @@ lines --all` against `fnvtool script coverage`, 2026-10-24].
   started last: same winners), not Say Once first (Zimmer's later talks), not the quests'
   FormIDs. The rewritten masters (TTW's, "Fixed ESMs") group each quest's lines and sort the
   quest list by FormID, which puts VDialogueMrHouse before VHDHouseBattle; the retail file
-  lists the quests by falling priority [observed: records]. So by this rule the panel would
-  say House's generic line there [hypothesis; not run].
+  lists the quests by falling priority [observed: records]. By this rule the panel says
+  House's generic greetings there, and on TTW's data the original does [observed: job
+  p81a_house_at_the_dam_ttw_3199].
 - B. A conversation with the player pauses the game (GameMode, game time); SayTo and Say
   lines do not (§5, §6). Game time and an attacker were seen to hold while the menu is
   open [observed 2026-10-19, owner-decision-captures.md §7].
