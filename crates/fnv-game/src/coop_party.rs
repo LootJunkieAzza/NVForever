@@ -32,27 +32,45 @@
 //!   skills, karma, perks, reputations: [`Traits`], [`Game::party_set_traits`]) stands for the
 //!   player's the same way, within the game's ranges: a skill check reads the guest's, not the
 //!   host's. A condition on where the player is (its cell, its distance) reads the guest's
-//!   actor ([`Game::party_place_of`], #8918). Everything else of the host's character (level,
-//!   equipment, health) is the host's and is not swapped: a condition on it reads the host's.
+//!   actor ([`Game::party_place_of`], #8918). One on its health, limbs, radiation or addiction,
+//!   which a doctor's lines ask before they offer a service and to choose its price, reads what
+//!   the guest told of its body ([`body_codes`], [`Game::party_guest_body`], #10055); a result
+//!   script's own call still reads the host's. Everything else of the host's character (level,
+//!   equipment) is the host's and is not swapped: a condition on it reads the host's.
 //!   A refused opening (`NothingToSay`) is logged with the conditions that held each greeting
-//!   back (`Game::why_nothing_to_say`). **Known gap**: a result
-//!   script's change to the guest's karma, reputations or perks is made on the stand-in and
-//!   put back with the swap, so it is lost (it reaches neither character); carrying it back in
-//!   the reply is a follow-up.
+//!   back (`Game::why_nothing_to_say`). A result
+//!   script's change to the guest's karma, reputations or perks is made on the stand-in; the
+//!   swap puts the host's own back, and the change goes to the guest as a [`TraitChange`]
+//!   ([`PartyState::changed`], the engine's `Traits` message after the reply), which the guest's
+//!   game applies to its own character ([`Game::party_apply_traits`]) (#8660). A reputation a
+//!   host's own quest script grants is the host's alone: sharing it is the Shared faction
+//!   standing row's job (`crate::coop_standing`), as the guest's talk then reads the host's
+//!   and its result scripts change the host's. A companion perk is the host's alone
+//!   (`crate::coop_uniques`): one a guest's line gives goes to the host.
 //! - **Trade, Caravan and chips stay on the guest's own game** ([`Game::guest_lines`]): the
-//!   barter menu is the player's own screen. Choosing such a line runs it there as it always
-//!   has and the same choices come back.
+//!   barter menu is the player's own screen. Choosing such a line runs it there. A Goodbye
+//!   ends the talk (#8568); after any other the line's own choices follow (a cashier's
+//!   amounts, its payouts), and once a line with none is over the host's choices come back
+//!   ([`Game::party_line_over`], #9070).
 //! - **A superset of the default** ([`Game::party_add_services`]): what a guest is offered
 //!   without Party mode (trade, Caravan, chips: [`Game::guest_lines`]) stays offered next to
 //!   the host's own choices, and a greeting of the host's that opens no conversation (it takes
 //!   leave, for the host's story) is said and then those are offered
 //!   ([`Game::party_services_talk`]) instead of "nothing to say".
-//! - **Lines that would act on the host are left out** ([`Game::party_host_only`]): a doctor's
-//!   heal and cure, the repair, recipe, casino, barber and surgeon menus act on, or open on, the
-//!   screen of the game that runs the line, which here is the host's, so a guest is not offered
-//!   them [design]. A guest without Party mode is not offered them either on this branch
-//!   (`guest_lines` has trade, Caravan and chips); running a guest's doctor and repair on its
-//!   own game is the guest-services follow-up.
+//! - **Lines that would act on the host are left out** ([`Game::party_host_only`]): the
+//!   repair, recipe, casino, barber and surgeon menus open on the screen of the game that runs
+//!   the line, which here is the host's, so a guest is not offered them [design].
+//! - **A doctor's services are the guest's own** ([`Game::coop_services`], #9275): a heal, a
+//!   cure, a rad removal and an implant (a perk the line gives) are offered as the host's
+//!   world offers them (its conditions read the guest's items and perks), and picking one runs
+//!   it on the guest's game as without Party mode: the guest pays, is healed or gets the perk,
+//!   and the doctor's procedure runs there. Such a line that says Goodbye ends the talk there
+//!   and the host is told. The host refuses to run one itself: it would heal the
+//!   host and run the doctor's procedure on the host's player [design]. The same list holds a Strip casino's weapon
+//!   check at the door (the Tops greeter's lines, [`Services::lines`](crate::coop_services::Services::lines)),
+//!   so a Party-mode guest is offered that too and is frisked in its own game, its weapons held
+//!   by its own checkpoint (`Game::coop_check_in`), as without Party mode; the host refuses to
+//!   run it, as it would frisk the host's player [design].
 //! - **The host checks every request** ([`Game::party_open`], [`Game::party_pick`]): the
 //!   NPC is within [`TALK_REACH`] of that guest's actor (a pick: within [`PICK_REACH`], the
 //!   distance a talk may stretch to), nobody else is in a conversation with it, the choice
@@ -89,6 +107,7 @@
 //! false, the host never answers): single player is unchanged.
 
 use crate::coop_companions::CharacterId;
+use crate::coop_joint::Source;
 use crate::dialogue::{ended, Choice, Conversation};
 use crate::game::Game;
 use crate::trace::EventKind;
@@ -205,6 +224,23 @@ pub struct HostTalk {
     pub speaker: FormId,
 }
 
+/// The host's list a chain of the guest's own lines started from ([`GuestTalk::home`]), and
+/// what the guest's own game said of its own lines then: the exchange may change that
+/// ([`Game::party_home_now`]).
+#[derive(Debug, Clone)]
+struct Home {
+    choices: Vec<Choice>,
+    /// Whether it is the topic list.
+    topic_list: bool,
+    /// The list is one the guest's own lines belong in: the topic list, or the choices of
+    /// the greeting that offers them (not the Yes and No of a quest's line).
+    services: bool,
+    /// The guest's own lines its own game offered.
+    offered: BTreeSet<FormId>,
+    /// Those of `choices` its own game could have said.
+    sayable: BTreeSet<FormId>,
+}
+
 /// A guest's side of a conversation the host runs.
 #[derive(Debug, Clone, Default)]
 pub struct GuestTalk {
@@ -216,6 +252,10 @@ pub struct GuestTalk {
     /// The line being said is one this game runs itself (trade, Caravan, chips), and the
     /// choices that come back after it.
     local: Option<Vec<Choice>>,
+    /// The host's list (and whether it is the topic list) a chain of this game's own lines
+    /// started from: a cashier's line that asks for an amount offers the amounts, and once a line with
+    /// no choices of its own is over the host's list is back (#9070).
+    home: Option<Home>,
     /// The choices a pick took off the screen while the host answers: put back when the host
     /// refuses the pick.
     held: Option<Vec<Choice>>,
@@ -241,6 +281,9 @@ pub enum Notice {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Traits {
     pub stats: BTreeMap<u16, f64>,
+    /// Its body ([`body_codes`]), for conditions only. Empty from a guest of an older game: the
+    /// host's is read then.
+    pub body: BTreeMap<u16, f64>,
     pub perks: BTreeMap<FormId, u8>,
     /// Infamy (0) and fame (1) per reputation.
     pub reps: BTreeMap<FormId, [f64; 2]>,
@@ -255,6 +298,112 @@ pub struct Told {
     pub reps: Vec<(FormId, [f32; 2])>,
 }
 
+/// What a result script changed in a guest's character while the host ran its talk (#8660):
+/// the karma, the perks that now differ and the reputation points, to be applied to the guest's
+/// own character.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TraitChange {
+    /// Karma gained (negative: lost).
+    pub karma: f64,
+    /// Perks whose rank differs now: (perk, new rank), 0 for a perk lost.
+    pub perks: Vec<(FormId, u8)>,
+    /// Infamy and fame points gained (negative: lost) per reputation.
+    pub reps: Vec<(FormId, [f64; 2])>,
+    /// The stage or line the karma and perks came from, where a claimed stage's replay runs it
+    /// again (`crate::coop_joint::LiveAward`). None: nothing gives them a second time.
+    pub source: Option<Source>,
+}
+
+/// While a guest acts: which script changed its karma and perks ([`TraitChange::by_source`]).
+#[derive(Debug, Default)]
+pub(crate) struct Sourced {
+    pub(crate) karma: Vec<(Option<Source>, f64)>,
+    /// The last script that changed each perk.
+    pub(crate) perks: BTreeMap<FormId, Option<Source>>,
+    /// The lines that set a stage: only those are replayed.
+    lines: Vec<Source>,
+}
+
+impl Sourced {
+    /// `source`, if a claimed stage's replay runs it.
+    fn replayable(&self, source: Option<Source>) -> Option<Source> {
+        source.filter(|s| matches!(s, Source::Stage { .. }) || self.lines.contains(s))
+    }
+}
+
+impl TraitChange {
+    pub fn is_empty(&self) -> bool {
+        self.karma == 0.0 && self.perks.is_empty() && self.reps.is_empty()
+    }
+
+    /// What differs between a guest's character `before` and the perks and reputations `after`
+    /// a script ran, with `karma` the karma it gained.
+    fn between(before: &Traits, perks: &BTreeMap<FormId, u8>, reps: &BTreeMap<FormId, [f64; 2]>, karma: f64) -> TraitChange {
+        let mut c = TraitChange { karma, ..TraitChange::default() };
+        for p in before.perks.keys().chain(perks.keys()).collect::<BTreeSet<_>>() {
+            let (was, now) = (before.perks.get(p).copied().unwrap_or(0), perks.get(p).copied().unwrap_or(0));
+            if was != now {
+                c.perks.push((*p, now));
+            }
+        }
+        for r in before.reps.keys().chain(reps.keys()).collect::<BTreeSet<_>>() {
+            let (was, now) = (before.reps.get(r).copied().unwrap_or([0.0; 2]), reps.get(r).copied().unwrap_or([0.0; 2]));
+            let d = [now[0] - was[0], now[1] - was[1]];
+            if d.iter().any(|v| v.abs() > 1e-9) {
+                c.reps.push((*r, d));
+            }
+        }
+        c
+    }
+
+    /// Keep the host's clamped steps in order. Only neighbours with the same replay
+    /// decision can safely share a delta. Perks still carry their final ranks once.
+    fn by_source(self, from: &Sourced) -> Vec<TraitChange> {
+        fn part(parts: &mut Vec<TraitChange>, source: Option<Source>) -> &mut TraitChange {
+            let i = parts.iter().position(|p| p.source == source).unwrap_or_else(|| {
+                parts.push(TraitChange { source, ..TraitChange::default() });
+                parts.len() - 1
+            });
+            &mut parts[i]
+        }
+
+        let mut parts: Vec<TraitChange> = Vec::new();
+        for &(source, delta) in &from.karma {
+            let source = from.replayable(source);
+            if let Some(last) = parts.last_mut().filter(|p| p.source == source) {
+                last.karma += delta;
+            } else {
+                parts.push(TraitChange { karma: delta, source, ..TraitChange::default() });
+            }
+        }
+        // A capped or cancelling award still needs one mark. Keep that message
+        // empty so the receiver can tell it apart from a perk-only chunk.
+        let mut markers = Vec::new();
+        parts.retain(|p| {
+            if p.karma != 0.0 {
+                return true;
+            }
+            if let Some(s) = p.source.filter(|s| !markers.contains(s)) {
+                markers.push(s);
+            }
+            false
+        });
+        for (p, rank) in self.perks {
+            let source = from.replayable(from.perks.get(&p).copied().flatten());
+            part(&mut parts, source).perks.push((p, rank));
+        }
+        if !self.reps.is_empty() {
+            part(&mut parts, None).reps = self.reps;
+        }
+        for source in markers {
+            if !parts.iter().any(|p| p.source == Some(source) && p.karma != 0.0) {
+                parts.push(TraitChange { source: Some(source), ..TraitChange::default() });
+            }
+        }
+        parts
+    }
+}
+
 /// Reputations a guest tells the host at most [design: the game has fewer factions than
 /// this].
 pub const REPS_MAX: usize = 24;
@@ -266,6 +415,22 @@ const REP_LIMIT: f64 = 100_000.0;
 pub fn trait_codes() -> Vec<u16> {
     use crate::actor_values::{KARMA, SKILLS, SPECIALS};
     SPECIALS.chain(std::iter::once(KARMA)).chain(SKILLS).collect()
+}
+
+/// A guest's Health over its base, as `GetHealthPercentage` gives it: told beside the actor
+/// values under a number no actor value has, so a host that does not know it leaves it out
+/// [design].
+pub const HEALTH_SHARE: u16 = 0x1000;
+/// 1 when a guest has an addiction, else 0; as [`HEALTH_SHARE`] [design].
+pub const ADDICTED: u16 = 0x1001;
+/// The most a value of [`body_codes`] is taken as [design: above anything play reaches].
+const BODY_LIMIT: f64 = 100_000.0;
+
+/// What a guest tells of its body: Health, the limbs' conditions, the radiation level, and
+/// [`HEALTH_SHARE`] and [`ADDICTED`].
+pub fn body_codes() -> Vec<u16> {
+    use crate::actor_values::{HEALTH, LIMB_CONDITIONS};
+    std::iter::once(HEALTH).chain(LIMB_CONDITIONS).chain([crate::aid::RAD_LEVEL, HEALTH_SHARE, ADDICTED]).collect()
 }
 
 /// Perks a guest tells the host at most [design: more than the game's perk list holds a
@@ -308,6 +473,15 @@ pub struct PartyState {
     pub undrawn: BTreeMap<FormId, (FormId, [f32; 3])>,
     /// The host: while a guest acts, its values that stand for the player's (`functions::actor`).
     pub stats: Option<BTreeMap<u16, f64>>,
+    /// The host: while a guest acts, its body ([`Traits::body`]).
+    pub body: BTreeMap<u16, f64>,
+    /// The host: what scripts changed in a guest's character, for the engine to send it
+    /// (`nvf_play::coop_party`).
+    pub changed: Vec<(u8, TraitChange)>,
+    /// Guest: replay decisions for this reply, including lines resumed after a stage.
+    karma_decisions: Vec<(Source, bool)>,
+    /// The host: while a guest acts, which script changed what in its character.
+    pub(crate) sourced: Sourced,
     /// The host: each guest's conversation.
     pub talks: BTreeMap<u8, HostTalk>,
     /// A guest: the conversation the host runs for this game.
@@ -421,8 +595,10 @@ pub(crate) fn opens_screen_menu(calls: &BTreeMap<u16, u64>) -> bool {
     SCREEN_MENUS.iter().any(|o| calls.contains_key(o))
 }
 
-/// [`Game::party_host_only`]: the lines whose scripts call one of [`SCREEN_MENUS`], and the
-/// doctors' service lines.
+/// [`Game::party_host_only`]: the lines whose scripts call one of [`SCREEN_MENUS`]. A
+/// doctor's service lines (heal, cure, rad removal, an implant: [`Game::coop_services`]) are
+/// not here: a guest's own game runs them, as it does without Party mode ([`Game::party_choose`],
+/// #9275).
 fn host_only_lines(game: &Game) -> BTreeSet<FormId> {
     let data = game.data;
     let opens_menu = |u: crate::data::UnitId| {
@@ -430,16 +606,14 @@ fn host_only_lines(game: &Game) -> BTreeSet<FormId> {
         crate::intro::calls(&data.unit(u).program, &mut n);
         opens_screen_menu(&n)
     };
-    let mut out: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(opens_menu)).map(|(i, _)| *i).collect();
-    out.extend(game.coop_services().lines.iter().copied());
-    out
+    data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(opens_menu)).map(|(i, _)| *i).collect()
 }
 
 impl Game<'_> {
     // ---- the host ------------------------------------------------------------------
 
-    /// The lines Party mode does not offer a guest: a service that would act on the host's
-    /// player (a doctor's heal) or open a menu on the host's screen (module notes). Found once.
+    /// The lines Party mode does not offer a guest: a menu that would open on the host's
+    /// screen (module notes). Found once.
     pub fn party_host_only(&self) -> &BTreeSet<FormId> {
         self.party.host_only.get_or_init(|| host_only_lines(self))
     }
@@ -471,6 +645,43 @@ impl Game<'_> {
         let at = c.choices.iter().rposition(|ch| ch.goodbye || Some(ch.topic) == goodbye).unwrap_or(c.choices.len());
         let extra: Vec<Choice> = extra.into_iter().filter(|e| !have.contains(&e.info) && !have.contains(&e.topic)).collect();
         c.choices.splice(at..at, extra);
+    }
+
+    /// The guest's own lines `actor` offers it by its own game, and those of `choices` it
+    /// could say ([`Home`]).
+    fn party_own_lines(&mut self, actor: FormId, choices: &[Choice]) -> (Vec<Choice>, BTreeSet<FormId>) {
+        let lines = self.guest_lines().clone();
+        let offered = self.party_default_choices(actor).into_iter().filter(|c| lines.contains(&c.info)).collect();
+        let sayable = choices.iter().map(|c| c.info).filter(|i| lines.contains(i)).collect::<Vec<_>>();
+        let sayable = sayable.into_iter().filter(|&i| self.can_say(actor, Some(FormId::PLAYER_REF), i)).collect();
+        (offered, sayable)
+    }
+
+    /// The host's list as it is kept while the guest's own line `picked` from it runs.
+    fn party_home(&mut self, actor: FormId, choices: Vec<Choice>, topic_list: bool, picked: FormId) -> Home {
+        let (offered, sayable) = self.party_own_lines(actor, &choices);
+        let offered: BTreeSet<FormId> = offered.iter().map(|c| c.info).collect();
+        Home { choices, topic_list, services: topic_list || offered.contains(&picked), offered, sayable }
+    }
+
+    /// The host's list back after the guest's own lines, with those lines as the guest's
+    /// items are now: a cashier that sold the guest its first chips offers to change them
+    /// back, and no longer does once they are gone (#9070). Only what changed since the list
+    /// was kept is changed: the guest's own game may never have agreed with the host's on a
+    /// line (its quests stand elsewhere), and the host's word stands there, as on its own
+    /// lines. A new line goes before the way out, as in [`Game::party_add_services`].
+    fn party_home_now(&mut self, actor: FormId, home: Home) -> (Vec<Choice>, bool) {
+        let Home { mut choices, topic_list, services, offered, sayable } = home;
+        let (offered_now, sayable_now) = self.party_own_lines(actor, &choices);
+        choices.retain(|c| !sayable.contains(&c.info) || sayable_now.contains(&c.info));
+        if services {
+            let goodbye = self.data.goodbye;
+            let have: BTreeSet<FormId> = choices.iter().flat_map(|c| [c.info, c.topic]).collect();
+            let at = choices.iter().rposition(|c| c.goodbye || Some(c.topic) == goodbye).unwrap_or(choices.len());
+            let new: Vec<Choice> = offered_now.into_iter().filter(|c| !offered.contains(&c.info) && !have.contains(&c.info) && !have.contains(&c.topic)).collect();
+            choices.splice(at..at, new);
+        }
+        (choices, topic_list)
     }
 
     /// Whether `actor` could be talked to but has no line for the player: not away, dead or
@@ -515,15 +726,79 @@ impl Game<'_> {
         let host_inv = self.world.get(FormId::PLAYER_REF).ok().and_then(|s| s.inventory.replace(inv));
         // The guest's character reads for the player's where the host knows it.
         let traits = self.party.traits.get(&guest).cloned();
-        let host_perks = traits.as_ref().map(|t| std::mem::replace(&mut self.player.perks, t.perks.clone()));
-        let host_reps = traits.as_ref().map(|t| (std::mem::replace(&mut self.player.reputation, t.reps.clone()), std::mem::take(&mut self.player.reputation_hidden)));
-        self.party.stats = traits.map(|t| t.stats);
+        let host_karma = traits.as_ref().map(|_| crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::KARMA).unwrap_or(0.0));
+        let before = traits.clone();
+        let host_perks = traits.as_ref().map(|t| {
+            let order = std::mem::replace(&mut self.player.perk_order, t.perks.keys().copied().collect());
+            (std::mem::replace(&mut self.player.perks, t.perks.clone()), order)
+        });
+        // Shared faction standing: the host's reputations stay in place, read and changed as the
+        // party's.
+        let host_reps = traits.as_ref().filter(|_| !self.coop_standing.on).map(|t| (std::mem::replace(&mut self.player.reputation, t.reps.clone()), std::mem::take(&mut self.player.reputation_hidden)));
+        (self.party.stats, self.party.body) = traits.map_or_else(Default::default, |t| (Some(t.stats), t.body));
         self.party.acting = Some(guest);
+        self.party.sourced = Sourced::default();
         let r = f(self);
         self.party.acting = None;
-        self.party.stats = None;
-        if let Some(p) = host_perks {
-            self.player.perks = p;
+        let mut sourced = std::mem::take(&mut self.party.sourced);
+        let stats = self.party.stats.take();
+        self.party.body.clear();
+        let mut host_gains: Vec<(FormId, u8)> = Vec::new();
+        // What the script changed in the guest's character (#8660): `Game::change_karma` moved
+        // the guest's karma in `stats`; any other function that moved the player's moved the
+        // host's own, which the host gets back. The perks and reputations are the guest's, read
+        // before they are put back.
+        if let (Some(before), Some(was)) = (before, host_karma) {
+            let now = crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::KARMA).unwrap_or(was);
+            let moved = now - was;
+            if moved != 0.0 {
+                let _ = crate::functions::actor::shift_base(self, FormId::PLAYER_REF, crate::actor_values::KARMA, -moved);
+            }
+            let held = before.stats.get(&crate::actor_values::KARMA).copied().unwrap_or(was);
+            let karma = moved + stats.and_then(|s| s.get(&crate::actor_values::KARMA).copied()).map_or(0.0, |k| k - held);
+            let reps = if host_reps.is_some() { &self.player.reputation } else { &before.reps };
+            let mut change = TraitChange::between(&before, &self.player.perks, reps, karma);
+            // A companion perk is the host's alone (`crate::coop_uniques`).
+            let (hosts, guests): (Vec<_>, Vec<_>) = std::mem::take(&mut change.perks).into_iter().partition(|(p, _)| self.coop_uniques().is_companion_perk(*p));
+            host_gains = hosts;
+            change.perks = guests;
+            if !change.is_empty() {
+                if let Some(t) = self.party.traits.get_mut(&guest) {
+                    for &(p, rank) in &change.perks {
+                        if rank == 0 {
+                            t.perks.remove(&p);
+                        } else {
+                            t.perks.insert(p, rank);
+                        }
+                    }
+                    // Reputations the guest told stay out when the host's standing is shared.
+                    if !self.coop_standing.on {
+                        t.reps = self.player.reputation.clone();
+                    }
+                    if karma != 0.0 {
+                        t.stats.insert(crate::actor_values::KARMA, held + karma);
+                    }
+                }
+            }
+            // Direct actor-value edits moved the host's base separately from the
+            // stand-in. Apply that remainder after the recorded script steps.
+            if moved != 0.0 {
+                sourced.karma.push((None, moved));
+            }
+            self.party.changed.extend(change.by_source(&sourced).into_iter().map(|c| (guest, c)));
+        }
+        if let Some((ranks, order)) = host_perks {
+            self.player.perks = ranks;
+            self.player.perk_order = order;
+        }
+        for (p, rank) in host_gains {
+            let own = self.player.perks.get(&p).copied().unwrap_or(0);
+            if rank > own {
+                self.player.perks.insert(p, rank);
+                if own == 0 {
+                    self.player.perk_order.push(p);
+                }
+            }
         }
         if let Some((r, hidden)) = host_reps {
             self.player.reputation = r;
@@ -555,6 +830,20 @@ impl Game<'_> {
         self.ui_dialogue_hook = hook;
         self.party_restore_host_menu(host_menu);
         (r, conv, delta(items, &after))
+    }
+
+    /// A stage was set: while a guest acts, the line that did it is one its replay runs.
+    pub(crate) fn party_line_set_stage(&mut self) {
+        if self.party.acting.is_some() {
+            self.party.sourced.lines.extend(self.coop_source.filter(|s| matches!(s, Source::Line { .. })));
+        }
+    }
+
+    /// A script changed the player's `perk`: while a guest acts, which script it was.
+    pub(crate) fn party_perk_changed(&mut self, perk: FormId) {
+        if self.party.acting.is_some() {
+            self.party.sourced.perks.insert(perk, self.coop_source);
+        }
     }
 
     /// The host's Pip-Boy put aside by [`Game::party_swap`] (`host_menu`) after the guest's
@@ -634,6 +923,17 @@ impl Game<'_> {
         own.into_iter().chain(self.party.talks.iter().filter(|(g, _)| **g != except).map(|(_, t)| t.speaker)).collect()
     }
 
+    /// Whether a guest's conversation is open on this host.
+    pub(crate) fn party_talks_open(&self) -> bool {
+        !self.party.talks.is_empty()
+    }
+
+    /// Whether a guest's conversation open on this host is with `actor`.
+    pub(crate) fn party_talks_with(&self, actor: FormId) -> bool {
+        let actor = self.talker(actor).0;
+        self.party.talks.values().any(|t| t.speaker == actor)
+    }
+
     /// Whether the host's game holds every guest request ([`Refusal::HostBusy`]): a loading
     /// screen, or an open menu that is not one of the Pip-Boy's pages. The Pip-Boy is only
     /// the host's own screen and the guest's run sets it aside ([`Game::party_swap`]), so a
@@ -643,21 +943,28 @@ impl Game<'_> {
     }
 
     /// Take what guest `guest` says of its character: values within the game's ranges
-    /// (S.P.E.C.I.A.L. 1-10, skills 0-100, karma -1000 to 1000) for the codes of
-    /// [`trait_codes`], and perks the game's data knows, at a rank it allows. Anything else is
+    /// (S.P.E.C.I.A.L. 1-10, skills 0-100, karma within iKarmaMin and iKarmaMax, else -1000 to
+    /// 1000) for the codes of
+    /// [`trait_codes`], its body's numbers ([`body_codes`]; none below 0), and perks the game's data knows, at a rank it allows. Anything else is
     /// left out.
     pub fn party_set_traits(&mut self, guest: u8, told: &Told) {
         let (stats, perks) = (&told.stats, &told.perks);
         use crate::actor_values::{KARMA, SKILLS, SPECIALS};
-        let codes = trait_codes();
+        let (codes, body) = (trait_codes(), body_codes());
         let mut t = Traits::default();
         for &(code, v) in stats {
+            if body.contains(&code) && v.is_finite() {
+                t.body.insert(code, f64::from(v).clamp(0.0, BODY_LIMIT));
+                continue;
+            }
             if !codes.contains(&code) || !v.is_finite() {
                 continue;
             }
             let v = f64::from(v);
             let v = if code == KARMA {
-                v.clamp(-1000.0, 1000.0)
+                let max = self.world.setting_f32("iKarmaMax").map_or(1000.0, f64::from);
+                let min = self.world.setting_f32("iKarmaMin").map_or(-1000.0, f64::from);
+                v.min(max).max(min)
             } else if SPECIALS.contains(&code) {
                 v.clamp(1.0, 10.0)
             } else if SKILLS.contains(&code) {
@@ -687,9 +994,18 @@ impl Game<'_> {
 
     /// A guest: what this game's player is, for [`Game::party_set_traits`] on the host.
     pub fn party_my_traits(&mut self) -> Told {
+        self.sync_actor_effects(FormId::PLAYER_REF);
         let stats = trait_codes()
             .into_iter()
-            .filter_map(|c| crate::functions::actor::actor_value(self, FormId::PLAYER_REF, c).ok().map(|v| (c, v as f32)))
+            .chain(body_codes())
+            .filter_map(|c| {
+                let v = match c {
+                    HEALTH_SHARE => crate::functions::actor::health_share(self, FormId::PLAYER_REF),
+                    ADDICTED => Ok(f64::from(u8::from(!self.addictions(FormId::PLAYER_REF).is_empty()))),
+                    _ => crate::functions::actor::actor_value(self, FormId::PLAYER_REF, c),
+                };
+                v.ok().map(|v| (c, v as f32))
+            })
             .collect();
         let perks = self.player.perks.iter().take(PERKS_MAX).map(|(p, r)| (*p, *r)).collect();
         let held: Vec<FormId> = self.player.reputation.keys().chain(self.player.reputation_hidden.keys()).copied().collect::<std::collections::BTreeSet<_>>().into_iter().take(REPS_MAX).collect();
@@ -701,6 +1017,21 @@ impl Game<'_> {
             })
             .collect();
         Told { stats, perks, reps }
+    }
+
+    /// While the host runs a guest's talk: what the guest told of its body under `code`
+    /// ([`body_codes`]), for a condition asked of the player [design: the guest is the player of
+    /// that talk]. A script's own call reads the host's: it changes the host's body too, and must
+    /// read what it changed.
+    pub(crate) fn party_guest_body(&self, ctx: &crate::functions::Ctx, r: FormId, code: u16) -> Option<f64> {
+        (ctx.in_condition && r == FormId::PLAYER_REF).then(|| self.party.body.get(&code).copied()).flatten()
+    }
+
+    /// While the host runs a guest's talk: whether the guest is addicted, when variable `index`
+    /// of `quest` is one the lines ask it of ([`crate::coop_services::Services::addicted`]).
+    pub(crate) fn party_guest_addicted(&self, quest: FormId, index: u16) -> Option<f64> {
+        let told = self.party.body.get(&ADDICTED).copied()?;
+        self.coop_services().addicted.contains(&(quest, index)).then_some(told)
     }
 
     /// Where guest `guest` is: the pose the host heard of it (`party.spots`), else where its actor
@@ -718,9 +1049,8 @@ impl Game<'_> {
             return Err(Refusal::NoPlace);
         };
         // A drawn place is in the space the engine draws (`party.drawn_space`), else the host
-        // player's space in the world's state, else the actor's own space. Between script turns
-        // the engine's game holds an empty world stand-in, so the player has no place there, and
-        // the world's state can keep an actor the AI walks out of one cell in the cell it left
+        // player's space in the world's state, else the actor's own space. The world's state
+        // can keep an actor the AI walks out of one cell in the cell it left
         // (Sunny walking the player out of the Prospector Saloon still stood in the saloon by it,
         // so a guest beside her at the campfire was out of reach [observed: player's log,
         // 0.10.0]). An actor the host does not draw is where the host simulates it round the
@@ -879,6 +1209,12 @@ impl Game<'_> {
         if let Some(r) = self.party_companion_pick(guest, at, talk.speaker, info) {
             return r;
         }
+        // A doctor's service is the guest's own game's to run (module notes): here it would heal
+        // the host and run an implant's procedure on the host's player (#9275).
+        if self.coop_services().lines.contains(&info) {
+            tracing::info!("party mode: guest {guest} asked the host to run the service line {info}: refused, its own game runs it");
+            return Reply::refused(Refusal::NotAvailable);
+        }
         let before = talk.conv.lines;
         self.party_echo_stop(guest);
         let mut lines = Vec::new();
@@ -952,7 +1288,11 @@ impl Game<'_> {
         if let Some(e) = self.party.echo.get_mut(&guest) {
             e.queue.clear();
         }
-        self.party.talks.remove(&guest).is_some()
+        let Some(talk) = self.party.talks.remove(&guest) else { return false };
+        // Its Dialogue package is done with the conversation, as when any player leaves one
+        // (`Game::end_dialogue_as`, #6807).
+        self.let_go_talked_package(talk.conv.actor);
+        true
     }
 
     /// The host's world says guest `guest`'s reply `lines` after it, `speaker` to the guest's
@@ -1044,6 +1384,74 @@ impl Game<'_> {
         }
     }
 
+    /// Each dialogue or menu reply starts its own stream of trait changes.
+    pub fn party_begin_traits(&mut self) {
+        self.party.karma_decisions.clear();
+    }
+
+    fn party_take_karma(&mut self, source: Source) -> bool {
+        if let Some(&(_, take)) = self.party.karma_decisions.iter().find(|(s, _)| *s == source) {
+            return take;
+        }
+        let take = self.player.claims.karma_arrived(source);
+        self.party.karma_decisions.push((source, take));
+        take
+    }
+
+    /// A guest: the host ran a result script for this game's character and changed its karma,
+    /// perks or reputations: the same change is made here (#8660). What the host sent is held to
+    /// what the game knows: a perk or reputation this game's data does not have is left out.
+    /// A perk is set to its rank: the quest stages a rank sets ran on the host. It counts as
+    /// the host's story ([`crate::coop_story`]), taken back when the guest leaves unless its
+    /// claimed stages keep it. Karma and perks that name their source are left out when this
+    /// character's own world replayed that source already (`crate::coop_joint::LiveAward`).
+    pub fn party_apply_traits(&mut self, c: &TraitChange) {
+        if c.is_empty() {
+            if let Some(source) = c.source {
+                self.party_take_karma(source);
+            }
+            return;
+        }
+        if c.karma.is_finite() && c.karma != 0.0 && c.source.is_none_or(|s| self.party_take_karma(s)) {
+            let max = self.world.setting_f32("iKarmaMax").map_or(1000.0, f64::from);
+            let min = self.world.setting_f32("iKarmaMin").map_or(-1000.0, f64::from);
+            let span = (max - min).max(0.0);
+            self.change_karma(c.karma.clamp(-span, span), "a result script the host ran for this game's character");
+        }
+        for &(perk, rank) in c.perks.iter().take(PERKS_MAX) {
+            let Some(max) = self.data.perks.get(&perk).map(|d| d.ranks.max(1)) else { continue };
+            let rank = rank.min(max);
+            if rank > 0 && c.source.is_some_and(|s| !self.player.claims.perk_arrived(s, perk, rank)) {
+                continue;
+            }
+            let was = self.player.perks.get(&perk).copied().unwrap_or(0);
+            if self.coop_guest {
+                self.coop_story.record_perk(perk, was);
+            }
+            if rank == 0 {
+                self.player.perks.remove(&perk);
+                self.player.perk_order.retain(|&p| p != perk);
+                continue;
+            }
+            self.player.perks.insert(perk, rank);
+            if was == 0 {
+                self.player.perk_order.retain(|&p| p != perk);
+                self.player.perk_order.push(perk);
+            }
+            tracing::info!("party mode: the host's script set this game's character's perk {} to rank {rank}", self.data.name(perk));
+        }
+        for &(r, d) in c.reps.iter().take(REPS_MAX) {
+            if !self.data.reputations.contains_key(&r) {
+                continue;
+            }
+            for (axis, v) in d.into_iter().enumerate() {
+                if v.is_finite() && v != 0.0 {
+                    crate::functions::reputation::change(self, r, axis, v.clamp(-REP_LIMIT, REP_LIMIT));
+                }
+            }
+        }
+    }
+
     /// The host answered. A guest that waited to open takes the conversation up; one in a
     /// conversation says the lines and shows the choices (module notes).
     pub fn party_reply(&mut self, reply: Reply) {
@@ -1113,6 +1521,7 @@ impl Game<'_> {
         talk.held = None;
         talk.picked = None;
         talk.local = None;
+        talk.home = None;
         talk.queue = reply.lines.into_iter().collect();
         talk.then = Some(reply.then);
         if let Some(c) = self.dialogue.as_mut() {
@@ -1149,38 +1558,90 @@ impl Game<'_> {
     }
 
     /// A line of the talk is over (the engine's `finish_line`, a guest in party mode): its
-    /// own (trade, Caravan, chips) runs its end script here and offers the same choices
-    /// again; the host's lines run none, and the next goes on.
+    /// own (trade, Caravan, chips, a doctor's service) runs its end script here. One that
+    /// ends the talk (a Goodbye: a vendor's trade, #8568; a doctor's paid heal or implant,
+    /// #9275) ends it, leaving any menu it opened up. After any other come the line's own
+    /// choices (TCLT) that a guest may pick ([`Game::guest_choices`]), as a player alone is
+    /// offered them ([`Game::build_choices`]); a line with none (a trade, a payout) brings the
+    /// host's list back, this game's own lines in it as its items are now
+    /// ([`Game::party_home_now`]). Before, the list the line was picked from always came back, so a
+    /// cashier's turn-in line (INFO 0x00145C75) never reached the payout lines that follow
+    /// it (0x00145C6C), and a guest could neither buy nor cash in chips (#9070) [observed:
+    /// report R-637RJRDR, the host's log: its own turn-in pick was followed by a payout
+    /// pick; the guest saw one list and left; hypothesis: the payouts are the turn-in line's
+    /// own choices (TCLT), as the amounts are 0x00151DC3's]. The host's lines run no scripts
+    /// here, and the next goes on.
     pub(crate) fn party_line_over(&mut self, actor: FormId, topic: FormId, info: FormId) {
         let local = self.party.guest.as_ref().and_then(|t| t.local.clone());
         if let Some(c) = self.dialogue.as_mut() {
             c.line = None;
         }
         self.emit(EventKind::LineEnded { speaker: actor, info, cut: false });
-        let Some(choices) = local else {
+        let Some(back) = local else {
             self.party_next();
             return;
         };
-        let _ = topic;
-        let data = self.data;
-        if let Some(def) = data.infos.get(&info) {
+        let dv = self.dialogue_view();
+        let def = dv.info(&info);
+        let leaves = if let Some(def) = def {
             if !def.has(crate::data::info_flag::RUN_IMMEDIATELY) {
                 self.run_line_result(actor, def, info, true);
             }
-        }
-        if let Some(c) = self.dialogue.as_mut().filter(|c| c.actor == actor) {
-            c.choices = choices;
-            c.ending = false;
-        }
+            // A trade its begin script asked for opens now (#9764), before the talk may end.
+            self.open_held_barter();
+            self.ends_conversation(actor, topic, def)
+        } else {
+            false
+        };
+        // Its script has run: the next line is the host's unless picked here again.
         if let Some(t) = self.party.guest.as_mut() {
             t.local = None;
+        }
+        // The end script may have ended the conversation.
+        if !self.dialogue.as_ref().is_some_and(|c| c.actor == actor) {
+            return;
+        }
+        // A Goodbye ends the talk after its result runs, leaving any menu it opened up.
+        if leaves {
+            // The host still holds this guest's talk: ending it here tells the host (Leave).
+            self.end_dialogue_as(ended::GOODBYE);
+            return;
+        }
+        // The line's own choices, where it has any and no menu its script opened holds the
+        // talk (a barter line has none).
+        let own = match def.filter(|d| !d.choices.is_empty() && self.menu.is_none()) {
+            Some(def) => {
+                let all = self.build_choices(actor, topic, def);
+                let mine = self.guest_choices(actor, all);
+                if mine.iter().any(|c| self.guest_offers(c)) {
+                    mine
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        };
+        let (choices, topic_list) = if own.is_empty() {
+            let home = self.party.guest.as_mut().and_then(|t| t.home.take());
+            match home {
+                Some(home) => self.party_home_now(actor, home),
+                None => (back, self.dialogue.as_ref().is_some_and(|c| c.topic_list)),
+            }
+        } else {
+            self.emit(EventKind::ChoicesOffered { actor, choices: own.clone() });
+            (own, false)
+        };
+        if let Some(c) = self.dialogue.as_mut().filter(|c| c.actor == actor) {
+            c.choices = choices;
+            c.topic_list = topic_list;
+            c.ending = false;
         }
         self.dialogue_transition();
     }
 
     /// The player picks entry `index` in a talk the host runs: a line of this game's own
-    /// (trade, Caravan, chips; not a Goodbye) is said here and its choices come back after;
-    /// any other is asked of the host.
+    /// (trade, Caravan, chips, a doctor's service) is said here even if it ends the talk; its
+    /// choices come back after one that does not. Any other line is asked of the host.
     pub(crate) fn party_choose(&mut self, index: usize) -> Result<FormId, String> {
         let c = self.dialogue.as_ref().ok_or("no conversation is running")?;
         if self.party.guest.as_ref().is_some_and(|t| t.waiting.is_some()) {
@@ -1205,8 +1666,17 @@ impl Game<'_> {
             self.end_dialogue_as(ended::GOODBYE);
             return Ok(choice.info);
         }
-        if !choice.goodbye && self.guest_lines().contains(&choice.info) {
+        // A Goodbye one too: the host would open a vendor's trade on its own screen (#8568) and
+        // run a doctor's service on its own player (#9275).
+        if self.guest_lines().contains(&choice.info) {
+            let topic_list = self.dialogue.as_ref().is_some_and(|c| c.topic_list);
+            // The host's list, kept until the chain of this game's own lines is over.
+            let first = self.party.guest.as_ref().is_some_and(|t| t.home.is_none());
+            let home = first.then(|| self.party_home(actor, all.clone(), topic_list, choice.info));
             if let Some(t) = self.party.guest.as_mut() {
+                if home.is_some() {
+                    t.home = home;
+                }
                 t.local = Some(all);
             }
             self.speak(actor, choice.topic, choice.info);
@@ -1274,6 +1744,10 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "coop_party_perk_tests.rs"]
 mod coop_party_perk_tests;
+
+#[cfg(test)]
+#[path = "coop_party_traits_tests.rs"]
+mod coop_party_traits_tests;
 
 #[cfg(test)]
 #[path = "coop_party_menu_swap_tests.rs"]

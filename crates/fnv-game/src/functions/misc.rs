@@ -79,11 +79,11 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
             g.show_box(m);
         }
     } else {
-        let icon = match icon.and_then(|i| crate::nvse::record_value(g, i, "ICON", "")) {
+        let icon = match icon.and_then(|i| crate::live_reads::record_value(g, i, "ICON", "")) {
             Some(fnv_script::vm::XVal::Str(p)) => p,
             _ => String::new(),
         };
-        g.queue_corner_message(&shown, &icon, seconds.map_or(crate::nvse_hud::CORNER_SECONDS, f64::from));
+        (crate::ext_calls::EXTENDER.queue_corner_message)(g, &shown, &icon, seconds.map_or(crate::ext_state::nvse_hud::CORNER_SECONDS, f64::from));
     }
     none()
 }
@@ -361,15 +361,22 @@ pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     let speaker = ctx.subject()?;
     let target = a.form(0)?;
     if target != fnv_sim::FormId::PLAYER_REF {
-        // Refusals are not errors of the script, as below.
-        if g.start_actor_conversation(speaker, target, a.opt_form(1)).is_ok() {
-            if a.num_or(4, 1.0) == 0.0 {
-                g.set_line_look(speaker, LineLook::Nobody);
+        // Refusals are not errors of the script, as below, but the reason is told.
+        match g.start_actor_conversation(speaker, target, a.opt_form(1)) {
+            Ok(_) => {
+                if a.num_or(4, 1.0) == 0.0 {
+                    g.set_line_look(speaker, LineLook::Nobody);
+                }
+                let talkers = [speaker, target];
+                g.moving_talkers.retain(|&r| !talkers.contains(&r) && g.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == r || s.target == Some(r))));
+                // A speech holds nobody. Remembering its movement flag would let the
+                // speaker move in a later conversation started directly by AI.
+                if speaker != target && a.num_or(5, 0.0) != 0.0 {
+                    g.moving_talkers.extend(talkers);
+                }
             }
-            let talkers = [speaker, target];
-            g.moving_talkers.retain(|&r| !talkers.contains(&r) && g.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == r || s.target == Some(r))));
-            if a.num_or(5, 0.0) != 0.0 {
-                g.moving_talkers.extend(talkers);
+            Err(why) => {
+                tracing::debug!("dialogue: StartConversation from {} refused: {why}", g.data.name(speaker));
             }
         }
         return none();
@@ -482,8 +489,8 @@ pub fn show_barber_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, St
 /// GECK wiki SetTagSkills] (`crate::chargen::TagSheet::for_menu`).
 pub fn set_tag_skills(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let n = a.num(0)?.max(0.0) as usize;
-    g.ui.set_tags = Some((n, a.num_or(1, 1.0) != 0.0));
-    open(g, menus::TAG_SKILLS)
+    super::ui::request_char_menu(g, super::ui::CharMenuRequest::SetTags(n, a.num_or(1, 1.0) != 0.0));
+    none()
 }
 
 /// ShowTraitMenu: the trait menu.
@@ -492,13 +499,19 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 }
 
 /// `merchant.ShowBarterMenu [discount]`: the barter menu with the calling actor as the
-/// merchant (`Game::barter_requests`; the engine draws it and closes the menu). The
+/// merchant (`Game::barter_requests`; the engine draws it and closes the menu). From the
+/// begin script of a line it opens when the line is over (`Game::open_held_barter`). The
 /// discount is clamped to its documented range, -100 to 100 [documented: GECK wiki
 /// ShowBarterMenu].
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
-    g.barter_requests.push(crate::game::BarterRequest { merchant, discount, opened_in_game: true });
+    let request = crate::game::BarterRequest { merchant, discount, opened_in_game: true };
+    if g.line_beginning {
+        g.barter_after_line.push(request);
+        return none();
+    }
+    g.barter_requests.push(request);
     open(g, menus::BARTER)
 }
 
@@ -801,7 +814,7 @@ impl TextureSwaps {
     /// repeats the swap in place changes nothing, so `generation` stays: scripts that swap
     /// every frame (an ability's ScriptEffectUpdate, Securitrons On Alert's faces) do not
     /// make the engine redo its swaps each frame.
-    pub(crate) fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
+    pub fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
         let swaps = self.by_ref.entry(on).or_default();
         if swaps.iter().any(|(s, t)| *s == shape && *t == texture) {
             return;

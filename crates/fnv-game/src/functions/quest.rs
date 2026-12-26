@@ -121,6 +121,12 @@ pub fn get_quest_variable(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     }
     let q = quest(g, a, 0)?;
     let i = a.int(1)? as u16;
+    // A guest's talk run by the host: whether the player is addicted is asked of the guest.
+    if ctx.in_condition {
+        if let Some(v) = g.party_guest_addicted(q, i) {
+            return Ok(Value::Num(v));
+        }
+    }
     Ok(g.var(InstKey::Quest { quest: q }, i))
 }
 
@@ -193,6 +199,7 @@ pub fn reset_quest(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let (running, delay) = g.quests.get(&q).map_or((false, None), |s| (s.running, s.delay));
     let start_enabled = g.data.quests.get(&q).is_some_and(crate::quest::QuestDef::start_enabled);
     let running = start_enabled || (running && ctx.quest == Some(q));
+    g.coop_replay_hold.remove(&q);
     g.quests.insert(q, crate::quest::QuestState { running, delay, ..Default::default() });
     g.instances.remove(&InstKey::Quest { quest: q });
     none()
