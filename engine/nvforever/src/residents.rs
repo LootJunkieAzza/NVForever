@@ -4429,7 +4429,7 @@ impl Core {
                 physics: phys.is_some_and(|p| in_loaded_space(w, p) && p.ready_at(w.feet)),
             });
             let state = game.awareness.state(r.actor).name();
-            let package = a.package.map_or("no package".to_string(), |p| game.data.name(p));
+            let package = game.extra.get(&r.actor).and_then(|e| e.current_package).map_or("no package".to_string(), |p| game.data.name(p));
             info!("ai [{}] {} {id:08X}: stands still on its way at ({:.0}, {:.0}, {:.0}), {state}, package {package}: {why}", self.clock_text, r.label, w.feet[0], w.feet[1], w.feet[2]);
         }
         self.stalls.keep(&on_way);
