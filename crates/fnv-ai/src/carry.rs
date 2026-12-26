@@ -374,11 +374,14 @@ pub enum AiEvent {
     /// piece when excluded, once per actor when unknown (`crate::furniture`).
     FurnitureEligibility { furniture: FormId, decision: &'static str, reason: &'static str },
     /// A sandboxing actor chose what to do next; `walk` is the length of the way there
-    /// (0: it is there already).
+    /// (0: it is there already). `room`: where a creature of a known size wanders to, the
+    /// room there and the radius its body wants (#9931).
     Sandbox {
         #[serde(flatten)]
         doing: Doing,
         walk: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        room: Option<(f32, f32)>,
     },
     /// A patrolling actor waits at a patrol point for its idle time.
     PatrolWait { patrol_point: FormId, seconds: f32 },
@@ -406,7 +409,9 @@ pub enum AiEvent {
     /// A Follow or Accompany package: it sets off after `target`, `away` units from it
     /// (`None`: in another space), a way of `length` units through `doors`. Again on its
     /// way when a new plan goes through other load doors than the last one said (#9509).
-    Follow { package: FormId, target: FormId, away: Option<f32>, length: f32, doors: Vec<FormId>, running: bool },
+    /// `speed`: what it sets off at, game units per second, the catch-up share in it
+    /// ([`catch_up`], #9312).
+    Follow { package: FormId, target: FormId, away: Option<f32>, length: f32, doors: Vec<FormId>, running: bool, speed: f32 },
     /// A follower went through `door` and came straight back by the door beyond it, while
     /// `target` never left the space it is in again: `door` is left out of its ways here
     /// until `target` leaves this space ([`Ai::follow_passed`], #9509).
@@ -3167,6 +3172,17 @@ impl Ai {
         match a.walker.go_to(nav, target, &params) {
             Ok(path) => {
                 let (length, doors) = (path.length, path.legs.iter().filter_map(|l| l.door.map(|d| FormId(d.door))).collect::<Vec<_>>());
+                // It stands where the way ends already, the target further off the navmesh
+                // than its distance: as near as it gets. It looks again after
+                // [`REPLAN_SECONDS`], for as long as that lasts: this is no way failed
+                // [design, #10013: a follower at the end of the navmesh outside Vault 11
+                // set off anew at every update for as long as the player stood at the door].
+                if first && away.is_finite() && doors.is_empty() && length <= self.cfg.arrive {
+                    let now = game.time;
+                    (a.walker.follower, a.activity, a.following) = (None, Activity::There, None);
+                    a.follow_no_way = Some(FollowNoWay { package, target: f.target, until: now + REPLAN_SECONDS, wait: 0.0, since: now, short: false });
+                    return;
+                }
                 // Said again when a way planned on the go takes other doors: the log had
                 // only the first way's, "0 doors" for a walk that then went through one
                 // (#9509). The rest of a way already said is not other doors.
@@ -3186,8 +3202,8 @@ impl Ai {
                 // starts fresh.
                 a.follow_no_way = None;
                 if first {
-                    let away = away.is_finite().then_some(away);
-                    self.log(game, actor, AiEvent::Follow { package, target: f.target, away, length, doors, running });
+                    let (away, speed) = (away.is_finite().then_some(away), a.walker.speed);
+                    self.log(game, actor, AiEvent::Follow { package, target: f.target, away, length, doors, running, speed });
                 }
             }
             Err(e) => {
@@ -4019,8 +4035,14 @@ impl Ai {
         for (seat, user) in self.spoken_for(game, actor) {
             held.add(seat, user);
         }
+        // A creature wanders only to spots with room for its body [design, #9931]. People
+        // are as wide as the clearance every path is planned with, and stay as they were.
+        let due = !waiting && self.agents[&actor].sandbox.as_ref().is_some_and(|sb| sb.due(game));
+        let body = self.nav_bodies.get(&actor).filter(|_| due && crate::alert::creature(game, actor)).map(|b| b.radius.clamp(NAV_RADIUS_MIN, NAV_RADIUS_MAX));
+        let body = body.map(|radius| crate::sandbox::BodyRoom { radius, params: self.path_params(game, actor) });
         let a = self.agents.get_mut(&actor).expect("listed");
         let sb = a.sandbox.as_mut().expect("checked");
+        sb.set_body(body);
         let choice = if waiting {
             sb.during_wait(game, nav, &held, actor, at, &mut self.furniture)
         } else {
@@ -4070,8 +4092,10 @@ impl Ai {
                 a.trip_started = game.time;
                 a.trip_from = a.walker.travelled;
                 let doing = choice.doing;
-                a.sandbox.as_mut().expect("checked").pending = Some(choice);
-                self.log(game, actor, AiEvent::Sandbox { doing, walk });
+                let sb = a.sandbox.as_mut().expect("checked");
+                let room = if doing == crate::sandbox::Doing::Wandering { sb.room_for_body(nav, to) } else { None };
+                sb.pending = Some(choice);
+                self.log(game, actor, AiEvent::Sandbox { doing, walk, room });
             }
             Err(_) => {
                 a.sandbox.as_mut().expect("checked").failed(game, &choice);
@@ -4090,7 +4114,7 @@ impl Ai {
             sb.begin(game, &choice);
         }
         if walked == 0.0 {
-            self.log(game, actor, AiEvent::Sandbox { doing: choice.doing, walk: 0.0 });
+            self.log(game, actor, AiEvent::Sandbox { doing: choice.doing, walk: 0.0, room: None });
         }
         self.set_using(game, actor, choice.doing.furniture());
     }
