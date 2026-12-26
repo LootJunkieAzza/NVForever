@@ -390,6 +390,14 @@ fn skip_to_end(on: &mut OnAir, now: f64) {
     on.started = now - on.parts[last].seconds;
 }
 
+/// The radio clock at which a line picked at `now` starts: when the pause after the line
+/// before ended (`wait_until`), a second back at most, so frames and pauses do not add up.
+/// A station that has said nothing yet starts at `now`: it has no line to follow, and
+/// `wait_until` is 0 then, which cost its first line the first second.
+fn line_start(spoke_before: bool, wait_until: f64, now: f64) -> f64 {
+    if spoke_before { wait_until.max(now - 1.0).min(now) } else { now }
+}
+
 #[derive(Debug, Default)]
 struct Programme {
     on_air: Option<OnAir>,
@@ -1274,7 +1282,7 @@ fn play(
                     p.wait_until = now + if broadcasting { RETRY } else { GAP };
                     break;
                 };
-                let start = p.wait_until.max(now - 1.0).min(now);
+                let start = line_start(last.is_some(), p.wait_until, now);
                 put_on_air(radio, &places, &rt.game, &sfx, &bank, &data.vfs, st, topic, info, start);
             }
             let p = radio.programmes.entry(st).or_default();
@@ -1896,6 +1904,19 @@ mod tests {
     mod travel_tests;
 
     use super::*;
+
+    /// The first line of a station heard for the first time plays from its beginning; a
+    /// later one starts where the pause before it ended.
+    #[test]
+    fn a_stations_first_line_starts_at_its_beginning() {
+        let p = Programme::default();
+        assert_eq!(line_start(p.last.is_some(), p.wait_until, 40.0), 40.0);
+        // It had nothing to say at first and waited.
+        assert_eq!(line_start(false, 39.9, 40.0), 40.0);
+        assert_eq!(line_start(true, 39.9, 40.0), 39.9);
+        assert_eq!(line_start(true, 12.0, 40.0), 39.0, "a second back at most");
+        assert_eq!(line_start(true, 41.0, 40.0), 40.0);
+    }
 
     /// A skipped line is put on its last part with that part's time run out at once.
     #[test]

@@ -223,7 +223,8 @@ conditions are run on.
     [hypothesis: how the game chooses among several links is not documented; taking the
     first would never play RNVMusicIntroSpecific]. With none (RNVMusic after three songs,
     a line without links), back to RadioHello [hypothesis].
-  - Half a second of silence between two lines [design].
+  - Half a second of silence between two lines [design]. A station's first line plays from
+    its beginning when the station is first heard; until 2026-12-26 it began a second in.
   - Checked headless (`crates/fnv-game/tests/radio_data.rs`, with game data): Mojave
     Music Radio plays 30 songs with no repeat within three; Radio New Vegas comes round
     news → intro → one to three songs → RadioHello again; Black Mountain Radio
