@@ -345,9 +345,15 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// `Game::hold_force_greet`), or when the speaker has no line to say, does nothing
 /// [hypothesis]. With another actor as the target the two talk to each other and the
 /// player overhears them (`Game::start_actor_conversation`, docs/spec-notes/dialogue.md
-/// §5.1). There `headTrack` 0 turns nobody for the whole conversation [documented:
-/// "Enter 0 to disable" head tracking during the conversation; hypothesis: left out, it
-/// is on] (`Game::facings`). Both stand still while they talk unless `allowMovement` is 1
+/// §5.1). **Called on the player**, with somebody else as the target, it is the player's
+/// conversation with the target, which speaks first, as when the target calls it on the
+/// player; nobody walks up, as the one who would is the player [design, #9932: Arefu's
+/// Ewer door calls it on the player with its talking activator as the target; hypothesis:
+/// that the original opens the same menu].
+///
+/// In a conversation between actors `headTrack` 0 turns nobody for the whole conversation
+/// [documented: "Enter 0 to disable" head tracking during the conversation; hypothesis:
+/// left out, it is on] (`Game::facings`). Both stand still while they talk unless `allowMovement` is 1
 /// [documented: "Enter 1 to enable movement during conversation. Enter 0 to disable";
 /// hypothesis: left out, they stand, as before the parameter was read]
 /// (`Game::conversation_moves`). The location references are not read, nor are
@@ -360,7 +366,21 @@ pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     }
     let speaker = ctx.subject()?;
     let target = a.form(0)?;
-    if target != fnv_sim::FormId::PLAYER_REF {
+    let player = fnv_sim::FormId::PLAYER_REF;
+    // The player calls it on somebody else: the player's conversation with that one, not
+    // a chat between two actors, in which the player would need a line (above).
+    if speaker == player && target != player {
+        if g.world.is_enabled(player).is_ok_and(|on| !on) {
+            return none();
+        }
+        if g.hold_force_greet(target, a.opt_form(1)) {
+            tracing::info!("dialogue: the player's StartConversation with {} is held until the running conversation closes", g.data.name(target));
+        } else if let Err(why) = g.force_greet(target, a.opt_form(1)) {
+            tracing::info!("dialogue: the player's StartConversation with {} refused: {why}", g.data.name(target));
+        }
+        return none();
+    }
+    if target != player {
         // Refusals are not errors of the script, as below, but the reason is told.
         match g.start_actor_conversation(speaker, target, a.opt_form(1)) {
             Ok(_) => {
