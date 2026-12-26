@@ -1212,6 +1212,9 @@ pub struct Applied {
     /// An item the player used up (an aid item "equipped" from the inventory): its
     /// effects (and effect scripts) are the script runtime's (`crate::ItemUsed`).
     pub used: Option<FormId>,
+    /// The ammo the player chose for the weapon in hand (`crate::combat::Combat::load_chosen`,
+    /// #10053).
+    pub load_ammo: Option<FormId>,
     /// Items the player took out of the container, with their counts (`crate::crime`:
     /// taking owned items is theft).
     pub taken: Vec<(FormId, i32)>,
@@ -3028,6 +3031,18 @@ impl MenuModel {
                 if r.kind == Some(ItemKind::CaravanCard) {
                     return Ok(format!("{} is played at a Caravan table", name(&r)));
                 }
+                // Ammo the weapon in hand fires is loaded into it, the type already loaded
+                // too; a dim row does nothing [observed: capture p58f_ammo_tab_10053,
+                // 2026-12-26].
+                if let (Some(ItemKind::Ammo), Some(firable)) = (r.kind, self.firable_ammo.as_ref()) {
+                    if !firable.contains(&r.item) {
+                        return Ok(format!("{} doesn't fit the weapon in hand", name(&r)));
+                    }
+                    self.current_ammo = Some(r.item);
+                    out.load_ammo = Some(r.item);
+                    out.changed = true;
+                    return Ok(format!("Loaded {}", name(&r)));
+                }
                 out.changed = true;
                 // An item a script locked on or off stays as it is (EquipItem's
                 // NoUnequipFlag, UnequipItem's NoEquipFlag, `fnv_sim::world::EquipLock`)
@@ -3196,11 +3211,16 @@ pub fn nearest_container(
 /// Whether the inventory's Enter (`Command::One` on the row `r`, an item row) does
 /// anything: the game takes off what is worn ([`World::unequip_check`]) and puts on or uses
 /// the rest ([`World::equip_check`], the checks `World::equip_at` runs: a book that teaches
-/// nothing, a broken weapon, misc and ammo are refused); a Caravan card is for the table.
+/// nothing, a broken weapon and misc are refused); a Caravan card is for the table. Ammo is
+/// loaded when the weapon in hand fires it, the kind in it too ([`Row::dim`]; #10053)
+/// [hypothesis: the original's hint on the loaded row was not looked at].
 /// The Pip-Boy's equip hint reads it (#1896). `false` for a folder row (Enter opens it).
 pub fn enter_acts(world: &World<'_>, r: &Row) -> bool {
     if r.folder.is_some() || r.kind == Some(ItemKind::CaravanCard) {
         return false;
+    }
+    if r.kind == Some(ItemKind::Ammo) {
+        return !r.dim;
     }
     if r.equipped {
         world.unequip_check(PLAYER, r.item).is_ok()

@@ -305,7 +305,8 @@ screen's height):
   Cliff's shop; player report, #9764]. The end script of a Run Immediately line runs as
   the line begins, so its trade waits as well; no trade opens when the merchant has died or
   another menu is up by then [design]. The original's order is observer check
-  9764-barter-from-a-begin-script.
+  9764-barter-from-a-begin-script. A companion's inventory opens the same way
+  (OpenTeammateContainer; docs/design/followers.md §5, #10060).
 
 Not built: the BarterExit lines merchants say when the menu closes (GECK wiki Service Tab),
 the blur, the mods tile, the "Calculate Buy Price" perk entry point, repair at merchants. The
