@@ -520,13 +520,45 @@ impl FrozenState {
 ///   them;
 /// - `frozen`: the weapon, view and stance captured when the drink began, held unchanged by
 ///   [`enforce_locks`] without holstering, switching to first person or standing up.
+/// - `by`: what holds them, the drink or the Cannibal act (#9523), for the refusals.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IdleHold {
     pub added: Option<ControlLocks>,
     pub frozen: Option<FrozenState>,
+    pub by: HeldBy,
 }
 
-/// Whether the player's drink currently freezes weapon, view and stance (`IdleHold::frozen`).
+/// What an [`IdleHold`] is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeldBy {
+    /// An activation idle: drinking from placeable water.
+    #[default]
+    Drink,
+    /// Cannibal's Devour (`fnv_game::activate_choices`).
+    Devour,
+}
+
+impl HeldBy {
+    pub fn holder(self) -> crate::seamless::fade::LockHolder {
+        match self {
+            HeldBy::Drink => crate::seamless::fade::LockHolder::Drink,
+            HeldBy::Devour => crate::seamless::fade::LockHolder::Devour,
+        }
+    }
+}
+
+/// Why an [`IdleHold`] turns something down, for the log.
+pub fn idle_hold_why(hold: Option<&IdleHold>) -> &'static str {
+    hold.map_or(HeldBy::Drink, |h| h.by).holder().why()
+}
+
+/// The player's own view while the Cannibal act shows them in third person (#9523,
+/// `nvforever` `idles.rs`): it comes back when the act ends, and a save made meanwhile
+/// keeps it. A load drops it: the save's view stands.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewBeforeAct(pub Option<Pov>);
+
+/// Whether the player's drink or Cannibal act currently freezes weapon, view and stance (`IdleHold::frozen`).
 pub fn drink_frozen(hold: Option<&IdleHold>) -> bool {
     hold.is_some_and(|h| h.frozen.is_some())
 }
@@ -671,7 +703,7 @@ pub fn enforce_locks(
         let drink_struck = frozen.apply(&mut i, &mut c, &locks);
         for (k, s) in drink_struck.into_iter().enumerate() {
             if s && !turned_down[k] {
-                info!("controls: {} turned down, {}", frozen_kind::NAMES[k], crate::seamless::fade::LockHolder::Drink.why());
+                info!("controls: {} turned down, {}", frozen_kind::NAMES[k], idle_hold_why(idle_hold.as_deref()));
             }
             turned_down[k] = s;
         }
@@ -685,7 +717,7 @@ pub fn enforce_locks(
 /// Tell the scripts the camera's view (IsPC1stPerson) and whether the player sneaks
 /// (IsSneaking) every frame; movement is told by detection (`nvforever` `detection.rs`).
 /// First JIP's ToggleFirstPerson and TogglePlayerSneaking take effect
-/// (`fnv_game::nvse_gaps`), and the scripted draws and holsters (`fnv_game::nvse_hud`).
+/// (`fnv_extender::nvse_gaps`), and the scripted draws and holsters (`fnv_extender::nvse_hud`).
 pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMut<crate::script::ScriptState>>, mut held_sneak: Option<ResMut<HeldSneakInput>>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let g = &mut rt.game;
@@ -696,7 +728,7 @@ pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMu
         control.sneak = sneak;
         if let Some(held) = held_sneak.as_deref_mut() { held.record_base(sneak); }
     }
-    // SetWeaponOut and HolsterWeapon on the player (`fnv_game::nvse_hud`); an NPC's draw
+    // SetWeaponOut and HolsterWeapon on the player (`fnv_extender::nvse_hud`); an NPC's draw
     // follows the rule the engine draws by, which SetWeaponOut 1 holds.
     for (who, out) in std::mem::take(&mut g.hud.weapon_asks) {
         if who == fnv_sim::FormId::PLAYER_REF {
@@ -798,6 +830,13 @@ impl ControlSettings {
             sneak_mult: ok(sneak).filter(|v| *v > 0.0).unwrap_or(DEFAULT_SNEAK_MULT),
             shoulder: [ok(x).unwrap_or(DEFAULT_SHOULDER[0]), ok(z).unwrap_or(DEFAULT_SHOULDER[1])],
         }
+    }
+
+    /// How much faster or slower than measured the player sneaks: 1 at the masters' value.
+    /// The measured share ([`crate::player::SNEAK_SPEED_FRACTION`], 0.575) is kept there
+    /// [design: that the speed follows the setting in proportion is hypothesis].
+    pub fn sneak_share(&self) -> f32 {
+        self.sneak_mult / DEFAULT_SNEAK_MULT
     }
 }
 
@@ -924,7 +963,7 @@ pub fn ease_spot(now: [f32; 3], want: [f32; 3], dt: f32) -> [f32; 3] {
 }
 
 pub fn init_settings(mut commands: Commands, sim: Res<SimState>) {
-    let f = |n: &str| sim.forms.setting_f32(n);
+    let f = |n: &str| sim.world.setting_f32(n);
     let s = ControlSettings::from_settings(f("fMoveSneakMult"), f("fOverShoulderPosX"), f("fOverShoulderPosZ"));
     info!("player controls: the game's bindings; sneak speed × {:.2}, third-person shoulder offset {:?}", s.sneak_mult, s.shoulder);
     commands.insert_resource(s);
@@ -1298,7 +1337,7 @@ pub fn read_controls(
     let wheel = switches.is_none_or(|s| s.vanity_wheel);
     // The player's tweak: the wheel moves the camera only with Toggle View held [design: docs/design/tweaks.md].
     let wheel = wheel && !(tweaks.as_ref().is_some_and(|t| t.camera_wheel_needs_pov) && !input.pressed(Control::TogglePov));
-    if wheel && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
+    if wheel && !input.wheel_consumed(scroll.delta.y) && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
         c.distance = zoom(c.distance, scroll.delta.y);
     }
     // The player's tweak: drawing goes to first person, holstering to third [design: docs/design/tweaks.md].
@@ -1874,7 +1913,7 @@ pub(crate) fn add_detached_camera(app: &mut App) {
         switch(
             "detached-camera-weapon-out",
             "360 with the weapon out",
-            "Experimental. On: with your weapon out you turn to run whichever way you push too, and face the camera's way to aim or fire. Off: you face where the camera looks.",
+            "Experimental. On: weapon out, you run the way you push and face the camera's way to aim or fire. Off: you face where the camera looks.",
             |w| w.resource::<DetachedCamera>().weapon_out,
             |w, on| w.resource_mut::<DetachedCamera>().weapon_out = on,
         ),
@@ -2247,6 +2286,7 @@ mod tests {
         assert!(!c.weapon_out && !c.aiming && !c.aim_latched, "{c:?}");
     }
     include!("control/toggle_pov_tests.rs");
+    include!("control/steep_hill_tests.rs");
     use std::f32::consts::FRAC_PI_2;
 
     #[test]
@@ -2700,6 +2740,14 @@ mod tests {
         assert!(stick_picks_zoom(Vec2::new(0.1, 1.0)) && stick_picks_zoom(Vec2::new(0.0, -0.3)));
         assert!(!stick_picks_zoom(Vec2::new(1.0, 0.9)) && !stick_picks_zoom(Vec2::new(-0.5, 0.0)));
         assert!(!stick_picks_zoom(Vec2::new(0.0, 0.2)), "a small drift decides nothing");
+    }
+
+    #[test]
+    fn a_changed_sneak_setting_scales_the_measured_sneaking_speed() {
+        let of = |v| ControlSettings::from_settings(Some(v), None, None).sneak_share();
+        assert_eq!(of(DEFAULT_SNEAK_MULT), 1.0, "the masters' value keeps the measured speed");
+        assert!((of(DEFAULT_SNEAK_MULT / 2.0) - 0.5).abs() < 1e-6);
+        assert!((of(DEFAULT_SNEAK_MULT * 2.0) - 2.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3212,8 +3260,8 @@ mod tests {
 
         // `drink_frozen` keys on `frozen`, not `added`.
         assert!(!drink_frozen(None));
-        assert!(!drink_frozen(Some(&IdleHold { added: Some(ControlLocks::ALL), frozen: None })));
-        assert!(drink_frozen(Some(&IdleHold { added: None, frozen: Some(frozen) })));
+        assert!(!drink_frozen(Some(&IdleHold { added: Some(ControlLocks::ALL), frozen: None, ..Default::default() })));
+        assert!(drink_frozen(Some(&IdleHold { added: None, frozen: Some(frozen), ..Default::default() })));
     }
 
     /// #8933: real key input through `read_controls` + `enforce_locks` during a drink cannot
@@ -3228,7 +3276,7 @@ mod tests {
             (c.weapon_out, c.pov, c.sneak) = (true, Pov::Third, true);
         }
         let snap = FrozenState::from_control(&control(&app), None);
-        app.insert_resource(IdleHold { added: Some(drink_locks), frozen: Some(snap) });
+        app.insert_resource(IdleHold { added: Some(drink_locks), frozen: Some(snap), ..Default::default() });
         app.world_mut().resource_mut::<MoveIntent>().sneak = true;
         app.world_mut().resource_mut::<MoveIntent>().forward = 1.0;
         app.world_mut().resource_mut::<crate::furniture::PlayerSeat>().leave = true;

@@ -141,6 +141,18 @@ pub struct ItemOverride {
     pub health: Option<i32>,
 }
 
+impl ItemOverride {
+    /// What of it a hit on worn armour reads: slots, DT, DR and full health.
+    fn armor_figures(&self) -> (Option<u32>, Option<f32>, Option<f32>, Option<i32>) {
+        (self.slots, self.armor_dt, self.armor_dr, self.health)
+    }
+}
+
+fn next_armor_override_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The offset across the ground, from the player's position, of place `slot` around a
 /// player facing `heading` (z rotation): ring `slot / PLAYER_DROP_RING`, in it straight
 /// ahead first, then alternately right and left of it a step further round, the last one
@@ -252,7 +264,7 @@ pub struct RefState {
     /// no DLL or source consulted; hypothesis: X/Y axes and save persistence].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub made_rot: Option<[f32; 3]>,
-    /// A shot's temporary reference for scripts (`fnv_game::nvse_proj`): the engine draws
+    /// A shot's temporary reference for scripts (`fnv_extender::nvse_proj`): the engine draws
     /// the shot's flying model along its flight, so this reference is neither drawn nor
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -458,7 +470,9 @@ pub struct Snapshot {
     /// keep the whole entries in `refs`). It still grows by one small entry (about 26
     /// bytes of JSON against about 148 for a whole entry) per created reference deleted
     /// over a playthrough: the FormIDs are never given again, and a script variable may
-    /// still hold one [decision: kept rather than forgotten, #1002].
+    /// still hold one [decision: kept rather than forgotten, #1002]. An explosion's
+    /// (`EXPL` base) is forgotten: a script can set one off every frame, thousands in a few
+    /// minutes, and a blast that is over has nothing left to answer for [design, #9550].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_created: BTreeMap<FormId, FormId>,
     /// The inventory sources of references created at run time ([`World::give_items_of`]:
@@ -726,6 +740,8 @@ pub struct World<'a> {
     /// `SetArmorClass`, `SetIsPowerArmor`, `SetIsPlayable`, `SetArmorDT`,
     /// `SetArmorArmorRating`, `SetWeight`, `SetObjectHealth`). Not saved.
     item_overrides: BTreeMap<FormId, ItemOverride>,
+    /// [`World::armor_override_revision`].
+    armor_override_rev: u64,
     /// Game settings changed at run time (the console's `SetGameSetting`), by lower-case
     /// Editor ID; they replace the record's value for [`World::setting_value`] readers.
     /// Kept for the session, not saved ([`WorldSession`]).
@@ -743,6 +759,9 @@ pub struct World<'a> {
     /// ([`World::set_renamed`]) so the menus, which see only the world, show them (#7305).
     /// Not saved; the stamp is the game layer's count of rename changes.
     renamed: (u64, std::sync::Arc<BTreeMap<FormId, String>>),
+    /// What decides the items' pictures besides their records (`crate::item_icons`, #9643):
+    /// copied from the game layer as `renamed` is, not saved.
+    pub(crate) item_icons: crate::item_icons::ItemIcons,
     /// The player's key is not used on a lock: the engine sets it while the player's
     /// Pick Locks Even With Key tweak and Shift are on (NVForever's tweaks,
     /// docs/design/tweaks.md); not saved.
@@ -864,11 +883,13 @@ impl<'a> World<'a> {
             created_inventory_sources: BTreeMap::new(),
             clone_items: BTreeMap::new(),
             item_overrides: BTreeMap::new(),
+            armor_override_rev: 0,
             setting_changes: BTreeMap::new(),
             settings_generation: 0,
             power_armor_training: false,
             player_equips_broken: false,
             renamed: (0, std::sync::Arc::default()),
+            item_icons: Default::default(),
             player_ignores_keys: false,
             no_lock_encounter_zone_levels: false,
             zone_levels: BTreeMap::new(),
@@ -1595,6 +1616,11 @@ impl<'a> World<'a> {
         ok
     }
 
+    /// The item `item` was cloned from ([`World::add_clone_item`]); itself for any other.
+    pub(crate) fn clone_original(&self, item: FormId) -> FormId {
+        self.clone_items.get(&item).copied().unwrap_or(item)
+    }
+
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
     /// `TempCloneForm` item aliases registered with [`World::add_clone_item`].
     pub fn resolve_item(&self, item: FormId) -> Option<crate::forms::ItemRef<'_>> {
@@ -1614,12 +1640,29 @@ impl<'a> World<'a> {
 
     /// Replace `item`'s session-only [`ItemOverride`].
     pub fn set_item_override(&mut self, item: FormId, ov: ItemOverride) {
-        self.item_overrides.insert(item, ov);
+        self.mutate_item_override(item, |o| *o = ov);
     }
 
     /// Mutate `item`'s session-only [`ItemOverride`], creating a default entry if needed.
     pub fn mutate_item_override(&mut self, item: FormId, f: impl FnOnce(&mut ItemOverride)) {
-        f(self.item_overrides.entry(item).or_default());
+        let o = self.item_overrides.entry(item).or_default();
+        let before = o.armor_figures();
+        f(o);
+        if o.armor_figures() != before {
+            self.armor_override_rev = next_armor_override_revision();
+        }
+    }
+
+    /// Changes whenever an item override gives armour another slot mask, DT, DR or full
+    /// health (never the same in two worlds; 0 while none did), so a reader can poll it
+    /// every frame.
+    pub fn armor_override_revision(&self) -> u64 {
+        self.armor_override_rev
+    }
+
+    /// Every session-only [`ItemOverride`], by item (`TempCloneForm` copies by their own ID).
+    pub fn item_overrides(&self) -> impl Iterator<Item = (FormId, &ItemOverride)> {
+        self.item_overrides.iter().map(|(id, o)| (*id, o))
     }
 
     /// Effective biped slot mask (`BMDT/biped_flags`) for `item`, honoring session overrides.
@@ -3076,7 +3119,35 @@ impl<'a> World<'a> {
         if !id.is_dynamic() || self.refs.contains_key(&id) || self.placed.get(id).is_some() {
             return Err(SimError::Taken(id));
         }
-        self.put_new(id, base, cell, pos, rot, 1)
+        let made = self.put_new(id, base, cell, pos, rot, 1)?;
+        // A guest's pre-join save may have retired this number. Only a successful
+        // placement supersedes that tombstone. A save cannot contain both (#9436).
+        self.deleted_created.remove(&id);
+        Ok(made)
+    }
+
+    /// Keep only the tombstone of a created reference that is deleted, as a save does
+    /// ([`Snapshot::deleted_created`]), so [`World::place_as`] can use its number in the
+    /// session that deleted it too [design]. Whether it was one.
+    pub fn retire_deleted(&mut self, id: FormId) -> bool {
+        if !id.is_dynamic() || self.transient_refs.contains(&id) {
+            return false;
+        }
+        let Some(base) = self.refs.get(&id).filter(|s| s.deleted).map(|s| s.base) else { return false };
+        if let Some(t) = self.touched.as_mut() {
+            t.insert(id);
+        }
+        self.refs.remove(&id);
+        self.touched_refs.insert(id);
+        self.sorted_refs.remove(&id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
+        self.non_actor_created.remove(&id);
+        self.note_presence(Some(id));
+        self.ref_levels.remove(&id);
+        self.temporary_scene_ref_models.remove(&id);
+        self.note_dynamic_touch(id, None);
+        self.deleted_created.insert(id, base);
+        true
     }
 
     /// Move the dynamic counter to at least `next`: references created from now on are
@@ -3337,6 +3408,22 @@ impl<'a> World<'a> {
         self.activate_with(actor, target, ActivateOpts { scripted: true, ..ActivateOpts::default() })
     }
 
+    /// Whether an item base permits an ordinary pickup.
+    ///
+    /// A non-playable weapon or ammo lying in the world cannot be picked up
+    /// [documented: GECK wiki "Unplayable Items"; scripted activation is not
+    /// covered there and still gives it, hypothesis]. A placed book flagged
+    /// "Can't be Taken" stays where it is (skill-books.md §4) [hypothesis: by
+    /// the flag's name; the GECK wiki Book page calls the flag unused; scripted
+    /// activation still gives it, as for non-playable items].
+    pub fn can_take_item_by_hand(&self, item: FormId) -> bool {
+        let resolved = self.activation_base_id(item);
+        self.resolve_item(resolved).is_some_and(|it| {
+            !(it.cant_be_taken
+                || (matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) && self.effective_non_playable(resolved)))
+        })
+    }
+
     /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
     pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
         let scripted = opts.scripted;
@@ -3351,18 +3438,14 @@ impl<'a> World<'a> {
         // reference activated three times gave 1, 2, 3 stimpaks; a hand-taken one gave
         // another; a never-taken cap disabled with `Disable` still gave a cap and stayed
         // disabled; GetDisabled and GetParentCell do not change after a pick-up]
-        if let Some(BaseData::Item(it)) = base.as_deref().map(|b| &b.data) {
-            // A non-playable weapon or ammo lying in the world cannot be picked up
-            // [documented: GECK wiki "Unplayable Items"; scripted activation is not
-            // covered there and still gives it, hypothesis].
-            if !scripted && self.effective_non_playable(t.base) && matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) {
-                return Ok(done(Outcome::NoDefault { sig: base.as_ref().map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
-            }
-            // A placed book flagged "Can't be Taken" stays where it is (skill-books.md
-            // §4) [hypothesis: by the flag's name; the GECK wiki Book page calls the flag
-            // unused; scripted activation still gives it, as for non-playable items].
-            if !scripted && it.cant_be_taken {
-                return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
+        if let Some(base) = base.as_ref().filter(|b| matches!(&b.data, BaseData::Item(_))) {
+            // Non-playable weapons and ammo [documented: GECK wiki "Unplayable Items";
+            // scripted activation is not covered there and still gives it, hypothesis]
+            // and books flagged "Can't be Taken" (skill-books.md §4) [hypothesis: by
+            // the flag's name; the GECK wiki Book page calls the flag unused; scripted
+            // activation still gives it, as for non-playable items] stay in the world.
+            if !scripted && !self.can_take_item_by_hand(t.base) {
+                return Ok(done(Outcome::NoDefault { sig: String::from_utf8_lossy(&base.sig).into_owned() }, None));
             }
             let count = if scripted { t.count.min(1) } else { t.count };
             // A placed weapon's own ammo (XAMT, XAMC) comes with it the first time it is
@@ -3464,6 +3547,9 @@ impl<'a> World<'a> {
                 Outcome::Disarmed { item: *item, placed: Some(placed) }
             }
             BaseData::Projectile { item: None, .. } => Outcome::NoDefault { sig: "PROJ".into() },
+            // A named moveable static has no default action, as when it was no base form
+            // (docs/spec-notes/reticle.md §9).
+            BaseData::Static => Outcome::NoDefault { sig: "MSTT".into() },
         };
         Ok(done(outcome, unlocked_with))
     }
@@ -3483,13 +3569,15 @@ impl<'a> World<'a> {
     /// shot that is over) is kept as its FormID and base form only, not its whole state,
     /// so saves do not grow with every item dropped and picked up (#1002) [hypothesis: the
     /// original drops them too; its save M held 574 created forms while its next created
-    /// FormID was 0xFF00155E, save-files.md §6.3].
+    /// FormID was 0xFF00155E, save-files.md §6.3]. A blast that is over leaves nothing
+    /// (`Snapshot::deleted_created`, #9550).
     pub fn snapshot(&self) -> Snapshot {
         let gone = |id: &FormId, s: &RefState| id.is_dynamic() && s.deleted();
         let mut deleted_created = self.deleted_created.clone();
         deleted_created.retain(|id, _| !self.transient_refs.contains(id));
         deleted_created.extend(self.created().filter(|(id, s)| !self.transient_refs.contains(id) && gone(id, s)).map(|(id, s)| (id, s.base)));
-        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id);
+        deleted_created.retain(|_, base| self.forms.sig(*base) != Some(*b"EXPL"));
+        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id) && !self.refs.get(id).is_some_and(|s| gone(id, s));
         let (clock_hour, clock_days_passed) = self.fine_clock.saved();
         Snapshot {
             format: SNAPSHOT_FORMAT.into(),
@@ -3515,6 +3603,12 @@ impl<'a> World<'a> {
             default_open: self.default_open.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
             deleted_created,
         }
+    }
+
+    /// Whether `id` is the reference of an explosion that is over: made at run time from
+    /// an `EXPL` base, and deleted. A save keeps nothing of it ([`World::snapshot`]).
+    pub fn spent_explosion(&self, id: FormId) -> bool {
+        id.is_dynamic() && self.refs.get(&id).is_some_and(|s| s.deleted() && self.forms.sig(s.base) == Some(*b"EXPL"))
     }
 
     /// Take what lasts for the session and not in a save ([`WorldSession`]), to hand it
