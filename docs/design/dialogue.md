@@ -255,7 +255,8 @@ everything a script can see.
 package has it charge: Always Run and Weapon Drawn, or Pretend In Combat
 (`Game::package_charges`). That one goes on its way, speaker or listener. MQ01AmbushMutantREF
 (0x06020777, Tale of Two Wastelands) says one line after another to the actor it runs at; the
-hold kept it on its spot for good. What the original does with a pair whose packages have
+hold kept it on its spot for good [observed in NVForever, 2026-12-26, smoke
+`ttw-mq01-ambush-mutant-runs` with and without the change]. What the original does with a pair whose packages have
 neither, or only one, of those flags is not measured [hypothesis: they stand].
 An actor that is on its way and has not moved for 5 s is logged with the reason
 (`stands still on its way`, nvforever `residents/walk_stall.rs`).
