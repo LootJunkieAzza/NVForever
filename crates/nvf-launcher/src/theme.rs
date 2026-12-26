@@ -226,40 +226,75 @@ pub const THEMES: &[Theme] = &[
     Theme { id: "phosphor", name: "Phosphor green", inspired_by: Some("Fallout 3"), author: "Original None (Discord)", palette: PHOSPHOR },
 ];
 
-/// A palette colour by name: the keys of `theme.json` and the labels of the theme editor
-/// (docs/design/launcher-custom-themes.md).
+// (Variant, `Palette` field, editor's label in our own words) for every palette colour.
 #[cfg(feature = "desktop")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Field {
-    Gold,
-    OnGold,
-    AccentText,
-    OnBad,
-    Bg,
-    Panel,
-    Card,
-    Button,
-    Text,
-    Weak,
-    GoldHover,
-    GoldDim,
-    GoldText,
-    ButtonHover,
-    ButtonActive,
-    Selected,
-    Selection,
-    Line,
-    Bad,
-    Good,
-    Winner,
-    Loser,
-    Separator,
+macro_rules! fields {
+    ($($name:ident $field:ident $label:literal,)+) => {
+        /// A palette colour by name: the keys of `theme.json` and the labels of the theme editor
+        /// (docs/design/launcher-custom-themes.md). `theme.json` lists them in this order.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Field { $($name),+ }
+
+        impl Field {
+            /// How many there are: `ALL` does not compile without a new one.
+            const COUNT: usize = [$(stringify!($name)),+].len();
+
+            /// The `theme.json` key (the `Palette` field's name).
+            pub fn key(self) -> &'static str {
+                match self { $(Field::$name => stringify!($field)),+ }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Field::$name => $label),+ }
+            }
+        }
+
+        impl Palette {
+            pub fn get(&self, f: Field) -> Color32 {
+                // Does not compile when a colour of the palette is missing in this list, where the theme
+                // editor, `theme.json` and the styles would not know it.
+                let Palette { $($field: _,)+ corner: _, upper_headings: _, glow: _, scanlines: _ } = self;
+                match f { $(Field::$name => self.$field),+ }
+            }
+
+            pub fn set(&mut self, f: Field, c: Color32) {
+                match f { $(Field::$name => self.$field = c),+ }
+            }
+        }
+    };
+}
+
+#[cfg(feature = "desktop")]
+fields! {
+    Gold gold "Accent",
+    OnGold on_gold "Text on accent buttons",
+    AccentText accent_text "Accent text and links",
+    OnBad on_bad "Text on red buttons",
+    Bg bg "Background",
+    Panel panel "Bars and panels",
+    Card card "Cards",
+    Button button "Buttons",
+    Text text "Text",
+    Weak weak "Dim text",
+    GoldHover gold_hover "Accent under the pointer",
+    GoldDim gold_dim "Dim accent (edges)",
+    GoldText gold_text "Dim headings",
+    ButtonHover button_hover "Buttons under the pointer",
+    ButtonActive button_active "Pressed buttons",
+    Selected selected "The open page",
+    Selection selection "Selected text",
+    Line line "Borders",
+    Bad bad "Warnings and errors",
+    Good good "Success",
+    Winner winner "Winning mod",
+    Loser loser "Losing mod",
+    Separator separator "Mod list separators",
 }
 
 #[cfg(feature = "desktop")]
 impl Field {
     /// Every colour, in the editor's order.
-    pub const ALL: [Field; 23] = [
+    pub const ALL: [Field; Field::COUNT] = [
         Field::Bg,
         Field::Panel,
         Field::Card,
@@ -285,126 +320,8 @@ impl Field {
         Field::Separator,
     ];
 
-    /// The `theme.json` key (the `Palette` field's name).
-    pub fn key(self) -> &'static str {
-        match self {
-            Field::Gold => "gold",
-            Field::OnGold => "on_gold",
-            Field::AccentText => "accent_text",
-            Field::OnBad => "on_bad",
-            Field::Bg => "bg",
-            Field::Panel => "panel",
-            Field::Card => "card",
-            Field::Button => "button",
-            Field::Text => "text",
-            Field::Weak => "weak",
-            Field::GoldHover => "gold_hover",
-            Field::GoldDim => "gold_dim",
-            Field::GoldText => "gold_text",
-            Field::ButtonHover => "button_hover",
-            Field::ButtonActive => "button_active",
-            Field::Selected => "selected",
-            Field::Selection => "selection",
-            Field::Line => "line",
-            Field::Bad => "bad",
-            Field::Good => "good",
-            Field::Winner => "winner",
-            Field::Loser => "loser",
-            Field::Separator => "separator",
-        }
-    }
-
     pub fn from_key(k: &str) -> Option<Field> {
         Field::ALL.into_iter().find(|f| f.key() == k)
-    }
-
-    /// The editor's label, in our own words.
-    pub fn label(self) -> &'static str {
-        match self {
-            Field::Gold => "Accent",
-            Field::OnGold => "Text on accent buttons",
-            Field::AccentText => "Accent text and links",
-            Field::OnBad => "Text on red buttons",
-            Field::Bg => "Background",
-            Field::Panel => "Bars and panels",
-            Field::Card => "Cards",
-            Field::Button => "Buttons",
-            Field::Text => "Text",
-            Field::Weak => "Dim text",
-            Field::GoldHover => "Accent under the pointer",
-            Field::GoldDim => "Dim accent (edges)",
-            Field::GoldText => "Dim headings",
-            Field::ButtonHover => "Buttons under the pointer",
-            Field::ButtonActive => "Pressed buttons",
-            Field::Selected => "The open page",
-            Field::Selection => "Selected text",
-            Field::Line => "Borders",
-            Field::Bad => "Warnings and errors",
-            Field::Good => "Success",
-            Field::Winner => "Winning mod",
-            Field::Loser => "Losing mod",
-            Field::Separator => "Mod list separators",
-        }
-    }
-}
-
-#[cfg(feature = "desktop")]
-impl Palette {
-    pub fn get(&self, f: Field) -> Color32 {
-        match f {
-            Field::Gold => self.gold,
-            Field::OnGold => self.on_gold,
-            Field::AccentText => self.accent_text,
-            Field::OnBad => self.on_bad,
-            Field::Bg => self.bg,
-            Field::Panel => self.panel,
-            Field::Card => self.card,
-            Field::Button => self.button,
-            Field::Text => self.text,
-            Field::Weak => self.weak,
-            Field::GoldHover => self.gold_hover,
-            Field::GoldDim => self.gold_dim,
-            Field::GoldText => self.gold_text,
-            Field::ButtonHover => self.button_hover,
-            Field::ButtonActive => self.button_active,
-            Field::Selected => self.selected,
-            Field::Selection => self.selection,
-            Field::Line => self.line,
-            Field::Bad => self.bad,
-            Field::Good => self.good,
-            Field::Winner => self.winner,
-            Field::Loser => self.loser,
-            Field::Separator => self.separator,
-        }
-    }
-
-    pub fn set(&mut self, f: Field, c: Color32) {
-        let slot = match f {
-            Field::Gold => &mut self.gold,
-            Field::OnGold => &mut self.on_gold,
-            Field::AccentText => &mut self.accent_text,
-            Field::OnBad => &mut self.on_bad,
-            Field::Bg => &mut self.bg,
-            Field::Panel => &mut self.panel,
-            Field::Card => &mut self.card,
-            Field::Button => &mut self.button,
-            Field::Text => &mut self.text,
-            Field::Weak => &mut self.weak,
-            Field::GoldHover => &mut self.gold_hover,
-            Field::GoldDim => &mut self.gold_dim,
-            Field::GoldText => &mut self.gold_text,
-            Field::ButtonHover => &mut self.button_hover,
-            Field::ButtonActive => &mut self.button_active,
-            Field::Selected => &mut self.selected,
-            Field::Selection => &mut self.selection,
-            Field::Line => &mut self.line,
-            Field::Bad => &mut self.bad,
-            Field::Good => &mut self.good,
-            Field::Winner => &mut self.winner,
-            Field::Loser => &mut self.loser,
-            Field::Separator => &mut self.separator,
-        };
-        *slot = c;
     }
 }
 
@@ -420,6 +337,8 @@ thread_local! {
     static ACTIVE: Cell<Palette> = const { Cell::new(CLASSIC) };
     /// The theme editor's Show: drawn above the palette in use until it is cleared.
     static PREVIEW: Cell<Option<Palette>> = const { Cell::new(None) };
+    /// The colours the palette in use takes on while a style that blends with it is worn.
+    static WORN: Cell<Option<Palette>> = const { Cell::new(None) };
     /// [`scoped`]'s palette: drawn above the others while it runs.
     static SCOPED: Cell<Option<Palette>> = const { Cell::new(None) };
     /// Goes up whenever what [`p`] returns changes, so egui's style is set again.
@@ -427,44 +346,208 @@ thread_local! {
     /// The see-through panels' alpha this frame: 255 (opaque) unless a background picture is
     /// drawn under them.
     static PANEL_ALPHA: Cell<u8> = const { Cell::new(255) };
+    /// Whether each of them is one even ground, not a backing behind each thing on it.
+    static PANELS_EVEN: Cell<bool> = const { Cell::new(false) };
+    /// The alpha of the boxes in the pages and of the buttons over that picture ([`set_items`]).
+    static BOX_ALPHA: Cell<u8> = const { Cell::new(255) };
+    static BUTTON_ALPHA: Cell<u8> = const { Cell::new(255) };
+    /// While a panel that outlines its letters is being drawn ([`backed`]).
+    #[cfg(feature = "desktop")]
+    static OUTLINING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Sets the see-through panels' alpha for this frame ([`see_through`]).
+/// Sets the see-through panels' alpha for this frame ([`see_through`]), and whether they are `even`
+/// ([`clear`]).
 #[cfg(feature = "desktop")]
-pub fn set_panel_alpha(alpha: u8) {
-    PANEL_ALPHA.with(|a| a.set(alpha));
+pub fn set_panels(alpha: u8, even: bool) {
+    PANEL_ALPHA.set(alpha);
+    PANELS_EVEN.set(even);
 }
 
 /// A backing's fill over this frame's background picture: `fill` at the frame's alpha, blended
 /// as the readability floor works it out (`readable::over`). Opaque when no picture is drawn.
 #[cfg(feature = "desktop")]
 pub fn see_through(fill: Color32) -> Color32 {
-    match PANEL_ALPHA.with(Cell::get) {
+    match PANEL_ALPHA.get() {
         255 => fill,
         a => crate::readable::panel_fill(fill, a),
     }
 }
 
+/// Sets how solid the boxes in the pages and the buttons on them are over this frame's background
+/// picture ([`box_fill`], [`button_fill`]): 255 leaves them as they are without one.
+#[cfg(feature = "desktop")]
+pub fn set_items(boxes: u8, buttons: u8) {
+    BOX_ALPHA.set(boxes);
+    BUTTON_ALPHA.set(buttons);
+}
+
+/// The fill of a box in a page (a card, a row of a list): `fill`, or see-through over a background picture.
+#[cfg(feature = "desktop")]
+pub fn box_fill(ui: &egui::Ui, fill: Color32) -> Color32 {
+    item_fill(ui, fill, BOX_ALPHA.get())
+}
+
+/// The fill of a button, a tab, a dropdown or a text box: `fill`, or see-through over a background picture.
+#[cfg(feature = "desktop")]
+pub fn button_fill(ui: &egui::Ui, fill: Color32) -> Color32 {
+    item_fill(ui, fill, BUTTON_ALPHA.get())
+}
+
+/// `fill` at `alpha` in a panel over a picture ([`backed`]). Windows, menus, dropdown lists and the
+/// theme editor lie over other words and keep it as it is, as does a fill that is see-through already.
+#[cfg(feature = "desktop")]
+fn item_fill(ui: &egui::Ui, fill: Color32, alpha: u8) -> Color32 {
+    if alpha == 255 || !OUTLINING.get() || !fill.is_opaque() || is_scoped() || ui.layer_id().order != egui::Order::Background {
+        return fill;
+    }
+    crate::readable::panel_fill(fill, alpha)
+}
+
+/// egui's own buttons, dropdowns and text boxes in `ui` get [`button_fill`] as well.
+#[cfg(feature = "desktop")]
+fn thin_widgets(ui: &mut egui::Ui) {
+    if BUTTON_ALPHA.get() == 255 {
+        return;
+    }
+    let v = ui.visuals();
+    let w = &v.widgets;
+    let [inactive, hovered, active, open, field] = [w.inactive.weak_bg_fill, w.hovered.weak_bg_fill, w.active.weak_bg_fill, w.open.weak_bg_fill, v.text_edit_bg_color()].map(|c| button_fill(ui, c));
+    let v = ui.visuals_mut();
+    v.widgets.inactive.weak_bg_fill = inactive;
+    v.widgets.hovered.weak_bg_fill = hovered;
+    v.widgets.active.weak_bg_fill = active;
+    v.widgets.open.weak_bg_fill = open;
+    v.text_edit_bg_color = Some(field);
+}
+
+/// Gives a switched-off button in `shape` the ground of the others back: egui dims all of it by
+/// `dimmed`, and over a picture a thinner ground would only look like a clearer button.
+#[cfg(feature = "desktop")]
+fn undim(shape: &mut egui::Shape, dimmed: f32) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| undim(s, dimmed)),
+        egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => {
+            let p = p();
+            let grounds = [p.button, p.bg, p.selected, p.selection].map(|c| crate::readable::panel_fill(c, BUTTON_ALPHA.get()));
+            if let Some(ground) = grounds.into_iter().find(|c| c.gamma_multiply(dimmed) == r.fill) {
+                r.fill = ground;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A see-through panel's own fill (the window's background, the top, side and bottom bars):
 /// `fill`, or clear while a background picture is drawn, so the picture shows at full strength
-/// wherever the panel draws nothing; what it draws gets a backing ([`backed`]).
+/// wherever the panel draws nothing; what it draws gets a backing ([`backed`]). With even panels it is
+/// `fill` at the frame's alpha, all over, and nothing on it gets a backing.
 #[cfg(feature = "desktop")]
 pub fn clear(fill: Color32) -> Color32 {
-    match PANEL_ALPHA.with(Cell::get) {
+    match PANEL_ALPHA.get() {
         255 => fill,
+        _ if PANELS_EVEN.get() => see_through(fill),
         _ => Color32::TRANSPARENT,
     }
 }
 
-/// Runs `add` in a see-through panel and, while a background picture is drawn, puts a backing
-/// of `fill` at the frame's alpha ([`see_through`]) behind every shape it drew: text, widgets,
-/// lines, cards, whatever a page adds later. The readability floor holds over each backing;
-/// the picture shows untouched between them.
+/// Runs `add` in a see-through panel and, while a background picture is drawn, gives the letters
+/// it drew an outline of `fill` ([`outline`]), and the boxes and buttons are as solid as [`set_items`] says. Unless the panels are even, it also puts a backing of
+/// `fill` at the frame's alpha ([`see_through`]) behind every shape it drew: text, widgets, lines,
+/// cards, whatever a page adds later; the picture shows untouched between them.
 #[cfg(feature = "desktop")]
 pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    if PANEL_ALPHA.with(Cell::get) == 255 {
+    if PANEL_ALPHA.get() == 255 {
         return add(ui);
     }
+    let layer = ui.layer_id();
+    // A panel in this one shares its layer, and this one goes over all of it.
+    let within = OUTLINING.replace(true);
+    let from = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let (style, dimmed) = (ui.style().clone(), ui.visuals().disabled_alpha());
+    thin_widgets(ui);
+    let r = if PANELS_EVEN.get() { add(ui) } else { behind(ui, see_through(fill), add) };
+    ui.set_style(style);
+    OUTLINING.set(within);
+    if !within {
+        let thin = BUTTON_ALPHA.get() != 255;
+        let pixels_per_point = ui.pixels_per_point();
+        let mut grounds = Vec::new();
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in from.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                    if thin {
+                        undim(&mut c.shape, dimmed);
+                    }
+                    outline(&mut c.shape, c.clip_rect, fill.to_opaque(), pixels_per_point, &mut grounds);
+                });
+            }
+        });
+    }
+    r
+}
+
+/// Where the copies of a text stand that make its outline, in steps of about a point: a ring close
+/// to the letters, and a fainter one round it so that the outline ends softly.
+#[cfg(feature = "desktop")]
+const OUTLINE: [(f32, f32); 16] = [
+    (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0),
+    (-2.0, -1.0), (-1.0, -2.0), (1.0, -2.0), (2.0, -1.0), (-2.0, 1.0), (-1.0, 2.0), (1.0, 2.0), (2.0, 1.0),
+];
+
+/// How strong the fainter ring's copies are.
+#[cfg(feature = "desktop")]
+const OUTLINE_SOFT: f32 = 0.5;
+
+/// Gives the texts in `shape` an outline of `colour`, as film subtitles have, so that they read over
+/// a picture. `grounds` are the solid boxes and the pictures drawn so far (this adds the shape's own):
+/// a text on one of those has a ground of its own and stays as it is.
+#[cfg(feature = "desktop")]
+fn outline(shape: &mut egui::Shape, clip: egui::Rect, colour: Color32, pixels_per_point: f32, grounds: &mut Vec<egui::Rect>) {
+    use egui::Shape;
+    match shape {
+        Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| outline(s, clip, colour, pixels_per_point, grounds)),
+        // 254 is as solid as asked (`item_alpha`), and the eye sees no picture through it.
+        Shape::Rect(r) if r.fill.a() >= 254 => grounds.push(r.rect.intersect(clip)),
+        Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => grounds.push(m.calc_bounds().intersect(clip)),
+        Shape::Text(text) => {
+            let seen = text.visual_bounding_rect().intersect(clip);
+            if !seen.is_positive() || grounds.iter().any(|g| g.contains_rect(seen.shrink(1.0))) {
+                return;
+            }
+            let colour = outline_colour(text, colour);
+            // Whole pixels: egui moves a text to one, and the rings stay even.
+            let step = pixels_per_point.round().max(1.0) / pixels_per_point;
+            let copy = |(i, (x, y)): (usize, &(f32, f32))| {
+                let mut t = text.clone();
+                t.pos += egui::vec2(*x, *y) * step;
+                t.underline = egui::Stroke::NONE;
+                t.override_text_color = Some(colour);
+                t.opacity_factor *= if i < 8 { 1.0 } else { OUTLINE_SOFT };
+                Shape::Text(t)
+            };
+            let mut shapes: Vec<Shape> = OUTLINE.iter().enumerate().map(copy).collect();
+            shapes.push(Shape::Text(text.clone()));
+            *shape = Shape::Vec(shapes);
+        }
+        _ => {}
+    }
+}
+
+/// The outline of `text` on a panel of `panel`: that colour, but gold round letters too near to it, as the
+/// dark ones on the open Settings tab are.
+#[cfg(feature = "desktop")]
+fn outline_colour(text: &egui::epaint::TextShape, panel: Color32) -> Color32 {
+    let own = text.galley.job.sections.first().map_or(Color32::PLACEHOLDER, |s| s.format.color);
+    let ink = text.override_text_color.unwrap_or(if own == Color32::PLACEHOLDER { text.fallback_color } else { own }).to_opaque();
+    let gold = p().gold;
+    if contrast(ink, panel) < 3.0 && contrast(ink, gold) > contrast(ink, panel) { gold } else { panel }
+}
+
+/// Runs `add` with `fill`, as it is, behind every shape it drew ([`backed`] without the picture).
+#[cfg(feature = "desktop")]
+pub fn behind<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let (layer, clip) = (ui.layer_id(), ui.clip_rect());
     let slot = ui.painter().add(egui::Shape::Noop);
     let r = add(ui);
@@ -477,7 +560,7 @@ pub fn backed<R>(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::U
                 .collect()
         })
     });
-    let (fill, radius) = (see_through(fill), p().radius(4));
+    let radius = p().radius(4);
     let shapes = backings(rects, BACKING_PAD).into_iter().map(|r| egui::Shape::rect_filled(r, radius, fill)).collect();
     ui.ctx().graphics_mut(|g| g.entry(layer).set(slot, clip, egui::Shape::Vec(shapes)));
     r
@@ -527,46 +610,52 @@ fn backings(rects: Vec<egui::Rect>, pad: f32) -> Vec<egui::Rect> {
 /// shows one, else the palette in use.
 #[cfg(feature = "desktop")]
 pub fn p() -> Palette {
-    SCOPED.with(Cell::get).unwrap_or_else(shown)
+    SCOPED.get().unwrap_or_else(shown)
 }
 
-/// The colours the launcher shows outside [`scoped`]: the preview's, else the palette in use.
+/// The colours the launcher shows outside [`scoped`]: the preview's, else those of the worn style, else
+/// the palette in use.
 #[cfg(feature = "desktop")]
 pub fn shown() -> Palette {
-    PREVIEW.with(Cell::get).unwrap_or_else(|| ACTIVE.with(Cell::get))
+    PREVIEW.get().or_else(|| WORN.get()).unwrap_or_else(|| ACTIVE.get())
 }
 
-/// The palette in use, without the preview.
-#[cfg(all(test, feature = "desktop"))]
+/// The palette in use, without the preview and as the theme has it: what a style blends with.
+#[cfg(feature = "desktop")]
 pub fn active() -> Palette {
-    ACTIVE.with(Cell::get)
+    ACTIVE.get()
 }
 
 /// Uses `palette` from now on.
 #[cfg(feature = "desktop")]
 pub fn set_palette(palette: Palette) {
-    if ACTIVE.with(|a| a.replace(palette)) != palette {
-        bump();
-    }
+    put(&ACTIVE, palette);
 }
 
 /// Shows `palette` above the one in use (the theme editor's Show), or stops showing it.
 #[cfg(feature = "desktop")]
 pub fn set_preview(palette: Option<Palette>) {
-    if PREVIEW.with(|a| a.replace(palette)) != palette {
-        bump();
-    }
+    put(&PREVIEW, palette);
+}
+
+/// Draws the palette in use in these colours while a style is worn that blends with it (`blend.rs`), or
+/// stops that. The theme itself does not change.
+#[cfg(feature = "desktop")]
+pub fn set_worn_colours(palette: Option<Palette>) {
+    put(&WORN, palette);
 }
 
 #[cfg(feature = "desktop")]
-fn bump() {
-    REVISION.with(|r| r.set(r.get().wrapping_add(1)));
+fn put<T: PartialEq + Copy>(layer: &'static std::thread::LocalKey<Cell<T>>, palette: T) {
+    if layer.replace(palette) != palette {
+        REVISION.set(REVISION.get().wrapping_add(1));
+    }
 }
 
 /// Changes whenever [`p`]'s answer does.
 #[cfg(feature = "desktop")]
 pub fn revision() -> u64 {
-    REVISION.with(Cell::get)
+    REVISION.get()
 }
 
 /// Runs `f` with `palette` as both [`p`] and egui's style, then puts both back, also when `f`
@@ -582,12 +671,12 @@ pub fn scoped<R>(ctx: &egui::Context, palette: Palette, f: impl FnOnce() -> R) -
     }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            SCOPED.with(|a| a.set(self.scoped));
+            SCOPED.set(self.scoped);
             self.ctx.set_global_style(self.style.clone());
         }
     }
-    let _restore = Restore { ctx, scoped: SCOPED.with(Cell::get), style: ctx.global_style() };
-    SCOPED.with(|a| a.set(Some(palette)));
+    let _restore = Restore { ctx, scoped: SCOPED.get(), style: ctx.global_style() };
+    SCOPED.set(Some(palette));
     ctx.set_global_style(style_for(&ctx.global_style(), &palette));
     f()
 }
@@ -614,14 +703,7 @@ pub fn heading_text(s: &str) -> String {
 /// The WCAG contrast ratio of two colours (1 to 21).
 #[cfg(feature = "desktop")]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
-    fn lum(c: Color32) -> f32 {
-        let ch = |v: u8| {
-            let s = v as f32 / 255.0;
-            if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
-    }
-    let (x, y) = (lum(a), lum(b));
+    let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
@@ -687,22 +769,34 @@ impl Scanlines {
     }
 }
 
-/// Scanlines over the whole window: a dark line every 3 points, painted on top and never
-/// taking input.
+/// Scanlines over the whole window, painted on top and never taking input.
 #[cfg(feature = "desktop")]
 pub fn scanlines(ctx: &egui::Context, level: Scanlines) {
     if level == Scanlines::Off {
         return;
     }
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("scanlines")));
-    let r = ctx.content_rect();
+    scanlines_in(&painter, ctx.content_rect(), 0.0, level);
+}
+
+/// Scanlines over `screen`, whose corners are `corner` round: a dark line every 3 points of the window.
+#[cfg(feature = "desktop")]
+pub fn scanlines_in(painter: &egui::Painter, screen: egui::Rect, corner: f32, level: Scanlines) {
     let line = Stroke::new(1.0, Color32::from_black_alpha(level.alpha()));
-    let mut y = r.top() + 1.5;
-    while y < r.bottom() {
-        painter.hline(r.x_range(), y, line);
+    let first = painter.ctx().content_rect().top() + 1.5;
+    let mut y = first + ((screen.top() - first) / 3.0).ceil().max(0.0) * 3.0;
+    while level != Scanlines::Off && y < screen.bottom() {
+        // How far the line is into a corner, and how much of it the corner cuts off there.
+        let into = (corner - (y - screen.top()).min(screen.bottom() - y)).max(0.0);
+        let cut = corner - (corner * corner - into * into).max(0.0).sqrt();
+        painter.hline(screen.x_range().shrink(cut), y, line);
         y += 3.0;
     }
 }
+
+/// The most points a dropdown's list or a menu may take when it opens; the window's height limits it too.
+#[cfg(feature = "desktop")]
+pub const LIST_HEIGHT: f32 = 600.0;
 
 /// Sets egui's style from [`p`]; runs again whenever [`revision`] changes.
 #[cfg(feature = "desktop")]
@@ -752,6 +846,8 @@ pub fn style_for(base: &egui::Style, p: &Palette) -> egui::Style {
     .into();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    // egui opens a list at 400 points at most and hides the rest behind a scroll bar.
+    style.spacing.default_area_size.y = LIST_HEIGHT;
     // Text is not selectable: a drag over a list (the Mods page) painted rows of gold
     // selection. Text boxes keep their own selection.
     style.interaction.selectable_labels = false;
@@ -926,6 +1022,61 @@ mod tests {
         }
     }
 
+    /// A colour written into a page stays as it is in every theme and style, so a page takes its colours
+    /// from [`p`]. What is left here is not the look of the launcher.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_pages_have_no_colours_of_their_own() {
+        const FINE: [&str; 9] = [
+            // The shade over a page that is off, which is black in every theme.
+            "ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(115));",
+            // The player's own colour of a separator, and the colour they pick in the theme editor.
+            "let colour = self.mod_rows[i].colour.map(",
+            "*c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);",
+            // Words that are measured, not drawn.
+            "ui.painter().layout_no_wrap(t.into(), font.clone(), Color32::WHITE).size().x",
+            // Pictures: their pixels, drawn as they are, and the bounds of what can be in one.
+            "p.0 = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array();",
+            "dark = Color32::from_rgb(dark.r().min(bg.r())",
+            "light = Color32::from_rgb(light.r().max(bg.r())",
+            "painter.image(texture.id(), rect, uv, Color32::WHITE);",
+            "readable::min_panel_alpha_over(&ed.draft.palette, Color32::BLACK, Color32::WHITE);",
+        ];
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut all = Vec::new();
+        files(src, &mut all);
+        // What makes the colours: themes, styles and pictures. The phone's launcher has its own look.
+        const MAKERS: [&str; 10] = ["theme.rs", "custom_theme.rs", "theme_picture.rs", "readable.rs", "blend.rs", "skin.rs", "skin_paint.rs", "skin_geometry.rs", "button_look.rs", "mobile.rs"];
+        let mut own = Vec::new();
+        for path in all {
+            let name = path.strip_prefix(src).unwrap();
+            if MAKERS.iter().any(|m| name == std::path::Path::new(m)) || name.starts_with("mobile") || name.ends_with("tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut in_tests = false;
+            for (n, line) in text.lines().enumerate() {
+                // A module of tests ends with a brace at the start of a line.
+                in_tests = (in_tests || line.starts_with("#[cfg(test)]")) && line != "}";
+                let made = line.split("Color32::").skip(1).any(|c| c.starts_with("from_") || (c.starts_with(|c: char| c.is_ascii_uppercase()) && !c.starts_with("TRANSPARENT") && !c.starts_with("PLACEHOLDER")));
+                if made && !in_tests && !FINE.iter().any(|f| line.contains(f)) {
+                    own.push(format!("{}:{}: {}", name.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(own.is_empty(), "take these from `theme::p()`, or add a colour to `Palette`: {own:#?}");
+    }
+
     #[test]
     fn fields_round_trip() {
         let mut p = CLASSIC;
@@ -955,6 +1106,25 @@ mod tests {
         let r = revision();
         set_palette(CLASSIC);
         assert_eq!(revision(), r, "the same palette again changes nothing");
+    }
+
+    #[test]
+    fn a_worn_styles_colours_lie_between_the_palette_and_the_preview() {
+        let ctx = egui::Context::default();
+        set_palette(CLASSIC);
+        let r = revision();
+        set_worn_colours(Some(MOJAVE));
+        assert_eq!(revision(), r + 1);
+        set_worn_colours(Some(MOJAVE));
+        assert_eq!(revision(), r + 1, "the same again changes nothing");
+        assert_eq!((p(), shown(), active()), (MOJAVE, MOJAVE, CLASSIC));
+        set_preview(Some(PHOSPHOR));
+        assert_eq!(p(), PHOSPHOR, "the editor shows the draft's own colours");
+        scoped(&ctx, CLASSIC, || assert_eq!(p(), CLASSIC));
+        set_preview(None);
+        assert_eq!(p(), MOJAVE);
+        set_worn_colours(None);
+        assert_eq!((p(), revision()), (CLASSIC, r + 4));
     }
 
     #[test]
@@ -1122,9 +1292,9 @@ mod tests {
     /// One headless frame of a panel drawing a label, at panel alpha `alpha`: the panel's own
     /// fill, every filled rectangle drawn and where the label's words were drawn.
     #[cfg(feature = "desktop")]
-    fn panel_frame(alpha: u8) -> (Color32, Vec<(egui::Rect, Color32)>, egui::Rect) {
+    fn panel_frame(alpha: u8, even: bool) -> (Color32, Vec<(egui::Rect, Color32)>, egui::Rect) {
         let ctx = egui::Context::default();
-        set_panel_alpha(alpha);
+        set_panels(alpha, even);
         let fill = clear(CLASSIC.bg);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
@@ -1134,11 +1304,12 @@ mod tests {
                 });
             });
         });
-        set_panel_alpha(255);
+        set_panels(255, false);
         fn rects(s: &egui::Shape, out: &mut Vec<(egui::Rect, Color32)>, text: &mut egui::Rect) {
             match s {
                 egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
-                egui::Shape::Text(_) => *text = text.union(s.visual_bounding_rect()),
+                // The words themselves, not the outline round them.
+                egui::Shape::Text(t) if t.override_text_color.is_none() => *text = text.union(s.visual_bounding_rect()),
                 egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out, text)),
                 _ => {}
             }
@@ -1155,16 +1326,245 @@ mod tests {
     #[test]
     fn a_panel_backs_what_it_draws_only_over_a_picture() {
         // No picture: the panel is opaque and nothing is added.
-        let (fill, rects, _) = panel_frame(255);
+        let (fill, rects, _) = panel_frame(255, false);
         assert_eq!(fill, CLASSIC.bg);
         assert!(rects.iter().all(|(_, c)| *c == CLASSIC.bg), "{rects:?}");
         // A picture: the panel is clear and its label sits on a backing at the frame's alpha.
-        let (fill, rects, label) = panel_frame(200);
+        let (fill, rects, label) = panel_frame(200, false);
         assert_eq!(fill, Color32::TRANSPARENT);
         let backing = crate::readable::panel_fill(CLASSIC.bg, 200);
         assert!(rects.iter().any(|(r, c)| *c == backing && r.contains_rect(label.expand(BACKING_PAD - 0.5))), "{rects:?} {label:?}");
         // Only behind what is drawn: the panel's empty lower half stays clear.
         assert!(rects.iter().filter(|(_, c)| *c == backing).all(|(r, _)| r.bottom() < 150.0), "{rects:?}");
+        // Even panels: one ground over all of it at the same alpha, and nothing twice as solid.
+        let (fill, rects, _) = panel_frame(200, true);
+        assert_eq!(fill, backing);
+        let grounds: Vec<_> = rects.iter().filter(|(_, c)| *c != Color32::TRANSPARENT).collect();
+        assert!(matches!(grounds[..], [(r, c)] if *c == backing && r.height() == 300.0), "{rects:?}");
+        assert_eq!(panel_frame(255, true).0, CLASSIC.bg, "no picture, no difference");
+    }
+
+    /// The texts of one frame of a panel drawing what `add` does, in the order they are drawn: each
+    /// one's words, the colour laid over all of it (an outline's) and where it stands.
+    #[cfg(feature = "desktop")]
+    fn texts(alpha: u8, even: bool, add: impl FnMut(&mut egui::Ui)) -> Vec<(String, Option<Color32>, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        set_panels(alpha, even);
+        let mut add = add;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| backed(ui, CLASSIC.bg, &mut add));
+        });
+        set_panels(255, false);
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Option<Color32>, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.override_text_color, t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn letters_over_a_picture_get_an_outline_in_the_panels_colour() {
+        for even in [true, false] {
+            let label = |ui: &mut egui::Ui| drop(ui.label("Words"));
+            // Without a picture they are drawn once, as ever.
+            assert_eq!(texts(255, even, label).len(), 1);
+            let drawn = texts(100, even, label);
+            let (last, round) = drawn.split_last().unwrap();
+            assert_eq!((last.0.as_str(), last.1), ("Words", None), "the words come last, on top");
+            assert!(round.len() >= 8, "{round:?}");
+            for (words, colour, at) in round {
+                let c = colour.expect("an outline has one colour");
+                assert_eq!((words.as_str(), c.to_opaque()), ("Words", CLASSIC.bg));
+                assert!((*at - last.2).length() > 0.5 && (*at - last.2).length() < BACKING_PAD, "{at:?}");
+            }
+            // As far to one side as to the other.
+            let sum = round.iter().fold(egui::Vec2::ZERO, |s, r| s + (r.2 - last.2));
+            assert!(sum.length() < 0.01, "{sum:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn letters_on_a_solid_ground_of_their_own_get_no_outline() {
+        let drawn = texts(100, true, |ui| {
+            egui::Frame::new().fill(CLASSIC.card).show(ui, |ui| ui.label("On a card"));
+            egui::Frame::new().fill(CLASSIC.card.gamma_multiply(0.5)).show(ui, |ui| ui.label("On a haze"));
+            ui.label("Beside it");
+        });
+        let count = |words: &str| drawn.iter().filter(|t| t.0 == words).count();
+        assert_eq!(count("On a card"), 1);
+        assert!(count("On a haze") > 8 && count("Beside it") > 8, "{drawn:?}");
+    }
+
+    /// The filled boxes one frame of `add` draws in a panel over a picture, with the boxes in the page at
+    /// `boxes` and the buttons at `buttons` (255: solid), and the lines round them.
+    #[cfg(feature = "desktop")]
+    fn fills(boxes: u8, buttons: u8, mut add: impl FnMut(&mut egui::Ui)) -> Vec<(Color32, Stroke)> {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = egui::FullOutput::default();
+        // A dropdown's list is measured in one frame and drawn in the next.
+        for time in 0..3 {
+            set_panels(100, true);
+            set_items(boxes, buttons);
+            // A window fades in, too.
+            out = ctx.run_ui(egui::RawInput { time: Some(time as f64), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| backed(ui, p().bg, &mut add));
+            });
+            out.textures_delta.clear();
+        }
+        set_panels(255, false);
+        set_items(255, 255);
+        fn walk(s: &egui::Shape, out: &mut Vec<(Color32, Stroke)>) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.fill, r.stroke)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found
+    }
+
+    #[cfg(feature = "desktop")]
+    fn has(drawn: &[(Color32, Stroke)], fill: Color32) -> bool {
+        drawn.iter().any(|d| d.0 == fill)
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn boxes_and_buttons_are_as_solid_as_asked_over_a_picture() {
+        use crate::readable::panel_fill;
+        let p = CLASSIC;
+        let mut words = String::new();
+        let mut page = |ui: &mut egui::Ui| {
+            egui::Frame::new().fill(box_fill(ui, p.card)).show(ui, |ui| ui.label("Box"));
+            ui.add(button(Kind::Regular, "Button"));
+            ui.add(button(Kind::Tab, "Tab").fill(p.selected));
+            ui.add(selectable(Kind::Regular, true, "On"));
+            ui.add(text_line(&mut words));
+            ui.add(button(Kind::Own, "Gold").fill(p.gold));
+        };
+        let seen = fills(150, 180, &mut page);
+        assert!(has(&seen, panel_fill(p.card, 150)), "{seen:?}");
+        for c in [p.button, p.selected, p.selection, p.bg] {
+            assert!(has(&seen, panel_fill(c, 180)) && !has(&seen, c), "{c:?} {seen:?}");
+        }
+        assert!(has(&seen, p.gold), "gold stays solid: {seen:?}");
+        let solid = fills(255, 255, &mut page);
+        for c in [p.card, p.button, p.selected, p.selection, p.gold] {
+            assert!(has(&solid, c), "{c:?} {solid:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn without_a_picture_boxes_and_buttons_stay_solid() {
+        set_items(100, 100);
+        let ctx = egui::Context::default();
+        let mut got = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| backed(ui, CLASSIC.bg, |ui| got = Some((box_fill(ui, CLASSIC.card), button_fill(ui, CLASSIC.button)))));
+        out.textures_delta.clear();
+        set_items(255, 255);
+        assert_eq!(got, Some((CLASSIC.card, CLASSIC.button)));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_window_and_the_theme_editor_stay_solid_over_a_picture() {
+        let p = CLASSIC;
+        let seen = fills(100, 100, |ui| {
+            egui::Window::new("W").show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(box_fill(ui, p.card)).show(ui, |ui| ui.add(button(Kind::Regular, "Button")));
+            });
+            let ctx = ui.ctx().clone();
+            scoped(&ctx, p, || assert_eq!(box_fill(ui, p.card), p.card));
+        });
+        assert!(has(&seen, p.card) && has(&seen, p.button) && has(&seen, p.panel), "{seen:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn an_opened_dropdown_list_stays_solid_over_a_picture() {
+        let p = CLASSIC;
+        let seen = fills(100, 100, |ui| {
+            let list = egui::ComboBox::from_id_salt("list").selected_text("a").show_ui(ui, |ui| drop(ui.add(selectable(Kind::Regular, true, "a"))));
+            egui::Popup::open_id(ui.ctx(), list.response.id.with("popup"));
+        });
+        assert!(has(&seen, p.selection) && seen.iter().any(|d| d.0.a() == 100), "the list is solid, the dropdown is not: {seen:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_switched_off_button_keeps_the_others_ground_and_only_its_line_dims() {
+        let p = CLASSIC;
+        let ground = crate::readable::panel_fill(p.button, 180);
+        let seen = fills(255, 180, |ui| drop(ui.add_enabled(false, button(Kind::Regular, "Off"))));
+        let (_, line) = seen.iter().find(|d| d.0 == ground).unwrap_or_else(|| panic!("{seen:?}"));
+        assert!(line.color.a() < 255 && line.color.a() > 0, "{line:?}");
+        // A theme from before there was a choice keeps the look it had.
+        assert!(!has(&fills(255, 255, |ui| drop(ui.add_enabled(false, button(Kind::Regular, "Off")))), p.button));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_selected_button_over_a_picture_keeps_a_clear_line() {
+        let p = CLASSIC;
+        for (c, b) in [(p.selection, selectable(Kind::Regular, true, "On")), (p.gold, button(Kind::Tab, "Page").on(true).fill(p.gold).stroke(Stroke::NONE))] {
+            let mut b = Some(b);
+            // `fills` draws three frames; each needs a button of its own.
+            let seen = fills(255, 60, |ui| drop(ui.add(b.take().unwrap_or_else(|| if c == p.gold { button(Kind::Tab, "Page").on(true).fill(p.gold).stroke(Stroke::NONE) } else { selectable(Kind::Regular, true, "On") }))));
+            let (_, line) = seen.iter().find(|d| d.0 == crate::readable::panel_fill(c, 60)).unwrap_or_else(|| panic!("{seen:?}"));
+            assert!(line.width >= 1.0 && line.color.is_opaque() && line.color != p.line, "{line:?}");
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn dark_letters_get_a_bright_outline() {
+        // The open tab's: dark on gold, and a dark outline would hide them once the gold is thin.
+        let drawn = texts(100, true, |ui| drop(ui.label(egui::RichText::new("Tab").color(CLASSIC.on_gold))));
+        let (_, round) = drawn.split_last().unwrap();
+        assert!(!round.is_empty() && round.iter().all(|r| r.1 == Some(CLASSIC.gold)), "{round:?}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_panel_in_a_panel_outlines_its_letters_once() {
+        let one = texts(100, true, |ui| drop(ui.label("Words"))).len();
+        let two = texts(100, true, |ui| backed(ui, CLASSIC.panel, |ui| drop(ui.label("Words")))).len();
+        assert_eq!(one, two);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn scanlines_stay_in_a_screen_with_round_corners() {
+        let ctx = egui::Context::default();
+        let (window, screen) = (egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)), egui::Rect::from_min_max(egui::pos2(50.0, 40.0), egui::pos2(350.0, 260.0)));
+        let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let lines = |level| {
+            let mut out = ctx.run_ui(input.clone(), |ui| scanlines_in(ui.painter(), screen, 20.0, level));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|c| if let egui::Shape::LineSegment { points: [a, b], .. } = c.shape { Some((a, b)) } else { None }).collect::<Vec<_>>()
+        };
+        assert!(lines(Scanlines::Off).is_empty());
+        let all = lines(Scanlines::Strong);
+        assert!(all.len() > 70 && all.windows(2).all(|w| w[1].0.y - w[0].0.y == 3.0), "{all:?}");
+        for (a, b) in &all {
+            assert!(screen.contains(*a) && screen.contains(*b) && (a.x - screen.left() - (screen.right() - b.x)).abs() < 0.01, "{a} {b}");
+            // On the round of the corner, and as wide as the screen between the corners.
+            let into = (20.0 - (a.y - screen.top()).min(screen.bottom() - a.y)).max(0.0);
+            let x = 20.0 - (a.x - screen.left());
+            assert!((x.hypot(into) - 20.0).abs() < 0.01, "{a}");
+        }
     }
 
     /// The merge's cost at the cap, both apart and in one chain. Measured well under 1 ms on a
@@ -1258,6 +1658,25 @@ impl<'a> ThemedButton<'a> {
         b
     }
 
+    /// The button as solid as buttons are over a background picture ([`button_fill`]); its own
+    /// colours (gold, red) stay. One that is on gets a line of its own, for its ground may be thin.
+    #[cfg(feature = "desktop")]
+    fn thinned(mut self, ui: &egui::Ui) -> Self {
+        if self.kind == Kind::Own || self.frame == Some(false) {
+            return self;
+        }
+        let picked = self.selected == Some(true) || self.marked == Some(true);
+        let Some(fill) = self.fill.or(picked.then(|| ui.visuals().selection.bg_fill)) else { return self };
+        let thin = button_fill(ui, fill);
+        if thin != fill {
+            self.fill = Some(thin);
+            if (picked || self.on) && self.stroke.is_none_or(|s| s.is_empty()) {
+                self.stroke = Some(Stroke::new(1.0, p().gold));
+            }
+        }
+        self
+    }
+
     /// Like `egui::Button::selected`.
     pub fn selected(mut self, on: bool) -> Self {
         self.marked = Some(on);
@@ -1307,20 +1726,30 @@ impl egui::Widget for ThemedButton<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         #[cfg(feature = "desktop")]
         if self.frame != Some(false) {
-            if let Some(look) = crate::button_look::look_for(ui, self.kind) {
-                return self.with_look(ui, look);
+            if let Some(look) = self.look(ui) {
+                return self.with_look(ui, look, |b, ui| egui::Widget::ui(b, ui));
             }
         }
-        self.plain().ui(ui)
+        self.thinned(ui).plain().ui(ui)
     }
 }
 
 #[cfg(feature = "desktop")]
 #[allow(clippy::disallowed_methods)]
 impl ThemedButton<'_> {
+    /// The pictures it wears. A choice has to show that it is made: where a regular button has no picture
+    /// for that and would only look pressed in, it wears a page button's, on or off.
+    fn look(&self, ui: &egui::Ui) -> Option<crate::button_look::Look> {
+        let own = crate::button_look::look_for(ui, self.kind)?;
+        if self.kind != Kind::Regular || self.selected.is_none() || own.selected.is_some() {
+            return Some(own);
+        }
+        crate::button_look::look_for(ui, Kind::Tab).filter(|page| page.selected.is_some()).or(Some(own))
+    }
+
     /// The button over its picture: egui's button with no fill or stroke of its own, between a
-    /// slot kept for the picture, the tint and the plate.
-    fn with_look(self, ui: &mut egui::Ui, look: crate::button_look::Look) -> egui::Response {
+    /// slot kept for the picture, the tint and the plate. `add` puts that button into the window.
+    fn with_look(self, ui: &mut egui::Ui, look: crate::button_look::Look, add: impl FnOnce(egui::Button, &mut egui::Ui) -> egui::Response) -> egui::Response {
         let visuals = ui.visuals();
         let on = self.on || self.selected == Some(true) || self.marked == Some(true);
         let (plate, ink) = match (self.kind, on) {
@@ -1330,29 +1759,56 @@ impl ThemedButton<'_> {
         };
         let plate = self.fill.filter(|c| c.a() == 255).unwrap_or(plate);
         let ink = self.ink.unwrap_or(ink);
+        let rest = match (ui.is_enabled(), on) {
+            (false, _) => crate::button_look::State::Disabled,
+            (_, true) => crate::button_look::State::Selected,
+            _ => crate::button_look::State::Normal,
+        };
+        let theirs = (plate, ink);
+        let (plate, ink) = crate::button_look::suited(&look, rest, theirs);
+        // Words that bring no colour of their own are drawn in the one the theme gives all words.
+        let style = (theirs != (plate, ink)).then(|| ui.style().clone());
+        if style.is_some() {
+            let v = ui.visuals_mut();
+            v.override_text_color = Some(ink);
+            v.widgets.active.fg_stroke.color = ink;
+        }
         let slot = ui.painter().add(egui::Shape::Noop);
         let mut b = egui::Button::new(self.atoms).fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE);
         if self.small {
             b = b.small();
         }
-        if let Some(v) = self.min_size {
+        let padding = ui.spacing().button_padding;
+        let mut size = self.min_size;
+        if let Some((wider, height)) = crate::button_look::room(&look, padding, self.small) {
+            ui.spacing_mut().button_padding = wider;
+            size = Some(size.unwrap_or_default().max(egui::vec2(0.0, height)));
+        }
+        if let Some(v) = size {
             b = b.min_size(v);
         }
-        let r = egui::Widget::ui(b, ui);
+        let r = add(b, ui);
+        ui.spacing_mut().button_padding = padding;
+        if let Some(style) = style {
+            ui.set_style(style);
+        }
         let state = look_state(&r, on);
-        let shapes = crate::button_look::shapes(&look, state, r.enabled(), r.rect, plate, ink);
+        let shapes = crate::button_look::shapes(&look, state, r.rect, plate, ink, ui.pixels_per_point());
         ui.painter().set(slot, egui::Shape::Vec(shapes));
+        focus_ring(ui, r.rect, &r);
         r
     }
 }
 
-/// How a button with a picture is drawn: pressed (or on), hovered, or at rest.
+/// How a button with a picture is drawn: disabled, on, pressed, hovered, or at rest.
 #[cfg(feature = "desktop")]
 fn look_state(r: &egui::Response, on: bool) -> crate::button_look::State {
     use crate::button_look::State;
     if !r.enabled() {
-        State::Normal
-    } else if on || r.is_pointer_button_down_on() {
+        State::Disabled
+    } else if on {
+        State::Selected
+    } else if r.is_pointer_button_down_on() {
         State::Pressed
     } else if r.hovered() {
         State::Hover
@@ -1366,9 +1822,44 @@ fn look_state(r: &egui::Response, on: bool) -> crate::button_look::State {
 #[cfg(feature = "desktop")]
 pub fn paint_look(ui: &egui::Ui, kind: Kind, rect: egui::Rect, r: &egui::Response, plate: Color32, ink: Color32) -> bool {
     let Some(look) = crate::button_look::look_for(ui, kind) else { return false };
-    let shapes = crate::button_look::shapes(&look, look_state(r, false), r.enabled(), rect, plate, ink);
+    let shapes = crate::button_look::shapes(&look, look_state(r, false), rect, plate, ink, ui.pixels_per_point());
     ui.painter().extend(shapes);
+    focus_ring(ui, rect, r);
     true
+}
+
+/// The plate and the label colour of a button of `kind` (`on`: the tab of the page on show): the
+/// first of `pairs`, unless the button wears a cut picture that has to hide less of itself behind
+/// the second. So a red Play button keeps its red, under light words, in a theme whose own Play
+/// button is gold under dark ones. The picture it rests in decides, so the words keep their colour
+/// under the mouse. Where both would hide the picture it is the picture's own pair, if it has one.
+#[cfg(feature = "desktop")]
+pub fn label_on(ui: &egui::Ui, kind: Kind, on: bool, pairs: [(Color32, Color32); 2]) -> (Color32, Color32) {
+    use crate::button_look::{backing, look_for, suited, State};
+    let [first, second] = pairs;
+    let Some(look) = look_for(ui, kind).filter(|l| l.normal.slice.is_some()) else { return first };
+    let state = if on { State::Selected } else { State::Normal };
+    let of = |(plate, ink)| backing(&look, state, plate, ink);
+    suited(&look, state, if of(second) < of(first) { second } else { first })
+}
+
+/// The outline of a button with a picture that has the keyboard's focus. egui draws its own as the
+/// button's stroke, which a picture replaces.
+#[cfg(feature = "desktop")]
+pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, r: &egui::Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect, egui::CornerRadius::same(p().radius(4)), egui::Stroke::new(2.0, p().text), egui::StrokeKind::Inside);
+    }
+}
+
+/// `ui.menu_button` as a regular button of the launcher. Without a picture it draws the same.
+#[cfg(feature = "desktop")]
+#[allow(clippy::disallowed_methods)]
+pub fn menu_button<'a>(ui: &mut egui::Ui, text: impl egui::IntoAtoms<'a>, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    match crate::button_look::look_for(ui, Kind::Regular) {
+        Some(look) => button(Kind::Regular, text).with_look(ui, look, |b, ui| egui::containers::menu::MenuButton::from_button(b).ui(ui, content).0),
+        None => ui.menu_button(text, content).response,
+    }
 }
 
 /// Every launcher button is built here, never with `egui::Button` or `ui.button` directly
@@ -1396,9 +1887,43 @@ pub fn selectable_value<'a, V: PartialEq>(ui: &mut egui::Ui, current: &mut V, va
     r
 }
 
-/// A button that opens a menu ("More", "…"). Every one is made here, never with `ui.menu_button`
-/// (`clippy.toml` refuses that). Draws the same.
+/// A text box of the launcher in one line, with the frame of the style in use. Every one is made here,
+/// never with `egui::TextEdit` directly (`clippy.toml` refuses that). Without a style it draws the same.
+#[cfg(feature = "desktop")]
 #[allow(clippy::disallowed_methods)]
-pub fn menu_button<'a>(ui: &mut egui::Ui, text: impl egui::IntoAtoms<'a>, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    ui.menu_button(text, content).response
+pub fn text_line(text: &mut dyn egui::TextBuffer) -> TextLine<'_> {
+    TextLine(egui::TextEdit::singleline(text))
+}
+
+/// A text box: built by [`text_line`], added with `ui.add`.
+#[cfg(feature = "desktop")]
+pub struct TextLine<'a>(egui::TextEdit<'a>);
+
+#[cfg(feature = "desktop")]
+impl TextLine<'_> {
+    pub fn hint_text(self, hint: impl Into<egui::WidgetText>) -> Self {
+        let hint: egui::WidgetText = hint.into();
+        Self(self.0.hint_text(hint))
+    }
+
+    pub fn desired_width(self, width: f32) -> Self {
+        Self(self.0.desired_width(width))
+    }
+
+    pub fn char_limit(self, most: usize) -> Self {
+        Self(self.0.char_limit(most))
+    }
+
+    pub fn font(self, font: egui::TextStyle) -> Self {
+        Self(self.0.font(font))
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl egui::Widget for TextLine<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let r = ui.add(self.0);
+        crate::skin_paint::text_box(ui, &r);
+        r
+    }
 }

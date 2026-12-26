@@ -1,6 +1,7 @@
 //! The page's storefront (#8187): a grid of cards, and one mod's details in its place.
 
 use super::*;
+use crate::skin_paint;
 use crate::theme;
 use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
@@ -648,7 +649,7 @@ impl Browser {
             .zip(owned)
             .is_some_and(|(entry, receipt)| changed_listed(receipt, entry));
         ui.horizontal_wrapped(|ui| {
-            ui.heading(entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
+            skin_paint::name(ui, entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
             if switchable {
                 switch_button(ui, &id, on, can_change, &mut asked);
             }
@@ -739,8 +740,7 @@ impl Browser {
                         theme::selectable_value(ui, &mut self.rollback, None, "Current release");
                         for old in releases().filter(history) {
                             theme::selectable_value(
-                                ui,
-                                &mut self.rollback,
+                                ui, &mut self.rollback,
                                 Some(old.info.version.clone()),
                                 &old.info.version,
                             );
@@ -786,7 +786,7 @@ impl Browser {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.heading(&package.name);
+            skin_paint::name(ui, &package.name);
             if package.broken.is_none() {
                 switch_button(ui, id, on, can_change, &mut asked);
             }
@@ -880,7 +880,7 @@ fn draw_card(
     painter.rect(
         rect,
         p.radius(6),
-        p.card,
+        theme::box_fill(ui, p.card),
         Stroke::new(
             if lit { 2.0 } else { 1.0 },
             if lit { p.gold } else { p.line },
@@ -889,7 +889,7 @@ fn draw_card(
     );
     let area = rect.shrink(10.0);
     let picture = Rect::from_min_size(area.min, egui::vec2(area.width(), PICTURE_HEIGHT));
-    painter.rect_filled(picture, p.radius(4), p.button);
+    painter.rect_filled(picture, p.radius(4), theme::box_fill(ui, p.button));
     let initial: String = card
         .name
         .chars()

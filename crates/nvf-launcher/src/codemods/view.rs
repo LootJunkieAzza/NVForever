@@ -4,6 +4,7 @@ use super::{
     needs,
     UNREADABLE, *,
 };
+use crate::skin_paint;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use fnv_install::EngineHome;
@@ -362,7 +363,7 @@ impl Browser {
         }
         let response = egui::Modal::new(egui::Id::unique("codemod-developer-options")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading("Developer options");
+            skin_paint::heading(ui, "Developer options");
             ui.horizontal(|ui| {
                 ui.label("Refresh key");
                 let shown = if popup.listening {
@@ -415,7 +416,8 @@ impl Browser {
 
     pub(crate) fn page(&mut self, ui: &mut egui::Ui, home: Option<&EngineHome>, ini: &str) {
         ui.horizontal(|ui| {
-            ui.heading("Code Mods");
+            let title = skin_paint::heading(ui, "Code Mods");
+            let mut row = title.rect;
             ui.add_space(12.0);
             for (tab, label) in [(Tab::Browse, "Browse"), (Tab::Installed, "Installed")] {
                 if ui.add(theme::selectable(theme::Kind::Tab,self.tab == tab, label)).clicked() {
@@ -430,11 +432,13 @@ impl Browser {
                 ui.add_space(12.0);
                 let width = ui.available_width().min(280.0);
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
+                    theme::text_line(&mut self.search)
                         .hint_text("Search code mods")
                         .desired_width(width),
                 );
             }
+            row.max.x = ui.min_rect().right();
+            skin_paint::ornament(ui, row, ui.max_rect().right());
         });
         let Some(home) = home else {
             ui.label("NVForever needs a home folder before it can manage code mods.");
@@ -790,8 +794,7 @@ impl Browser {
                                 continue;
                             }
                             theme::selectable_value(
-                                ui,
-                                &mut self.permission_filter,
+                                ui, &mut self.permission_filter,
                                 Some(permission),
                                 format!("{words} ({count})"),
                             );
@@ -834,7 +837,7 @@ impl Browser {
             ui.set_max_width(400.0);
             let label = match confirm {
                 Confirm::Uninstall(id, _) => {
-                    ui.heading("Uninstall code mod");
+                    skin_paint::heading(ui, "Uninstall code mod");
                     ui.label(id);
                     ui.label("The mod's local package will be removed. Its storage stays in your saves.");
                     if dependents.is_empty() {

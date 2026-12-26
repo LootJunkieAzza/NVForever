@@ -9,6 +9,7 @@ use crate::intro;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::path_box::{self, PathBox, PathKind};
+use crate::skin_paint::{self, card};
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
@@ -17,6 +18,7 @@ use crate::update::{self, Msg, Phase};
 mod mods_warning;
 mod parts;
 mod pictures;
+mod styles;
 pub(crate) mod scan;
 mod themes;
 pub use parts::default_icon;
@@ -246,6 +248,9 @@ pub struct App {
     /// The player's themes, the dropdown's state and the theme editor (src/app/themes.rs).
     themes: themes::Themes,
     pictures: pictures::Pictures,
+    /// The style in use, and whether it was picked just now (src/app/styles.rs).
+    skins: crate::skin::Skins,
+    style_retry: bool,
     words: HashMap<&'static str, &'static [&'static str]>,
     lists: HashMap<&'static str, &'static [&'static str]>,
     stored: BTreeMap<String, String>,
@@ -775,6 +780,9 @@ enum PathFor {
     HomeFolder,
     /// The Game page's program row: written to `[Launcher] Exe` at once.
     LauncherExe,
+    /// The theme editor's Choose…: the background picture, or picture `part`, of the editor that
+    /// asked. An answer after it closed is dropped.
+    ThemePicture { editor: u64, part: Option<usize> },
 }
 
 /// What a click on the Home folder row asked for (#6080). Applied after the card is drawn.
@@ -1030,6 +1038,8 @@ impl App {
             theme_applied: u64::MAX,
             themes: themes::Themes::default(),
             pictures: pictures::Pictures::default(),
+            skins: crate::skin::Skins::new(crate::skin::STYLES),
+            style_retry: false,
             words: catalog::step_words(),
             lists: catalog::list_choices(),
             stored: BTreeMap::new(),
@@ -1705,9 +1715,10 @@ impl App {
                 self.code_mods.set_running(true);
                 self.code_mods.set_started_developer(extra.iter().any(|a| a == "--codemod-dev"));
                 // The game started: a picture decode cut short from here on is not the picture's
-                // fault (docs/design/install-layout.md, picture-loading).
+                // fault (docs/design/install-layout.md, picture-loading and style-loading).
                 if let Some(h) = &self.home {
                     crate::picture_loader::clear_marker(&h.root);
+                    crate::skin::clear_marker(&h.root);
                 }
                 if !listed_message {
                     self.message = Some((STARTING.into(), false));
@@ -1729,7 +1740,7 @@ impl App {
 
     /// The Co-op page: what co-op is, how it is turned on, and Play Co-Op.
     fn coop_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading(theme::heading_text("Co-op"));
+        skin_paint::heading(ui, "Co-op");
         ui.label(RichText::new(COOP_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
         let running = self.child.is_some() || self.bench.is_some();
@@ -1900,7 +1911,7 @@ impl App {
         let ttw = self.ttw_benchmark();
         let suites = crate::bench::suites(ttw);
         let busy = self.child.is_some() || self.bench.is_some();
-        ui.heading(theme::heading_text("Benchmark"));
+        skin_paint::heading(ui, "Benchmark");
         ui.label(RichText::new(BENCH_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
         card(ui, |ui| {
@@ -2047,10 +2058,11 @@ fn bench_scenes_line(ttw: bool) -> String {
 }
 
 impl eframe::App for App {
-    /// A decode cut short by closing is not a crash: the background picture's marker goes.
+    /// A decode cut short by closing is not a crash: the markers of the background picture and of the style go.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(h) = &self.home {
             crate::picture_loader::clear_marker(&h.root);
+            crate::skin::clear_marker(&h.root);
         }
     }
 
@@ -2061,14 +2073,16 @@ impl eframe::App for App {
         };
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
+        // First, since a style that was read may change the colours.
+        self.background_picture(ctx);
         if self.theme_applied != theme::revision() {
             theme::apply(ctx);
             self.theme_applied = theme::revision();
         }
-        if theme::p().scanlines {
+        // With a style they are on its screen only, drawn with the page.
+        if theme::p().scanlines && !skin_paint::has_screen(ui) {
             theme::scanlines(ctx, self.scanlines);
         }
-        self.background_picture(ctx);
         self.window_icon(ctx, frame);
         if let Some(inbox) = &mut self.inbox {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -2155,7 +2169,8 @@ impl eframe::App for App {
         if !pending || self.warning.waiting_for(mods_warning::Dialog::Popup) {
             self.theme_popup_window(ctx);
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| match self.page {
+        let margin = skin_paint::content_margin(ui);
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { let page = ui.clip_rect(); skin_paint::page(ui); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods if self.warning.pending() => {
@@ -2178,6 +2193,7 @@ impl eframe::App for App {
             }
             Page::Game => {
                 let w = ui.available_width();
+                skin_paint::scroll_beside(ui);
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(w);
                     self.game_page(ui);
@@ -2186,12 +2202,16 @@ impl eframe::App for App {
             Page::Coop => self.coop_page(ui),
             Page::Benchmark => {
                 let w = ui.available_width();
+                skin_paint::scroll_beside(ui);
                 egui::ScrollArea::vertical().id_salt("benchmark-page").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(w);
                     self.benchmark_page(ui);
                 });
             }
-        }));
+        }
+        if theme::p().scanlines {
+            skin_paint::scanlines(ui, page, self.scanlines);
+        } }));
         if !pending || self.warning.waiting_for(mods_warning::Dialog::Separator) {
             self.separator_window(ctx);
         }
@@ -2284,14 +2304,14 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
-        let loading = self.pictures.loading();
+        let loading = self.pictures.loading() || self.skins.loading();
         let sources = self.page == Page::CodeMods && self.code_mods.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        // A background picture must be drawn before the shot; one that never loads fails it.
+        // A background picture or a style must be drawn before the shot; one that never loads fails it.
         if loading {
             self.shot_wait += 1;
             if self.shot_wait > 1200 {
-                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+                eprintln!("launcher: screenshot {}: the background picture or the style did not load", path.display());
                 std::process::exit(3);
             }
         } else if self.news_rx.is_none() && !sources {
@@ -2318,33 +2338,61 @@ impl App {
 
 impl App {
     fn top_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::top("top").frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
-                ui.vertical(|ui| {
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Launcher").small().color(theme::p().weak));
-                        self.theme_picker(ui);
-                    });
+        let sizes = skin_paint::metrics(root);
+        let styled = sizes.is_some();
+        let panel = egui::Panel::top("top");
+        let panel = if let Some(m) = &sizes { panel.exact_size(m.top_bar_height) } else { panel };
+        let margin = if styled { Margin::symmetric(12, 3) } else { Margin::symmetric(16, 8) };
+        skin_paint::bar(root, "top_bar", panel, margin, true, |ui| {
+            skin_paint::row(ui, styled, |ui| {
+                ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(if styled { 42.0 } else { 44.0 })));
+                let title = |ui: &mut egui::Ui| {
+                    let p = theme::p();
+                    let name = skin_paint::words(ui, "top_bar", p.panel, p.accent_text, p.text, |ui, ink| ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(ink)));
+                    skin_paint::title_ornament(ui, name.rect);
+                };
+                let picker = |ui: &mut egui::Ui| {
+                    let p = theme::p();
+                    skin_paint::words(ui, "top_bar", p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new("Launcher").small().color(ink)));
+                    self.theme_picker(ui);
+                };
+                skin_paint::column(ui, styled, |ui| {
+                    if styled {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                    } else {
+                        ui.add_space(2.0);
+                    }
+                    title(ui);
+                    if styled {
+                        // The box as high as the row, so that the word before it stands in its middle.
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        ui.spacing_mut().button_padding.y = 2.0;
+                    }
+                    ui.horizontal(picker);
                 });
-                self.countdown(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // A style's ground for it stands between the title and the buttons, so it waits for both.
+                let waits = skin_paint::has_readout(ui);
+                let shown = !waits && self.countdown(ui, None);
+                let left = ui.min_rect().right().max(skin_paint::title_end(ui));
+                let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(h) = &self.home {
                         if ui.add(theme::button(theme::Kind::Regular, "Open folder").small()).on_hover_text("Open NVForever's folder (settings, saves, logs)").clicked() {
                             launch::open_folder(&h.root);
                         }
                     }
                     if let Some(l) = &self.latest {
-                        let b = theme::button(theme::Kind::Own, RichText::new(format!("Update to {}", shown_version(&l.version))).strong().color(theme::p().on_gold)).fill(theme::p().gold);
+                        let b = gold_button(&format!("Update to {}", shown_version(&l.version)), true);
                         if ui.add(b).on_hover_text(format!("{} is out (this is {})", shown_version(&l.version), shown_version(version()))).clicked() {
                             self.upd_open = true;
                         }
                     }
                 });
+                let right = buttons.response.rect.left();
+                if !shown && !(waits && self.countdown(ui, Some((left, right)))) {
+                    skin_paint::centre(ui, left, right);
+                }
             });
-        }));
+        });
     }
 
     fn open_intro(&mut self) {
@@ -2404,8 +2452,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut tour.again, "Show this again at the next start");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let next = theme::button(theme::Kind::Own, RichText::new(if tour.is_last() { "Done" } else { "Next" }).strong().color(theme::p().on_gold)).fill(theme::p().gold);
-                    if ui.add(next).clicked() {
+                    if ui.add(gold_button(if tour.is_last() { "Done" } else { "Next" }, true)).clicked() {
                         step = Some(intro::Step::Next);
                     }
                     if ui.add_enabled(tour.page > 0, theme::button(theme::Kind::Regular, "Back")).clicked() {
@@ -2456,35 +2503,38 @@ impl App {
     }
 
     /// The site's next-release countdown in the middle of the top bar, as the site's own bar
-    /// shows it; nothing when the site announces none or the moment has passed.
-    fn countdown(&self, ui: &mut egui::Ui) {
-        let Some(n) = &self.next else { return };
+    /// shows it; nothing when the site announces none or the moment has passed. Answers whether it
+    /// shows; `room` as for [`draw_countdown`].
+    fn countdown(&self, ui: &mut egui::Ui, room: Option<(f32, f32)>) -> bool {
+        let Some(n) = &self.next else { return false };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let (lead, time) = match n.at {
-            Some(at) if at > now => (format!("NVForever {} releases in", n.version), Some(news::countdown_text(at - now))),
-            Some(_) => return,
-            None => (format!("NVForever {} is coming soon", n.version), None),
+        let time = match n.at {
+            Some(at) if at > now => Some(news::countdown_text(at - now)),
+            Some(_) => return false,
+            None => None,
         };
-        // The middle of the whole bar, not of what the row has left after the logo.
-        let rect = ui.clip_rect();
-        let p = ui.painter();
-        let lead_g = p.layout_no_wrap(lead, egui::FontId::proportional(15.0), theme::p().weak);
-        let time_g = time.map(|t| p.layout_no_wrap(t, egui::FontId::proportional(18.0), theme::p().accent_text));
-        let w = lead_g.size().x + time_g.as_ref().map_or(0.0, |g| g.size().x + 12.0) + 40.0;
-        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(w, 34.0));
-        p.rect(pill, CornerRadius::same(theme::p().radius(17)), theme::p().selected, Stroke::new(1.0, theme::p().gold_dim), egui::StrokeKind::Inside);
-        let lead_w = lead_g.size().x;
-        p.galley(egui::pos2(pill.left() + 16.0, pill.center().y - lead_g.size().y / 2.0), lead_g, theme::p().weak);
-        if let Some(g) = time_g {
-            p.galley(egui::pos2(pill.left() + 28.0 + lead_w, pill.center().y - g.size().y / 2.0), g, theme::p().accent_text);
-        }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        draw_countdown(ui, &n.version, time, room)
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+        let sizes = skin_paint::metrics(root);
+        let styled = sizes.is_some();
+        let margin = sizes.as_ref().map_or(12, |m| m.side_bar_margin as i8);
+        let width = if styled { crate::skin_geometry::SIDE_BAR_WIDTH } else { 210.0 };
+        skin_paint::bar(root, "side_bar", egui::Panel::left("nav").exact_size(width).resizable(false), Margin::same(margin), false, |ui| {
+            skin_paint::list_fade(ui, "side_bar");
+            // Closer together in a low window with a style, so that the last ones stay in sight.
+            let each = (ui.available_height() - NAV_LINE) / (nav_pages().len() + NAV_LINKS.len()) as f32;
+            let gap = (each - NAV_BUTTON).clamp(2.0, 4.0);
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(4.0);
+            if styled {
+                ui.spacing_mut().item_spacing.y = gap;
+                ui.spacing_mut().interact_size.y = NAV_BUTTON;
+            } else {
+                ui.add_space(4.0);
+                ui.spacing_mut().interact_size.y = 42.0;
+            }
             for (page, name) in nav_pages() {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
@@ -2505,45 +2555,62 @@ impl App {
                     }
                 }
             }
-            ui.add_space(6.0);
+            if !styled {
+                ui.add_space(6.0);
+            }
             ui.separator();
-            ui.add_space(6.0);
-            if nav_button(ui, "WEBSITE", false).on_hover_text(news::SITE).clicked() {
-                launch::open_url(news::SITE);
+            if !styled {
+                ui.add_space(6.0);
             }
-            if nav_button(ui, "GITHUB", false).on_hover_text(REPO).clicked() {
-                launch::open_url(REPO);
-            }
-            if nav_button(ui, "INTRODUCTION", self.intro.is_some()).on_hover_text("What NVForever adds and where to find it").clicked() {
-                self.open_intro();
+            for (link, name) in NAV_LINKS {
+                let (on, hover) = match link {
+                    NavLink::Website => (false, news::SITE),
+                    NavLink::GitHub => (false, REPO),
+                    NavLink::Introduction => (self.intro.is_some(), "What NVForever adds and where to find it"),
+                };
+                if nav_button(ui, name, on).on_hover_text(hover).clicked() {
+                    match link {
+                        NavLink::Website | NavLink::GitHub => launch::open_url(hover),
+                        NavLink::Introduction => self.open_intro(),
+                    }
+                }
             }
             });
-        }));
+        });
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
-        let pad_y: i8 = 4;
-        let h = self.bar_h.clamp(48.0, 160.0);
-        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+        let sizes = skin_paint::metrics(root);
+        let pad_y = sizes.as_ref().map_or(4, |m| m.bottom_bar_padding as i8);
+        let style_h = sizes.as_ref().map(|m| m.bottom_bar_height);
+        let h = skin_paint::bar_height(self.bar_h, style_h);
+        skin_paint::bar(root, "bottom_bar", egui::Panel::bottom("bottom").exact_size(h).resizable(false), Margin::symmetric(12, pad_y), true, |ui| {
+            let (bar, strip, ground) = (ui.clip_rect(), skin_paint::strip_slot(ui), skin_paint::bottom_words(ui));
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
+            let gap = ui.spacing().item_spacing.y;
+            if style_h.is_some() {
+                ui.spacing_mut().item_spacing.y = 0.0;
+            }
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             let _ = grip;
-            if grip_resp.dragged() {
-                self.bar_h = (self.bar_h - grip_resp.drag_delta().y).clamp(48.0, 160.0);
+            if grip_resp.dragged() && grip_resp.drag_delta().y != 0.0 {
+                self.bar_h = skin_paint::dragged(h, -grip_resp.drag_delta().y, style_h);
             }
             if grip_resp.double_clicked() {
-                self.bar_h = 56.0;
+                self.bar_h = skin_paint::BAR_DEFAULT;
                 self.set_launcher_key("BottomBar", "56");
             } else if grip_resp.drag_stopped() {
                 self.set_launcher_key("BottomBar", &format!("{:.0}", self.bar_h));
             }
+            ui.spacing_mut().item_spacing.y = gap;
             let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(theme::p().weak));
+            skin_paint::row(ui, style_h.is_some(), |ui| {
+                let p = theme::p();
+                skin_paint::words(ui, ground, p.panel, p.weak, p.text, |ui, ink| ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(ink)));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, (bar_h * 0.26).clamp(10.0, 18.0));
                 }
@@ -2575,15 +2642,26 @@ impl App {
                             Some(s) => ("Continue".to_string(), format!("{} · {}", s.name, s.detail), Some(Start::Load(s.path.clone()))),
                             None => ("Play".to_string(), "new game from the main menu".to_string(), Some(Start::MainMenu)),
                         };
+                        let ready = !running && self.install_job.is_none();
+                        let (coop, menu) = (self.exe.is_some() && ready, self.newest.is_some() && ready);
+                        // A style's higher bar would push the buttons out of a narrow window.
+                        let bar_h = if style_h.is_some() {
+                            let shot = self.newest.as_ref().is_some_and(|s| s.shot.is_some());
+                            let widths = [(true, play_ratio(ui)), (coop, 3.3), (menu, 3.3), (shot, 1.7)];
+                            let (n, ratio) = widths.iter().filter(|w| w.0).fold((0.0, 0.0), |(n, r), w| (n + 1.0, r + w.1));
+                            skin_paint::button_height(bar_h, ui.available_width() - n * ui.spacing().item_spacing.x, ratio)
+                        } else {
+                            bar_h
+                        };
                         if big_button(ui, &title, &sub, true, bar_h).clicked() {
                             if let Some(s) = start {
                                 self.start(ctx, s);
                             }
                         }
-                        if self.exe.is_some() && !running && self.install_job.is_none() && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
+                        if coop && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
                             self.start_coop(ctx);
                         }
-                        if self.newest.is_some() && !running && self.install_job.is_none() && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
+                        if menu && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
                             self.start(ctx, Start::MainMenu);
                         }
                         if let Some(s) = self.newest.clone() {
@@ -2596,16 +2674,26 @@ impl App {
                             }
                         }
                     });
+                    let strip = skin_paint::strip(ui, strip, bar, status.is_some());
+                    let framed = skin_paint::message_frame(ui, bar, strip, status.is_some());
                     if let Some((m, bad)) = status {
-                        let width = ui.available_width().max(32.0);
                         let color = if bad { theme::p().bad } else { theme::p().good };
-                        ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height().max(18.0)), Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&m).small().color(color)).wrap()).on_hover_text(m);
-                        });
+                        let say = |ui: &mut egui::Ui, color| ui.add(egui::Label::new(RichText::new(&m).small().color(color)).wrap()).on_hover_text(&m);
+                        if let Some(room) = framed {
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(Layout::left_to_right(Align::Center)), |ui| {
+                                ui.shrink_clip_rect(room);
+                                skin_paint::words(ui, "message_frame", p.panel, color, color, say);
+                            });
+                        } else {
+                            let width = ui.available_width().max(32.0);
+                            ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height().max(18.0)), Layout::left_to_right(Align::Center), |ui| {
+                                skin_paint::words(ui, ground, p.panel, color, color, say);
+                            });
+                        }
                     }
                 });
             });
-        }));
+        });
     }
 }
 
@@ -3094,19 +3182,110 @@ pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
     (wins.len(), loses.len(), files(&wins), files(&loses))
 }
 
+/// Draws the countdown to `version` (`time` left; None: no date yet) in the middle of the bar whose
+/// content `ui` is. `room`: what is free there, for a style with a ground of its own for it, where it
+/// says less, or stands beside the middle, rather than lie over its neighbours. False: no room for it.
+fn draw_countdown(ui: &mut egui::Ui, version: &str, time: Option<String>, room: Option<(f32, f32)>) -> bool {
+    let p = theme::p();
+    let (time_id, lead_id) = (egui::FontId::proportional(18.0), egui::FontId::proportional(15.0));
+    let (full, short) = match &time {
+        Some(_) => (format!("NVForever {version} releases in"), format!("{version} in")),
+        None => (format!("NVForever {version} is coming soon"), format!("{version} soon")),
+    };
+    let whole = time.as_ref().map_or_else(|| full.clone(), |t| format!("{full} {t}"));
+    let time = time.map(|t| ui.painter().layout_no_wrap(t, time_id, p.accent_text));
+    let room = room.filter(|_| skin_paint::has_readout(ui));
+    for (i, lead) in [Some(full), Some(short), None].into_iter().enumerate() {
+        let lead = lead.map(|t| ui.painter().layout_no_wrap(t, lead_id.clone(), p.weak));
+        let gap = if lead.is_some() && time.is_some() { 12.0 } else { 0.0 };
+        let lead_w = lead.as_ref().map_or(0.0, |g| g.size().x) + gap;
+        let width = lead_w + time.as_ref().map_or(0.0, |g| g.size().x);
+        if width <= 0.0 {
+            break;
+        }
+        let (at, inks) = if let Some((left, right)) = room {
+            let Some(at) = skin_paint::readout(ui, left, right, width) else { continue };
+            (at, skin_paint::ground(ui, "top_bar_readout", at.expand2(Vec2::new(6.0, 0.0)), p.selected, [p.weak, p.accent_text], p.text))
+        } else {
+            // The middle of the whole bar, not of what the row has left after the logo.
+            let pill = egui::Rect::from_center_size(ui.clip_rect().center(), Vec2::new(width + 40.0, 34.0));
+            ui.painter().rect(pill, CornerRadius::same(p.radius(17)), p.selected, Stroke::new(1.0, p.gold_dim), egui::StrokeKind::Inside);
+            (pill.shrink2(Vec2::new(16.0, 0.0)), [p.weak, p.accent_text])
+        };
+        for (words, x, ink) in [(lead, at.left(), inks[0]), (time.clone(), at.left() + lead_w, inks[1])] {
+            if let Some(g) = words {
+                ui.painter().galley_with_override_text_color(egui::pos2(x, at.center().y - g.size().y / 2.0), g, ink);
+            }
+        }
+        if i > 0 {
+            ui.interact(at, ui.scope_id().with("countdown"), egui::Sense::hover()).on_hover_text(whole);
+        }
+        return true;
+    }
+    false
+}
+
+/// The least height of a button of the left bar when a style is worn.
+const NAV_BUTTON: f32 = 34.0;
+/// What the left bar's line takes between its pages and its links.
+const NAV_LINE: f32 = 10.0;
+
+/// A button of the left bar, as high as `interact_size` says.
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
-    let text = RichText::new(theme::heading_text(name)).font(crate::fonts::title(15.0)).color(if on { theme::p().gold } else { theme::p().text });
-    let b = theme::button(theme::Kind::Tab, text)
+    let p = theme::p();
+    let (plate, own, line) = if on { (p.selected, p.gold, p.gold_dim) } else { (p.button, p.text, p.line) };
+    // The backing goes with the words: a style's pale words on the theme's pale one cannot be read.
+    let (plate, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, p.text)]);
+    // Beside a style's picture the words stand at the left, and keep clear of it. They shrink where they
+    // would not fit in one line, with a picture or without.
+    let icon = nav_icon(name).and_then(|key| Some((key, skin_paint::icon_room(ui, key, on)?)));
+    let pad = ui.spacing().button_padding;
+    let pad = crate::button_look::look_for(ui, theme::Kind::Tab).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
+    let room = ui.available_width() - pad - icon.map_or(pad, |(_, room)| room + 8.0);
+    let (words, font) = fit_button_line(ui.painter(), &theme::heading_text(name), crate::fonts::title(15.0), ink, room);
+    let text = RichText::new(words).font(font).color(ink);
+    let b = if icon.is_some() { theme::button(theme::Kind::Tab, (text, egui::Atom::grow())) } else { theme::button(theme::Kind::Tab, text) }
         .on(on)
-        .ink(if on { theme::p().gold } else { theme::p().text })
-        .min_size(Vec2::new(ui.available_width(), 42.0))
-        .fill(if on { theme::p().selected } else { theme::p().button })
-        .stroke(Stroke::new(1.0, if on { theme::p().gold_dim } else { theme::p().line }));
+        .ink(ink)
+        .min_size(Vec2::new(ui.available_width(), ui.spacing().interact_size.y))
+        .fill(plate)
+        .stroke(Stroke::new(1.0, line));
     let r = ui.add(b);
+    if let Some((key, _)) = icon {
+        skin_paint::icon(ui, key, r.rect, on);
+    }
     if on {
+        skin_paint::marker(ui, r.rect);
+    }
+    if on && !shows_open(ui) {
         theme::glow(ui.painter(), r.rect);
         let bar = egui::Rect::from_min_size(r.rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, r.rect.height() - 16.0));
         ui.painter().rect_filled(bar, CornerRadius::same(1), theme::p().gold);
+    }
+    r
+}
+
+/// Whether the tabs have a picture of their own for the one that is open: it shows that, and the
+/// launcher's edge and mark would lie on it.
+fn shows_open(ui: &egui::Ui) -> bool {
+    crate::button_look::look_for(ui, theme::Kind::Tab).is_some_and(|l| l.selected.is_some())
+}
+
+/// A tab of the Settings page.
+fn settings_tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
+    let p = theme::p();
+    let (plate, ink) = match on {
+        true => theme::label_on(ui, theme::Kind::Tab, true, [(p.gold, p.on_gold), (p.selected, p.text)]),
+        false => match theme::label_on(ui, theme::Kind::Tab, false, [(p.button, p.text); 2]) {
+            (plate, ink) if plate == p.button => (Color32::TRANSPARENT, ink),
+            // Words of a style's picture bring the backing they are read on.
+            own => own,
+        },
+    };
+    let b = theme::button(theme::Kind::Tab, RichText::new(name).strong().color(ink)).on(on).ink(ink).fill(plate).stroke(Stroke::NONE);
+    let r = ui.add(b);
+    if on && !shows_open(ui) {
+        theme::glow(ui.painter(), r.rect);
     }
     r
 }
@@ -3212,12 +3391,26 @@ fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// Whether the style in use keeps the triangle on its picture for the primary big button.
+fn play_mark(ui: &egui::Ui) -> bool {
+    crate::skin::worn(ui).is_some_and(|w| w.play_mark)
+}
+
+/// How wide the primary big button is, in heights: without the triangle its lines need less.
+fn play_ratio(ui: &egui::Ui) -> f32 {
+    match crate::button_look::look_for(ui, theme::Kind::Play).and_then(|l| l.normal.slice) {
+        Some(_) if play_mark(ui) => 4.4,
+        Some(_) => 4.0,
+        None => 4.8,
+    }
+}
+
 // Paints itself rather than building an `egui::Button`, so clippy can't see it: it draws through
 // `theme::paint_look` with `theme::Kind::Play` (primary) / `Kind::Regular`, so a theme's button
 // pictures reach it too (#7134).
 fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
     let height = height.clamp(12.0, 180.0);
-    let size = Vec2::new(if primary { height * 4.8 } else { height * 3.3 }, height);
+    let size = Vec2::new(height * if primary { play_ratio(ui) } else { 3.3 }, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let fill = match (primary, resp.hovered() && enabled) {
@@ -3226,24 +3419,47 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
         (false, true) => theme::p().button_hover,
         (false, false) => theme::p().button,
     };
+    // Over a picture a switched-off one keeps its ground (`theme::backed` undoes egui's dimming).
+    let thin = if primary { fill } else { theme::button_fill(ui, fill) };
+    let ground = if enabled || thin != fill { thin } else { fill.gamma_multiply(0.5) };
     let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
-    let ink = if primary { theme::p().on_gold } else { theme::p().text };
-    let kind = if primary { theme::Kind::Play } else { theme::Kind::Regular };
-    let pictured = theme::paint_look(ui, kind, rect, &resp, if primary { theme::p().gold } else { theme::p().button }, ink);
+    let plain = (theme::p().button, theme::p().text);
+    let (kind, own) = if primary { (theme::Kind::Play, (theme::p().gold, theme::p().on_gold)) } else { (theme::Kind::Regular, plain) };
+    let (plate, ink) = theme::label_on(ui, kind, false, [own, plain]);
+    let pictured = theme::paint_look(ui, kind, rect, &resp, plate, ink);
     let p = ui.painter();
     if !pictured {
-        p.rect(rect, CornerRadius::same(theme::p().radius(4)), fill, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
+        p.rect(rect, CornerRadius::same(theme::p().radius(4)), ground, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
+    }
+    let icon = (height * 0.15).clamp(5.0, 13.0);
+    let gap = (height * 0.06).clamp(3.0, 8.0);
+    let triangle = |left: f32| {
+        let c = egui::pos2(left + icon, rect.center().y);
+        let points = vec![c + Vec2::new(-icon * 0.78, -icon), c + Vec2::new(icon, 0.0), c + Vec2::new(-icon * 0.78, icon)];
+        p.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        left + icon * 2.1 + gap
+    };
+    // In a style's plate: both lines in the middle, on what its frame leaves. Where the style keeps
+    // the triangle, they start beside it.
+    if let Some(slice) = crate::button_look::look_for(ui, kind).and_then(|l| l.normal.slice) {
+        let room = crate::button_look::label_in(&slice, rect);
+        let (title_px, sub_px) = ((height * 0.33).clamp(10.0, 30.0), (height * 0.23).clamp(8.0, 18.0));
+        // In a low bottom bar the lines come closer together, so that none stands on the frame.
+        let squeeze = (room.height() / ((title_px + sub_px) * 1.1)).min(1.0);
+        let (title_px, sub_px) = ((title_px * squeeze).max(10.0), (sub_px * squeeze).max(8.0));
+        let line = (room.height() / (title_px + sub_px)).min(1.2);
+        let (title_h, sub_h) = (title_px * line, sub_px * line);
+        let top = room.center().y - (title_h + sub_h) / 2.0;
+        let (x, align) = if primary && play_mark(ui) { (triangle(room.left() + gap), egui::Align2::LEFT_CENTER) } else { (rect.center().x, egui::Align2::CENTER_CENTER) };
+        let width = if align == egui::Align2::LEFT_CENTER { room.right() - x } else { room.width() };
+        for (text, font, y) in [(title, crate::fonts::title(title_px), top + title_h / 2.0), (sub, egui::FontId::proportional(sub_px), top + title_h + sub_h / 2.0)] {
+            let (text, font) = fit_button_line(p, text, font, ink, width);
+            p.text(egui::pos2(x, y), align, text, font, ink);
+        }
+        return resp;
     }
     let pad_x = (height * 0.14).clamp(6.0, 18.0);
-    let icon = (height * 0.15).clamp(5.0, 13.0);
-    let left = rect.left() + pad_x;
-    let c = egui::pos2(left + icon, rect.center().y);
-    p.add(egui::Shape::convex_polygon(
-        vec![c + Vec2::new(-icon * 0.78, -icon), c + Vec2::new(icon, 0.0), c + Vec2::new(-icon * 0.78, icon)],
-        ink,
-        Stroke::NONE,
-    ));
-    let text_x = left + icon * 2.1 + (height * 0.06).clamp(3.0, 8.0);
+    let text_x = triangle(rect.left() + pad_x);
     let max_w = (rect.right() - pad_x - text_x).max(8.0);
     let title_px = (height * 0.32).clamp(10.0, 30.0);
     let sub_px = (height * 0.18).clamp(8.0, 18.0);
@@ -3376,17 +3592,13 @@ fn part_text(v: f32) -> String {
     }
 }
 
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    Frame::new().fill(theme::p().card).corner_radius(theme::p().radius(6)).stroke(Stroke::new(1.0, theme::p().line)).inner_margin(Margin::same(16)).show(ui, add).inner
-}
-
 // ---- The pages ----
 
 impl App {
     fn home_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(theme::heading_text("News"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let title = skin_paint::heading(ui, "News");
+            let rest = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let on = self.launcher_flag("News", true);
                 if on && !matches!(self.news_state, NewsState::Loading) && ui.add(theme::button(theme::Kind::Regular, "Refresh").small()).clicked() {
                     self.fetch_news(ui.ctx());
@@ -3413,8 +3625,10 @@ impl App {
                     l.on_hover_text(e);
                 }
             });
+            skin_paint::ornament(ui, title.rect, rest.response.rect.left() - ui.spacing().item_spacing.x);
         });
         ui.add_space(4.0);
+        skin_paint::scroll_beside(ui);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if self.news.is_empty() {
                 card(ui, |ui| {
@@ -3472,8 +3686,8 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(theme::heading_text("Settings"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let title = skin_paint::heading(ui, "Settings");
+            let rest = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let dirty = !self.edits.is_empty();
                 if ui.add_enabled(dirty, gold_button("Save", dirty)).clicked() {
                     let r = self.save_settings();
@@ -3486,6 +3700,7 @@ impl App {
                     ui.label(RichText::new(format!("{} changed", self.edits.len())).small().color(theme::p().accent_text));
                 }
             });
+            skin_paint::ornament(ui, title.rect, rest.response.rect.left() - ui.spacing().item_spacing.x);
         });
         ui.label(
             RichText::new("The game's own settings page, kept in NVForever.ini. A row marked \"default\" has not been set: the game uses its own default for it.")
@@ -3494,12 +3709,7 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             for (i, t) in self.tab_labels.clone().iter().enumerate() {
-                let on = self.tab == i;
-                let b = theme::button(theme::Kind::Tab, RichText::new(t).strong().color(if on { theme::p().on_gold } else { theme::p().text })).on(on).ink(if on { theme::p().on_gold } else { theme::p().text }).fill(if on { theme::p().gold } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
-                let r = ui.add(b);
-                if on {
-                    theme::glow(ui.painter(), r.rect);
-                }
+                let r = settings_tab(ui, t, self.tab == i);
                 if r.clicked() {
                     self.tab = i;
                 }
@@ -3507,6 +3717,7 @@ impl App {
         });
         ui.separator();
         let tab = self.tabs.get(self.tab).cloned();
+        skin_paint::scroll_beside(ui);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(tab) = tab {
@@ -3543,7 +3754,7 @@ impl App {
                     if heading.as_ref() != Some(&r.heading) {
                         if let Some(h) = &r.heading {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(h.to_uppercase()).small().strong().color(theme::p().gold_text));
+                            skin_paint::section(ui, &h.to_uppercase());
                         }
                         heading = Some(r.heading.clone());
                     }
@@ -3579,7 +3790,7 @@ impl App {
     fn exe_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Game program").small()).on_hover_text("[Launcher] Exe. Empty uses the program beside the launcher.");
-            ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_width() - 160.0).max(120.0)));
+            ui.add(theme::text_line(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_width() - 160.0).max(120.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Choose…")).clicked() {
                 if cfg!(windows) {
                     if let Some(f) = pick_file("nvforever") {
@@ -3633,6 +3844,10 @@ impl App {
     fn start_row(&mut self, ui: &mut egui::Ui, ttw: Option<bool>) {
         use crate::start;
         ui.horizontal_wrapped(|ui| {
+            if skin_paint::metrics(ui).is_some() {
+                // As high as a style's small button, or the words stand above its middle.
+                ui.set_row_height(crate::button_look::CUT_HEIGHT_SMALL);
+            }
             ui.label(RichText::new("New game start").strong()).on_hover_text("For mods that start somewhere else (their install guide gives the values). TTW off is the New Vegas opening and its film. Saved to NVForever.ini's [General].");
             let mut ttw_on = self.ini.start.is_ttw();
             let label = if ttw_on { "TTW on" } else { "TTW off" };
@@ -3719,7 +3934,7 @@ impl App {
         let listed = matches!(key, "monitor" | "language") && self.display_choices(key).is_some();
         let value = own.or_else(|| r.start_value().map(str::to_string)).or_else(|| listed.then(String::new));
         let at_default = self.current(key).is_none() && value.is_some() && key != "reports-delete";
-        Frame::new().fill(theme::p().card).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        Frame::new().fill(theme::box_fill(ui, theme::p().card)).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 // Greyed as the game greys it: shown, its value kept, not changed here.
@@ -3823,7 +4038,8 @@ impl App {
                         }
                         Kind::Text => {
                             let mut t = v.clone();
-                            ui.add_sized([control_w, 22.0], egui::TextEdit::singleline(&mut t)).changed().then_some(t)
+                            let edit = ui.add_sized([control_w, 22.0], theme::text_line(&mut t));
+                            edit.changed().then_some(t)
                         }
                         }
                     };
@@ -4923,7 +5139,7 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
-            ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
+            ui.add(theme::text_line(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
             let hover = if cfg!(windows) { "Pick a program, a .sh file or an AppImage. Nothing is copied." } else { "Pick a program, a .sh file or an AppImage in a file dialog, or type its path when the system has none. Nothing is copied." };
             if ui.add(theme::button(theme::Kind::Regular, "Add a tool…")).on_hover_text(hover).clicked() {
                 if cfg!(windows) {
@@ -5028,12 +5244,12 @@ impl App {
                 let field = 320.0;
                 egui::Grid::new("tool-edit-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                     ui.label(RichText::new("Name").small().color(theme::p().weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width(field));
+                    ui.add(theme::text_line(&mut self.tool_edit_name).desired_width(field));
                     ui.end_row();
 
                     ui.label(RichText::new("Program").small().color(theme::p().weak));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width(field));
+                        ui.add(theme::text_line(&mut self.tool_edit_path).desired_width(field));
                         if ui.add(theme::button(theme::Kind::Regular, "Locate…")).clicked() {
                             if cfg!(windows) {
                                 if let Some(path) = pick_file("Locate the tool") {
@@ -5049,12 +5265,12 @@ impl App {
                     ui.end_row();
 
                     ui.label(RichText::new("Arguments").small().color(theme::p().weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width(field));
+                    ui.add(theme::text_line(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width(field));
                     ui.end_row();
 
                     ui.label(RichText::new("Start in").small().color(theme::p().weak));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width(field));
+                        ui.add(theme::text_line(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width(field));
                         if ui.add(theme::button(theme::Kind::Regular, "Browse…")).clicked() {
                             if cfg!(windows) {
                                 if let Some(path) = pick_folder("Start the tool in") {
@@ -5779,7 +5995,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 140.0).max(80.0);
-            let find = ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
+            let find = ui.add(theme::text_line(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
             // Ctrl+F focused it (`mods_page` set the flag this frame).
             if std::mem::take(&mut self.find_focus) {
                 find.request_focus();
@@ -5843,7 +6059,7 @@ impl App {
                 let source = self.mod_sources.get(&name).cloned();
                 let tags = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", "));
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
+                    Frame::new().fill(theme::box_fill(ui, fill)).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         ui.horizontal(|ui| {
@@ -6068,7 +6284,7 @@ impl App {
             ui.label("No plugin list yet: set the game folder first, or start the game once.");
             return;
         };
-        ui.add(egui::TextEdit::singleline(&mut self.plugin_find).hint_text("Find a plugin").desired_width(ui.available_width()));
+        ui.add(theme::text_line(&mut self.plugin_find).hint_text("Find a plugin").desired_width(ui.available_width()));
         // The column headings, inset as the rows are. Origin sorts: A to Z, Z to A, load order.
         Frame::new().inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -6142,12 +6358,14 @@ impl App {
                 let dragged = self.mods_drag == Some(i);
                 let picked = self.plugin_selected.contains(&e.name.to_ascii_lowercase());
                 let fill = if dragged || picked { theme::p().selected } else { theme::p().card };
-                let stroke = if dragged { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
+                // Over a picture the ground of a picked row may be thin, so it gets a line as well.
+                let thin = theme::box_fill(ui, fill) != fill;
+                let stroke = if dragged || (picked && thin) { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
                 let sense = if base { Sense::click() } else { Sense::click_and_drag() };
                 let mut name_rect = egui::Rect::NOTHING;
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-row", i)).sense(sense), |ui| {
                     let hot = !base && (dragged || ui.response().hovered());
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+                    Frame::new().fill(theme::box_fill(ui, fill)).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::hover());
@@ -6479,6 +6697,7 @@ impl App {
             PathFor::GameFolder => self.game_edit = path.display().to_string(),
             PathFor::HomeFolder => self.home_pending = Some(home_folder::Pending { to: path, copy: true }),
             PathFor::LauncherExe => self.set_launcher_key("Exe", &path.display().to_string()),
+            PathFor::ThemePicture { editor, part } => self.picture_chosen(editor, part, path),
         }
     }
 
@@ -6499,7 +6718,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(320.0);
                 ui.label(RichText::new("A separator. Not a mod, and it holds no plugins or loose files.").small().color(theme::p().weak));
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.separator_name).hint_text("Separator name").desired_width(300.0));
+                let edit = ui.add(theme::text_line(&mut self.separator_name).hint_text("Separator name").desired_width(300.0));
                 if self.separator_focus {
                     edit.request_focus();
                     self.separator_focus = false;
@@ -6711,7 +6930,7 @@ impl App {
                 let quick = self.quick.as_mut().unwrap();
                 ui.horizontal(|ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut quick.name).desired_width(300.0));
+                    ui.add(theme::text_line(&mut quick.name).desired_width(300.0));
                 });
                 let suggestions = quick.suggestions.clone();
                 let current = quick.name.clone();
@@ -6989,7 +7208,7 @@ impl App {
                 let manual = self.manual.as_mut().unwrap();
                 ui.horizontal(|ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut manual.name).desired_width(340.0));
+                    ui.add(theme::text_line(&mut manual.name).desired_width(340.0));
                 });
                 ui.label(RichText::new("Content").small().color(theme::p().weak));
                 egui::ScrollArea::vertical().id_salt("manual-files").max_height(list_h).show(ui, |ui| {
@@ -7500,7 +7719,7 @@ impl App {
             return;
         };
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.mod_rename_text).hint_text(&current).desired_width(ui.available_width() - 150.0));
+            ui.add(theme::text_line(&mut self.mod_rename_text).hint_text(&current).desired_width(ui.available_width() - 150.0));
             if ui.add(theme::button(theme::Kind::Regular, "Rename")).clicked() {
                 self.rename_mod_at(index);
             }
@@ -7948,7 +8167,7 @@ impl App {
             heading.on_hover_text("Pick a profile in the list below; right-click one for the rest.").context_menu(|ui| Self::profile_menu(ui, pick_owned, &mut act));
             ui.horizontal_wrapped(|ui| {
                 let name_w = (ui.available_width() - 120.0).clamp(80.0, 420.0);
-                let name_edit = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("Name this profile").desired_width(name_w));
+                let name_edit = ui.add(theme::text_line(&mut self.profile_name).hint_text("Name this profile").desired_width(name_w));
                 if name_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.ask_new_profile();
                 }
@@ -8576,7 +8795,7 @@ impl App {
         let Some(name) = self.mod_note_for.clone() else { return };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Note for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.mod_note).desired_width((ui.available_width() - 140.0).max(80.0)));
+            ui.add(theme::text_line(&mut self.mod_note).desired_width((ui.available_width() - 140.0).max(80.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Save note")).clicked() {
                 self.save_mod_note();
             }
@@ -8749,7 +8968,7 @@ impl App {
         let Some(name) = self.tags_for.clone() else { return };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Tags for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
+            ui.add(theme::text_line(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
             if ui.add(theme::button(theme::Kind::Regular, "Save tags")).clicked() {
                 self.save_mod_tags();
             }
@@ -9420,10 +9639,10 @@ impl App {
             ui.add_space(8.0);
             egui::Grid::new("start_custom_fields").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Start quest");
-                ui.add(egui::TextEdit::singleline(&mut draft.quest).hint_text("FormID or editor ID; 00102037 is New Vegas").desired_width(300.0));
+                ui.add(theme::text_line(&mut draft.quest).hint_text("FormID or editor ID; 00102037 is New Vegas").desired_width(300.0));
                 ui.end_row();
                 ui.label("Intro film");
-                ui.add_enabled(!draft.no_film, egui::TextEdit::singleline(&mut draft.film).hint_text(r"a .bik file in Data\Video").desired_width(300.0));
+                ui.add_enabled(!draft.no_film, theme::text_line(&mut draft.film).hint_text(r"a .bik file in Data\Video").desired_width(300.0));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut draft.no_film, "No intro film");
@@ -9579,7 +9798,7 @@ impl App {
     }
 
     fn game_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading(theme::heading_text("Game folder"));
+        skin_paint::heading(ui, "Game folder");
         ui.label(RichText::new("Your Fallout: New Vegas folder, the one holding Data. NVForever only reads it.").small().color(theme::p().weak));
         ui.add_space(8.0);
         card(ui, |ui| {
@@ -9587,7 +9806,7 @@ impl App {
             ui.horizontal(|ui| {
                 // Browse… and Save everywhere; Find game folder off Windows too.
                 let reserve = if cfg!(windows) { 190.0 } else { 450.0 };
-                ui.add(egui::TextEdit::singleline(&mut self.game_edit).desired_width(ui.available_width() - reserve));
+                ui.add(theme::text_line(&mut self.game_edit).desired_width(ui.available_width() - reserve));
                 if ui.add(theme::button(theme::Kind::Regular, "Browse…")).clicked() {
                     if cfg!(windows) {
                         if let Some(d) = pick_folder("Your Fallout: New Vegas folder") {
@@ -9638,12 +9857,12 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui.label(RichText::new("PROGRAM").small().strong().color(theme::p().gold_text));
+        skin_paint::section(ui, "PROGRAM");
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             match &self.exe {
                 Some(p) => ui.label(format!("Starts {}", p.display())),
-                None => ui.label(RichText::new(format!("{} was not found beside the launcher.", launch::GAME_EXE)).color(theme::p().bad)),
+                None => skin_paint::warning(ui, &format!("{} was not found beside the launcher.", launch::GAME_EXE)),
             };
             if ui.add(theme::button(theme::Kind::Regular, "Choose the game program…")).clicked() {
                 if cfg!(windows) {
@@ -9657,10 +9876,10 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui.label(RichText::new("NVFOREVER.INI").small().strong().color(theme::p().gold_text));
+        skin_paint::section(ui, "NVFOREVER.INI");
         self.ini_card(ui);
         ui.add_space(12.0);
-        ui.label(RichText::new("VERSION").small().strong().color(theme::p().gold_text));
+        skin_paint::section(ui, "VERSION");
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -9696,10 +9915,10 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui.label(RichText::new("HOME FOLDER").small().strong().color(theme::p().gold_text));
+        skin_paint::section(ui, "HOME FOLDER");
         self.home_card(ui);
         ui.add_space(12.0);
-        ui.label(RichText::new("FOLDERS").small().strong().color(theme::p().gold_text));
+        skin_paint::section(ui, "FOLDERS");
         if let Some(h) = self.home.clone() {
             ui.horizontal_wrapped(|ui| {
                 for (name, dir) in [("Saves", h.saves()), ("Logs", h.logs()), ("Screenshots", h.screenshots()), ("Settings", h.root.clone())] {
@@ -9872,7 +10091,7 @@ fn megabytes(b: u64) -> String {
 
 /// The NIGHTLY mark beside the version (docs/design/nightly-channel.md §7).
 fn nightly_badge(ui: &mut egui::Ui, size: f32) {
-    Frame::new().fill(theme::p().gold).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(5, 1)).show(ui, |ui| {
+    Frame::new().fill(theme::p().gold).corner_radius(theme::p().radius(3)).inner_margin(Margin::symmetric(5, 1)).show(ui, |ui| {
         ui.label(RichText::new("NIGHTLY").size(size).strong().color(theme::p().on_gold));
     }).response.on_hover_text("An experimental build of the newest code, made every day and checked only by the automatic tests.");
 }
@@ -11224,7 +11443,7 @@ mod tests {
     fn both_lines_of_a_big_button_read_over_a_picture() {
         use crate::button_look::{self as look, Look, Pic};
         let range = crate::theme_picture::Range { lo: [0; 3], hi: [255; 3], alpha_lo: 255, alpha_hi: 255 };
-        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range }, hover: None, pressed: None };
+        let dressed = Look { normal: Pic { id: egui::TextureId::Managed(7), range, slice: None, ink: None }, hover: None, pressed: None, selected: None, disabled: None, on_page: true };
         for t in theme::THEMES {
             theme::set_palette(t.palette);
             for primary in [true, false] {
@@ -11259,6 +11478,116 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The shapes of one frame of `add` in a panel whose buttons wear a cut picture of 200 x 60 in the
+    /// colours `range`, framed by 10; `selected` in one of those colours of its own.
+    fn dressed(range: crate::theme_picture::Range, add: impl Fn(&mut egui::Ui) -> egui::Response) -> (egui::Rect, Vec<egui::Shape>) {
+        use crate::button_look::{self as look, Look, Pic};
+        use crate::skin_geometry::{EdgeMode, Insets, Slice};
+        let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), face: Insets::new(12, 8, 12, 8), corner: 0, density: 1, edge: EdgeMode::Stretch };
+        let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice), ink: None };
+        look::set([Some(Look { normal: pic(7), hover: None, pressed: None, selected: Some(pic(8)), disabled: None, on_page: true }); 3]);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))), ..Default::default() };
+        let mut at = egui::Rect::NOTHING;
+        let mut out = egui::Context::default().run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| at = add(ui).rect);
+        });
+        look::set([None; 3]);
+        out.textures_delta.clear();
+        let mut shapes = Vec::new();
+        for s in out.shapes {
+            match s.shape {
+                egui::Shape::Vec(v) => shapes.extend(v),
+                s => shapes.push(s),
+            }
+        }
+        (at, shapes)
+    }
+
+    fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, f32, Color32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) => {
+                    let format = &t.galley.job.sections[0].format;
+                    Some((t.visual_bounding_rect(), format.font_id.size, if format.color == Color32::PLACEHOLDER { t.fallback_color } else { format.color }))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_big_button_in_a_cut_picture_has_its_lines_in_the_middle() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let gold = crate::theme_picture::Range { lo: [200, 160, 80], hi: [240, 200, 120], alpha_lo: 255, alpha_hi: 255 };
+        for height in [48.0, 58.0] {
+            let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Play", "new game", true, height));
+            assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))), "no triangle");
+            let [title, sub] = lines(&shapes)[..] else { panic!("two lines") };
+            for line in [title, sub] {
+                assert!((line.0.center().x - rect.center().x).abs() <= 1.5, "{line:?} in {rect:?}");
+                assert!(rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.1).contains_rect(line.0), "{line:?} in {rect:?}");
+            }
+            assert!(title.0.max.y <= sub.0.min.y, "{title:?} {sub:?}");
+            assert!(title.1 > sub.1 && sub.1 >= 11.0, "{} and {}", title.1, sub.1);
+            let above = title.0.min.y - rect.min.y;
+            let below = rect.max.y - sub.0.max.y;
+            assert!((above - below).abs() <= 4.0, "{above} above, {below} below");
+        }
+        // As low as the bottom bar can be dragged: both lines still clear of the frame.
+        for (title, sub) in [("Play", "new game"), ("Continue", "Courier · Level 12 · Test Place · 12 h played")] {
+            let (rect, shapes) = dressed(gold, |ui| big_button(ui, title, sub, true, 36.0));
+            let [title, sub] = lines(&shapes)[..] else { panic!("two lines") };
+            for line in [title, sub] {
+                assert!(rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.5).contains_rect(line.0), "{line:?} in {rect:?}");
+            }
+            assert!(title.0.max.y <= sub.0.min.y + 0.5, "{title:?} {sub:?}");
+        }
+        // A long line shrinks to stay on the plate.
+        let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Continue", "A save with a long name in the Mojave Outpost · level 12", true, 48.0));
+        assert!(lines(&shapes).iter().all(|l| rect.shrink2(Vec2::new(12.0, 0.0)).expand(0.5).contains_rect(l.0)));
+    }
+
+    #[test]
+    fn a_style_can_keep_plays_triangle() {
+        use crate::skin::{self, tests as skins};
+        theme::set_palette(theme::builtin("mojave").palette);
+        let red = crate::theme_picture::Range { lo: [100, 30, 15], hi: [140, 50, 30], alpha_lo: 255, alpha_hi: 255 };
+        let json = r#"{"format":1,"author":"A","main_button":{"normal":{"file":"b.png","insets":[4,4,4,4],"mark":true}}}"#;
+        let (s, _ctx) = skins::load(skins::styles(&[("s", json, &[("b.png", skins::framed(40, 20, 4, 9))])]), "s");
+        let draw = |title: &str, sub: &str, primary: bool, height: f32| {
+            skin::set(s.worn());
+            let (rect, shapes) = dressed(red, |ui| big_button(ui, title, sub, primary, height));
+            skin::set(None);
+            let marks: Vec<_> = shapes.iter().filter_map(|s| if let egui::Shape::Path(p) = s { Some((p.visual_bounding_rect(), p.fill)) } else { None }).collect();
+            (rect, marks, lines(&shapes))
+        };
+        for (height, title, sub) in [(36.0, "Play", "new game"), (52.0, "Play", "new game from the main menu"), (58.0, "Continue", "A save with a long name in the Mojave Outpost · level 12")] {
+            let (rect, marks, said) = draw(title, sub, true, height);
+            let plate = rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.5);
+            let ([(mark, fill)], [title, sub]) = (&marks[..], &said[..]) else { panic!("the triangle and two lines: {marks:?} {said:?}") };
+            assert!(plate.contains_rect(*mark) && (mark.center().y - rect.center().y).abs() < 0.5, "{mark:?} in {rect:?}");
+            assert_eq!(*fill, title.2, "in the colour of the words");
+            for line in [title, sub] {
+                assert!(line.0.left() >= mark.right() + 3.0 && plate.contains_rect(line.0), "{line:?} right of {mark:?} in {rect:?}");
+            }
+            assert!((title.0.left() - sub.0.left()).abs() <= 2.0, "{title:?} over {sub:?}");
+        }
+        assert!(draw("Main menu", "load a game", false, 52.0).1.is_empty(), "only Play has it");
+    }
+
+    #[test]
+    fn an_open_settings_tab_reads_on_its_picture() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let dark = crate::theme_picture::Range { lo: [40, 30, 15], hi: [70, 55, 30], alpha_lo: 255, alpha_hi: 255 };
+        let (rect, shapes) = dressed(dark, |ui| settings_tab(ui, "Gameplay", true));
+        assert_eq!(lines(&shapes)[0].2, p.text);
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::Managed(8))));
+        // No patch in the theme's gold, and no glow round it: the picture shows that it is open.
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if rect.expand(8.0).contains_rect(r.rect) && (r.fill.a() > 0 || !r.stroke.is_empty()))), "{shapes:?}");
     }
 
     #[test]
@@ -11851,6 +12180,228 @@ fn nav_pages() -> Vec<(Page, &'static str)> {
         (Page::Coop, "CO-OP"),
         (Page::Benchmark, "BENCHMARK"),
     ]
+}
+
+/// What stands under the pages in the left column.
+#[derive(Clone, Copy)]
+enum NavLink {
+    Website,
+    GitHub,
+    Introduction,
+}
+
+const NAV_LINKS: [(NavLink, &str); 3] = [(NavLink::Website, "WEBSITE"), (NavLink::GitHub, "GITHUB"), (NavLink::Introduction, "INTRODUCTION")];
+
+/// The key of a side bar button's picture in a style (`skin_geometry::ICON_KEYS`). One without a key is
+/// drawn like the others, without a picture.
+fn nav_icon(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "HOME" => "home",
+        "SETTINGS" => "settings",
+        "MODS" => "mods",
+        "CODE MODS" => "code_mods",
+        "GAME FOLDER" => "game",
+        "CO-OP" => "coop",
+        "BENCHMARK" => "benchmark",
+        "WEBSITE" => "website",
+        "GITHUB" => "github",
+        "INTRODUCTION" => "introduction",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    use crate::button_look::{self, Look, Pic};
+    use crate::skin_geometry::{EdgeMode, Insets, Slice, ICON_KEYS};
+    use crate::theme_picture::Range;
+
+    /// The entries of the left column that the styles have no picture for yet.
+    const WITHOUT_PICTURE: [&str; 0] = [];
+
+    #[test]
+    fn nav_icons_have_a_key_each() {
+        let names = nav_pages().into_iter().map(|(_, n)| n).chain(NAV_LINKS.map(|(_, n)| n)).filter(|n| !WITHOUT_PICTURE.contains(n));
+        let missing = "has no picture in the styles: give it a key in `nav_icon` and `ICON_KEYS` and a picture in every style, or put it into `WITHOUT_PICTURE`";
+        let mut keys: Vec<_> = names.map(|n| nav_icon(n).unwrap_or_else(|| panic!("{n} {missing}"))).collect();
+        keys.sort_unstable();
+        let mut all = ICON_KEYS.to_vec();
+        all.sort_unstable();
+        assert_eq!(keys, all);
+    }
+
+    /// A page that is added before a style has a picture for it.
+    #[test]
+    fn a_new_entry_stands_in_line_with_the_others_and_fits() {
+        use crate::skin::{self, tests as skins};
+        theme::set_palette(theme::builtin("mojave").palette);
+        const NEW: &str = "KEYBOARD AND CONTROLLER PROFILES";
+        assert!(nav_icon(NEW).is_none());
+        let left = |style: Option<&str>, name: &str| {
+            let (worn, ctx) = match style.map(|id| skins::load(skin::STYLES, id)) {
+                Some((s, ctx)) => (Some(s.worn().expect("it loads")), ctx),
+                None => (None, egui::Context::default()),
+            };
+            button_look::set(worn.as_ref().map_or([None; 3], |w| w.looks));
+            skin::set(worn);
+            let (mut tab, mut words) = (egui::Rect::NOTHING, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::Panel::left("nav").exact_size(180.0).show(ui, |ui| tab = nav_button(ui, name, false).rect);
+            });
+            skin::set(None);
+            button_look::set([None; 3]);
+            out.textures_delta.clear();
+            fn text(s: &egui::Shape, at: &mut Option<(egui::Rect, usize)>) {
+                match s {
+                    egui::Shape::Text(t) => *at = Some((t.visual_bounding_rect(), t.galley.rows.len())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| text(s, at)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| text(&s.shape, &mut words));
+            let (words, rows) = words.expect("its words");
+            assert_eq!(rows, 1, "{style:?}: {name}");
+            assert!(tab.width() <= 180.0 && tab.contains_rect(words), "{style:?}: {name} at {words:?} in {tab:?}");
+            words.left() - tab.left()
+        };
+        for style in skin::STYLES.iter().map(|s| Some(s.id)).chain([None]) {
+            let (old, new) = (left(style, "MODS"), left(style, NEW));
+            assert!((old - new).abs() <= 1.0, "{style:?}: {old} and {new}");
+        }
+    }
+
+    /// The boxes a page button that is on draws beside its words and picture.
+    fn boxes(look: Option<Look>) -> usize {
+        let mut p = theme::builtin("mojave").palette;
+        p.glow = true;
+        theme::set_palette(p);
+        button_look::set([look; 3]);
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| drop(nav_button(ui, "MODS", true)));
+        });
+        button_look::set([None; 3]);
+        let n = out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == p.gold || !r.stroke.is_empty())).count();
+        out.drop_without_applying_deltas();
+        n
+    }
+
+    #[test]
+    fn an_open_tab_with_its_own_picture_has_no_bar_or_glow() {
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), face: Insets::new(4, 3, 4, 3), corner: 0, edge: EdgeMode::Stretch, density: 1 });
+        let dark = Range { lo: [20; 3], hi: [20; 3], alpha_lo: 255, alpha_hi: 255 };
+        let pic = |id| Pic { id: egui::TextureId::Managed(id), range: dark, slice, ink: None };
+        let plain = Look { normal: pic(7), hover: None, pressed: None, selected: None, disabled: None, on_page: true };
+        assert!(boxes(None) >= 4, "the glow and the bar");
+        assert!(boxes(Some(plain)) >= 4, "a picture that does not show it is open keeps them");
+        assert_eq!(boxes(Some(Look { selected: Some(pic(8)), ..plain })), 0);
+    }
+
+    #[test]
+    fn a_dark_tab_under_the_mouse_in_a_light_theme_has_no_pale_box() {
+        let own = (Color32::from_rgb(28, 19, 10), Color32::from_rgb(240, 224, 192));
+        let slice = Some(Slice { size: [16, 16], insets: Insets::new(4, 4, 4, 4), text: Insets::new(4, 3, 4, 3), face: Insets::new(4, 3, 4, 3), corner: 0, edge: EdgeMode::Stretch, density: 1 });
+        // The pale words read on it at rest, and no more when the mouse lights it.
+        let art = Range { lo: [40; 3], hi: [95; 3], alpha_lo: 255, alpha_hi: 255 };
+        let look = Look { normal: Pic { id: egui::TextureId::Managed(7), range: art, slice, ink: Some(own) }, hover: None, pressed: None, selected: None, disabled: None, on_page: true };
+        theme::set_palette(crate::skin_paint::tests::parchment());
+        for tab in [nav_button, settings_tab] {
+            button_look::set([Some(look); 3]);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let at = std::cell::Cell::new(egui::Rect::NOTHING);
+            let frame = |events| {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| at.set(tab(ui, "MODS", false).rect));
+                });
+                let shapes = std::mem::take(&mut out.shapes);
+                out.drop_without_applying_deltas();
+                shapes
+            };
+            frame(vec![]);
+            frame(vec![egui::Event::PointerMoved(at.get().center())]);
+            let shapes = frame(vec![]);
+            button_look::set([None; 3]);
+            let fills: Vec<_> = shapes.iter().flat_map(|c| fills_of(&c.shape)).collect();
+            assert!(!fills.is_empty(), "the lit picture needs a backing");
+            assert!(fills.iter().all(|f| theme::luminance(*f) < 0.05), "{fills:?}");
+        }
+    }
+
+    fn fills_of(shape: &egui::Shape) -> Vec<Color32> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().flat_map(fills_of).collect(),
+            egui::Shape::Rect(r) if r.fill.a() > 0 => vec![r.fill],
+            _ => vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::*;
+    use crate::skin_paint::tests::{frame, grille, grille_of};
+
+    fn words(shapes: &[egui::Shape]) -> Vec<(String, egui::Rect)> {
+        shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some((t.galley.text().to_string(), s.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn time() -> Option<String> {
+        Some("2d 03h 12m 05s".to_string())
+    }
+
+    #[test]
+    fn the_countdown_stands_on_the_grille() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let (worn, ctx) = grille();
+        let run = |left: f32, right: f32| {
+            let shown = std::cell::Cell::new(false);
+            let shapes = frame(&ctx, Some(worn.clone()), |ui| shown.set(draw_countdown(ui, "0.11.0", time(), Some((left, right)))));
+            (shown.get(), words(&shapes), shapes)
+        };
+        let (shown, said, shapes) = run(100.0, 900.0);
+        assert!(shown);
+        assert_eq!(said.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["NVForever 0.11.0 releases in", "2d 03h 12m 05s"]);
+        assert!(matches!(shapes[0], egui::Shape::Mesh(_)), "on the style's ground: {shapes:?}");
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == theme::p().selected)), "not on the launcher's own");
+        // With less room it says less, and never leaves that room.
+        for (left, right, first) in [(300.0, 560.0, "0.11.0 in"), (300.0, 490.0, "2d 03h 12m 05s")] {
+            let (shown, said, _) = run(left, right);
+            assert!(shown && said[0].0 == first, "{said:?}");
+            assert!(said.iter().all(|(_, r)| r.left() > left && r.right() < right), "{said:?}");
+        }
+        let (shown, said, _) = run(300.0, 330.0);
+        assert!(!shown && said.is_empty());
+    }
+
+    #[test]
+    fn the_countdown_reads_on_a_light_ground() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let (worn, ctx) = grille_of(120);
+        let shapes = frame(&ctx, Some(worn), |ui| assert!(draw_countdown(ui, "0.11.0", time(), Some((100.0, 900.0)))));
+        let said = words(&shapes);
+        let backs: Vec<_> = shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = s { Some(r) } else { None }).collect();
+        let [back] = backs[..] else { panic!("one backing behind both: {shapes:?}") };
+        assert!(said.len() == 2 && said.iter().all(|(_, r)| back.rect.contains_rect(*r)), "{back:?} behind {said:?}");
+        let under = egui::Color32::from_gray(120).blend(back.fill);
+        for s in &shapes {
+            if let egui::Shape::Text(t) = s {
+                let ink = t.override_text_color.expect("the ground says which colour");
+                assert!(theme::contrast(ink, under) >= 4.5, "{ink:?} on {under:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_grille_the_countdown_is_drawn_as_before() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let shapes = frame(&egui::Context::default(), None, |ui| assert!(draw_countdown(ui, "0.11.0", time(), None)));
+        let [egui::Shape::Rect(pill), egui::Shape::Text(_), egui::Shape::Text(_)] = &shapes[..] else { panic!("the pill and its words: {shapes:?}") };
+        assert_eq!((pill.fill, pill.rect.height(), pill.rect.center()), (theme::p().selected, 34.0, egui::pos2(500.0, 30.0)));
+    }
 }
 
 #[cfg(test)]

@@ -1275,7 +1275,7 @@ pub fn draw(ctx: &egui::Context, w: &mut Wizard) -> Option<Decision> {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label("Folder name");
-            ui.add(egui::TextEdit::singleline(&mut w.folder_name).desired_width(220.0));
+            ui.add(theme::text_line(&mut w.folder_name).desired_width(220.0));
         });
         ui.horizontal(|ui| {
             if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
