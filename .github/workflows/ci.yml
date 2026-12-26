@@ -463,6 +463,23 @@ jobs:
         with:
           manifest-path: engine/Cargo.toml
           command: check licenses advisories bans sources
+      # Keep engine/workspace-hack and managed member manifests in sync (#9966).
+      - name: Workspace-hack check (cargo-hakari)
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        env:
+          CARGO_HAKARI_VERSION: "0.9.39"
+          CARGO_HAKARI_SHA256: 699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48
+        run: |
+          set -euo pipefail
+          url="https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-${CARGO_HAKARI_VERSION}/cargo-hakari-${CARGO_HAKARI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --fail --location --retry 3 "$url" --output "$RUNNER_TEMP/cargo-hakari.tar.gz"
+          echo "$CARGO_HAKARI_SHA256  $RUNNER_TEMP/cargo-hakari.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/cargo-hakari-bin"
+          tar -xzf "$RUNNER_TEMP/cargo-hakari.tar.gz" -C "$RUNNER_TEMP/cargo-hakari-bin" cargo-hakari
+          export PATH="$RUNNER_TEMP/cargo-hakari-bin:$PATH"
+          cd engine
+          cargo hakari generate --diff && cargo hakari manage-deps --dry-run && cargo hakari verify
 
       - name: Code Mod Wasm verification self-tests
         run: python -m unittest discover -s tools/codemod_wasm -v

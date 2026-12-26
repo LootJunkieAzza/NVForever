@@ -74,6 +74,21 @@ python -m unittest discover -s tools/codemods/tests
 python -m unittest discover -s tools/release/tests
 ```
 
+The engine workspace unifies shared desktop dependency features in `engine/workspace-hack`
+via `cargo-hakari` (`engine/.config/hakari.toml`), so switching between engine crates
+(`nvf-assets`, `nvf-play`, `nvforever`, …) reuses compiled dependencies instead of
+rebuilding them with different feature sets. When adding, removing, or changing engine
+workspace dependencies (or adding a new engine member crate), refresh it from `engine/`
+with `cargo-hakari` (`cargo install cargo-hakari --locked`):
+
+```bash
+(cd engine && cargo hakari generate && cargo hakari manage-deps -y)
+```
+
+CI's `tools` job checks that `engine/workspace-hack` and managed member manifests stay in
+sync (`cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run`, and
+`cargo hakari verify`).
+
 A property test (proptest) that fails writes its shrunk case's seed to a
 `*.proptest-regressions` file beside the test (`crates/fnv-esm/tests/synthetic.proptest-regressions`
 for `crates/fnv-esm/tests/synthetic.rs`), and every later run replays those seeds first.

@@ -20,7 +20,7 @@ half = "2"
 nvf-rtgi.workspace = true
 # BC1 to BC3 on the CPU, for those textures (texture/levels.rs).
 texpresso.workspace = true
-workspace-hack = { version = "0.10", path = "../workspace-hack" }
+workspace-hack.workspace = true
 
 [features]
 # Test seams for downstream engine tests (reflection_cube.rs `test_support`); never on in a
@@ -31,3 +31,6 @@ test-support = []
 # tests/sample_mask_spirv.rs: the vendored naga's SPIR-V for `@builtin(sample_mask)`
 # (engine/vendor/README.md, "naga"; the workspace's [patch] makes this the vendored copy).
 naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
+
+[lints.rust]
+unsafe_code = "forbid"

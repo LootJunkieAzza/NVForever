@@ -5984,9 +5984,6 @@ dependencies = [
 [[package]]
 name = "nvf-rtgi"
 version = "0.10.1"
-dependencies = [
- "workspace-hack",
-]
 
 [[package]]
 name = "nvf-rtgi-live"
@@ -6021,6 +6018,14 @@ dependencies = [
  "glam 0.33.12",
  "naga",
  "wesl",
+]
+
+[[package]]
+name = "nvf-shader-types"
+version = "0.10.1"
+dependencies = [
+ "bevy",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -6108,6 +6113,7 @@ dependencies = [
  "nvf-play",
  "nvf-rtgi",
  "nvf-rtgi-live",
+ "nvf-shader-types",
  "nvf-signal",
  "nvf-signal-server",
  "objc2 0.6.5",
@@ -10175,7 +10181,6 @@ dependencies = [
 name = "workspace-hack"
 version = "0.10.1"
 dependencies = [
- "arrayvec",
  "bitflags 2.13.2",
  "block2 0.6.2",
  "bytemuck",
@@ -10185,7 +10190,6 @@ dependencies = [
  "foldhash 0.2.0",
  "getrandom 0.4.3",
  "half",
- "hashbrown 0.16.1",
  "hashbrown 0.17.1",
  "icu_locale_core",
  "icu_provider",
@@ -10195,7 +10199,6 @@ dependencies = [
  "litemap",
  "log",
  "memchr",
- "naga-types",
  "nix",
  "num-traits",
  "objc2 0.6.5",
@@ -10214,7 +10217,6 @@ dependencies = [
  "stable_deref_trait",
  "syn 2.0.119",
  "syn 3.0.6",
- "thiserror 2.0.21",
  "tinystr",
  "toml",
  "toml_datetime",
@@ -10222,16 +10224,7 @@ dependencies = [
  "tracing-core",
  "typenum",
  "uuid",
- "wgpu",
- "wgpu-core",
- "wgpu-types",
  "windows",
- "windows-collections",
- "windows-core",
- "windows-future",
- "windows-numerics",
- "windows-result",
- "windows-strings",
  "windows-sys 0.61.2",
  "winnow",
  "writeable",
