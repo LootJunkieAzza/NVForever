@@ -1728,6 +1728,20 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   skipped, so nobody appears in sight (`fnv_ai::Ai::arrive_unseen`, engine `residents.rs`
   `Core::arrive_staged`). The crossing moves nobody; meanwhile the place's residents go on
   in the high process (observer check 5771-npc-followed-through-a-door).
+- **Counted from the place arrived in** (#9464): the trip is known some frames before the
+  player moves, and the interiors "behind a door" are looked up only after the move. Looked
+  up before, they were those of the place left, and nobody behind the new place's doors
+  was put anywhere: the two day guards of Camp McCarran's monorail (0x000FC20A, 0x000FC20C),
+  placed in CampMCTermInt01 with posts beside the monorail door of CampMCTermInt02
+  [observed: FalloutNV.esm, read with fnvtool], set off on a walk of about 9,000 units as the player came in
+  [observed: our runs].
+- **A co-op guest away from the host** (#9464) [design]: the host runs that place, so the
+  host gives the guest's arrival (joining there, a load door, another worldspace, or a move
+  of more than three cells) the same treatment: the residents of the guest's surroundings and
+  of the interiors behind their doors that no player had around them in the last game hour
+  are put at their package's place. Nobody whom the host or another guest has in sight is
+  moved, and nobody is put there. No screen of the host's hides the work, so it is spread
+  over frames (`Core::arrive_guests`, `coop/areas.rs` `came_by_travel`).
 - **Open** (docs/handoff/observer-checks.md, check 68): whether the original puts the
   actor exactly at the walk's end or somewhere part-way / within the package's radius;
   whether a short fast travel inside the loaded area moves anybody (ours: nobody,
