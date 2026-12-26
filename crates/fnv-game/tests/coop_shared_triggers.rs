@@ -296,6 +296,23 @@ fn the_triggers_any_player_sets_off_are_picked_by_what_their_scripts_do() {
     assert!(!found.contains(&FormId(R + PERK_ON_WHO)), "a perk trigger is each player's own");
 }
 
+#[test]
+fn editing_a_link_rechecks_the_target_of_a_guest_trigger() {
+    let f = fixture();
+    let (mut g, guest) = host_game(&f);
+    let t = FormId(R + LINKED);
+    assert!(g.trigger_admits(t, guest, false));
+    for target in [FormId::PLAYER_REF, FormId(R_STORY_PERSON)] {
+        g.jip2.links.insert(t, target);
+        g.trigger_links_changed();
+        assert!(!g.trigger_admits(t, guest, false));
+        assert!(g.trigger_admits(t, FormId::PLAYER_REF, false));
+        g.jip2.links.remove(&t);
+        g.trigger_links_changed();
+        assert!(g.trigger_admits(t, guest, false));
+    }
+}
+
 /// #6200: the guest comes first. What the trigger brings in is there, once, and the message
 /// is on the guest's screen.
 #[test]

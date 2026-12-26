@@ -774,7 +774,7 @@ fn find_coop_shared_triggers(g: &Game) -> BTreeSet<FormId> {
     placed
         .into_iter()
         .filter(|(r, s)| setup.contains(s) && has_trigger(*s) && !story.told.contains(r) && !g.coop_perk_triggers().contains(s) && !g.coop_encounters().contains(s))
-        .filter(|(r, s)| facts.get(s).is_some_and(|f| !trigger_reaches(g, *r, f).iter().any(storied)))
+        .filter(|(r, s)| facts.get(s).is_some_and(|f| !trigger_reaches(g, *r, f).iter().any(|x| *x == FormId::PLAYER_REF || storied(x))))
         .map(|(r, _)| r)
         .collect()
 }
@@ -1523,6 +1523,11 @@ impl Game<'_> {
     /// ([`Game::coop_perk_triggers`]), with other players in the game.
     pub fn coop_perk_trigger(&self, r: FormId) -> bool {
         !self.coop_actors.is_empty() && self.ref_script(r).is_some_and(|s| self.coop_perk_triggers().contains(&s))
+    }
+
+    /// A runtime link edit can change the end of any trigger's chain.
+    pub fn trigger_links_changed(&mut self) {
+        self.coop_shared_triggers.take();
     }
 
     /// The load order's placed triggers that every player sets off as one side
