@@ -190,6 +190,36 @@ impl TextureCache {
     }
 }
 
+/// Decode a bounded DDS texture payload into tightly packed RGBA8 pixels for
+/// Code Mods 0.4 `vfx-render-v04` / `codemod_gltf`.
+pub fn decode_dds_rgba8(bytes: &[u8], max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let dds = Dds::parse(bytes).map_err(|e| format!("DDS parse failed: {e}"))?;
+    let (w, h) = (dds.header.width, dds.header.height);
+    if w == 0 || h == 0 || w > max_dim || h > max_dim {
+        return Err(format!(
+            "DDS texture {w}x{h} exceeds {max_dim}x{max_dim} budget"
+        ));
+    }
+    let top = *dds
+        .levels
+        .first()
+        .and_then(|face| face.first())
+        .ok_or_else(|| "DDS texture has no mip level 0".to_owned())?;
+    let rgba = to_rgba8(dds.format, top)
+        .ok_or_else(|| format!("DDS format {:?} cannot be decoded to RGBA8", dds.format))?;
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "DDS RGBA8 size overflow".to_owned())?;
+    if rgba.len() != expected {
+        return Err(format!(
+            "DDS RGBA8 byte length {} != expected {expected}",
+            rgba.len()
+        ));
+    }
+    Ok((w, h, rgba))
+}
+
 /// Seconds a texture read ahead waits to be loaded before it is dropped.
 const AHEAD_KEEP_SECS: f64 = 30.0;
 
@@ -526,10 +556,27 @@ impl WorkerTextures {
 }
 
 /// The archive path a NIF texture path loads from: normalised, the PC's own form of it if
-/// any ([`pc_texture`]).
+/// any ([`pc_texture`]), and the `1stperson` twin when the named file is in no archive or
+/// loose folder and the twin is ([`missing_texture_twin`]).
 pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
     let path = fnv_vfs::texture_path(raw_path);
-    pc_texture(&path, exists).unwrap_or(path)
+    let path = pc_texture(&path, &exists).unwrap_or(path);
+    missing_texture_twin(&path, &exists).unwrap_or(path)
+}
+
+/// The `1stperson` twin ([`first_person_texture`]) of a texture a model names, when the named
+/// file itself exists nowhere and the twin does; `None` when the named file exists (it is
+/// used) or neither does (the name stays, and fails to load as before). [observed (#9133):
+/// `OldWorldBlues - Main.bsa` holds only `1stpersonnvdlc03handteleporter.dds` and its
+/// maps, while the Transportalponder's world model names `nvdlc03handteleporter.dds`;
+/// hypothesis: the original draws the third-person and world model with the twin;
+/// docs/spec-notes/first-person-textures.md §5]
+pub fn missing_texture_twin(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let path = fnv_vfs::texture_path(path);
+    if exists(&path) {
+        return None;
+    }
+    first_person_texture(&path, exists)
 }
 
 fn resolved_texture_key(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
@@ -579,6 +626,28 @@ static STREAMING: AtomicBool = AtomicBool::new(false);
 /// Turn texture streaming's start rule on or off for textures loaded from now on.
 pub fn set_streaming(on: bool) {
     STREAMING.store(on, Ordering::Relaxed);
+}
+
+/// Serialize changes to the process-wide setting and restore it before unlocking.
+#[cfg(test)]
+pub(crate) fn streaming_for_test(on: bool) -> impl Drop {
+    use std::sync::{MutexGuard, PoisonError};
+
+    static STREAMING_LOCK: Mutex<()> = Mutex::new(());
+    struct Restore {
+        prev: bool,
+        _lock: MutexGuard<'static, ()>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_streaming(self.prev);
+        }
+    }
+
+    let lock = STREAMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let restore = Restore { prev: streaming(), _lock: lock };
+    set_streaming(on);
+    restore
 }
 
 /// Whether texture streaming's start rule is on ([`set_streaming`]).
@@ -2409,6 +2478,14 @@ pub enum SolidTexels {
     /// Of the texels a lower cut would take (`nif_spawn::SOLID_CORE_CUT`), all but a quarter at
     /// most are solid: the rest are the edges of what is solid (a border, a filtered seam).
     Mostly,
+    /// [`SolidTexels::Mostly`], and three quarters of all its texels are solid, but fewer than
+    /// nine tenths: a surface to the eye with a see-through part of a quarter at most, such as
+    /// an atlas with a pane (the Marigold Station mutagen tank's `MS04Mutagen01.dds`: 87.9 %,
+    /// #8960). As [`SolidTexels::Whole`], its shapes without an environment map have their core
+    /// at all times ([`SolidTexels::core_at_all_times`]); unlike it, it makes no blended shape
+    /// write depth in the main pass (`nif_spawn::blend_writes_depth`: that draw would put the
+    /// pane's depth over what is behind it) [engineering choice].
+    Surface,
     /// [`SolidTexels::Mostly`], and nine tenths of all its texels are solid: a surface to the eye
     /// with little that is see-through (the Goodsprings water tank's: 96 %). Its shapes without
     /// an environment map have their core at all times, not for the light in the air alone (#4290) [engineering choice].
@@ -2421,8 +2498,17 @@ impl SolidTexels {
         match self {
             SolidTexels::None => None,
             SolidTexels::Some => Some(crate::nif_spawn::SOLID_CORE_CUT_THIN),
-            SolidTexels::Mostly | SolidTexels::Whole => Some(crate::nif_spawn::SOLID_CORE_CUT),
+            SolidTexels::Mostly | SolidTexels::Surface | SolidTexels::Whole => Some(crate::nif_spawn::SOLID_CORE_CUT),
         }
+    }
+
+    /// Whether a shape of this texture without an environment map has its solid core at all
+    /// times, indoors and at night too, not under the light in the air alone: three quarters
+    /// or more of its texels are solid ([`SolidTexels::Surface`], [`SolidTexels::Whole`]). Its
+    /// blended triangles would otherwise paint in their stored order, the far side over the
+    /// near one (#4290, #8960) [engineering choice].
+    pub fn core_at_all_times(self) -> bool {
+        matches!(self, SolidTexels::Surface | SolidTexels::Whole)
     }
 
     /// From how many texels there are, how many the lower cut would take and how many are solid.
@@ -2430,6 +2516,8 @@ impl SolidTexels {
         match solid {
             0 => SolidTexels::None,
             n if n * 10 >= all * 9 => SolidTexels::Whole,
+            // Three quarters of all are three quarters of those taken too (taken <= all).
+            n if n * 4 >= all * 3 => SolidTexels::Surface,
             n if n * 4 >= taken * 3 => SolidTexels::Mostly,
             _ => SolidTexels::Some,
         }
@@ -2993,16 +3081,27 @@ mod tests {
         // Nine tenths of all the texels: 9 blocks of 10, not 8, clear ones counted.
         let of_ten = |solid: usize| [vec![dxt5_block(255); solid], vec![dxt5_block(0); 10 - solid]].concat().concat();
         assert_eq!(solidity(&of_ten(9), 40), Some(SolidTexels::Whole));
-        assert_eq!(solidity(&of_ten(8), 40), Some(SolidTexels::Mostly));
+        // Three quarters of all (#8960): 8 of 10 and not quite 3 of 4 (7 of 10) apart.
+        assert_eq!(solidity(&of_ten(8), 40), Some(SolidTexels::Surface));
+        assert_eq!(solidity(&of_ten(7), 40), Some(SolidTexels::Mostly));
         assert_eq!(SolidTexels::Whole.cut(), SolidTexels::Mostly.cut());
+        assert_eq!(SolidTexels::Surface.cut(), SolidTexels::Mostly.cut());
         assert_eq!(solidity(&dxt5_block(249), 4), Some(SolidTexels::None));
         // Clear texels do not count against it; a pane's do, though one texel is solid.
         assert_eq!(solidity(&[dxt5_block(0), dxt5_block(255)].concat(), 8), Some(SolidTexels::Mostly));
         assert_eq!(solidity(&[dxt5_block(230), dxt5_block(230), dxt5_block(255)].concat(), 12), Some(SolidTexels::Some));
-        // A border of 230 on three blocks of 255 is the edge of what is solid.
-        assert_eq!(solidity(&[dxt5_block(255), dxt5_block(255), dxt5_block(255), dxt5_block(230)].concat(), 16), Some(SolidTexels::Mostly));
+        // A border of 230 on three blocks of 255 is the edge of what is solid (three quarters of
+        // all are solid); beside a clear block too, the same edge of less (three fifths solid).
+        assert_eq!(solidity(&[dxt5_block(255), dxt5_block(255), dxt5_block(255), dxt5_block(230)].concat(), 16), Some(SolidTexels::Surface));
+        assert_eq!(solidity(&[dxt5_block(255), dxt5_block(255), dxt5_block(255), dxt5_block(0), dxt5_block(230)].concat(), 20), Some(SolidTexels::Mostly));
         assert_eq!(super::alpha_solidity(&dds(b"DXT1", 4, 4, &dxt1)), Some(SolidTexels::Mostly));
-        assert_eq!((SolidTexels::None.cut(), SolidTexels::Some.cut(), SolidTexels::Mostly.cut()), (None, Some(0.98), Some(0.85)));
+        assert_eq!((SolidTexels::None.cut(), SolidTexels::Some.cut(), SolidTexels::Mostly.cut()), (None, Some(0.98), Some(0.88)));
+        // #9783: a lamp post with a glass globe in one texture, 87 % solid and 13 % at 217: the
+        // cut is the solid part's, and the glass is under it, so the bulb behind it stays in
+        // view. The water tank's border texels (226 and up, #3032) stay over it.
+        let lamp = [vec![dxt5_block(255); 87], vec![dxt5_block(217); 13]].concat().concat();
+        let cut = solidity(&lamp, 400).and_then(SolidTexels::cut).expect("the post has its core");
+        assert!(217.0 / 255.0 < cut && cut <= 226.0 / 255.0, "{cut}");
         // A 1 texel wide pane of 230 in a block padded with 255: the first column of each row.
         let mut pane = dxt5_block(255);
         pane[..8].copy_from_slice(&{
@@ -3013,13 +3112,35 @@ mod tests {
             block
         });
         assert_eq!(super::alpha_solidity(&dds(b"DXT5", 1, 4, &pane)), Some(SolidTexels::None));
-        assert_eq!(super::alpha_solidity(&dds(b"DXT5", 4, 4, &pane)), Some(SolidTexels::Mostly));
+        assert_eq!(super::alpha_solidity(&dds(b"DXT5", 4, 4, &pane)), Some(SolidTexels::Surface), "12 of 16 solid");
         assert_eq!(super::alpha_solidity(b"not a dds"), None);
         // DXT3: explicit 4-bit alphas, 0x0F → 255 then 0.
         let mut dxt3 = [0u8; 16];
         dxt3[..8].copy_from_slice(&[0x0F; 8]);
         let s = alpha_shares(&dds(b"DXT3", 4, 4, &dxt3)).unwrap();
         assert_eq!(s, AlphaShares { clear: 0.5, opaque: 0.5, partial: 0.0 });
+    }
+
+    /// #8960: the Marigold Station mutagen tank's `MS04Mutagen01.dds` (DXT5, 512 x 512), its
+    /// counts as the issue gives them [observed: 262,144 texels, 232,567 at 225 (the 0.88 cut)
+    /// or above, 230,500 (87.9 %) at 250 or above]. Below the nine tenths of `Whole`, at or above
+    /// the three quarters of `Surface`: its core at all times, at the 0.88 cut. The water tank's
+    /// 96 % stays `Whole`; a texture of 74 % solid and nothing else above the cut is `Mostly`,
+    /// its core under the light in the air alone.
+    #[test]
+    fn the_mutagen_tanks_atlas_has_its_core_at_all_times() {
+        use super::SolidTexels;
+        let tank = SolidTexels::of(512 * 512, 232_567, 230_500);
+        assert_eq!(tank, SolidTexels::Surface);
+        assert!(tank.core_at_all_times());
+        assert_eq!(tank.cut(), Some(crate::nif_spawn::SOLID_CORE_CUT));
+        assert!(SolidTexels::of(100, 96, 96).core_at_all_times());
+        assert_eq!(SolidTexels::of(100, 96, 96), SolidTexels::Whole);
+        assert_eq!(SolidTexels::of(100, 74, 74), SolidTexels::Mostly);
+        assert_eq!(SolidTexels::of(100, 75, 75), SolidTexels::Surface);
+        for t in [SolidTexels::None, SolidTexels::Some, SolidTexels::Mostly] {
+            assert!(!t.core_at_all_times(), "{t:?}");
+        }
     }
 
     #[test]
@@ -3032,6 +3153,27 @@ mod tests {
         assert_eq!(first_person_texture(r"textures\weapons\2handrifle\LaserRifle02.dds", exists), None);
         // Already a first-person texture: kept.
         assert_eq!(first_person_texture(r"textures\weapons\2handrifle\1stPersonLaserRifle01.dds", |_| true), None);
+    }
+
+    #[test]
+    fn a_missing_texture_falls_back_to_its_first_person_twin() {
+        use super::{missing_texture_twin, resolved_path};
+        let plain = r"textures\nvdlc03\weapons\1handpistol\nvdlc03handteleporter.dds";
+        let twin = r"textures\nvdlc03\weapons\1handpistol\1stpersonnvdlc03handteleporter.dds";
+        let named = r"NVDLC03\Weapons\1handpistol\NVDLC03HandTeleporter.dds";
+        // Plain present (twin too): the plain file is used.
+        let both = |p: &str| p == plain || p == twin;
+        assert_eq!(missing_texture_twin(named, both), None);
+        assert_eq!(resolved_path(named, both), plain);
+        // Plain missing, twin present: the twin.
+        let twin_only = |p: &str| p == twin;
+        assert_eq!(missing_texture_twin(named, twin_only).as_deref(), Some(twin));
+        assert_eq!(resolved_path(named, twin_only), twin);
+        // Both missing: the name is unchanged.
+        assert_eq!(missing_texture_twin(named, |_| false), None);
+        assert_eq!(resolved_path(named, |_| false), plain);
+        // A missing first-person name has no twin of its own.
+        assert_eq!(resolved_path(twin, |_| false), twin);
     }
     // Authored BC blocks, not game data: colour index zero selects the first RGB565
     // endpoint. DXT3 uses explicit 8/15 alpha, DXT5 endpoint96, DXT1 opaque colour.

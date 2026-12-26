@@ -1195,7 +1195,7 @@ fn place_panel(world: &mut World, mut done: Local<bool>) {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
             let material = world.resource_mut::<Assets<nvf_assets::NifMaterial>>().add(material);
             let transform = Transform::from_translation(at).with_rotation(Quat::from_rotation_arc(Vec3::Z, Vec3::Y)).with_scale(Vec3::new(80.0, 80.0, 1.0));
-            world.spawn((Name::new("Screen-space reflections test panel"), Mesh3d(mesh), MeshMaterial3d(material), transform));
+            world.spawn((Name::new("Screen-space reflections test panel"), Mesh3d(mesh), MeshMaterial3d(material), transform, crate::place_layers::InCurrentPlace));
             info!("screen-space reflections: test panel (developer aid {PANEL_AID}; the generated metal, roughness 0.2) at ({:.0}, {:.0}, {:.0})", at.x, at.y, at.z);
         }
         Err(why) => warn!("screen-space reflections: no test panel: {why}"),
@@ -2234,7 +2234,7 @@ mod tests {
     /// halvings did not ask whose surface it was).
     #[test]
     fn the_halvings_leave_the_origins_own_surface() {
-        let behind = |m: f32| (m < 5.0) || m >= 7.5;
+        let behind = |m: f32| !(5.0..7.5).contains(&m);
         let own = |m: f32| m < 5.0;
         let (lo, hi) = refine(0.0, FIRST, |m| (behind(m), own(m)));
         assert_eq!((lo, hi), (7.0, 7.5), "onto the rail");

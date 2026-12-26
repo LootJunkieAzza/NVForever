@@ -224,9 +224,11 @@ fn title_case(t: &str) -> String {
 }
 
 /// A row's text: the name, and the count when there is more than one [observed].
-/// ySI folders also show the count when they hold just one row [design].
-pub fn row_text(r: &Row) -> String {
-    if r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_)))) {
+/// ySI folders also show the count when they hold just one row [design]. With `suffix`
+/// false (`MenuModel::quantity_suffix`, the Command Extender's ToggleItemQuantitySuffix)
+/// the name alone [hypothesis: docs/spec-notes/ext-small.md, #9207].
+pub fn row_text(r: &Row, suffix: bool) -> String {
+    if suffix && (r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_))))) {
         format!("{} ({})", r.name, r.count)
     } else {
         r.name.clone()
@@ -259,6 +261,13 @@ pub fn half_figure(m: &MenuModel, side: Side) -> Option<String> {
         (Mode::Barter(_), _, Some(t)) => Some(format!("{}  {}", caps_word(), t.purse[side as usize])),
         (Mode::Container(_), Side::Player, _) => {
             m.encumbrance.as_ref().ok().map(|e| format!("{}  {:.0}/{:.0}", weight_word(), e.weight, e.capacity))
+        }
+        // A teammate's load against its Carry Weight, worded as the player's (#7358): its
+        // inventory's total with its own perks (`model::listing`), the figure the companion
+        // wheel's Inventory slice shows [design; what the original shows there: observer
+        // check 7358-teammate-container-weight]. Other containers show none.
+        (Mode::Container(_), Side::Container, _) => {
+            m.teammate_capacity.map(|cap| format!("{}  {:.0}/{cap:.0}", weight_word(), m.list(Side::Container).weight))
         }
         _ => None,
     }
@@ -335,8 +344,10 @@ pub fn row_height(lines: usize) -> f32 {
 /// The first row to draw: the list's own first row, or a later one when rows of two
 /// lines above the selection would push it out of the list.
 pub fn first_shown(heights: &[f32], first: usize, selected: usize) -> usize {
+    // An emptied list with a selection left over has nothing to index (#9597).
+    let Some(last) = heights.len().checked_sub(1).map(|n| selected.min(n)) else { return 0 };
     let mut first = first.min(heights.len());
-    while first < selected && heights[first..=selected.min(heights.len().saturating_sub(1))].iter().sum::<f32>() > LIST_H {
+    while first < last && heights[first..=last].iter().sum::<f32>() > LIST_H {
         first += 1;
     }
     first
@@ -347,7 +358,7 @@ fn row_lines(m: &MenuModel, side: Side, kit: &Kit) -> (Vec<Vec<Line>>, Vec<f32>)
     let rows = &m.list(side).rows;
     let icon_advance = if rows.iter().any(|r| r.ysi.is_some()) { YSI_ICON_ADVANCE } else { 0.0 };
     let wrap = (if matches!(m.mode, Mode::Barter(_)) { WRAP_BARTER } else { WRAP_CONTAINER }) - icon_advance;
-    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r), Some(wrap/kit.text_size))).collect();
+    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r, m.quantity_suffix), Some(wrap/kit.text_size))).collect();
     let heights = texts.iter().map(|t| (row_height(t.len())*kit.text_size).max(ROW_H)).collect();
     (texts, heights)
 }
@@ -1014,8 +1025,9 @@ pub fn sharp_card_words(font: &Font, title: &str, w: f32, value: &str, scale: f3
 /// [owner's playtest list 7 item 25]. The hand-built drawing and the tiles
 /// (`crate::tiles::item_card`) both read these.
 pub fn item_figures(m: &MenuModel, r: &Row, info: Option<&Info>) -> Info {
-    let prices = m.trade.as_ref().map(|t| t.prices).unwrap_or_default();
-    let value = r.worth(&prices).map(|v| v.round() as i64);
+    // A trade's weapon with One111's value vector is worth the vector at its condition
+    // (`Trade::worth`, ext-one111.md §3.1).
+    let value = m.trade.as_ref().map_or_else(|| r.worth(&Default::default()), |t| t.worth(r)).map(|v| v.round() as i64);
     let condition = r.condition.filter(|_| matches!(r.kind, Some(ItemKind::Weapon | ItemKind::Armor)));
     let mut i = info.cloned().unwrap_or_else(|| Info { condition, ..Info::default() });
     i.weight = r.weight.filter(|w| *w > 0.0).map(|w| format!("{w:.2}"));
@@ -1165,7 +1177,7 @@ pub const QUANTITY_BUTTONS: [&str; 2] = ["sOK", "sCancel"];
 pub fn quantity_words(game: Option<&fnv_game::Game<'_>>) -> [String; 2] {
     QUANTITY_BUTTONS.map(|name| match game {
         Some(g) => fnv_game::ui_loading::game_string(g, name),
-        None => fnv_ui::strings::built_in(name).unwrap_or_default().to_owned(),
+        None => fnv_ui::strings::shown(name).unwrap_or_default().to_owned(),
     })
 }
 
@@ -1526,6 +1538,21 @@ mod tests {
         assert_eq!(pick_hint(Mode::Inventory, Side::Player, Labels::Xbox), None);
     }
 
+    /// #7358: a teammate's half shows its load against its Carry Weight, worded as the
+    /// player's figure; any other container's half shows none.
+    #[test]
+    fn a_teammates_half_shows_its_load_and_capacity() {
+        use fnv_sim::FormId;
+        let mut m = MenuModel::test_empty(Mode::Container(FormId(0x1732D1)));
+        m.lists[Side::Container as usize].weight = 95.25;
+        assert_eq!(half_figure(&m, Side::Container), None);
+        m.teammate_capacity = Some(200.0);
+        assert_eq!(half_figure(&m, Side::Container), Some(format!("{}  95/200", weight_word())));
+        let mut b = MenuModel::test_empty(Mode::Barter(FormId(0x1732D1)));
+        b.teammate_capacity = Some(200.0);
+        assert!(half_figure(&b, Side::Container).is_none_or(|f| !f.starts_with(weight_word())));
+    }
+
     /// Issue #8948: with a controller "LT)" stands under the player's list at the left end of
     /// its half and "RT)" under the container's at the right end of its half, in the files'
     /// squares, and their ink is clear of the footer line (and its corners), below the list's
@@ -1583,6 +1610,9 @@ mod tests {
         // Seven rows of one line fit; two-line rows above the selection push the first
         // drawn row down until the selection fits.
         assert_eq!(first_shown(&[51.0; 10], 0, 6), 0);
+        // A list that emptied under its selection (#9597), or is shorter than it.
+        assert_eq!((first_shown(&[], 0, 6), first_shown(&[], 3, 0)), (0, 0));
+        assert_eq!(first_shown(&[51.0; 2], 0, 6), 0);
         let mut h = vec![51.0; 10];
         h[1] = 86.0;
         h[2] = 86.0;

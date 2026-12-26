@@ -37,6 +37,19 @@ Animal Control, Bug Stomper, Lord Death …) with a ShowMessage, `UnlockChalleng
 next tier, `RemoveRecurringFromChallenge` once a perk's last rank is given, or
 `AddAchievement`.
 
+**The rank in a challenge perk's message (#9168).** A perk-giving reward script stores
+AddPerk's result in a local variable and passes that variable to the ShowMessage whose
+text names the perk's rank, after a HasPerk check against the last rank [observed:
+FalloutNV.esm SCPT 0x0015EABB, Animal Control, decompiled with `fnvtool script
+decompile`; AddPerk's result stored the same way in SCPT 0x0015EAB4, 0x0015EABA-0x0015EABD,
+0x0015EAC0, 0x0015EACC, 0x0016577E, 0x00167721 and two in TaleOfTwoWastelands.esm]. So
+AddPerk returns the rank the actor holds after the call: 1, 2, 3 as each rank is given,
+the last rank again when there is none left to give, the rank held (0 if none) when a
+co-op guest is refused a companion perk, and 1 for a teammate perk (`forTeammates`
+nonzero, no ranks) [hypothesis: from the scripts' use; the GECK wiki gives AddPerk no return
+value. Until #9168 ours returned 0 and every such message said Rank 0 (a player's report)].
+The original's message not read yet: observer check 9168-challenge-perk-rank-message.
+
 The value meanings are read off the records against their descriptions; no document
 gives them [observed unless marked]:
 
@@ -105,17 +118,30 @@ Every count is the player's; others' deeds count nothing [design].
   the player at the start of the next rules frame, in its own variables (InstKey
   Challenge), never inside the hit or kill [design; hypothesis that every reward script
   is such an effect script, §2].
-- Corner messages [hypothesis: wording and icon; the masters hold no setting for them,
-  and no master CHAL record has an ICON (§1)]: "Challenge completed: <name>" and
-  "<name> <progress>/<threshold>" (each time progress passes a multiple of the interval)
-  both use the default Vault Boy corner-message icon (`glow_message_vaultboy_neutral.dds`,
-  127 × 127 in `InterfaceShared.tai`) [hypothesis: exact original mood face for challenge
-  completion is not yet observed in the running original game]. Earlier builds passed the
+- **The original's corner notice** [observed: capture `o50s_challenge_notice_9477`, save
+  nvftest, 2026-12-23, #9477; the same in `o49e_quest_or_challenge_9041`, 2026-12-22]: two
+  lines beside the smiling Vault Boy, the challenge's name and its count some spaces apart,
+  and under them the CHAL description:
+
+      <name>   3/5
+      <description>
+
+  That was CHAL 0x0015EAE6 (quests completed). CHAL 0x0015EB3E (stimpaks used)
+  shows the same after the twentieth stimpak, with 20/100. The completing step shows the
+  same box with the full count (5/5) and the description, with no word of completion and no second
+  message. Both are recurring challenges; one that ends for good was not completed.
+- Corner messages: NVForever shows that box each time progress passes a multiple of the
+  interval and at the completing step, for every challenge [hypothesis: that one that ends
+  for good is shown the same], with three spaces before the count [design]; a challenge
+  without a description shows the first line alone [design]. The icon is the default Vault
+  Boy corner-message icon (`glow_message_vaultboy_neutral.dds`, 127 × 127 in
+  `InterfaceShared.tai`) [hypothesis: that this is the face seen; the masters hold no setting
+  for it, and no master CHAL record has an ICON (§1)]. Earlier builds passed the
   Pip-Boy perk illustration `interface\icons\pipboyimages\perks\perk_challenge.dds`
   (256 × 256, not in `InterfaceShared.tai`), which overflowed the corner bracket
   (issue #3433).
 - Log: `challenge: <name> <p>/<t>` for each step (damage challenges only at an interval),
-  `challenge: <name> <t>/<t>, completed`, `challenge notice: <text>`.
+  `challenge: <name> <t>/<t>, completed`, `challenge notice: <text>` (its lines joined by " / ").
 - Saved: `PlayerState::challenges` (progress, the part step, completed, times, unlocked,
   not recurring). The queued rewards are not saved.
 

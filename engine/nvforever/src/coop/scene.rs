@@ -73,6 +73,7 @@ use super::{place_of, Coop};
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_coop::net::{self, Place, SceneView};
+use nvf_play::player::beside::{self, Beside, BesideHost};
 use nvf_play::loading::{Loading, TravelRequest};
 use nvf_play::player::Player;
 use nvf_play::{Location, Travel};
@@ -141,16 +142,42 @@ fn held_here(bits: u8, with_host: bool) -> [bool; 7] {
     if with_host { locks_of(bits) } else { [false; 7] }
 }
 
+/// The longest a modifier may play and still be a brief effect that a guest shows while the
+/// host holds nothing [observed: the game's script-applied IMADs, scanned 2026-12-20 across
+/// FalloutNV.esm and the DLCs: the animated ones end 0.2 to 9.0 s (GetHit 0x162 0.4 s,
+/// ExplosionInFace 0x166 4 s, FadeToBlackISFX 0x269C4 4 s, Addiction01ISFX 0x58677 6 s,
+/// CGCameraFlashISFX 0xBB288 8 s, FadeToBlack9sISFX 0x173904 9 s) and the next ones are 10 s
+/// and over: the lingering states scripts put back or remove (VCG01PlayerStrainISFX
+/// 0x120E96 10 s, HeliosLightFX 0xA0E58 15 s, FadeToBlackPermanent 0x174411 16 s,
+/// PoisonLoopISFX 0x64EF2 20 s, MegatonNukeISFX 0x20A14 30 s). Nothing lies between 9 and 10 s].
+const BRIEF_SECONDS: f32 = 10.0;
+
+/// Whether a modifier is brief: it plays out and ends by itself in under [`BRIEF_SECONDS`].
+fn is_brief(animatable: bool, duration: f32) -> bool {
+    animatable && duration < BRIEF_SECONDS
+}
+
+/// The image space modifiers a host's scene sends, `(IMAD, seconds elapsed)`, at most
+/// [`net::SCENE_MODS_MAX`]. `active` is the host's screen, `script` the ones its scripts put
+/// there, `animated` whether a modifier is brief ([`is_brief`]). Outside a hold only a script's
+/// brief ones go: a lingering fade (Dead Money's FadeToBlackPermanent) would leave the guest's
+/// screen black for as long as the host's script puts it back.
+fn shared_modifiers(held: bool, active: &[(FormId, f64)], script: &std::collections::BTreeSet<FormId>, animated: impl Fn(FormId) -> bool) -> Vec<(u32, f32)> {
+    active.iter().filter(|(m, _)| held || (script.contains(m) && animated(*m))).map(|(m, t)| (m.0, *t as f32)).take(net::SCENE_MODS_MAX).collect()
+}
+
 /// A host's scene now: its scripts' locks, and its screen's modifiers while one is held.
 /// (A host holds nothing for another: `coop_host_locks` is clear.)
 pub(super) fn scene_view(g: &fnv_game::Game) -> SceneView {
     // Its scripts' locks only [design]: the host's own menus and the things it uses hold
     // the host alone. (On a host `coop_host_locks` is clear, so these are its own.)
     let locks = lock_bits(g.controls_locked());
-    // Held: every modifier on its screen; else those its scripts put there (the
-    // REPCONN launch's RepconLaunch, RepRocketLaunch and RepconSwoop flashes, with the
-    // players free), which the guests in the host's place show.
-    let mods = g.image_modifiers.iter().filter(|m| locks != 0 || g.script_image_modifiers.contains(&m.modifier)).map(|m| (m.modifier.0, m.elapsed as f32)).take(net::SCENE_MODS_MAX).collect();
+    // Held: every modifier on its screen; else those its scripts put there that end by
+    // themselves (the REPCONN launch's RepconLaunch, RepRocketLaunch and RepconSwoop
+    // flashes, with the players free), which the guests in the host's place show.
+    let active: Vec<(FormId, f64)> = g.image_modifiers.iter().map(|m| (m.modifier, m.elapsed)).collect();
+    let animated = |m: FormId| g.data.image_modifiers.get(&m).is_some_and(|d| is_brief(d.animatable, d.duration));
+    let mods = shared_modifiers(locks != 0, &active, &g.script_image_modifiers, animated);
     // Story gear is the progress side's (piece 3): none sent.
     let worn = Vec::new();
     let swaps = if locks == 0 { Vec::new() } else { scene_swaps(&g.texture_swaps) };
@@ -228,6 +255,29 @@ pub(crate) fn beside_slot(feet: [f32; 3], yaw: f32, slot: u8) -> [f32; 3] {
     [feet[0] + right.sin() * r - yaw.sin() * b, feet[1] + right.cos() * r - yaw.cos() * b, feet[2]]
 }
 
+/// The places beside the host for guest `slot`, in the order they are tried
+/// (`nvf_play::player::beside`, #9549): its own ([`beside_slot`]), then the other guests',
+/// and after the free ones those another player stands in (`others`, their feet) [design].
+pub(crate) fn beside_host(host: [f32; 3], yaw: f32, slot: u8, others: &[[f32; 3]]) -> Beside {
+    let slots = net::MAX_GUESTS as u8;
+    let own = slot.max(1);
+    let mut spots: Vec<[f32; 3]> = std::iter::once(own).chain((1..=slots).filter(|&k| k != own)).map(|k| beside_slot(host, yaw, k)).collect();
+    spots.sort_by_key(|&s| others.iter().any(|&o| in_body(s, o)));
+    Beside { host, spots }
+}
+
+/// Put this player's character beside the host in the place it is in already: on the first
+/// of `beside`'s places the host could walk to, else on the host's spot. Returns the feet;
+/// `None` (nothing moved) with no character, or the cell there not loaded.
+pub(super) fn step_beside(phys: &mut nvf_play::phys::PhysState, beside: &Beside) -> Option<[f32; 3]> {
+    if phys.player.is_none() || !phys.ready_at(beside.host) {
+        return None;
+    }
+    let to = beside::choose(phys, beside).feet();
+    phys.place_player(to, 60.0, 200.0);
+    Some(phys.player.as_ref().map_or(to, |c| c.feet))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn share_scene(
     mut coop: ResMut<Coop>,
@@ -239,6 +289,7 @@ pub(super) fn share_scene(
     mut travel: MessageWriter<TravelRequest>,
     solo: Option<Res<nvf_play::save::SoloBase>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    beside_trip: Option<ResMut<BesideHost>>,
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -329,11 +380,15 @@ pub(super) fn share_scene(
     let in_host = !on_slide && !scene_holds_view(held) && place_of(&loc) == host.place && in_body(player.feet, host.feet);
     s.in_host_since = if in_host { s.in_host_since.or(Some(now)) } else { None };
     if s.in_host_since.is_some_and(|t| now - t >= SETTLE) && !loads && coop.downed_at.is_none() {
-        let feet = beside_slot(host.feet, host.yaw, coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1));
-        if let Some(phys) = phys.as_deref_mut().filter(|p| p.player.is_some() && p.ready_at(feet)) {
+        let beside = coop.beside_host(host.place, host.feet, host.yaw);
+        // No free place beside it (a closet): left where it stands, and looked at again
+        // after the next [`SETTLE`].
+        let free = phys.as_deref_mut().filter(|p| p.player.is_some() && p.ready_at(host.feet)).map(|p| matches!(beside::choose(p, &beside), beside::Place::Spot(..)));
+        if free == Some(false) {
+            coop.scene.in_host_since = None;
+        }
+        if let Some(at) = phys.as_deref_mut().filter(|_| free == Some(true)).and_then(|p| step_beside(p, &beside)) {
             let was = player.feet;
-            phys.place_player(feet, 60.0, 200.0);
-            let at = phys.player.as_ref().map_or(feet, |c| c.feet);
             player.feet = at;
             player.placed = Some(at);
             coop.scene.in_host_since = None;
@@ -384,13 +439,18 @@ pub(super) fn share_scene(
     if place_of(&loc) != host.place || dx * dx + dy * dy <= NEAR * NEAR {
         return;
     }
-    let feet = beside_slot(host.feet, host.yaw, coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1));
+    let beside = coop.beside_host(host.place, host.feet, host.yaw);
+    let feet = beside.spots[0];
     let (world, interior) = match host.place {
         Place::Interior(c) => (None, Some(c)),
         Place::Exterior(w) => (Some(w), None),
     };
     info!("co-op: scene: beside the host at {:?} {feet:?}", host.place);
-    travel.write(TravelRequest(Travel { world, interior, feet, heading_deg: host.yaw.to_degrees(), pitch_deg: None }));
+    let to = Travel { world, interior, feet, heading_deg: host.yaw.to_degrees(), pitch_deg: None };
+    if let Some(mut trip) = beside_trip {
+        trip.ask(to, beside);
+    }
+    travel.write(TravelRequest(to));
     coop.last_leash = Some(now);
 }
 
@@ -642,6 +702,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_host_not_holding_shares_only_the_modifiers_that_end_by_themselves() {
+        use std::collections::BTreeSet;
+        let flash = FormId(0x0001_0001); // animated: ends by itself
+        let fade = FormId(0x0001_0002); // not animated: stays until removed
+        let own = FormId(0x0001_0003); // not a script's: the host's own screen
+        let active = [(flash, 0.5), (fade, 2.0), (own, 1.0)];
+        let script: BTreeSet<FormId> = [flash, fade].into();
+        let animated = |m: FormId| m == flash;
+        // A brief effect ends by itself soon; one that lingers 10 s or more, or never ends, is not.
+        assert!(is_brief(true, 0.4) && is_brief(true, 9.0));
+        assert!(!is_brief(true, 10.0) && !is_brief(true, 16.0) && !is_brief(false, 0.4));
+        // Nothing held: the animated script flash only; the permanent fade stays the host's.
+        assert_eq!(shared_modifiers(false, &active, &script, animated), vec![(flash.0, 0.5)]);
+        // Held: every modifier on the host's screen.
+        assert_eq!(shared_modifiers(true, &active, &script, animated), vec![(flash.0, 0.5), (fade.0, 2.0), (own.0, 1.0)]);
+    }
+
+    #[test]
     fn a_player_on_the_hosts_feet_stands_in_its_body() {
         let host = [2257.0, 2318.0, 7360.0];
         // Both new games start on one spot (Doc Mitchell's house).
@@ -762,6 +840,61 @@ mod tests {
         // Facing east, the right is south (-Y).
         let f = beside_slot([0.0, 0.0, 0.0], std::f32::consts::FRAC_PI_2, 1);
         assert!(f[0].abs() < 1e-3 && (f[1] + BESIDE).abs() < 1e-3);
+    }
+
+    /// #9549: a host in a corridor narrower than the step, with a room behind each wall or
+    /// nothing at all there. Every guest, whichever way the host looks, stands on the
+    /// corridor's floor; in a closet, on the host's spot.
+    #[test]
+    fn a_guest_joining_in_a_corridor_stays_inside_its_walls() {
+        const HALF: f32 = 50.0;
+        const { assert!(HALF < BESIDE) };
+        let host = [1000.0, 2000.0, 300.0];
+        let build = |floor_half: f32, closet: bool| {
+            let mut phys = nvf_play::phys::PhysState::default();
+            phys.space = nvf_play::phys::cells::Space::Interior(7);
+            phys.cells.insert(nvf_play::phys::cells::PhysCell::Interior(7), Default::default());
+            let mut id = 0x100;
+            let mut add = |x: f32, y: f32, z: f32, half: [f32; 3]| {
+                assert!(phys.world.add_static_box(id, [host[0] + x, host[1] + y, host[2] + z], half));
+                id += 1;
+            };
+            add(0.0, 0.0, -10.0, [floor_half, 1000.0, 10.0]);
+            for side in [-1.0, 1.0] {
+                add(side * (HALF + 2.0), 0.0, 100.0, [2.0, 1000.0, 100.0]);
+                if closet {
+                    add(0.0, side * (HALF + 2.0), 100.0, [HALF, 2.0, 100.0]);
+                }
+            }
+            phys.place_player(host, 60.0, 200.0);
+            phys
+        };
+        for floor_half in [HALF + 4.0, 1000.0] {
+            for slot in 1..=net::MAX_GUESTS as u8 {
+                for turn in 0..16 {
+                    let yaw = turn as f32 * std::f32::consts::TAU / 16.0;
+                    let beside = beside_host(host, yaw, slot, &[]);
+                    let what = format!("guest place {slot}, heading {:.0}, floor {floor_half}", yaw.to_degrees());
+                    let at = step_beside(&mut build(floor_half, false), &beside).expect("put there");
+                    assert!((at[0] - host[0]).abs() < HALF && (at[2] - host[2]).abs() < 2.0, "{what}: {at:?}");
+                    assert!(!in_body(at, host), "{what}: a corridor has room beside the host: {at:?}");
+                    let at = step_beside(&mut build(floor_half, true), &beside).expect("put there");
+                    assert!((at[0] - host[0]).hypot(at[1] - host[1]) < 0.1 && (at[2] - host[2]).abs() < 2.0, "{what}, closet: {at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_guests_own_place_is_tried_first_and_a_taken_one_last() {
+        let host = [0.0, 0.0, 0.0];
+        let own = |slot, others: &[[f32; 3]]| beside_host(host, 0.0, slot, others).spots;
+        for slot in 1..=net::MAX_GUESTS as u8 {
+            let spots = own(slot, &[]);
+            assert_eq!((spots.len(), spots[0]), (net::MAX_GUESTS, beside_slot(host, 0.0, slot)));
+        }
+        let taken = beside_slot(host, 0.0, 2);
+        assert_eq!(own(2, &[taken]).last(), Some(&taken));
     }
 
     #[test]

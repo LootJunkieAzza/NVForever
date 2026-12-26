@@ -81,7 +81,7 @@ record in any master (§5.1).
   120 s, or 240 s with a HasPerk condition, and Sneak +100 [observed]) change their actor
   value as a Value Modifier does: with Recover, a modifier while the effect lasts
   [hypothesis: the archetype names the actor value Chameleon]. Detection reads it: a
-  target whose Invisibility or Chameleon is 1 or more is seen × fSneakStealthboyMult
+  target whose Invisibility or Chameleon is 1 or more has no visual term
   (docs/design/detection.md). The player's body is drawn refracting meanwhile, a bent,
   shimmering outline of what lies behind it [hypothesis, `stealth_field.rs`,
   refraction.md §5].
@@ -127,10 +127,12 @@ The ActorValue page's three pools (actor-values.md §1) [documented: ActorValue]
     [hypothesis]. Cast once it acts at once. A stage change swaps the rate in the frame
     [observed: obs284_rad_child_regen]; a perk added or lost is noticed within a second
     (0.3 to 0.9 s [observed: obs284_rad_child_regen, obs284_stage250]), here at the next
-    condition check (§13). A wait gives the seconds its hours stand for (§6)
-    [hypothesis: observer check 3471-rad-child-regeneration-rate, still open for the Wait
-    menu; moving `GameHour` or `TimeScale` gave nothing extra [observed:
-    obs284_rad_child_regen]]. A game saved before
+    condition check (§13). An hour in the Wait menu gives the seconds it stands for (§6),
+    120: 240 Health at 2 a second (rads 250, twice) and 480 at 4 (rads 450), exactly, all
+    of it in the reading in which the menu closes, and never past the maximum [observed:
+    `p64a_rad_child_wait_3471`, 2026-12-26, TimeScale 30, #3471]. Moving `GameHour` or
+    `TimeScale` by script gives nothing extra [observed:
+    obs284_rad_child_regen]. A game saved before
     2026-11-23 holds it as a single restoration, which a load turns into the rate.
   - Left acting once, for want of evidence that they repeat [hypothesis]: "Restore Health"
     (without the flag) in `GhoulRadHeal` (10, with the subject in radiation), Lonesome
@@ -342,8 +344,9 @@ at dispel. Only survival agrees across all reports.
 [design] Remove the full bonus. Only if native Health crosses from positive to **zero
 or less**, reduce stored damage just enough to retain 1 HP, never more than the actor
 had or more than the remaining pools support. Damage is stored as a positive magnitude.
-For A this gives **1 HP / 99 damage, not 16 / 84**. Keep the same bounded fallback;
-there is no separate override or Endurance rule. Do not adjust damage for positive
+For A the Health-only fallback gives **1 HP / 99 damage, not 16 / 84**.
+[Timed Health/Endurance settlement](aid-endurance-release.md) describes the separate
+eligible Endurance release and joint cases. Do not adjust this fallback for positive
 results (including fractions), dead or knocked-out actors,
 already nonpositive Health or a guest's substituted Health. Commit the adjustment and
 release together before notifying value handlers. No residual bonus, separate healing
@@ -375,6 +378,22 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   2026-11-01 the product was kept whole.
 - A new character (Medicine 15) heals 30 × 1.3 = 39 with a Stimpak, and 6 × 6 = 36 with
   the Hardcore one.
+- **An ingestible cast by a script (`CastImmediateOnSelf`) gets the potency and the perk
+  factors (§10) of a use** [observed: capture
+  `p50b_script_stimpak_9784`, save nvfgsout, Lonesome Road loaded, health 100 of 1000,
+  2026-12-24, #9784]. The health gained, the same in both of two rounds and there in full at
+  the first sample after:
+
+  | | Medicine 117 | Medicine 17 | Medicine 117, Better Healing |
+  |---|---|---|---|
+  | `EquipItem` of the Stimpak (a use) | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of the Stimpak | 90 | 40 | 108 |
+  | `CastImmediateOnSelf` of `NVDLC04AutoInjectStimpak` | 90 | 40 | 108 |
+
+  (`SetAV Medicine` 100 and 0 read 117 and 17 with this save's bonuses.) 90 to 40
+  is the potency factor's 3 to 1.34 (Medicine 100 and 17), the heal rounded down, so the
+  skill counts no further than 100. The cast makes no addiction roll [hypothesis: not tried in the original]. A spell cast that way keeps its
+  magnitudes [hypothesis].
 
 ## 5. Usage, addiction and withdrawal
 
@@ -440,6 +459,17 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   [observed], so RemoveSpell (scripts.md §7.6) does it.
 - The Cure Addiction archetype (31) removes every addiction of the target [hypothesis
   from its name]; no aid item of the masters uses it [observed].
+- `Dispel` of an addiction takes it off as RemoveSpell does: its effects end, it leaves the
+  spell list and the Pip-Boy, and its withdrawal does not come back (#9321) [observed 2026-12-26:
+  `p61i_addiction_dispelled_9321`, `p61j_dispelled_addiction_loaded_9321`: a Jet addiction
+  ended at once by Dispel or RemoveSpell, off the Pip-Boy too, and still gone after a save
+  and load]. Tale of Two Wastelands' doctors cure with a script function that only calls
+  `player.Dispel` on each addiction of a form list [observed: SCPT 0x0C01CA02's source,
+  its load order's numbering]. Until #9321 Dispel left addictions alone. DispelAllSpells
+  still does [observed: the first job], as it does abilities [hypothesis]. Dispel of a
+  radiation sickness ended its Endurance loss for the 8 s watched, and the loss was not back
+  after rads went to 0 and to 250 again; IsSpellTarget went on reading 1 while the rads stayed
+  [observed: `p61f_karma_addiction`].
 
 ## 6. Effect timers
 
@@ -448,9 +478,11 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   Cateye's 120 s].
 - **Waiting and sleeping advance them**: each hour that passes in the Sleep / Wait menu
   counts as the seconds of play in which an hour passes at the TimeScale, 3600 / 30 =
-  120 s (`Game::pass_hours`) [hypothesis: the game's help says "waiting, sleeping, and
+  120 s (`Game::pass_hours`) [observed for a regeneration over an hour waited, §3:
+  `p64a_rad_child_wait_3471`, #3471; for other effects, and for sleeping, hypothesis: the
+  game's help says "waiting, sleeping, and
   Fast Travel will also affect your needs" (HelpHardcoreNeeds, observed in
-  FalloutNV.esm); that effects go with them, and at the TimeScale's pace, is ours].
+  FalloutNV.esm)].
   Buffout (240 s) wears off in the second hour waited; the usage monitors (108,000 s)
   last 900 hours waited. Each effect runs one ScriptEffectUpdate with the hour's
   seconds, a value changed by the second changes by the seconds of its duration left
@@ -695,8 +727,11 @@ Rules (`crates/fnv-game/src/needs.rs`):
 - Only the player has needs [design].
 - The HUD's words H20, FOD and SLP show each need's stage (hud.md §13; words
   [observed: hud.md §14.2]).
-- Not done: the refusal of a wait or sleep that would kill; the messages
-  `sDehydrationIncrease` and the like (the log says the stage instead).
+- A dehydration or sleep-deprivation stage changing shows the masters'
+  `sDehydrationIncrease` / `Decrease` / `NotSick` (and the `sSleepDeprevation…` set) in the
+  corner (`Game` need stages, `crates/fnv-game/src/needs.rs`; which change says which is a
+  hypothesis, observer check 194); the Disable Needs Messages tweak keeps them off.
+- Not done: the refusal of a wait or sleep that would kill.
 
 ## 12. Carry weight
 
@@ -866,6 +901,12 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
   Radiation Consumed as the use does (§10) [design: the card says what the value will
   do; a player read the earlier "Rads -10" on a Nuka-Cola as rads taken away, report
   R-8E5EREHW, #6599; hypothesis: the original's card is not captured for these].
+- A Limb Condition effect (§3: the Doctor's Bag, Hydra), which restores every limb and
+  names no actor value, is one line of its own, "Limbs +N" (`fnv_game::item_text::ALL_LIMBS`,
+  `ALL_LIMBS_LABEL`) [hypothesis: the original's text is not captured, observer check
+  9272-doctors-bag-effect-text; the label is our own words: no game data was at hand to
+  look for a setting or shown text of the masters naming every limb]. Before #9272 the
+  card wrote the first limb's short name, "Head +54" [observed: player report, #9272].
 - Without the scripts' game the record's effects are listed as before (no conditions),
   with the same signs.
 

@@ -36,7 +36,7 @@ use fnv_game::ai::SandboxPhase;
 use fnv_game::game::Game;
 use fnv_game::package::{furniture, type_flags, PackageDef};
 use fnv_nav::graph::NONE;
-use fnv_nav::{NavGraph, Place};
+use fnv_nav::{NavGraph, PathParams, Place};
 use fnv_sim::{FormId, settings::{Setting, builtin_default}};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -157,6 +157,15 @@ enum Until {
     Day(f32),
 }
 
+impl Until {
+    fn due(self, game: &Game) -> bool {
+        match self {
+            Self::Time(t) => game.time >= t,
+            Self::Day(d) => game.world.calendar().map_or(true, |c| c.days_passed >= d),
+        }
+    }
+}
+
 /// A behaviour chosen and what it takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
@@ -166,6 +175,12 @@ pub struct Choice {
     /// The way to face there (an idle marker's).
     pub heading: Option<f32>,
     until: Until,
+}
+
+impl Choice {
+    pub(crate) fn missed_schedule(&self, game: &Game) -> bool {
+        matches!(self.until, Until::Day(_)) && self.until.due(game)
+    }
 }
 
 /// A small deterministic generator (SplitMix64): a sandbox must not disturb the script
@@ -223,6 +238,14 @@ struct FailedObject {
     stage: usize,
 }
 
+/// How much room an actor's body wants where it wanders to: its clearance, and what its
+/// paths may cross ([`Sandbox::set_body`]).
+#[derive(Debug, Clone)]
+pub struct BodyRoom {
+    pub radius: f32,
+    pub params: PathParams,
+}
+
 pub struct Sandbox {
     pub allowed: Allowed,
     centre: Place,
@@ -261,6 +284,8 @@ pub struct Sandbox {
     /// Wander spots are random points of the navmesh within the radius, not triangle
     /// centres ([`Sandbox::guard`]).
     points: bool,
+    /// The room the actor's body wants at a wander spot ([`Sandbox::set_body`]). Not saved.
+    body: Option<BodyRoom>,
     /// Choices made in a meal window with no free seat, so no meal (#2011): for reports
     /// and smoke tests. Not saved.
     seatless_meals: u32,
@@ -278,7 +303,7 @@ pub struct Schedule {
 }
 
 fn setting(game: &Game, name: &str, default: f32) -> f32 {
-    game.world.forms.setting_f32(name).unwrap_or(default)
+    game.world.setting_f32(name).unwrap_or(default)
 }
 
 fn sandbox_default(name: &str) -> f64 {
@@ -348,6 +373,21 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     hdist(a, b).hypot(a[2] - b[2])
 }
 
+/// An object of a sandbox's area: the reference, its position and its heading.
+type Object = (FormId, [f32; 3], f32);
+
+/// The triangles of `spots` (not empty) with room for `body` round their centre, else the
+/// one with the most.
+fn roomy(nav: &NavGraph, spots: Vec<u32>, body: &BodyRoom) -> Vec<u32> {
+    let rooms: Vec<f32> = spots.iter().map(|&t| nav.room_at(t, nav.centre(t), body.radius, &body.params)).collect();
+    let most = rooms.iter().copied().fold(0.0, f32::max);
+    if most < body.radius {
+        let best = rooms.iter().position(|r| *r == most).unwrap_or(0);
+        return vec![spots[best]];
+    }
+    spots.into_iter().zip(rooms).filter(|(_, r)| *r >= body.radius).map(|(t, _)| t).collect()
+}
+
 impl Sandbox {
     /// The sandbox of `actor` under `def`, starting at `at` (where the actor arrived).
     pub fn start(game: &Game, actor: FormId, package: FormId, def: &PackageDef, goal: &Goal, at: Place) -> Sandbox {
@@ -379,6 +419,7 @@ impl Sandbox {
             interrupted: false,
             chosen_at: 0.0,
             points: false,
+            body: None,
             seatless_meals: 0,
         };
         s.roll(game);
@@ -444,10 +485,20 @@ impl Sandbox {
 
     /// Whether the behaviour in hand is over.
     pub fn due(&self, game: &Game) -> bool {
-        match self.until {
-            Until::Time(t) => game.time >= t,
-            Until::Day(d) => game.world.calendar().map_or(true, |c| c.days_passed >= d),
-        }
+        self.until.due(game)
+    }
+
+    /// The body the next wander spots are for: they keep its radius off the edge of the
+    /// navmesh ([`Sandbox::wander_spot`]). `None`: any spot of the navmesh, as for people.
+    pub fn set_body(&mut self, body: Option<BodyRoom>) {
+        self.body = body;
+    }
+
+    /// The room at `at` and the radius the actor's body wants there, for the log; `None`
+    /// without a body or off the navmesh.
+    pub(crate) fn room_for_body(&self, nav: &NavGraph, at: Place) -> Option<(f32, f32)> {
+        let b = self.body.as_ref()?;
+        Some((nav.room_at(nav.locate(at.space, at.pos, 64.0)?, at.pos, b.radius, &b.params), b.radius))
     }
 
     /// Give up the current choice when another behaviour takes control [design].
@@ -484,34 +535,50 @@ impl Sandbox {
     /// flagged Ignored By Sandbox (XIBS: Nipton's captives' restraint markers, #7351;
     /// `fnv_sim::refs::PlacedRef::ignored_by_sandbox`). None while the actor is in another
     /// space than the area's: the area's coordinates mean nothing there (#5543).
-    fn objects(&self, game: &Game, held: &Held, eligibility: &Eligibility, at: Place) -> Vec<(FormId, [f32; 3], f32)> {
+    /// Second: the pieces of furniture that would have been objects but for XIBS, so the
+    /// log can say why the actor never looked at them (#8893).
+    fn objects(&self, game: &Game, held: &Held, eligibility: &Eligibility, at: Place) -> (Vec<Object>, Vec<FormId>) {
         if at.space != self.centre.space {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let refs = game.world.placed;
         let cells: Vec<FormId> = if self.radius.is_infinite() {
             // The whole cell: the centre's own, as before #5543.
-            let Some(cell) = goal::cell_of_place(refs, &self.centre) else { return Vec::new() };
+            let Some(cell) = goal::cell_of_place(refs, &self.centre) else { return (Vec::new(), Vec::new()) };
             refs.by_cell.get(&cell).into_iter().flatten().copied().collect()
         } else {
             crate::errand::cells_around(game, self.centre, self.radius)
         };
-        cells
+        let mut ignored = Vec::new();
+        let objects = cells
             .into_iter()
             .filter(|r| self.failed_objects.get(r).is_none_or(|f| game.time >= f.retry_at) && held.open(game, eligibility, *r))
             .filter_map(|r| {
                 let p = refs.get(r)?;
-                if p.ignored_by_sandbox {
+                let near = self.radius.is_infinite() || hdist(p.pos, self.centre.pos) <= self.radius;
+                if !(near && goal::on_reachable_floor(self.radius, p.pos[2] - at.pos[2]) && game.present(r)) {
                     return None;
                 }
-                let near = self.radius.is_infinite() || hdist(p.pos, self.centre.pos) <= self.radius;
-                (near && goal::on_reachable_floor(self.radius, p.pos[2] - at.pos[2]) && game.present(r)).then_some((r, p.pos, p.rot[2]))
+                if p.ignored_by_sandbox {
+                    if game.data.furniture.contains_key(&p.base) {
+                        ignored.push(r);
+                    }
+                    return None;
+                }
+                Some((r, p.pos, p.rot[2]))
             })
-            .collect()
+            .collect();
+        (objects, ignored)
     }
 
     /// A spot of the navmesh to wander to: a triangle of the actor's walkable area
     /// within the radius, picked at random.
+    ///
+    /// For a body whose size is given ([`Sandbox::set_body`]) only the triangles whose
+    /// centre is its radius away from the edge of the navmesh count, and with none the one
+    /// with the most room: a path keeps its corners clear of the outline but ends at the
+    /// spot itself, so a wide creature came to rest with its body in the furniture or wall
+    /// beside a sliver of navmesh [design, #9931: Wadsworth in the Megaton house].
     fn wander_spot(&mut self, nav: &NavGraph, at: Place) -> Option<Place> {
         // In another space the centre's coordinates name no spot there (#5543).
         if at.space != self.centre.space {
@@ -541,7 +608,8 @@ impl Sandbox {
                 let (x, y) = (centre[0] + out * turn.cos(), centre[1] + out * turn.sin());
                 let Some(t) = nav.locate(at.space, [x, y, centre[2]], 256.0) else { continue };
                 let pos = [x, y, nav.height_on(t, x, y)];
-                if nav.area[t as usize] == area && level(pos) && hdist(pos, at.pos) > step {
+                let fits = self.body.as_ref().is_none_or(|b| nav.room_at(t, pos, b.radius, &b.params) >= b.radius);
+                if nav.area[t as usize] == area && level(pos) && hdist(pos, at.pos) > step && fits {
                     return Some(Place { space: at.space, pos });
                 }
             }
@@ -558,6 +626,10 @@ impl Sandbox {
         if spots.is_empty() {
             return None;
         }
+        let spots = match &self.body {
+            Some(b) => roomy(nav, spots, b),
+            None => spots,
+        };
         let pick = spots[((self.rng.next() * spots.len() as f32) as usize).min(spots.len() - 1)];
         Some(Place { space: at.space, pos: nav.centre(pick) })
     }
@@ -579,14 +651,35 @@ impl Sandbox {
     /// Choose what to do next, standing at `at`.
     /// `held`: what others hold ([`crate::Ai::held`]).
     pub fn next(&mut self, game: &Game, nav: &NavGraph, held: &Held, actor: FormId, at: Place, eligibility: &mut Eligibility) -> Choice {
+        self.choose(game, nav, held, actor, at, eligibility, false).expect("an ordinary sandbox can always stand")
+    }
+
+    /// During Wait, only the calendar advances. Keep an unexpired sleep or meal
+    /// and choose only scheduled activities against the new hour.
+    pub(crate) fn during_wait(&mut self, game: &Game, nav: &NavGraph, held: &Held, actor: FormId, at: Place, eligibility: &mut Eligibility) -> Option<Choice> {
+        if (!self.allowed.sleeping && !self.allowed.eating)
+            || (matches!(self.until, Until::Day(_)) && !self.due(game))
+        {
+            return None;
+        }
+        let choice = self.choose(game, nav, held, actor, at, eligibility, true)?;
         self.interrupted = false;
+        Some(choice)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn choose(&mut self, game: &Game, nav: &NavGraph, held: &Held, actor: FormId, at: Place, eligibility: &mut Eligibility, scheduled_only: bool) -> Option<Choice> {
+        if !scheduled_only {
+            self.interrupted = false;
+            self.chosen_at = game.time;
+        }
         self.roll(game);
-        self.chosen_at = game.time;
         let cal = game.world.calendar().ok();
         let (hour, days) = cal.map_or((12.0, 0.0), |c| (c.hour, c.days_passed));
         let data = game.data;
         let refs = game.world.placed;
-        let objects = self.objects(game, held, eligibility, at);
+        let (objects, ignored) = self.objects(game, held, eligibility, at);
+        eligibility.note_ignored_by_sandbox(actor, ignored);
         // Of the seats and beds only: the idle markers are in the same list.
         let excluded = eligibility.excluded_casual(game, actor, objects.iter().map(|o| o.0));
         let flags = |r: FormId| refs.get(r).filter(|_| !excluded.contains(&r)).and_then(|p| data.furniture.get(&p.base)).copied();
@@ -603,7 +696,7 @@ impl Sandbox {
         if self.allowed.sleeping {
             let bed = nearest(furniture::SLEEP, &|r| crate::furniture::may_sleep_in(game, actor, r));
             if let (Some(left), Some(bed)) = (Self::left(self.sleep.0, self.sleep.1, hour), bed) {
-                return Choice { doing: Doing::Sleeping(bed.0), target: place(bed.1), heading: None, until: Until::Day(days + left / 24.0) };
+                return Some(Choice { doing: Doing::Sleeping(bed.0), target: place(bed.1), heading: None, until: Until::Day(days + left / 24.0) });
             }
         }
         // Mealtimes: on a seat, and only when one is free. With none (no seat in the area,
@@ -615,10 +708,17 @@ impl Sandbox {
         if self.allowed.eating {
             if let Some(left) = self.meals.iter().find_map(|&(start, hours)| Self::left(start, hours, hour)) {
                 if let Some(seat) = nearest(furniture::SIT, &|_| true).filter(|_| self.allowed.furniture) {
-                    return Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) };
+                    return Some(Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) });
                 }
-                self.seatless_meals += 1;
+                if !scheduled_only {
+                    self.seatless_meals += 1;
+                }
             }
+        }
+        if scheduled_only {
+            return matches!(self.until, Until::Day(_)).then_some(Choice {
+                doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time),
+            });
         }
         // [design, #1505, #2715] Candidates per kind, without
         // the object just used, unless it is the only one open and the actor has done
@@ -628,7 +728,7 @@ impl Sandbox {
         // Not a marker whose idles are all another skeleton's (`marker_fits`): a person
         // left at a robot's marker played the protectron's clips (#1660).
         let skeleton = std::cell::OnceCell::new();
-        let fits = |base: FormId| marker_fits(game, skeleton.get_or_init(|| fnv_game::nvse_nx::skeleton_model(game, actor)), base);
+        let fits = |base: FormId| marker_fits(game, skeleton.get_or_init(|| fnv_game::live_reads::skeleton_model(game, actor)), base);
         let markers: Vec<&(FormId, [f32; 3], f32)> =
             objects.iter().filter(|o| refs.get(o.0).is_some_and(|p| data.idle_markers.contains_key(&p.base) && fits(p.base))).collect();
         let another = (self.allowed.furniture && seats.iter().any(fresh)) || (self.allowed.idle_markers && markers.iter().any(fresh));
@@ -664,7 +764,7 @@ impl Sandbox {
         let total: f32 = w.iter().sum();
         if total <= 0.0 {
             let seconds = if self.points { 10.0 } else { self.rescan_delay(game) };
-            return Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + seconds) };
+            return Some(Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + seconds) });
         }
         let mut roll = self.rng.next() * total;
         let kind = (0..3).find(|k| {
@@ -690,7 +790,7 @@ impl Sandbox {
                 })
                 .unwrap_or(&list[list.len() - 1])
         };
-        match kind {
+        Some(match kind {
             FURNITURE => {
                 let o = pick(&seats);
                 let seconds = (45.0 + 120.0 * f64::from(1.0 - e)) * ActivityTuning::Furniture.duration_scale(game, sample);
@@ -712,10 +812,15 @@ impl Sandbox {
                 };
                 Choice { doing: Doing::Wandering, target: spot, heading: None, until: Until::Time(game.time + seconds) }
             }
-        }
+        })
     }
 
-    /// The behaviour of `choice` begins now (the actor is at its place).
+    /// Whether it is on its way to a spot of the area it chose only to wander to: any other
+    /// spot would do as well, unlike the place of an object.
+    pub fn walks_to_wander(&self) -> bool {
+        self.pending.as_ref().is_some_and(|c| c.doing == Doing::Wandering && c.target.is_some())
+    }
+
     /// What the actor does, as GetCurrentAIProcedure reads it (`fnv_game::ai::SandboxPhase`;
     /// the codes, docs/spec-notes/packages.md §4, procedure codes): up from furniture until the next
     /// thing begins; walking to a spot of the area as wandering, to something to use as
@@ -739,6 +844,7 @@ impl Sandbox {
         }
     }
 
+    /// The behaviour of `choice` begins now (the actor is at its place).
     pub(crate) fn begin(&mut self, game: &Game, choice: &Choice) {
         self.pending = None;
         self.got_up = false;
@@ -859,7 +965,7 @@ mod game_settings_tests {
         let refs = RefTable::default();
         let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(),
             &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
-        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+        let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
         let mut sandbox = Sandbox::start(&game, ACTOR, FormId(0x802), &PackageDef::default(), &Goal::Inside { space: AT.space, at: AT }, AT);
         test(&mut game, &mut sandbox);
     }

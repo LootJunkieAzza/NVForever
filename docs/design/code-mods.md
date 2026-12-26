@@ -111,9 +111,16 @@ packager reports what it left out. The existing size and file limits and path
 rules apply to the whole package, and an over-limit package stops with the
 largest files named.
 
-[design, #8191] `fnvtool codemod package` also makes no ZIP when a packed file
-has the content (size, then SHA-256) of a file in an official game or add-on
-archive, and lists every such file; empty files are ignored and there is no
+[design, #8191, #8661] `fnvtool codemod package` also makes no ZIP when a packed
+file has the content (size, then SHA-256) of a file in an official game or add-on
+archive, of one of those archives whole (a renamed `Update.bsa`), or of one of the
+game's own loose files, and lists every such file. The loose files are a fixed set
+looked for in the install: the official masters by name, `Video\FNVIntro.bik`,
+`Shaders\*.sdp` and the `.mp3` files under `Music\` and `Sound\songs\`
+[observed: docs/spec-notes/layer0-install.md, bink-films.md]; nothing else in
+`Data` is compared, so most loose mods never cause a refusal (an `.mp3` a modder
+added under those two music folders is compared too). Files under 128 bytes are
+not compared, so a short file of the mod's own cannot match by chance; there is no
 override. `codemod check --game-files` does the same over a folder, and the
 source template passes it at release time. Without a game it reports that game
 files were not checked. The launcher does not check downloads.
@@ -155,7 +162,9 @@ motion-workers = 1                     # API 0.4 motion instances (code-mods-0.4
   second the accepted permission list. An installed package needs both an enabled
   entry and approval of its current permissions in `codemods.ini`. A missing or
   unreadable file leaves installed packages off. The launcher reads the same file and
-  turns a mod off there when it installs, updates, rolls back or removes it. The explicit developer
+  writes it: on and off with the mods needed (#8187, launcher.md, **Code Mods**), off when it
+  installs or removes a mod, and kept as it was over an update or rollback unless the new
+  version asks for more or needs a mod that is not on. The explicit developer
   `--codemod` override still applies.
 - [design, M3b] On/off choices apply when the next game session starts through Load or
   New Game. Editing an enabled mod's config in an existing session updates the running
@@ -422,8 +431,18 @@ interface forms {
 }
 ```
 
+API 0.4 adds `forms-v04` (`game.read`) with one call, `apparel(form)`, for an ARMO form
+[design, #10036]: DT, DR, body slots, full condition, and the actor values that its Apparel
+enchantment holds changed while the piece is worn. It answers with the figures the game
+uses now, script changes of this session included. A bonus is an effect that the engine
+applies as a modifier for as long as it lasts (`Game::apparel_bonuses`, the rule of
+`Game::sync_worn`; aid-items.md §2): a Recover effect, negative when it is Detrimental. An
+effect with conditions is marked `conditional`, and one that restores, damages or runs a
+script is left out.
+
 Writing to base forms (weapon damage and the like) waits for the extender form family
-(extender-compat §7 Phase 3), and is exposed through `script.call` until then.
+(extender-compat §7 Phase 3). `script.call` does not reach the extenders' own setters for
+them (§8.5), leveled lists excepted.
 
 ### 8.4 `refs`, `actors`, `inventory`, `quests`, `globals`
 
@@ -520,9 +539,28 @@ interface script {
 }
 ```
 
-`script.call` gives a code mod the whole function library at once: vanilla, the
-extenders as they are built, and other code mods' functions. The typed interfaces above
-are the fast and convenient path for the common verbs. `call` is the complete one.
+`script.call` reaches vanilla's gameplay functions, other code mods' functions and the
+extender functions listed here. It does not reach the rest of the extender library
+(xNVSE, JIP LN, JohnnyGuitar), which a plugin's scripts can call: a name outside the list
+answers `not-found`, "unknown gameplay function". The typed interfaces above are the fast
+and convenient path for the common verbs.
+
+Extender functions that `script.call` reaches [design; the test
+`script_call_reaches_the_extender_functions_that_the_design_lists` holds this table to
+the code]:
+
+<!-- script-call-extenders: begin -->
+| Family | Functions |
+| --- | --- |
+| Pip-Boy | `TogglePipBoy` |
+| Actor queries | `GetPlayerGrabbedRef`, `GetPackageTarget`, `RemoveMerchantContainer` |
+| Faction reactions | `GetFactionReaction`, `ModFactionReaction` |
+| References | `GetFirstRef`, `GetFirstRefInCell`, `GetNextRef`, `GetNumRefs`, `GetNumRefsInCell`, `GetRefs`, `GetRefsInCell`, `GetParentWorldspace`, `IsPersistent`, `GetOwner` |
+| Leveled lists | `AddNPCToLeveledList`, `AddCreatureToLeveledList`, `GetNumLevItems`, `GetNthLevItem`, `GetNthLevItemCount`, `GetNthLevItemLevel`, `GetLevItemIndexByLevel`, `GetLevItemIndexByForm`, `LeveledListHasFormDeep`, `GetChanceNone`, `SetChanceNone`, `SetChanceNoneGlobal`, `GetLeveledListFlags`, `SetLeveledListFlags`, `LeveledListAddForm`, `LeveledListRemoveForm`, `RemoveFormFromLeveledList`, `LeveledListReplaceForm`, `LeveledListClear`, `RemoveNthLevItem`, `SetNthLevItem`, `SetNthLevItemCount`, `SetNthLevItemLevel` |
+<!-- script-call-extenders: end -->
+
+The gate is `Game::invoke_gameplay_extender`: the unrestricted dispatcher also has disk
+and script-loading commands. Which more to let through is an open question (#10036).
 
 ### 8.6 `events`
 
@@ -717,6 +755,28 @@ chains). When the armor is attached, the engine adds them under their parent bon
 so the mesh can skin to them. Whether `engine/nvf-assets/src/actor.rs` already does this
 is unchecked [hypothesis: probably not]. It is a prerequisite of the visual tier (phase M4).
 
+**The held weapon's nodes [design] (#8910).** The weapon in the player's hand is a model of
+its own, hung under the rig's `Weapon` bone; its clips move its nodes by name (`##Slide`,
+`##Clip`, `##Hammer`, `##Crank`: the Animator's extra nodes, animation.md §9.8). Each
+player rig's skeleton carries them too, the way worn parts' extra bones are carried:
+`bone-names` lists them after the skeleton's own bones and any worn part's, `bone` finds
+them by name (a name the skeleton already has still means the skeleton's bone), and
+`parent` leads from the model's top node to an unnamed holder bone (it stands for the
+model's root, whose own transform is left out, #9461) and from there to `Weapon`, so `world-transform` and `local-transform`
+read them like any bone. The model's unnamed nodes are there too, to keep the chain
+whole, but are found only through `parent`. `set-local-override` and `clear-override`
+work on them as on any bone: the clips still write the node each frame and the override
+is laid over that pose. When the weapon changes, the old model's nodes leave the
+skeleton, their indices are retired (a mod holding one gets nothing back, as for a
+removed outfit's bones, and its override goes), and the new model's nodes take new
+indices: look them up by name again after a weapon change. No WIT changed for this, so
+every API line (`0.1` on) sees it. `skeleton-of(PLAYER)` reads the third-person rig in
+both views (§8.11 is unchanged there); the first-person rig's skeleton carries its own
+weapon's nodes in the same way, for when a mod is given that rig. The `0.4` motion tier
+reads the same skeleton, so its skeleton of the player lists them too, its skeleton id
+changes with the weapon, and an upper-body or whole claim covers them as it covers any
+other name.
+
 ### 8.12 The guest world
 
 ```wit
@@ -848,6 +908,13 @@ another reload. The console lists time from the last completed script frame.
   (`fnv_codemod::API_VERSIONS`); a line is dropped only after the release notes of the
   release before say so. A mod's own `version` is its author's business (semver is
   suggested, §4.3).
+- **A needed mod's version rule, in words [design]** (#8692). The launcher's Code Mods page
+  never shows a rule such as `^0.2` or `>=1.0` to players; it names the `0.n` line the rule
+  stays inside: `^0.2` is "any 0.2 release", `^0.2.3` "0.2.3 or a later 0.2 release",
+  `^0.0.3` "exactly 0.0.3", `>=0.2` "0.2 or later", `*` shows no version. A rule on a version
+  above 0 names the whole major it allows (`^1.2` is "1.2 or a later 1.x release"). A rule with
+  no plain form (`<0.3`, a pre-release, several joined by commas) is shown as written; in
+  a mod's details the rule itself is the tooltip. `crates/nvf-launcher/src/codemods/version.rs` `in_words`.
 - **Deliberate `0.1` + `0.2` compatibility window [design].** The host accepts both
   `api = "0.1"` and `api = "0.2"` for `runtime = "wasm"`, `runtime = "luau"`, and
   `runtime = "script-host"`.

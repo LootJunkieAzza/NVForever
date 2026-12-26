@@ -74,7 +74,7 @@ ID), without allocating a slot. Full and banned remain separate outcomes.
 ## Off by default
 
 - The Co-op switch (`nvf_play::lobby::CoopSwitch`) is a row of the settings page, `coop`
-  (Gameplay, Co-op), so it is kept in the settings file; it is off in a new home.
+  (the Co-op tab), so it is kept in the settings file; it is off in a new home.
 - While it is off:
   - the main menu hides Join Lobby (it takes no room in the column);
   - the pause menu hides its Co-op entry;
@@ -146,8 +146,79 @@ All of it is sans-IO and tested on its own:
 - Rate buckets are capped at `guard::BUCKETS_MAX`.
 - Every list on the wire has a decode bound.
 
+## The sneak lane (#8176)
+
+[design] An optional kind-32 lane, feature 8176 revision 1 (`features/coop-sneak.wire`,
+`nvf_coop::sneak`): the host's actors' knowledge of one guest's player, from the host to
+that guest alone (`Session::send_sneak`), so the guest's sneak word and sneak attacks follow
+the host's detection (docs/design/detection.md §12).
+
+- Body: `seq` (u16, wrapping), `fighting` and `searching` (u32 references, 0: none), a u8
+  count and that many u32 references, the actors with the guest in their Detected band, at
+  most `sneak::DETECTORS_MAX` (64); a body whose length does not match its count, or a
+  count past the bound, does not parse.
+- Sent every `sneak::EVERY` (250 ms), once, never resent: the newest wins. A guest takes a
+  view only when its number is newer than the last taken (`sneak::Receiver`; after 5 s of
+  silence, any), and the waiting event is replaced by a newer one.
+- Host only: the guard drops a guest's as `HostOnly` and counts it. Sent and taken only
+  where both sides selected the lane; a guest of a host without it goes by its own rule.
+
 ## Writes
 
 - Co-op writes through `fnv_install::guard_write` first, in the home (`fnv_install::EngineHome`):
   the switch is kept by the settings page with the other rows, and a later part writes the
   lobby's code for the host to copy.
+
+## Optional join diagnostics (`#7719` optional feature `8016`) [design]
+
+- `engine/nvf-coop/features/join_diag.wire` (`8016 1 optional`) carries optional pre-join
+  version and active plugin load-order diagnostics over kind 32 extension datagrams (`<= 1024` bytes)
+  without bumping `FAMILY` (`256`) or breaking compatibility with older peers that omit feature `8016`.
+- **When both peers negotiate feature `8016`:** after `Msg::Welcome`, the host streams paged
+  `DiagPacket::ProfilePage` packets holding its `nvf_build::describe()` version string,
+  lossless FNV-1a 64-bit `load_order_hash`, truncation flag, and ordered plugin list (`<= 512`
+  aggregate plugin ceiling with strict per-page header consistency); the guest validates build
+  compatibility (`Build::plays_with`) and case-insensitive load order (authoritative lossless
+  hash when wire display names exceed 128 bytes or counts are capped, plus duplicate-aware
+  `diff_load_order`) before accepting `Event::Welcomed`, sending `Msg::Bye` and emitting
+  `Event::JoinRejected(JoinError)` on mismatch. Alongside `Msg::Incompatible`, a host whose
+  peer offered feature `8016` may also send an admission-proved `DiagPacket::HostBuild` packet so
+  protocol or required-feature refusals display the host's build version.
+- **Online fallback:** `nvf-signal`'s `CreateLobby` and `LobbyInfo` carry an optional
+  `#[serde(default)] plugins: Vec<String>` list alongside `load_order_hash`; when a matchmaking
+  server or host omits `plugins`, the guest falls back to comparing `load_order_hash`.
+- **Modal popup (`engine/nvforever/src/coop/error_dialog.rs`):** failed joins keep
+  `Joining::Failed(summary)` and `#6312`'s in-world notification intact while opening a
+  dismissible Bevy UI dialog (`FormOver` / `FORM_Z`) showing missing/extra/out-of-order plugins
+  (capped at `DIFF_CAP = 8` per section), exact host/guest builds, and actionable connection hints.
+
+## Optional out-cold actors (`#9276` optional feature `9276`) [design]
+
+- `engine/nvf-coop/features/out-cold.wire` (`9276 1 optional`), `nvf_coop::out_cold`: a
+  host-to-guest snapshot on the kind-32 lane, independent data that can safely be left out.
+  Body: a wrapping `u16` seq, a count, then up to 64 actors strictly by reference, each a
+  `u32` reference and a flags byte (bit 0 SetUnconscious's flag set in the host's game,
+  bit 1 the host's compass gives it no mark; no other bit, never none). 323 bytes at most.
+  The guard refuses one from a guest (`HostOnly`); a guest keeps only the newest
+  (`newest_only`, plus a seq check that drops repeated and late copies). Links that did not
+  negotiate it send nothing.
+- Host (`engine/nvforever/src/coop/out_cold.rs`): every 0.25 s, per guest, the living,
+  present actors in that guest's area with a flag, the 64 nearest; a changed list goes at
+  once `COPIES` times, an unchanged one once a second. Players' actors are left out.
+- Guest: listed unconscious actors get SetUnconscious's flag on its copy (no fidgets, no
+  Conscious Loop, no fight, as on the host) and lose it when no longer listed; listed
+  off-compass actors get no compass mark (`nvf_play::compass::CoopOffCompass`). No snapshot
+  for 3.5 s (an older host, the host lost): the guest's own game decides again.
+- Known limit, from before this lane: an actor out cold in the guest's own save but awake in
+  the host's world stays out cold on the guest. The guest takes off only flags it put on; a
+  snapshot cannot tell an awake actor from one out of the area or past the nearest 64.
+
+## Optional angles of a placed blast (`#10059` optional feature `10059`) [design]
+
+- `engine/nvf-coop/features/blast-turn.wire` (`10059 1 optional`): the reliable blast item
+  (`nvf_coop::repl::Blast`) may end in three more `f32`, the angles of the turned reference
+  a script placed the explosion at (docs/spec-notes/explosion-effects.md §10). A blast
+  without angles is byte for byte the item of older builds, and both parse.
+- The angles go only to guests that agreed to the feature; the others get the same blast
+  without them (`Session::send_reliable`), as with the award number of feature 8652. A guest
+  sends none: only its own player's blasts leave its game, and no script placed those.

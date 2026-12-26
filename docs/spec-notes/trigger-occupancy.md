@@ -56,14 +56,27 @@ else in the masters puts the armour back but OnStartCombat.
   dropped the (trigger, actor) pair when the trigger's cell unloaded, and a pair it does
   not hold cannot leave. The Paladin carries its armour, locked off, for good. Smoke
   scenario `hv-paladins-dressed`.
-- [design] The rule now: an actor inside a trigger whose cell unloads **stays inside**
-  as far as the scripts know (the player excepted, who leaves it with a Leave, #2449).
-  When the cell loads again, an actor still touching the volume is not entered a second
-  time, and one that is not there any more leaves it then, OnTriggerLeave run. A
+- [design, from the o46 observation below; #9127] The rule now: an actor inside a
+  trigger whose cell unloads **stays inside** as far as the scripts know (the player
+  excepted, who leaves it with a Leave, #2449). On the frame the cell loads again, each
+  such actor leaves it, OnTriggerLeave run with the package the actor has by then, and
+  one still touching the volume is entered again after it, OnTriggerEnter run. So a
+  Paladin whose sleep package ended while the floor was away is dressed even if it still
+  stands in the dormitory. (From #8724 until #9127 one still touching got neither, and
+  stayed undressed.) A
   trigger disabled or deleted in between is left without one. The pairs are saved.
-- [hypothesis] What the original does at a trigger whose cell unloads with an actor
-  inside is not known: observer check 8724-trigger-cell-unloads. The original does enter an actor again
-  after a load (o43g, `script_trigger.rs` "Saves"), which NVForever does not copy.
+- [observed: capture jobs o46a_trigger_leave_8724, o46g_trigger_away_no_clock_8724,
+  o46h_trigger_clock_present_8724, 2026-12-19; observer check 8724-trigger-cell-unloads]
+  In the original, a sleeping Paladin left undressed in the box is dressed again, still
+  standing in the box, when its package ended while `HiddenValley01` was unloaded (o46a).
+  Unloading the cell with the package still on does not (o46g), and ending the package
+  with the player present does not dress one who had already walked out of the box on the
+  package (o46h): its Leave had run then. So the original runs OnTriggerLeave for an
+  occupant around the cell's unload and load, and the script sees the package of that
+  time; at the unload the package was still on, so the load is the likelier moment
+  [hypothesis]. With o43g (the original enters an actor again after a load), the fitting
+  rule is a Leave and then an Enter again for a kept occupant when the cell loads. The
+  rule above (no Leave for one still touching) differs; the engine fix follows #8724.
 - [observed: `fnvtool script decompile`] 75 scripts of FalloutNV.esm have an
   OnTriggerLeave block. The dormitory's is the only one that dresses an actor; others
   clear a flag kept for an NPC by name (`bHanlonOnBalcony`, `bHanlonInOffice`,
@@ -89,3 +102,24 @@ else in the masters puts the armour back but OnStartCombat.
 - A Paladin asleep in the dormitory of a cell not loaded when the save was made is
   dressed by this too; the dormitory enters it again when its cell loads and takes the
   armour off, as before the fix [design: accepted, it puts itself right].
+
+## 4. Actors placed elsewhere: the NCR's radio ranger (#9861)
+
+- [observed: `fnvtool esm decode`, `fnvtool script decompile`] The ranger who brings the
+  NCR Emergency Radio (`VEFR01NCRRadioOperatorRef` 0x0015F4F3) is placed in the exterior
+  cell (0, 0) and moved to the player by the quest's script. His base 0x0015FB7A has no
+  script. Once his greeting is over he gets the package 0x00161919, which ends at the
+  marker 0x00161918 by Camp McCarran's gate, inside the trigger 0x00161917; its
+  OnTriggerEnter disables him, as it does the hit squads and the support troopers. The
+  quest script's other way to remove him, by distance, asks for a variable it has just
+  set back to 0, so only the trigger ever does.
+- [observed: player report R-EPKBEK8X, 0.10.2] He stood at (-19769, 75988, 4352), inside
+  the box, with that package at its goal, was drawn and could be talked to, and the
+  trigger never saw him; a companion and the player entered it in the same seconds.
+- **The cause**: the trigger pass looked at the actors placed in the loaded cells and at
+  `Game::moved`, which lists only references that have a script. An actor without one
+  whose own cell was not loaded was seen by no trigger.
+- **The rule now**: the actors whose cell *now* is loaded (`World::changed_in_cell`), with
+  or without a script [documented: any actor fires a trigger, level-design.md §11.2 T1].
+  A save with him already at the gate puts itself right when its cell is loaded: he
+  enters on the first frame and is gone.

@@ -1,6 +1,7 @@
 //! Conversations (docs/spec-notes/dialogue.md §4–§6) on a synthetic plugin built in
 //! memory, one small test per rule; no game data. Real-data checks: `dialogue_data.rs`.
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -25,6 +26,8 @@ mod chosen_topic_chain;
 mod pilot_voice;
 #[path = "dialogue/response_pause.rs"]
 mod response_pause;
+#[path = "dialogue/unsaid_say_to.rs"]
+mod unsaid_say_to;
 
 const G_OUT: u32 = 0x800;
 const G_GATE: u32 = 0x801;
@@ -898,7 +901,7 @@ fn fixture_bytes(bytes: &[u8]) -> Fixture {
 
 fn game_seeded(f: &Fixture, seed: u64) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, seed, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, seed, ..GameConfig::default() });
     g.new_game();
     g
 }
@@ -2026,6 +2029,164 @@ fn a_follow_up_waits_for_the_menu_the_lines_end_script_opened() {
     }
 }
 
+/// A line whose begin script opens the barter menu (Cliff Briscoe's CliffBriscoeOpenStore,
+/// #9764) is said first and the menu opens when it is over; opened at once, the menu held the
+/// line and the vendor offered the trade after it had been closed. Closed, the topics come
+/// back, once, with no second menu. Left while the line is said, no menu opens.
+#[test]
+fn a_barter_menu_a_lines_begin_script_opens_comes_after_the_line() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }, L {
+        id: 0xF83, quest: QA, end_raw: Some(unit(0, &st(0x1268, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let open = f.data.infos[&FormId(0xF82)].end;
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    (ask.begin, ask.end) = (open, None);
+    ask.follow_ups.clear();
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    assert_eq!(pick(&mut g, T_ASK), FormId(B_ASK));
+    let speaking = |g: &Game| g.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(B_ASK)));
+    assert!(speaking(&g) && g.menu.is_none() && g.barter_requests.is_empty(), "the line is said first");
+    for _ in 0..20_000 {
+        if !speaking(&g) {
+            break;
+        }
+        assert_eq!(g.menu, None, "the menu opened over the line");
+        g.tick();
+    }
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::BARTER), 1), "one trade, once the line is over");
+    g.barter_requests.clear(); // The engine took it.
+    assert_eq!(g.close_menu(), Some(menus::BARTER));
+    let before = g.events.len();
+    g.frames(2000);
+    assert!(!g.events[before..].iter().any(|e| matches!(e.kind, EventKind::LineStarted { .. })), "nothing more is said");
+    assert_eq!(g.events[before..].iter().filter(|e| matches!(e.kind, EventKind::ChoicesOffered { .. })).count(), 1);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no second menu");
+    // Another game, left while the line is being said.
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    g.end_dialogue();
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0));
+    // The merchant dies while the line is being said.
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    assert!(speaking(&g) && g.kill(actor(), None));
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no trade with the dead");
+    // The line's end script opens another menu.
+    let traits = f.data.infos[&FormId(0xF83)].end;
+    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().end = traits;
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::TRAITS), 0));
+    assert_eq!(g.close_menu(), Some(menus::TRAITS));
+    g.frames(2000);
+    assert_eq!((g.menu, g.barter_requests.len()), (None, 0), "no trade after it either");
+}
+
+/// A companion's trade line (#10060) opens its inventory when the line is over, heard out or
+/// skipped, asked for by its begin or its end script: once, over the conversation, whose
+/// topics come back when the menu closes. Kept until the talk had ended, it never came for a
+/// player who stayed. Left, or the companion dead, while the line is said: no menu.
+#[test]
+fn a_companions_inventory_opens_over_the_conversation_after_its_line() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x11C8, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let open = f.data.infos[&FormId(0xF82)].end;
+    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().follow_ups.clear();
+    let speaking = |g: &Game| g.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(B_ASK)));
+    fn asked(f: &Fixture) -> Game<'_> {
+        let mut g = game(f);
+        g.extra.entry(actor()).or_default().teammate = true;
+        g.start_dialogue(actor(), None).unwrap();
+        listen(&mut g);
+        pick(&mut g, T_ASK);
+        g
+    }
+    for (at_begin, skip) in [(true, false), (true, true), (false, false), (false, true)] {
+        let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+        (ask.begin, ask.end) = if at_begin { (open, None) } else { (None, open) };
+        let mut g = asked(&f);
+        assert!(speaking(&g), "the line is said first");
+        for _ in 0..20_000 {
+            if !speaking(&g) {
+                break;
+            }
+            assert!(g.menu.is_none() && g.teammate_containers.is_empty(), "the menu opened over the line");
+            if skip {
+                g.skip_response();
+            }
+            g.tick();
+        }
+        let case = format!("begin script {at_begin}, skipped {skip}");
+        assert_eq!((g.menu, &g.teammate_containers), (Some(menus::CONTAINER), &vec![actor()]), "{case}");
+        g.teammate_containers.clear(); // The engine took it.
+        g.frames(2000);
+        assert_eq!((g.dialogue_actor(), g.menu), (Some(actor()), Some(menus::CONTAINER)), "{case}: the talk waits");
+        assert!(g.dialogue_choices().is_empty(), "{case}");
+        assert_eq!(g.close_menu(), Some(menus::CONTAINER));
+        let before = g.events.len();
+        g.frames(2000);
+        assert_eq!(g.events[before..].iter().filter(|e| matches!(e.kind, EventKind::ChoicesOffered { .. })).count(), 1, "{case}: the topics come back");
+        assert!(g.menu.is_none() && g.teammate_containers.is_empty(), "{case}: no second menu");
+    }
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    (ask.begin, ask.end) = (open, None);
+    let mut g = asked(&f);
+    g.end_dialogue();
+    g.frames(2000);
+    assert!(g.menu.is_none() && g.teammate_containers.is_empty(), "left while it is said");
+    let mut g = asked(&f);
+    assert!(g.kill(actor(), None));
+    g.frames(2000);
+    assert!(g.menu.is_none() && g.teammate_containers.is_empty(), "dead while it is said");
+}
+
+/// The end script of a Run Immediately line runs as the line begins: the trade it asks for
+/// waits for the line as well (#9764).
+#[test]
+fn a_barter_menu_a_run_immediately_line_opens_comes_after_the_line() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let open = f.data.infos[&FormId(0xF82)].end;
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    (ask.begin, ask.end) = (None, open);
+    ask.flags |= info_flag::RUN_IMMEDIATELY;
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    let speaking = |g: &Game| g.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(B_ASK)));
+    assert!(speaking(&g), "the line is being said");
+    for _ in 0..20_000 {
+        if !speaking(&g) {
+            break;
+        }
+        assert_eq!(g.menu, None, "the menu opened over the line");
+        g.tick();
+    }
+    assert_eq!((g.menu, g.barter_requests.len()), (Some(menus::BARTER), 1));
+}
+
 /// The conversation that was holding for a menu is gone when the player leaves it: nothing is
 /// said afterwards.
 #[test]
@@ -2115,6 +2276,41 @@ fn a_goodbye_line_ends_the_conversation() {
     assert_eq!(pick(&mut h, GOODBYE), FormId(I_BYE));
     assert!(h.dialogue.is_none());
     assert!(h.speech.iter().any(|s| s.farewell && s.info == FormId(I_BYE)));
+}
+
+const T_WAIT: u32 = 0x9B1;
+const W_WAIT: u32 = 0xFB3;
+
+/// The fixture with one more top-level topic, "Wait here", whose line has the Goodbye
+/// flag and, as Sydney's in Fallout 3 (#8956), gives its order in its begin script
+/// (`set TestOut to 3`) with an end script that does nothing; `order: false` takes the
+/// order out, leaving a Goodbye line that only says goodbye.
+fn wait_here_fixture(order: bool) -> Fixture {
+    let line = L { id: W_WAIT, quest: QA, flags: info_flag::GOODBYE, speaker: Some(NPC1), responses: vec![(1, "I'll wait", 0)], begin: order.then_some("3"), end_raw: Some(result(None)), ..L::default() };
+    let extra = topic(T_WAIT, "TopicWaitHere", "Wait here", topic_type::TOPIC, 2, 50.0, vec![line]);
+    fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat())
+}
+
+/// #8956: a listed Goodbye line whose begin script gives an order is not the list's
+/// goodbye: the actor's GOODBYE line is offered beside it, and Tab (the Goodbye that only
+/// leaves) picks GOODBYE, never the order. A Goodbye line that only leaves is the list's
+/// goodbye, as before: no GOODBYE then.
+#[test]
+fn a_goodbye_order_in_a_begin_script_leaves_the_goodbye_topic_offered() {
+    let f = wait_here_fixture(true);
+    let mut g = at_topic_list(&f);
+    let list = offered(&g);
+    assert!(list.contains(&T_WAIT) && list.last() == Some(&GOODBYE), "{list:X?}");
+    let tab: Vec<u32> = g.dialogue_choices().iter().filter(|c| g.choice_only_leaves(c)).map(|c| c.topic.0).collect();
+    assert_eq!(tab, vec![GOODBYE], "Tab says goodbye, it does not give the order");
+    let before = out(&g);
+    assert_eq!(pick(&mut g, GOODBYE), FormId(I_BYE));
+    assert_eq!(out(&g), before, "the order's begin script did not run");
+
+    let plain = wait_here_fixture(false);
+    let g = at_topic_list(&plain);
+    let list = offered(&g);
+    assert!(list.contains(&T_WAIT) && !list.contains(&GOODBYE), "a Goodbye that only leaves is the list's goodbye: {list:X?}");
 }
 
 /// The fixture with the GOODBYE topic's line as Pronto's in Fallout 3 (#3477): no Goodbye
@@ -2565,7 +2761,7 @@ fn a_farewell_survives_a_snapshot_and_runs_its_end_script_after_the_load() {
     let back: GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert!(h.dialogue.is_none());
     assert!(h.speech.iter().any(|s| s.farewell && s.info == FormId(C_BYE)));
     assert_eq!(out(&h), 2.0);
@@ -3050,7 +3246,7 @@ fn a_save_keeps_a_daily_line_held_on_the_same_clock() {
     let back: GameSnapshot = serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.said_day, g.said_day);
     assert!(!daily_line_free(&mut h));
     h.world.advance_hours(5.99).unwrap();
@@ -3071,7 +3267,7 @@ fn a_save_of_the_old_clock_drops_daily_holds_and_keeps_say_once() {
     let back: GameSnapshot = serde_json::from_str(&older).unwrap();
     assert!(!back.said_day_days_clock && !back.said_day.is_empty());
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert!(h.said_day.is_empty());
     assert!(!h.said.is_empty());
     assert_eq!(h.said, g.said);
@@ -3305,6 +3501,149 @@ fn two_actors_talk_to_each_other() {
     assert!(!g.in_actor_conversation(a) && g.dialogue.is_none());
 }
 
+/// `NPC.StartConversation NPC topic` is a speech: the speaker says the topic's line aloud
+/// to nobody in particular (is_talking true, no one held, no error) and goes on through
+/// its linked topics and follow-ups (`Game::start_actor_conversation`, dialogue.md §5.1).
+#[test]
+fn a_self_targeted_start_conversation_is_a_speech() {
+    let f = fixture();
+    let a = FormId(NPC1_REF);
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    let mut g = game(&f);
+    call(&mut g, 0x1056, NPC1_REF, &[r(NPC1_REF), r(T_HIST_A)]);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Stub { .. } | EventKind::CallFailed { .. })));
+    assert!(g.is_talking(a));
+    // Speech in the world: no menu, nobody held, nobody turned.
+    assert!(g.dialogue.is_none() && !g.in_menu());
+    assert!(!g.in_actor_conversation(a) && !g.in_say_to_between_actors(a));
+    assert!(g.facings().is_empty());
+    let s = &g.speech[0];
+    assert_eq!((s.speaker, s.target, s.info, s.conversation), (a, Some(a), FormId(H_A), Some(1)));
+    // Starting another conversation while already speaking is refused.
+    assert!(g.start_actor_conversation(a, a, Some(FormId(T_HIST_A))).is_err());
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    // Goes on through both Link To (H_A -> H_B) and follow-up (H_B -> H_FOLLOW) with the
+    // speaker as its own listener, then ends once no unvisited topic remains.
+    let lines: Vec<(FormId, Option<FormId>, u32)> =
+        g.events.iter().filter_map(|e| if let EventKind::LineStarted { speaker, target, info, .. } = e.kind { Some((speaker, target, info.0)) } else { None }).collect();
+    assert_eq!(lines, vec![(a, Some(a), H_A), (a, Some(a), H_B), (a, Some(a), H_FOLLOW)]);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { speaker, target, reason: "no_links", lines: 3 } if speaker == a && target == a)));
+    assert!(!g.is_talking(a));
+    // HELLO / between_actors rules still apply unchanged for the self case.
+    let mut h = game(&f);
+    set_global(&mut h, G_GATE, 5.0);
+    call(&mut h, 0x1056, NPC1_REF, &[r(NPC1_REF)]);
+    assert_eq!(h.speech.iter().map(|s| s.info.0).collect::<Vec<_>>(), vec![K_HELLO]);
+    assert!(!h.in_actor_conversation(a) && !h.in_say_to_between_actors(a));
+}
+
+#[test]
+fn self_speech_movement_does_not_carry_over_to_the_next_conversation() {
+    let f = fixture();
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let mut g = game(&f);
+    let r = |id| ArgValue::Value(Value::Ref(id));
+    let n = |x| ArgValue::Value(Value::Num(x));
+    call(&mut g, 0x1056, a.0, &[r(a.0), r(T_HIST_A), r(0), r(0), n(1.0), n(1.0)]);
+    assert!(g.is_talking(a));
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    // AI starts conversations directly, so the script wrapper does not reset the flag.
+    assert_eq!(g.start_actor_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.in_actor_conversation(a));
+    assert!(!g.conversation_moves(a));
+}
+
+#[test]
+fn self_speech_resumes_after_restore_and_the_guest_copy_ends_with_the_host_update() {
+    let f = fixture();
+    let a = FormId(NPC1_REF);
+    let mut host = game(&f);
+    assert_eq!(host.start_actor_conversation(a, a, Some(FormId(T_HIST_A))), Ok(FormId(H_A)));
+    let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&host.snapshot()).unwrap()).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+    let mut restored = fnv_extender::restore(&f.data, world, host.cfg, &snap).unwrap();
+    assert!(restored.is_talking(a) && !restored.in_actor_conversation(a));
+    let mut guest = game(&f);
+    guest.set_remote_speech(restored.speech.clone(), |r| r == a);
+    assert!(guest.is_talking(a) && !guest.in_actor_conversation(a));
+    assert!(guest.facings().is_empty());
+    for _ in 0..20_000 {
+        if restored.speech.is_empty() {
+            break;
+        }
+        restored.tick();
+        guest.tick();
+    }
+    assert!(restored.speech.is_empty());
+    assert!(restored.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { speaker, target, lines: 3, .. } if speaker == a && target == a)));
+    assert!(matches!(guest.speech.as_slice(), [s] if s.remote && s.info == FormId(H_A)));
+    guest.set_remote_speech(Vec::new(), |_| false);
+    assert!(!guest.is_talking(a));
+}
+
+#[test]
+fn repeated_non_player_conversation_refusals_are_logged_at_debug() {
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::{layer::Context, prelude::*, Layer};
+
+    struct Refusals(Arc<Mutex<Vec<tracing::Level>>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for Refusals {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            let metadata = event.metadata();
+            if metadata.target() == "fnv_game::functions::misc" {
+                self.0.lock().unwrap().push(*metadata.level());
+            }
+        }
+    }
+
+    let f = fixture();
+    let mut g = game(&f);
+    let a = FormId(NPC1_REF);
+    g.world.set_enabled(a, false).unwrap();
+    let levels = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(Refusals(Arc::clone(&levels)));
+    let args = [ArgValue::Value(Value::Ref(NPC2_REF)), ArgValue::Value(Value::Ref(T_ARGUE))];
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..2 {
+            call(&mut g, 0x1056, a.0, &args);
+        }
+    });
+    assert_eq!(levels.lock().unwrap().as_slice(), &[tracing::Level::DEBUG; 2]);
+}
+
+/// A self-targeted `StartConversation` still starts nothing when the speaker is disabled
+/// or dead (`Game::start_actor_conversation`, dialogue.md §5.1).
+#[test]
+fn a_self_targeted_start_conversation_refuses_disabled_or_dead_speaker() {
+    let f = fixture();
+    let a = FormId(NPC1_REF);
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    for disabled in [true, false] {
+        let mut g = game(&f);
+        if disabled {
+            g.world.set_enabled(a, false).unwrap();
+        } else {
+            g.extra.entry(a).or_default().dead = true;
+        }
+        call(&mut g, 0x1056, NPC1_REF, &[r(NPC1_REF), r(T_HIST_A)]);
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Stub { .. } | EventKind::CallFailed { .. })));
+        assert!(!g.is_talking(a) && g.speech.is_empty() && g.dialogue.is_none());
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationStarted { .. })));
+        assert!(g.start_actor_conversation(a, a, Some(FormId(T_HIST_A))).is_err());
+    }
+}
+
 /// A Dialogue package's Say To line to another actor goes on as their conversation once
 /// its SayToDone has run (TTW's Mary and Tom Holden, issue #2229); a scripted SayTo of
 /// the same topic stays one line.
@@ -3329,6 +3668,52 @@ fn a_package_say_to_line_leads_on_to_the_reply() {
     assert_eq!(h.say(a, Some(b), FormId(T_ARGUE), true), Some(FormId(K_OPEN)));
     run(&mut h);
     assert_eq!(said(&h), vec![(a, K_OPEN)], "a scripted SayTo is one line");
+}
+
+/// #9090: the player's talk with the listener of a conversation between actors that the AI
+/// started ends it (TTW's water standoff: the player talked to one settler while the other
+/// spoke, and their Dialogue package talk went on to its fight line after the player had
+/// settled it), the line cut without its end script; a script's conversation
+/// (StartConversation) goes on. (Talking to the speaker cut its line before: its greeting
+/// is a line of its own.)
+#[test]
+fn the_players_talk_ends_an_ai_conversation_but_not_a_scripts() {
+    let f = fixture();
+    let (a, b) = (actor(), FormId(NPC2_REF));
+    let mut g = game(&f);
+    assert_eq!(g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.start_dialogue(b, None).is_ok());
+    assert!(!g.in_actor_conversation(a), "{:?}", g.speech);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "cut", .. })));
+    g.end_dialogue();
+    for _ in 0..2_000 {
+        g.tick();
+    }
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(K_REPLY))), "the talk does not go on");
+
+    let mut h = game(&f);
+    assert_eq!(h.start_actor_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(h.start_dialogue(b, None).is_ok());
+    assert!(h.in_actor_conversation(a), "a script's conversation goes on");
+}
+
+/// #9090: an AI conversation that ends on its own leaves no talker behind in
+/// `Game::ai_talkers`, so the set does not grow with every chat that ran to its end.
+#[test]
+fn an_ai_conversation_that_ends_on_its_own_leaves_no_talkers() {
+    let f = fixture();
+    let (a, b) = (actor(), FormId(NPC2_REF));
+    let mut g = game(&f);
+    assert_eq!(g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.ai_talkers.contains(&a) && g.ai_talkers.contains(&b));
+    for _ in 0..4_000 {
+        g.tick();
+        if !g.in_actor_conversation(a) {
+            break;
+        }
+    }
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { .. })), "{:?}", g.speech);
+    assert!(g.ai_talkers.is_empty(), "{:?}", g.ai_talkers);
 }
 
 #[test]
@@ -3584,6 +3969,42 @@ fn a_say_to_line_between_actors_holds_the_two() {
     assert!(g.is_talking(a) && !g.in_say_to_between_actors(a));
 }
 
+/// The hold leaves out the one whose package has it run with its weapon out, speaker or
+/// listener, and only that one (`Game::package_charges`, #9214).
+#[test]
+fn a_say_to_line_does_not_hold_one_that_charges() {
+    const FIRST: u32 = 0xD70;
+    use fnv_game::package::flags;
+    let cases = [
+        (flags::ALWAYS_RUN | flags::WEAPON_DRAWN, true),
+        (flags::ALWAYS_RUN | flags::WEAPON_DRAWN | flags::CONTINUE_DURING_COMBAT | flags::MUST_COMPLETE, true),
+        (flags::PRETEND_IN_COMBAT, true),
+        (flags::ALWAYS_RUN, false),
+        (flags::WEAPON_DRAWN, false),
+        (flags::CONTINUE_DURING_COMBAT | flags::MUST_COMPLETE, false),
+    ];
+    // Travel packages (type 6), made up.
+    let packs: Vec<u8> = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (bits, _))| record(b"PACK", 0, FIRST + i as u32, &[sub(b"EDID", z(&format!("TestTravel{i}"))), sub(b"PKDT", [&bits.to_le_bytes()[..], &[6, 0], &[0; 6]].concat())]))
+        .collect();
+    let f = fixture_bytes(&[plugin_bytes(), top(b"PACK", &packs)].concat());
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    for (i, (_, charges)) in cases.into_iter().enumerate() {
+        for (who, other) in [(a, b), (b, a)] {
+            let mut g = game(&f);
+            set_global(&mut g, G_GATE, 5.0);
+            g.set_package(who, Some(FormId(FIRST + i as u32)));
+            call(&mut g, 0x1034, NPC1_REF, &[r(NPC2_REF), r(GREETING)]);
+            assert!(g.is_talking(a));
+            assert_eq!(g.in_say_to_between_actors(who), !charges, "case {i}, {who}");
+            assert!(g.in_say_to_between_actors(other), "case {i}: the other one stands");
+        }
+    }
+}
+
 #[test]
 fn a_conversation_survives_a_snapshot() {
     let f = fixture();
@@ -3595,7 +4016,7 @@ fn a_conversation_survives_a_snapshot() {
     let back: GameSnapshot = serde_json::from_str(&text).unwrap();
     assert_eq!(back, snap);
     let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
-    let mut h = Game::restore(&f.data, world, g.cfg, &back).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
     assert_eq!(h.dialogue, g.dialogue);
     assert_eq!(h.said_day, g.said_day);
     listen(&mut g);
@@ -4198,7 +4619,7 @@ fn immediate_goodbye_between_actors_runs_its_end_when_the_line_is_over() {
         assert!(!g.speech[0].end_ran && g.speech[0].conversation.is_some());
         let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
         let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-        let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+        let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
         assert_eq!(h.speech, g.speech);
         for game in [&mut g, &mut h] {
             // Halfway through the line the end result has still not run.
@@ -4278,7 +4699,7 @@ fn immediate_say_to_and_hello_results_survive_completion_interruption_and_load()
             assert!(g.speech[0].end_ran);
             let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
             let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-            let mut h = Game::restore(&f.data, world, g.cfg, &snap).unwrap();
+            let mut h = fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap();
             assert_eq!(h.speech, g.speech);
             for game in [&mut g, &mut h] {
                 if interrupt {
@@ -4808,6 +5229,33 @@ fn fo3_speech_challenge_formula_matches_documented_terms() {
     approx(g.speech_challenge_chance(actor(), 1), 0.945);
 }
 
+/// #9148: the AntAgonizer report's player (karma 3852.5 given by rewards, Speech 110,
+/// Charisma 6) against an actor of Responsibility 0. Karma stops at 1000, so the Karma
+/// Value is -100 and not -385.25, and the Disposition Value is (base - 20) / 100: an actor
+/// of Disposition Base 35 gives a chance again, one of 20 or less still gives 0%. The
+/// AntAgonizer's own base is not known here (no TTW data).
+#[test]
+fn a_high_karma_no_longer_sinks_every_speech_challenge() {
+    use fnv_game::actor_values::{CHARISMA, KARMA, SPEECH};
+    for (base, difficulty, want) in
+        [(35, 1, 0.27), (35, 2, 0.18), (35, 3, 0.135), (35, 4, 0.09), (35, 5, 0.06), (50, 3, 0.27), (20, 1, 0.0), (0, 1, 0.0)]
+    {
+        let mut f = fixture();
+        let npc = f.data.actors.get_mut(&FormId(NPC1)).unwrap();
+        npc.disposition_base = base;
+        npc.responsibility = Some(0);
+        let mut g = game(&f);
+        g.change_karma(3852.5, "a test");
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH, 110.0).unwrap();
+        g.extra.entry(FormId::PLAYER_REF).or_default().actor_values.insert(CHARISMA, 6.0);
+        let chance = g.speech_challenge_chance(actor(), difficulty);
+        assert!((chance - want).abs() < 1e-6, "base {base}, difficulty {difficulty}: got {chance}, expected {want}");
+        // The karma of the report itself: 0% whatever the base.
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, KARMA, 3852.5).unwrap();
+        assert_eq!(g.speech_challenge_chance(actor(), difficulty), 0.0);
+    }
+}
+
 /// #7059: the speech challenge's disposition starts from the Disposition Base of the
 /// actor supplying the traits (template flag "Traits"), not of the one supplying the base
 /// data.
@@ -5001,4 +5449,24 @@ fn fo3_speech_challenge_intermediate_chance_rolls_probabilistically() {
     }
     assert_eq!(passes + failures, 64);
     assert!(passes >= 15 && failures >= 15, "expected ~47% passes across 64 seeds, got {passes} passes / {failures} failures");
+}
+
+/// #9540: between actors a line whose Link From names its own topic leads to the topic's
+/// other lines that do, but never back to itself: the conversation ends there. Doctor Li's
+/// last intercom line (TTW) was said again and again, in a quest that allows repeats.
+#[test]
+fn a_line_that_links_from_its_own_topic_does_not_answer_itself() {
+    const T_OWN: u32 = 0x983;
+    let line = |id: u32, flags: u16| L { id, quest: QREP, ty: CONV, next: 1, flags, responses: vec![(1, "Own", 0)], link_from: vec![T_OWN], ..L::default() };
+    let extra = topic(T_OWN, "OwnTopic", "Own", topic_type::CONVERSATION, 0, 50.0, vec![line(0xF83, info_flag::SAY_ONCE), line(0xF84, 0)]);
+    let f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    let mut g = game(&f);
+    call(&mut g, 0x1056, NPC1_REF, &[r(NPC2_REF), r(T_OWN)]);
+    for _ in 0..5_000 {
+        g.tick();
+    }
+    let lines: Vec<u32> = g.events.iter().filter_map(|e| if let EventKind::LineStarted { info, .. } = e.kind { Some(info.0) } else { None }).collect();
+    assert_eq!(lines, vec![0xF83, 0xF84], "the chain runs to its last line, said once");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "no_links", lines: 2, .. })));
 }

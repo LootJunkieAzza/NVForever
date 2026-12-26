@@ -318,7 +318,10 @@ impl MenuInputs<'_, '_> {
 
     /// The menus drawn from tiles that take input this frame, back to front: the prompt,
     /// then the message box over it.
-    fn taking(&self, menus: super::vanilla::TileMenus, game: &fnv_game::Game<'_>, inventory_tiled: bool) -> Vec<fnv_ui::TileId> {
+    /// `paused`: the pause menu is open, maybe over the container or barter menu (#8995,
+    /// `crate::pause::OverMenu`), which then takes neither the pointer nor its file's keys,
+    /// nor does its "How many?".
+    fn taking(&self, menus: super::vanilla::TileMenus, game: &fnv_game::Game<'_>, inventory_tiled: bool, paused: bool) -> Vec<fnv_ui::TileId> {
         use super::menus::{message_tiled, quantity_tiled, MESSAGE_MENU, QUANTITY_MENU};
         let mut out = Vec::new();
         if super::tutorial_menu::tiled(menus.tutorial, game) {
@@ -329,15 +332,17 @@ impl MenuInputs<'_, '_> {
             }
             return out;
         }
-        out.extend(super::container_menu::takes_input(self.container.menu, self.quantity().is_some()));
-        out.extend(super::container_menu::takes_input(self.barter.as_ref().and_then(|b| b.menu()), self.quantity().is_some()));
+        if !paused {
+            out.extend(super::container_menu::takes_input(self.container.menu, self.quantity().is_some()));
+            out.extend(super::container_menu::takes_input(self.barter.as_ref().and_then(|b| b.menu()), self.quantity().is_some()));
+        }
         out.extend(self.recipe_takes());
         out.extend(self.repair_services.as_ref().and_then(|r| r.menu));
         if self.trait_hand_built.is_empty() {
             out.extend(self.traits.as_ref().and_then(|t| t.takes()));
             out.extend(self.tags.as_ref().and_then(|t| t.takes()));
         }
-        if quantity_tiled(menus.quantity, game, self.quantity().is_some(), self.container.menu.is_some() || self.barter.as_ref().is_some_and(|b| b.menu().is_some()) || inventory_tiled) {
+        if !paused && quantity_tiled(menus.quantity, game, self.quantity().is_some(), self.container.menu.is_some() || self.barter.as_ref().is_some_and(|b| b.menu().is_some()) || inventory_tiled) {
             out.extend(game.ui_tree.menu(QUANTITY_MENU));
         }
         if message_tiled(menus.message, game) {
@@ -683,10 +688,11 @@ impl MenuInputs<'_, '_> {
     /// this frame.
     #[allow(clippy::too_many_arguments)]
     fn follow(&mut self, ui: &fnv_ui::Ui, report: &fnv_ui::input::Report, consumed_filter_clicks: &[bool], at: Option<(f64, f64)>, over: Option<fnv_ui::TileId>, held: bool, shift: bool, ctrl: bool, physical: &[&str], tutorial: Option<fnv_ui::TileId>) -> Option<u32> {
-        use super::menus::{chosen_row, key_click_acts, message_pick, nav_by_hand, quantity_tile, row_button, QuantityTile, QUANTITY_MENU};
+        use super::menus::{bar_scroll, chosen_row, key_click_acts, message_pick, nav_by_hand, quantity_tile, row_button, QuantityTile, QUANTITY_MENU};
         use crate::menu::{model::Command, MenuInput};
         use fnv_ui::input::By;
-        if let (Some(i), Some(panel)) = (chosen_row(ui, report, nav_by_hand(physical)), self.panel.as_mut()) {
+        let moved = at != *self.last_at;
+        if let (Some(i), Some(panel)) = (chosen_row(ui, report, nav_by_hand(physical), moved), self.panel.as_mut()) {
             if panel.framed() != Some(i) {
                 panel.choose(i);
             }
@@ -706,7 +712,6 @@ impl MenuInputs<'_, '_> {
         let mut wait_clicked = false;
         self.drag_tutorial(ui, at);
         let mut row_acted = false;
-        let moved = at != *self.last_at;
         *self.last_at = at;
         for (idx, c) in report.clicks.iter().enumerate() {
             if !ui.is_live(c.tile) {
@@ -740,6 +745,12 @@ impl MenuInputs<'_, '_> {
                 if let Some(i) = message_pick(ui, c, physical) {
                     info!("tiles: {} button {i} picked on its tiles", super::menus::MESSAGE_MENU);
                     self.click.0 = Some(i);
+                }
+                continue;
+            }
+            if let Some(by) = bar_scroll(ui, c.tile) {
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.scroll(by);
                 }
                 continue;
             }
@@ -981,7 +992,7 @@ pub(crate) fn feed(
         aid_at = aid.now;
     }
     // The menus that take input, back to front (see the module doc): the HUD only under
-    // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_game::nvse_jip9`).
+    // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_extender::nvse_jip9`).
     let mut taking = Vec::new();
     // T11: the pause menu's Mods page (or an active StartMenu Pause overlay on Page::Main) takes
     // the pointer and keys for the start menu's tiles (`super::mods`); the test aid's pointer is
@@ -997,7 +1008,7 @@ pub(crate) fn feed(
     // The dialogue menu, under anything over the conversation (it does not take with one up).
     let dialog_menu = inputs.dialog.as_ref().and_then(|d| d.taking(&rt.game, paused_now));
     taking.extend(dialog_menu);
-    taking.extend(inputs.taking(*menus, &rt.game, inventory.as_ref().is_some_and(|i| i.ready.is_some())));
+    taking.extend(inputs.taking(*menus, &rt.game, inventory.as_ref().is_some_and(|i| i.ready.is_some()), paused_now));
     taking.extend(start_root);
     // MCM reads a click in two frames running (`fnv_ui::input::Pointer::click_steps`).
     rt.game.ui_pointer.click_steps = if mods_page { 2 } else { 1 };
@@ -1104,6 +1115,7 @@ pub(crate) fn feed(
         // cursor (`jip9.cursor_px`) [design].
         rt.game.ui_pointer.at = None;
         // A click's pulse ended there too: the scroll is the view's again.
+        super::menus::hold_scroll(&mut rt.game.ui_tree);
         if inputs.container.menu.is_some() {
             inputs.container.rewrite(&mut rt.game.ui_tree);
         }
@@ -1234,6 +1246,7 @@ pub(crate) fn feed(
     }
     // T15c: the scroll and highlight are the view's again, over the file's own count of the
     // clicks and their pulses' ends, with what the frame's bar clicks and drag did.
+    super::menus::hold_scroll(&mut rt.game.ui_tree);
     if inputs.container.menu.is_some() {
         inputs.container.rewrite(&mut rt.game.ui_tree);
     }

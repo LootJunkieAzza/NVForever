@@ -287,6 +287,11 @@ pub enum Note {
     /// out and `actor` turned on the player (`attacked`), or neither (it died, was knocked
     /// out or came to ignore crime meanwhile).
     TakeBackEnded { actor: FormId, given_back: bool, attacked: bool },
+    /// The player killed the NPC `victim` (creatures leave none): whether it was a
+    /// `murder`, the karma the kill earns (`alignment`: the one the karma reads) and the
+    /// reason for the verdict in words, for the log: a player's report of karma lost on
+    /// kills could not be read without it (#9702).
+    KillJudged { victim: FormId, alignment: Alignment, murder: bool, karma: f64, why: String },
 }
 
 /// Seconds a witness of a theft spends trying to take the item back before it attacks:
@@ -324,8 +329,9 @@ pub struct TakeBack {
 pub struct Settings {
     pub stealing: f64,
     pub killing_evil: f64,
-    /// fKarmaModKillingVeryEvilActor (2.0 in FalloutNV.esm) [observed: 2026-11-25,
-    /// w6d8p4_31c_karma_gmsts_and_extra_kills & w6d8p5_31d_karma_kill_gmsts_all].
+    /// fKarmaModKillingVeryEvilActor: 2.0 in the running game [observed: 2026-11-25,
+    /// w6d8p4_31c_karma_gmsts_and_extra_kills & w6d8p5_31d_karma_kill_gmsts_all]; no
+    /// master has the record [observed: 2026-12-23, fnvtool esm decode].
     pub killing_very_evil: f64,
     pub guard_warnings: f64,
     pub warning_timer: f64,
@@ -394,7 +400,7 @@ pub const NEUTRAL_MURDER_SHARE: f64 = 0.25;
 
 /// The karma for the player's kill of an actor of `alignment` (the kill's,
 /// [`Game::kill_alignment`]): an Evil NPC gives `fKarmaModKillingEvilActor` (+100), a
-/// Very Evil NPC gives `fKarmaModKillingVeryEvilActor` (+2 in FalloutNV.esm), a Very Good
+/// Very Evil NPC gives `fKarmaModKillingVeryEvilActor` (+2, no master's record), a Very Good
 /// NPC takes `fKarmaModKillingEvilActor` (−100), and a Good NPC takes half of it (−50)
 /// [observed: capture o6_02 2026-10-31 and 2026-11-25 live probes `w6d8p2_31_kill_karma_all_alignments`
 /// (`vg=-100 g=-50 n=0 e=100 ve=2 cr=0 tpl=0`), `w6d8p4_31c_karma_gmsts_and_extra_kills`
@@ -421,6 +427,9 @@ pub fn kill_karma(alignment: Alignment, murder: bool, npc: bool, s: &Settings) -
 pub struct Crimes {
     pub notes: Vec<Note>,
     pub settings: Option<Settings>,
+    /// The [`fnv_sim::World::settings_generation`] `settings` were read at: a game setting
+    /// changed since reads them again.
+    pub settings_generation: u64,
     /// Warnings each actor gave the trespassing player, and when it gave the last.
     pub warnings: BTreeMap<FormId, (u32, f64)>,
     /// Actors warning the trespassing player now: they have warned it and saw it at the
@@ -452,6 +461,11 @@ impl Crimes {
 
 impl Game<'_> {
     pub fn crime_settings(&mut self) -> Settings {
+        let generation = self.world.settings_generation();
+        if self.crimes.settings_generation != generation {
+            self.crimes.settings_generation = generation;
+            self.crimes.settings = None;
+        }
         match self.crimes.settings {
             Some(s) => s,
             None => {
@@ -489,18 +503,53 @@ impl Game<'_> {
         }
     }
 
-    /// Change the player's karma by `change`, within iKarmaMin and iKarmaMax when a
-    /// plugin defines them [documented: GECK wiki RewardKarma]; leaves a note for the
-    /// corner message. Returns the karma after.
+    /// `v` within iKarmaMin and iKarmaMax: a script's change of them, else the load
+    /// order's, else -1000 and 1000 [observed: crime-karma.md §4, probe w6d8p3_31b].
+    fn within_karma_limits(&self, mut v: f64) -> f64 {
+        if let Some(max) = self.world.setting_f32("iKarmaMax") {
+            v = v.min(f64::from(max));
+        }
+        if let Some(min) = self.world.setting_f32("iKarmaMin") {
+            v = v.max(f64::from(min));
+        }
+        v
+    }
+
+    /// A save from a build without the default karma limits can hold a karma beyond them
+    /// (#9148: 3852.5): it is brought to the limit, once, with a log line and no corner
+    /// message [design: crime-karma.md §4]. Not at the load itself but at the first crime
+    /// tick after it, when the scripts have run, so that a mod that widens the limits by
+    /// script keeps the karma it allowed.
+    fn limit_saved_karma(&mut self) {
+        if std::mem::replace(&mut self.player.karma_limited, true) {
+            return;
+        }
+        let p = FormId::PLAYER_REF;
+        let Ok(before) = actor_value(self, p, KARMA) else { return };
+        let v = self.within_karma_limits(before);
+        if v != before && crate::functions::actor::shift_base(self, p, KARMA, v - before).is_ok() {
+            tracing::info!("load: the save's karma {before} is beyond the limits (iKarmaMin, iKarmaMax): it is {v} now (#9148)");
+        }
+    }
+
+    /// Change the player's karma by `change`, within iKarmaMin and iKarmaMax [documented:
+    /// GECK wiki RewardKarma; observed for RewardKarma and RewardKarmaAlt: crime-karma.md
+    /// §4, probe w6d8_29; hypothesis for kills, thefts and locks, observer check
+    /// 9148-karma-limits]; leaves a note for the corner message. Returns the karma after.
     pub fn change_karma(&mut self, change: f64, why: impl Into<String>) -> f64 {
         let p = FormId::PLAYER_REF;
         let before = actor_value(self, p, KARMA).unwrap_or(0.0);
-        let mut v = before + change;
-        if let Some(max) = self.world.setting_f32("iKarmaMax") {
-            v = v.min(max as f64);
+        // A replayed stage's karma this character got live already (`crate::coop_joint`).
+        if self.coop_source.filter(|_| self.coop_replaying).is_some_and(|s| !self.player.claims.replay_karma(s)) {
+            return before;
         }
-        if let Some(min) = self.world.setting_f32("iKarmaMin") {
-            v = v.max(min as f64);
+        let v = self.within_karma_limits(before + change);
+        // Party mode's host runs a guest's line: the karma is the guest's stand-in value, so
+        // the next call reads it, and the note is the guest's own game's (`crate::coop_party`).
+        if let Some(stats) = self.party.stats.as_mut() {
+            stats.insert(KARMA, v);
+            self.party.sourced.karma.push((self.coop_source, v - before));
+            return v;
         }
         if v != before {
             let _ = crate::functions::actor::shift_base(self, p, KARMA, v - before);
@@ -539,7 +588,7 @@ impl Game<'_> {
     /// The reference's own owner (without cell inheritance): live `extra.owner` when
     /// loaded/edited (`SetOwnership`/`ClearOwnership`/`SetOwnershipTemp`), else the
     /// placed record's XOWN.
-    pub(crate) fn ref_owner_in(world: &World<'_>, r: FormId) -> Option<FormId> {
+    pub fn ref_owner_in(world: &World<'_>, r: FormId) -> Option<FormId> {
         match world.peek(r) {
             Some(s) => s.extra.owner,
             None => world.placed.get(r).and_then(|p| p.owner),
@@ -600,7 +649,7 @@ impl Game<'_> {
     /// step does [documented: SendTrespassAlarmAlt, "uses the calling reference's owner";
     /// hypothesis: the owner's people who see the player are the ones told]. How many
     /// turned.
-    pub(crate) fn trespass_alarm_for(&mut self, r: FormId) -> usize {
+    pub fn trespass_alarm_for(&mut self, r: FormId) -> usize {
         let Some(o) = self.owned_by_other(r) else { return 0 };
         let mut turned = 0;
         for w in self.crime_witnesses() {
@@ -806,7 +855,7 @@ impl Game<'_> {
     }
 
     /// A scripted alarm during a witness callback belongs to the current dispatch.
-    pub(crate) fn send_stealing_alarm(&mut self, reference: FormId, item: FormId) {
+    pub fn send_stealing_alarm(&mut self, reference: FormId, item: FormId) {
         if !self.crimes.itr_dispatching_witnesses {
             self.report_stealing_alarm(reference, item, 1);
         }
@@ -995,7 +1044,8 @@ impl Game<'_> {
 
     /// The player is about to kill `victim` (`Game::kill`, before it is dead): karma by
     /// its alignment, and murder when it is a non-Evil NPC that was not fighting the
-    /// player of its own accord (§3.4, §4).
+    /// player of its own accord (§3.4, §4). One that attacks the player on sight by its
+    /// records (`Game::attacks_player_on_sight`) is never murdered [design, #9702].
     pub fn player_kills(&mut self, victim: FormId) {
         self.player_kills_karma(victim, true);
     }
@@ -1017,8 +1067,42 @@ impl Game<'_> {
         // One fighting the player without a grudge chose that fight (item 22) [design].
         let grudge = self.provocations.holds(victim, FormId::PLAYER_REF);
         let fights_player = self.awareness.get(victim).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
-        let aggressor = self.awareness.forced.contains(&(victim, FormId::PLAYER_REF)) || (!grudge && (fights_player || self.would_attack(victim, FormId::PLAYER_REF)));
-        let murder = npc && !alignment.evil() && (!aggressor || self.player.crime_enemies.contains(&victim));
+        let forced = self.awareness.forced.contains(&(victim, FormId::PLAYER_REF));
+        let would_attack = self.would_attack(victim, FormId::PLAYER_REF);
+        let on_sight = self.on_sight_rule(victim);
+        let crime_enemy = self.player.crime_enemies.contains(&victim);
+        // One that attacks the player on sight by its records is the aggressor whatever
+        // else holds: a grudge from a hit it took while knocked down (when it can attack
+        // nobody, so `would_attack` is false), or a crime it saw and turned for (#9702).
+        // Before, each made its kill a murder, and the allies that saw that murder
+        // became crime enemies in turn, so every later kill of them cost karma too.
+        let aggressor = forced || on_sight.is_some() || (!grudge && (fights_player || would_attack));
+        let murder = npc && !alignment.evil() && (!aggressor || (crime_enemy && on_sight.is_none()));
+        // The verdict in words, for the log (#9702).
+        let verdict = if !npc {
+            None
+        } else if alignment.evil() {
+            Some(format!("no murder: it is {}", alignment.name()))
+        } else if murder {
+            let why = match self.provocations.grudges.get(&(victim, FormId::PLAYER_REF)).map(|g| g.why) {
+                _ if aggressor => "it fought the player for the player's crimes (a crime enemy)".to_string(),
+                Some(crate::provocation::Why::Assault) => "the player attacked it first (it held an assault grudge)".to_string(),
+                Some(crate::provocation::Why::Assist { victim: helped }) => format!("it fought the player only to help {}", self.data.name(helped)),
+                Some(crate::provocation::Why::Aggro) => "it fought the player only for staying inside its aggro radius".to_string(),
+                Some(crate::provocation::Why::Ambush) => "it fought the player only by its Ambush package".to_string(),
+                None => "it was not attacking the player".to_string(),
+            };
+            Some(format!("murder: {why}"))
+        } else if let Some((aggression, relation)) = on_sight {
+            Some(format!("no murder: it attacks the player on sight (Aggression {aggression}, faction relation {relation})"))
+        } else if forced {
+            Some("no murder: a script set it on the player (StartCombat)".to_string())
+        } else if fights_player {
+            Some("no murder: it was fighting the player, with no grudge for a hit of the player's".to_string())
+        } else {
+            let text = self.hostility_text(victim, FormId::PLAYER_REF).unwrap_or_else(|| "?".to_string());
+            Some(format!("no murder: it would attack the player ({text})"))
+        };
         // Its Evil faction's members in the area turn on the player (`crate::provocation`),
         // after the self-defence above is judged: the alert's own faction flag must not
         // make the victim look like the aggressor (a flag outranks a disguise's friendship
@@ -1041,14 +1125,24 @@ impl Game<'_> {
         if change != 0.0 && apply_karma {
             self.change_karma(change, format!("killing {name} ({})", judged.name()));
         }
-        // Any kill of a reputation's people while someone (the victim too) sees the
-        // player, fighting or not [documented: Fallout wiki "Reputation (Fallout: New
-        // Vegas)", killing members openly; only a kill from a hidden state gives none].
-        let seen = !self.crime_witnesses().is_empty();
+        if let Some(why) = verdict {
+            self.crimes.notes.push(Note::KillJudged { victim, alignment: judged, murder, karma: change, why });
+        }
+        // Any kill of a reputation's people while someone other than the victim sees the
+        // player [observed: reputation.md §2, #9873], whoever that is [hypothesis: observer
+        // check 9672-infamy-for-thefts-and-kills] and fighting or not [design; the original gave
+        // 2 for a victim that was already fighting, reputation.md §2].
+        let seen = self.crime_witnesses().iter().any(|&w| w != victim);
         self.crime_infamy(Kind::Murder, victim, seen);
         if !murder {
             return change;
         }
+        // xNVSE's OnMurder: the murdered actor, then the murderer [documented: NVSE Event
+        // Handling; ext-events.md §2.1]. Here, where the engine judges the kill a murder,
+        // before the victim is dead and before the crime is counted [hypothesis: that
+        // moment; observer check 9153-on-murder-moment]; the victim as the calling reference, as OnDeath.
+        let victim_val = fnv_script::vm::XVal::Ref(victim.0);
+        self.dispatch_event("OnMurder", vec![victim_val, fnv_script::vm::XVal::Ref(FormId::PLAYER_REF.0)], Some(victim));
         self.player.murderer = true;
         self.count_crime(victim, Kind::Murder);
         let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
@@ -1362,6 +1456,7 @@ impl Game<'_> {
     /// After a round of detection measurements: trespass warnings and attacks (module
     /// notes). Returns how many actors turned on the player.
     pub fn crime_tick(&mut self) -> usize {
+        self.limit_saved_karma();
         self.expire_crimes();
         let took_back = self.take_back_tick();
         let s = self.crime_settings();
@@ -1495,7 +1590,7 @@ pub fn is_actor_a_victim(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
 /// wiki IsActorEvil, notes].
 pub fn is_actor_evil(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    if crate::nvse_nx::is_creature(g, r) == Some(true) {
+    if crate::live_reads::is_creature(g, r) == Some(true) {
         return yes(false);
     }
     let mut evil_factions = 0;
@@ -1749,3 +1844,7 @@ mod tests {
 #[cfg(test)]
 #[path = "w6d8_kill_karma_tests.rs"]
 mod w6d8_kill_karma_tests;
+
+#[cfg(test)]
+#[path = "xnvse_murder_event_tests.rs"]
+mod xnvse_murder_event_tests;

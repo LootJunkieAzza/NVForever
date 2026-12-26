@@ -87,6 +87,8 @@ fn combat_snap_app(snap: BulletSnap) -> App {
     let combat = Combat {
         forms,
         rules: Rules::defaults(),
+        settings_at: None,
+        settings_revision: 0,
         tuning: CombatTuning::default(),
         weapon: None,
         equipped: None,
@@ -104,6 +106,7 @@ fn combat_snap_app(snap: BulletSnap) -> App {
         mine_blasts: Vec::new(),
         debris: Vec::new(),
         phase4b: None,
+        phase4c_world: None,
         active_vats_weakpoint: None,
         cycle: None,
         kick: Kick::default(),

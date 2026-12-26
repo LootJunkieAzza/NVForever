@@ -102,6 +102,9 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   unlit shapes' vertex colours, nif.md §6; the impact dust's 0.27–0.43 greys drew as
   0.57–0.69 when used as linear values, too pale and too visible on walls (owner,
   playtest list 5 item 48)].
+  Converted once, as the mesh is built: the material leaves the shader's own conversion of
+  unlit vertex colours off (`nvf_assets::particles` `take_linear_colors`). Since #2435 both
+  ran, and the dirt dust's 0.27 drew as 0.06: a black cloud at noon [observed].
 
 ## 3. Engine
 
@@ -154,7 +157,7 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   system with `explosionfire01.dds` plus a `BSValueNode` add-on node 14 (ADDN
   `MPSFireSmall01`) [observed, `fnvtool world refs`, `fnvtool nif decode`, 2026-10-20].
   A reference's scale moves and sizes the emitter box but not the particles' radii
-  [hypothesis: the game's rule not known]. An add-on node below a `BSDamageStage` node
+  [hypothesis: the game's rule not known] (one model excepted since #5841, §7.7). An add-on node below a `BSDamageStage` node
   emits only while its reference is at one of that node's model damage stages (a
   motorcycle's smoke once it is damaged, never on the Prospector Saloon's static bikes):
   `destruction-stages.md`.
@@ -203,6 +206,17 @@ names [hypothesis] unless tagged otherwise.
   declination and planar angle as a box emitter's +z is; 1 any way at random; 2 along
   `emission_axis` in the mesh's frame. All in the mesh's place in the file times the
   model's place in the world.
+- Drawn or not [observed: `fnvtool nif decode` of every mesh-emitter model in the base
+  and DLC archives; the original not checked]: most emitter meshes carry the hidden flag.
+  Of those that do not, some name a texture and are made to be seen (the projector's
+  beam `ProjectorLightFX01`, the waterfalls' sheets in `nv_waterfall.nif` and
+  `nvdlc03waterfall.nif`, Mothership Zeta's `BurningEdges`); the rest name none: a
+  bare material, or a shader with an empty texture name (`fxfallingrocks01/02.nif`'s
+  `eFallingDebris`, the Lonesome Road nuke's emitters, Point Lookout's crash dust,
+  Mothership Zeta's ring fireballs, the Helios laser's shock wave). [hypothesis, #8787]
+  An emitter mesh that names no texture is a placeholder and is not drawn; one with a
+  texture is drawn. Particles start on both. Drawn, the falling rocks' mesh showed as
+  plain white triangles by a Zion cliff (player report).
 - No meshes [design]: `explosionfiresmall01.nif` (the ADDN FireSmall01) and two DLC
   proton explosions list none. These emit from the system's parent node, which in
   these files and the box emitters' is named `<system>-Emitter` (`Flame-Emitter`)
@@ -523,6 +537,24 @@ whichever is larger (`put_back`) [observed: a logged run at that globe, every es
 began on the glass's surface; after the change a placed globe tipped on its side keeps
 its snow]. A test runs flakes in a globe placed there, upright and tilted.
 
+Carried (2026-12-21, #9481): a player who grabbed the Goodsprings globe four times and
+dropped it left its flakes scattered about the ground outside the glass [observed: player
+report R-H94EUFHW, NVForever]. Particles live in the world, each with its colliders where
+they were at its birth (`Particle::frame`), so the flakes and their glass stayed behind
+while the drawn globe went on [observed in code]. Now, when a placed model moves, the
+particles inside a spherical collider of its own go with it: their place, velocity and
+colliders are moved and turned as the model was (`particles.rs` `Live::carry_to`), and kept
+on the side of the glass and of the base plane they were on, as each frame's rounding far
+from the origin would take one through in time (`Collider::keep_side`). A bounce is also
+checked against the other colliders in the same step: in the corner of glass and base, the
+glass could put a flake back under the base, in a globe standing still too [observed: a
+simulation of the two colliders, 2 of 3,000 flakes, none since]. They still fall by
+the world's gravity. All other particles stay in the world. In the masters only the snow
+globes have such a collider (the count above) [observed]. That the original's flakes keep
+inside a carried globe is the owner's and the report's expectation; how they move in it
+(at once with the glass, or lagging and swirling) is not known [hypothesis: observer check
+9481-snow-globe-carried].
+
 ### 7.4 References a script enables (97 references; fixed)
 
 References disabled at the start are drawn by nvf-play when a script enables them
@@ -657,8 +689,46 @@ v\FuseSparks.dds`), below the node
     particle-emitting references are scaled (53 below 0.5), including 9 of 10
     `dlc03fxdarksmoke.nif` at `0.23`–`0.37` vs `0x00137F86` at scale `1` [observed:
     #3673 `fnvtool world refs` survey].
-  - The placed-reference radius still follows the fountain rule above. Observer
-    check 87 tracks the original-game smoke comparison.
+  - The placed-reference radius still follows the fountain rule above (one model
+    excepted since #5841, below).
+    Observer check 87 tracks the original-game smoke comparison.
+- **Update (#5841, 2026-12-13): one model sizes its particles by its reference's scale.**
+  - A second player report (TTW 0.9.0 and 0.9.1, Riverboat Landing, Fallout3.esm cell
+    `DLC04RiverboatLanding` 0x0A000E13) shows the same three references hiding the
+    steamboat behind one cloud wider than the boat [observed: the players' logs and
+    screenshots, private].
+  - The file's own fields are read as nif.xml names them [observed: `fnvtool nif decode`]:
+    `NiPSysGrowFadeModifier` grow time 20 s, fade time 0, base scale 0.08; the box
+    emitter's initial radius 2,447.5, radius variation 82.7, life 21 s. The grow/fade
+    reading (§3 "Grow and fade") gives 0.08 of the radius at birth and the whole radius
+    after 20 s; that is not what inflates the puffs.
+  - The radius is. Unscaled, a puff grows to about 2,450 units (half a cell) from an
+    emitter placed at 0.03; the file's own plume mesh (9,886 units tall) is drawn at
+    the reference's scale, so the puffs no longer fit it. A system node's scale and its
+    parents' already size the radius (`system_scale`); a reference's scale is one more
+    parent of the same nodes [hypothesis: the original composes the scales the same
+    way, as a scene graph does].
+  - Turning that on for every placed reference would undo the fountain fit above (the
+    Ultra-Luxe fountain's drops at half their #1547 size, Gomorrah's second roof fire
+    at 1.2 a fifth larger, the dark smoke at 0.23 to 0.37 and the tyre smoke smaller)
+    on a hypothesis. The maintainer's decision of 2026-12-13 on #7791: wait for
+    observer check 87 and fix this model alone meanwhile.
+  - Now [design, #5841]: placed references of the models in
+    `particles::RADIUS_TAKES_REFERENCE_SCALE`, only
+    `effects\tests\testsmokepillermesh01.nif`, multiply the radius of the particles
+    they give birth to by the reference's scale (`particles::frame_scale`), as the
+    grass-fire flames' holders already did (`ModelEmitter::scale_radius_with_holder`,
+    set by `ModelEmitter::placed` and `placed_from` from that list). Every other placed
+    reference keeps the fountain rule. Riverboat Landing's puffs are born at 260 to 278
+    units (scale 0.11) and 71 to 76 (0.03) and drawn at 0.08 of that, growing to it over
+    20 s. The log names each such reference's first births: `particles: <ref> <model> at
+    scale <k> sizes its particles by it: <system> radius <file> born <radius>, <drawn>
+    at <share> of its size` (smoke `ttw-riverboat-landing-smoke`).
+  - Settled by observer check 87 (the fountain and FalloutNV.esm's dark smoke) and
+    observer check 5841-riverboat-landing-smoke-size (this model in Fallout 3's Point
+    Lookout): if the original scales the radius by the reference everywhere, the list
+    goes and the rule applies to every placed reference; if not, the list's one entry
+    needs another explanation.
   - Grass-fire flames are runtime-spawned effects. Their holders contribute to
     the radius scale and `ModelEmitter::size` divides out that contribution during
     growth and shrink, so the radius keeps the linear growth factor [design, #3673].

@@ -17,6 +17,7 @@ use crate::fly::FlyCam;
 use crate::medium_air::AirGrid;
 use crate::medium_air_demand::{AirStrengthSetting, AirWanted};
 use crate::medium_air_grid::{AirCamera, AirGpuUniform, AirState, AirViewGpu, AIR_FORMAT, AIR_USAGES};
+use crate::place_layers::{PlaceSlots, Slot};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, texture_storage_3d, uniform_buffer};
@@ -64,19 +65,19 @@ const PHYSICAL_LOCAL_GAIN: f32 = 1.10;
 const HAZE_MAX_DIST: f32 = 22_000.0;
 const HAZE_DUST_SCALE_H: f32 = 140.0;
 const HAZE_MIST_SCALE_H: f32 = 170.0;
-const HAZE_NEAR_FADE: f32 = 320.0;
+pub(crate) const HAZE_NEAR_FADE: f32 = 320.0;
 const HAZE_NO_WATER: f32 = -1.0e20;
 const HAZE_BASE_DUST_SIGMA: f32 = 1.6e-5;
 const HAZE_BASE_MIST_SIGMA: f32 = 2.4e-5;
 /// The haze patches' two noise layers: (cell size in world units, how much faster than the
-/// wind the layer drifts) [design]. Must match `haze_wisps` in `medium_air_local.wesl`.
+/// wind the layer drifts) [design]. Must match `haze_wisps` in `ground_dust.wesl`.
 pub(crate) const HAZE_LAYERS: [(f64, f64); 2] = [(1850.0, 1.0), (680.0, 1.45)];
 /// The haze noise's lattice repeats every this many cells on each axis (the shader hashes
 /// the cell index modulo it), and each layer's drift phase wraps at the same count, so a
 /// wrap moves the noise's input by a whole period and changes nothing on screen (#7925).
 /// 1,024 cells is 1.9 million units for the coarse layer and 696,000 for the fine one,
 /// longer than a worldspace, so the repeat itself is never seen [design]. Must match
-/// `HAZE_LATTICE_PERIOD` in `medium_air_local.wesl`.
+/// `HAZE_LATTICE_PERIOD` in `ground_dust.wesl`.
 pub(crate) const HAZE_LATTICE_PERIOD: f64 = 1024.0;
 
 /// The haze's drift velocity (Bevy XZ, units a second) from the wind the trees sway in
@@ -119,18 +120,7 @@ impl HazeDrift {
     }
 }
 
-/// One local point or spot light in `medium_air_local.wesl`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct AirLocalLight {
-    /// xyz: world position; w: 1 / range^2.
-    pub pos_inv_r2: Vec4,
-    /// rgb: Physical linear HDR radiance; w: range (world units).
-    pub color_range: Vec4,
-    /// xyz: unit forward direction for spot lights; w: cos(outer_angle), or -2.0 for point lights.
-    pub dir_outer: Vec4,
-    /// x: cos(inner_angle) for spot lights; yzw: unused.
-    pub spot: Vec4,
-}
+pub use nvf_shader_types::AirLocalLight;
 
 /// Uniform buffer payload matching `AirLocalLights` in `medium_air_local.wesl`.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
@@ -284,10 +274,11 @@ struct Candidate {
     packed: AirLocalLight,
 }
 
-/// True when an optional `RenderLayers` component includes world layer 0 (omitted defaults
-/// to layer 0 in Bevy). Excludes 3D UI/minigame lights on dedicated render layers.
-fn light_on_world_layer(layers: Option<&bevy::camera::visibility::RenderLayers>) -> bool {
-    layers.is_none_or(|l| l.intersects(&bevy::camera::visibility::RenderLayers::layer(0)))
+/// True when an optional `RenderLayers` component includes the current place's layer: 0 (the
+/// default when omitted), or its twin after a seamless door (place_layers.rs). Excludes 3D
+/// UI/minigame lights on dedicated render layers and the lights of a staged place.
+fn light_on_world_layer(layers: Option<&bevy::camera::visibility::RenderLayers>, current: Slot) -> bool {
+    layers.unwrap_or_default().intersects(&bevy::camera::visibility::RenderLayers::layer(current.place()))
 }
 
 /// Pack a candidate light if it lies within range of the camera's forward hemisphere and
@@ -364,7 +355,7 @@ fn consider_light(
 pub(crate) fn collect_air_local_lights(
     wanted: Option<Res<AirWanted>>,
     strength: Option<Res<AirStrengthSetting>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    (sky, slots): (Option<Res<crate::sky::SkyState>>, Option<Res<PlaceSlots>>),
     world: Option<Res<crate::world::WorldData>>,
     time: Option<Res<Time>>,
     cams: Query<(&GlobalTransform, Option<&AirCamera>), With<FlyCam>>,
@@ -398,9 +389,10 @@ pub(crate) fn collect_air_local_lights(
     let light_unit = crate::sky::light_unit();
     let indoors = air_cam.is_some_and(|c| !c.outdoors) || sky.as_deref().is_some_and(|s| s.interior.is_some());
 
+    let current = slots.as_deref().map_or(Slot::A, |s| s.current);
     let mut candidates: Vec<Candidate> = Vec::with_capacity(64);
     for (tf, light, vis, layers) in &points {
-        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers) {
+        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers, current) {
             continue;
         }
         if let Some(c) = consider_light((cam_pos, cam_fwd), tf.translation(), light.color, light.intensity, light.range, None, light_unit, indoors) {
@@ -408,7 +400,7 @@ pub(crate) fn collect_air_local_lights(
         }
     }
     for (tf, light, vis, layers) in &spots {
-        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers) {
+        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers, current) {
             continue;
         }
         let dir = tf.forward().as_vec3();
@@ -754,13 +746,25 @@ pub(crate) fn air_local_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::medium_air_grid::tests::validate;
+    use crate::medium_air_grid::tests::{plain_wgsl, validate};
 
     const LOCAL_WGSL: &str = include_str!("medium_air_local.wesl");
+    /// The ground dust's module (ground_dust.wesl), which the local pass imports.
+    const GROUND_DUST_IMPORT: &str = "import nvforever::ground_dust::{haze_phase, haze_wisps, ground_dust_density, ground_dust_colour, ground_dust_grid_weight};";
+
+    /// The local pass as plain WGSL: the ground dust's module (no imports of its own) in its
+    /// import's place, as medium_air_grid.rs `grid_variant` links the shared lookups.
+    fn local_linked() -> String {
+        let source = LOCAL_WGSL.replace("\r\n", "\n");
+        assert_eq!(source.lines().filter(|l| *l == GROUND_DUST_IMPORT).count(), 1, "the ground dust's import");
+        let module = crate::ground_dust::tests::MODULE.replace("\r\n", "\n");
+        let linked = source.lines().map(|l| if l == GROUND_DUST_IMPORT { module.clone() } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+        plain_wgsl(&linked, &[], "")
+    }
 
     #[test]
     fn local_froxel_shader_is_valid_wgsl() {
-        validate(LOCAL_WGSL, "air_local", wgpu::naga::ShaderStage::Compute, "medium_air_local.wesl");
+        validate(&local_linked(), "air_local", wgpu::naga::ShaderStage::Compute, "medium_air_local.wesl with ground_dust.wesl");
     }
 
     #[test]
@@ -800,10 +804,14 @@ mod tests {
     #[test]
     fn world_layer_filter_excludes_ui_render_layers() {
         use bevy::camera::visibility::RenderLayers;
-        assert!(light_on_world_layer(None));
-        assert!(light_on_world_layer(Some(&RenderLayers::layer(0))));
-        assert!(light_on_world_layer(Some(&RenderLayers::from_layers(&[0, 3]))));
-        assert!(!light_on_world_layer(Some(&RenderLayers::layer(5))));
+        assert!(light_on_world_layer(None, Slot::A));
+        assert!(light_on_world_layer(Some(&RenderLayers::layer(0)), Slot::A));
+        assert!(light_on_world_layer(Some(&RenderLayers::from_layers(&[0, 3])), Slot::A));
+        assert!(!light_on_world_layer(Some(&RenderLayers::layer(5)), Slot::A), "a place staged behind a door");
+        // After a seamless door the place's lights are on its slot's layer.
+        assert!(light_on_world_layer(Some(&RenderLayers::layer(5)), Slot::B));
+        assert!(!light_on_world_layer(None, Slot::B), "the exterior left behind");
+        assert!(!light_on_world_layer(Some(&RenderLayers::layer(crate::poker_view::POKER_LAYER)), Slot::B));
     }
 
     /// WGSL's `fract`: `x - floor(x)` (Rust's `fract` truncates toward zero instead).
@@ -839,10 +847,17 @@ mod tests {
 
     #[test]
     fn haze_shader_and_rust_agree_on_the_lattice_period() {
-        assert!(LOCAL_WGSL.contains(&format!("const HAZE_LATTICE_PERIOD: f32 = {HAZE_LATTICE_PERIOD:.1};")));
+        // The noise lives in the ground dust's module (ground_dust.wesl).
+        let module = crate::ground_dust::tests::MODULE;
+        assert!(module.contains(&format!("const HAZE_LATTICE_PERIOD: f32 = {HAZE_LATTICE_PERIOD:.1};")));
         for (cell, _) in HAZE_LAYERS {
-            assert!(LOCAL_WGSL.contains(&format!("world_xz * (1.0 / {cell:.1})")), "{cell}");
+            assert!(module.contains(&format!("world_xz * (1.0 / {cell:.1})")), "{cell}");
         }
+        // Linked, the pass calls the module's patches with the uniform's drift, and the noise is
+        // defined once (no copy left behind in the pass).
+        let linked = local_linked();
+        assert!(linked.lines().any(|l| l.trim() == "wisp = haze_wisps(p.xz, local_lights.haze_drift);"));
+        assert_eq!(linked.matches("fn value_noise_2d_periodic(").count(), 1);
     }
 
     #[test]

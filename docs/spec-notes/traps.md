@@ -29,6 +29,30 @@ trap models read with `fnvtool nif decode`, the placed references read from the 
 - The perk `0x00031DB7` (Light Step) stops all three: their OnTriggerEnter checks
   `actionref.HasPerk` [observed: decompiled].
 
+### 1.1 Loose items (#9035, #10030)
+
+- A loose object (a body that physics moves: clutter, a dropped or thrown item) sets off
+  these model volumes as an actor does, with itself as the action reference [hypothesis:
+  not checked in the original, observer check 10030-items-on-traps; wanted either way by
+  the owner, 2026-12-25]. The three kinds go by one rule. Gas clouds and placed primitives
+  are not set off by objects.
+- **Between two frames.** Each physics step also tests the way every moving body went in
+  it against the volumes, so an item that flies through a tripwire's box, or touches a
+  plate's volume and bounces off, enters on the next frame and leaves on the one after
+  [design] (`crates/fnv-phys/src/trap_zones.rs`). The turn a body makes within the step is
+  left out.
+- **Already lying there.** An object in a volume when the trap's cell loads, or when the
+  object itself comes into the world there, does not enter it until it has been out of it
+  [design: a trap must not go off by itself as its cell loads]. One that was inside when
+  the game was saved stays inside.
+- A disarmed or sprung trap is its script's own business: the item enters the volume and
+  the script does nothing.
+- A guest in co-op runs none of this: the host's world does, once for both.
+- A drum made by script and dropped from 40 and from 120 units on the Jury Street plate
+  sets it off [observed: NVForever, #10101, 2026-12-26, smoke `ttw-jury-plate-drum-high`].
+  Before the step test a drop from 40 units set nothing off [observed: #9120]; that a touch
+  between two frames was the cause is not shown.
+
 ## 2. Activate parents
 
 - A trap "that gets activated" (swinging traps, pitching machine, grenade bouquet, rigged
@@ -41,6 +65,16 @@ trap models read with `fnvtool nif decode`, the placed references read from the 
   behind switches; parents are 37 tripwires, 6 pressure plates, 2 bear traps, 3 switches
   and 20 other references. Delays: 0 for 63 links, 0.25 s for three, 1.1 and 3.2 s for the
   Sulphur cave's grenades. Every XAPD present reads 0 [observed: plugin scan 2026-10-21].
+- **XAPD is a byte of flags; "Parent Activate Only" is bit 0** (`byte & 1`), not the byte
+  being non-zero [documented: GECK wiki, Reference, Activate Parents, as cited in #9266:
+  "Parent Activate Only" prevents direct activation when checked; the bit number is the
+  issue's reading, no copy of that page is in the repository]. FalloutNV.esm and its DLCs
+  hold only 0, so the two readings agree there; Fallout3.esm (Tale of Two Wastelands) holds
+  0x00 (224 references), 0x01 (34), 0xcc (9) and 0xcd (4) [observed: #9266]. 0xcc has bit
+  0 clear: the tunnel-side switch (`0x0003BCC8`, RooseveltHS02) is one, and
+  the player's hand on it must work; 0xcd (the hatch `0x0003BCB1` it drives) is parent
+  activate only. The other bits are unnamed [hypothesis: editor fill] and not read.
+  `crates/fnv-sim/src/refs.rs`; schema `common.json` XAPD.
 - **What sets the children off** [hypothesis]: the parent's *default* activation — a
   script's `Activate` without the OnActivate flag (the tripwire's `activate self`, the
   pressure plate's `activate`) or the player's hand on a parent without an OnActivate
@@ -158,6 +192,26 @@ trap models read with `fnvtool nif decode`, the placed references read from the 
     hits the player under it: 40 damage, knocked down) and `swing-trap-look` (frames).
   - Not built: the other TrapMaceSCRIPT bases were not run (same code); jointed
     references other than activators (hanging lamps) stay held.
+- **Let go by `Unequip`** (#9160, 2026-12-20): a jointed activator a script asks to play
+  `Unequip` is let go too, without `trapUpdate` [hypothesis: TrapMaceSCRIPT plays it in
+  its OnActivate block just before its `trapUpdate` calls, and it moves nothing itself].
+  TTW's sidewalk grates (TrapSidewalk, `traps\swtrapgrate01.nif`, TTW SCPT 0x0003A531)
+  play only `Unequip` and a sound on OnTriggerEnter or activation [observed: decompiled].
+  - The grate is a box body stored **keyframed** (motion system 6) **with mass 10** and an
+    inertia tensor, on a bhkLimitedHingeConstraint (−90° to 180° about x) to its frame,
+    a fixed body (motion system 7, mass 0); the `Unequip` sequence (0.03 s) has one
+    interpolator, on node "Grate", with no keys [observed: `fnvtool nif decode`].
+  - When let go, a body stored keyframed with a mass becomes dynamic [hypothesis: a body
+    that only ever holds still needs no mass; the swinging log's anchors are fixed with
+    mass 0 and keep holding]. The grate swings down on its hinge and the player falls
+    into the pit beneath it.
+  - The `swings:` log gives the heaviest moving body's turn since it was let go
+    (`turned N°`): the grate's node lies on the hinge axis, so its place never changes.
+  - Checks: nvforever `a_keyframed_body_with_mass_moves_once_let_go`,
+    `a_turn_about_x_is_measured_in_degrees`; smoke `ttw-sidewalk-grate-drops` (Fairfax,
+    0x0A03C946: turned 63-65°, the player in the pit, the hole open above).
+  - Not checked: what the original does with a shot at the grate (its script reacts
+    only to the trigger and to activation).
 
 ## 5. Checked
 
