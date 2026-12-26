@@ -917,6 +917,27 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   changed; every other lit alpha blend, glass and not glass alone, since #5910 (next
   entry). Open: no frame
   was measured against the game's yet.
+
+  **A particle system's squares lie on one another**, and √alpha was fitted for one sheet
+  (#10052). In display values a stack of n layers of one colour comes to colour × (1 − (1 −
+  alpha)^n) + what is behind × (1 − alpha)^n, so a deep stack comes to the colour itself;
+  with √alpha on every layer it comes to colour × √alpha, about a third of the linear
+  colour at alpha 0.1. The power that comes nearest the display-value blend (the grid
+  above) falls with the number of layers: 1.5 for one, 1.28 for 2, 1.16 for 4, 1.10 for 8,
+  1.06 for 16, 1.02 for 32. So a blended system's colour is scaled by alpha^(0.5 / n^0.8),
+  within 0.002 of the best error at each of these (`nif_material::stack_power`,
+  `stacked_colour_scale`; the power is `NifSurface::emissive_rule` z, negated)
+  [hypothesis, fitted]. A lone square keeps √alpha, as a single sheet (mist, smoke wisps)
+  does; additive systems are not touched.
+
+  n is estimated once, as the file is read (`ParticleSystemDef::squares_deep`) [design]:
+  48 particles of evenly spread ages start and move by the file's emitter, gravity and
+  drag, and the share of each square that the others cover, seen from the side, is taken
+  times the number alive (the rate over a life, at most what the system holds). The log says
+  it: "blended squares about 24.2 deep" (the pistol's dirt dust), 5.5 a missile's fire, 2.9
+  an ashtray's smoke, 1.0 thrown debris. Open: the swamp gas (`fxswampgas01.nif`, 6.1) and
+  the chimney smoke (`fxlightsmoke.nif`, 5.0) draw much brighter than with √alpha, and no
+  frame of the original was compared yet (observer check 10052-thin-smoke-brightness).
 - **Alpha blend of lit glass** (#5910, player report: the Prospector Saloon's drinking
   glasses and a "broken pane" read milky). The glasses on the bar are `DrinkingGlass02`
   (`clutter\junk\drinkingglass01.nif`, e.g. 0x00107CBF) [observed: `fnvtool world refs`]:

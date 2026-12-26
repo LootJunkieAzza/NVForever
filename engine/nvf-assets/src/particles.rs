@@ -1388,6 +1388,115 @@ fn take_linear_colors(material: &mut NifMaterial) {
     material.extension.emissive_rule.z = 0.0;
 }
 
+/// Mark a blended system's material with how deep its squares lie on one another, so that
+/// the shader scales their colour for that stack, not for a single sheet
+/// (`crate::nif_material::stack_power`, #10052).
+fn blend_as_stack(material: &mut NifMaterial, deep: f32) {
+    if material.base.alpha_mode == AlphaMode::Blend {
+        material.extension.emissive_rule.z = -crate::nif_material::stack_power(deep);
+    }
+}
+
+/// The steps a second a drag modifier's percentage is taken per [hypothesis: fitted so
+/// the flamer's flame, thrown at 2,700 units a second, ends near its projectile's range
+/// of 640 units; docs/spec-notes/particles.md].
+pub const DRAG_STEPS_PER_SECOND: f32 = 30.0;
+
+/// Particles tried by [`ParticleSystemDef::squares_deep`], and the steps each is moved in.
+const DEPTH_SAMPLES: usize = 48;
+const DEPTH_STEPS: usize = 12;
+
+impl ParticleSystemDef {
+    /// How many of its squares lie on one another where one of them is drawn, on average,
+    /// once it has emitted for a whole life: 1 for squares that keep apart [design, #10052:
+    /// an estimate at load, seen from the side]. [`DEPTH_SAMPLES`] particles of evenly spread
+    /// ages start and move as `nvforever::particles` has them, without bombs and colliders;
+    /// a faded one counts by its alpha, and the emitter by its strongest rate.
+    pub fn squares_deep(&self) -> f32 {
+        let m = &self.emitter;
+        let v = m.values(0.0);
+        let keyed = |k: &Option<FloatKeys>| k.as_ref().map_or(0.0, |k| (0..=32).filter_map(|i| k.at(self.period.max(1.0) * i as f32 / 32.0)).fold(0.0, f32::max));
+        let rate = self.sequences.iter().map(|s| s.rate.max(keyed(&s.rate_keys))).fold(self.rate.max(keyed(&self.rate_keys)), f32::max);
+        let life = v.life.max(0.02);
+        let alive = (rate * life).min(self.max as f32);
+        if alive.is_nan() || alive <= 1.0 {
+            return 1.0;
+        }
+        // A fixed seed: every load comes to the same.
+        let mut seed = 0x0001_0052u32;
+        let mut rand = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let wide = |r: f32| r * 2.0 - 1.0;
+        let turn = Quat::from_mat3a(&m.frame.matrix3);
+        // Its place, half its side and its alpha.
+        let mut squares: Vec<(Vec3, f32, f32)> = Vec::with_capacity(DEPTH_SAMPLES);
+        for i in 0..DEPTH_SAMPLES {
+            let share = (i as f32 + 0.5) / DEPTH_SAMPLES as f32;
+            let (start, axis) = match &m.mesh {
+                Some(me) if !me.meshes.is_empty() => {
+                    let mesh = &me.meshes[i % me.meshes.len()];
+                    let Some((at, normal)) = mesh.pick(me.from, &mut rand) else { continue };
+                    let along = match me.velocity {
+                        InitialVelocity::Normals => mesh.frame.transform_vector3(normal),
+                        InitialVelocity::Random => Vec3::new(wide(rand()), wide(rand()), wide(rand())),
+                        InitialVelocity::Direction(a) => mesh.frame.transform_vector3(a),
+                    };
+                    (mesh.frame.transform_point3(at), Quat::from_rotation_arc(Vec3::Z, along.normalize_or(Vec3::Z)))
+                }
+                _ => {
+                    let at = Vec3::new(wide(rand()), wide(rand()), wide(rand()));
+                    // A round one's radius is its `size.x`, a box's whole width.
+                    let size = if m.round { Vec3::new(m.size.x, m.size.x, m.size.z * 0.5) } else { m.size * 0.5 };
+                    (m.frame.transform_point3(at * size), turn)
+                }
+            };
+            let decl = v.declination + v.declination_variation * wide(rand());
+            let planar = v.planar_angle + v.planar_angle_variation * wide(rand());
+            let dir = Vec3::new(decl.sin() * planar.cos(), decl.sin() * planar.sin(), decl.cos());
+            let mut vel = axis * dir * (v.speed + v.speed_variation * wide(rand()) * 0.5) * self.system_scale;
+            let mut pos = start;
+            let age = share * life;
+            let dt = age / DEPTH_STEPS as f32;
+            for step in 0..DEPTH_STEPS {
+                let t = step as f32 * dt;
+                for g in &self.gravity {
+                    let pull = if g.spherical { (g.origin - pos).normalize_or_zero() } else { g.direction };
+                    vel += pull * g.strength_at(t) * g.falloff(pos.distance(g.origin) / self.system_scale) * self.system_scale * dt;
+                }
+                for drag in &self.drag {
+                    let reach = drag.reach(pos.distance(drag.origin));
+                    let keep = (1.0 - drag.percentage.clamp(0.0, 1.0) * reach).powf(dt * DRAG_STEPS_PER_SECOND);
+                    vel -= drag.axis * vel.dot(drag.axis) * (1.0 - keep);
+                }
+                pos += vel * dt;
+            }
+            let half = v.radius.max(m.radius) * self.system_scale * self.scale(age, life);
+            let alpha = self.tint(share)[3].clamp(0.0, 1.0);
+            if half > 0.0 && alpha > 0.0 && pos.is_finite() {
+                squares.push((pos, half, alpha));
+            }
+        }
+        let most = squares.iter().map(|s| s.2).fold(0.0, f32::max);
+        // The share of one square's side another covers, `d` apart.
+        let over = |h: f32, other: f32, d: f32| ((h + other - d.abs()) / (2.0 * h)).clamp(0.0, (other / h).min(1.0));
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (i, &(p, h, a)) in squares.iter().enumerate() {
+            let mut covered = 0.0;
+            for (j, &(q, other, b)) in squares.iter().enumerate() {
+                if i != j {
+                    let d = q - p;
+                    covered += over(h, other, d.z) * 0.5 * (over(h, other, d.x) + over(h, other, d.y)) * b / most;
+                }
+            }
+            sum += covered / (DEPTH_SAMPLES - 1) as f32 * h * h * a;
+            weight += h * h * a;
+        }
+        if weight > 0.0 { 1.0 + (alive - 1.0) * sum / weight } else { 1.0 }
+    }
+}
+
 impl ModelCtx<'_> {
     /// The particle systems of the file at `path` (read on first use; a failure is
     /// remembered).
@@ -1854,6 +1963,11 @@ impl ModelCtx<'_> {
                 material.extension.soft.x = particle_soft_distance(&v);
                 def.soft = material.extension.soft.x;
             }
+            if material.base.alpha_mode == AlphaMode::Blend {
+                let deep = def.squares_deep();
+                blend_as_stack(&mut material, deep);
+                info!("particles: {path} {}: blended squares about {deep:.1} deep", def.name);
+            }
             def.material = self.materials.add(material);
             if has_emitter && def.max > 0 {
                 out.systems.push(def);
@@ -1866,6 +1980,44 @@ impl ModelCtx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_blended_systems_are_marked_as_stacks() {
+        for (mode, mark) in [(AlphaMode::Blend, -0.5), (AlphaMode::Add, 0.0), (AlphaMode::Mask(0.5), 0.0)] {
+            let mut material = NifMaterial::default();
+            material.base.alpha_mode = mode;
+            crate::nif_spawn::unlit_vertex_colors(&mut material);
+            take_linear_colors(&mut material);
+            blend_as_stack(&mut material, 1.0);
+            assert_eq!(material.extension.emissive_rule.z, mark, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn squares_deep_follows_how_far_they_spread() {
+        let system = |rate: f32, speed: f32, size: f32| {
+            let mut d = def();
+            (d.max, d.rate, d.emitter.life, d.grow_time, d.fade_time) = (100, rate, 1.0, 0.0, 0.0);
+            (d.emitter.speed, d.emitter.size, d.emitter.radius) = (speed, Vec3::splat(size), 10.0);
+            d.squares_deep()
+        };
+        // One square at a time lies on none; twenty in one place all lie on one another.
+        assert_eq!(system(1.0, 0.0, 0.0), 1.0);
+        assert!((system(20.0, 0.0, 0.0) - 20.0).abs() < 1e-3);
+        // Never more than the system holds.
+        assert!((system(1e9, 0.0, 0.0) - 100.0).abs() < 1e-2);
+        // Thrown up a column 10 squares long, or spread over a wide box, few do.
+        let column = system(20.0, 200.0, 0.0);
+        assert!((2.0..5.0).contains(&column), "{column}");
+        let wide = system(20.0, 0.0, 1000.0);
+        assert!((1.0..1.1).contains(&wide), "{wide}");
+        assert!(crate::nif_material::stack_power(wide) > 0.45);
+        // The same at every load, and no broken value gets out of it.
+        assert_eq!(column, system(20.0, 200.0, 0.0));
+        for d in [system(f32::NAN, 1.0, 1.0), system(f32::INFINITY, f32::NAN, 1.0), system(20.0, 1.0, f32::NAN)] {
+            assert!(d.is_finite() && d >= 1.0, "{d}");
+        }
+    }
 
     #[test]
     fn particle_colours_are_made_linear_once() {
