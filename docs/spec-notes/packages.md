@@ -797,8 +797,9 @@ not work" on Escort]:
   there for the way, is [hypothesis]. Ours keeps the package, goes to the front of the first closed
   door on the way, or else to the dry ground it can reach nearest the place (nearest a
   load door that leads on to the place, for a place in another space;
-  `NavGraph::towards`), stands there, and looks for the rest after 2 seconds, doubled at
-  each failure up to 16 [design]. Travel, Sandbox, Sleep, chair and the other packages
+  `NavGraph::towards`), stands there, and looks again after 2 seconds, doubled at
+  each failure up to 16: for the whole way, or for how much farther it can go now
+  [design]. A place off the navmesh is no reason to set it aside either. Travel, Sandbox, Sleep, chair and the other packages
   are set aside as before (§11).
 - **Joining the target's fights** (since 2026-10-20 for Escort, since 2026-11-16 for
   Follow and Accompany too, #2793; `Game::escorts_assist` in `fnv_game::provocation`,

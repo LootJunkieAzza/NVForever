@@ -598,12 +598,48 @@ impl NavGraph {
     /// looked for. One pass over the doors and one space's triangles: not for every frame.
     pub fn towards(&self, from: Place, to: Place, p: &PathParams) -> Option<Place> {
         if let Some(path) = self.way_with_doors_open(from, to, p) {
-            return path.legs.iter().find_map(|l| {
-                let stop = l.door_stops.iter().find(|s| !self.in_place_door_open(s.door, p)).map(|s| l.points[s.point]);
-                let end = || l.door.filter(|d| !self.door_open(d, p)).and_then(|_| l.points.last().copied());
-                stop.or_else(end).map(|pos| Place { space: l.space, pos })
-            });
+            if let Some(door) = self.before_a_closed_door(&path, p) {
+                return Some(door);
+            }
         }
+        let found = self.ground_towards(from, to, p)?;
+        // The areas know nothing of the doors that open in place: a closed one may stand
+        // before that ground too.
+        if self.find_path(from, found, p).is_ok() {
+            return Some(found);
+        }
+        self.way_with_doors_open(from, found, p).and_then(|path| self.before_a_closed_door(&path, p)).or(Some(found))
+    }
+
+    /// In front of the first door on `path` that `p` keeps closed: where the path stops to
+    /// open it, or, when that lies among the triangles the door closes, the last point
+    /// before them.
+    fn before_a_closed_door(&self, path: &Path, p: &PathParams) -> Option<Place> {
+        let (leg, at) = path.legs.iter().find_map(|l| {
+            let stop = l.door_stops.iter().find(|s| !self.in_place_door_open(s.door, p)).map(|s| s.point);
+            let end = || l.door.filter(|d| !self.door_open(d, p)).map(|_| l.points.len() - 1);
+            stop.or_else(end).map(|at| (l, at))
+        })?;
+        let stop = Place { space: leg.space, pos: leg.points[at] };
+        let start = Place { space: path.legs[0].space, pos: path.legs[0].points[0] };
+        if self.find_path(start, stop, p).is_ok() {
+            return Some(stop);
+        }
+        for k in (0..at).rev() {
+            let (a, b) = (leg.points[k], leg.points[k + 1]);
+            let steps = (dist(a, b) / 16.0).ceil().max(1.0) as usize;
+            for i in (0..steps).rev() {
+                let q = lerp(a, b, i as f32 / steps as f32);
+                if self.locate(leg.space, q, 64.0).is_some_and(|t| self.door_tri_open(t, p)) {
+                    return Some(Place { space: leg.space, pos: q });
+                }
+            }
+        }
+        None
+    }
+
+    /// The ground of [`NavGraph::towards`] for a way with a gap, by areas and load doors.
+    fn ground_towards(&self, from: Place, to: Place, p: &PathParams) -> Option<Place> {
         let (start, _) = self.nearest(from.space, from.pos, SNAP_RADIUS)?;
         let mut within = HashSet::from([self.area[start as usize]]);
         let mut queue = vec![self.area[start as usize]];

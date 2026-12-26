@@ -66,6 +66,8 @@ pub struct EscortNoWay {
     /// It looks for a complete way again from then (`Game::time`), after `wait` seconds.
     until: f64,
     wait: f64,
+    /// The last place the log told it goes to.
+    told: Option<Place>,
     /// How often it has looked and found none.
     pub looks: u32,
 }
@@ -462,7 +464,7 @@ impl Ai {
     /// [observed: p82a_dad_leaves_the_pod_10114, the AI observer, Tale of Two Wastelands in
     /// the original: an escort was chosen and walked with the bridge on its way never
     /// extended, and kept while it stood; hypothesis: how far it goes, and that it waits
-    /// there]. Told once, not at every look.
+    /// there]. Told once for each place it goes to, not at every look.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn escort_no_way(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, from: Place, to: Place, params: &PathParams, e: &PathError) {
         let known = self.escort_pending(actor, package);
@@ -472,9 +474,13 @@ impl Ai {
             return self.escort_as_far(game, nav, actor, package, None);
         }
         let wait = known.map_or(NO_WAY_RETRY_SECONDS, |r| (r.wait * 2.0).min(NO_WAY_RETRY_MAX));
-        let end = known.map_or_else(|| nav.towards(from, to, params), |r| r.end);
-        self.agents.get_mut(&actor).expect("listed").escort_no_way = Some(EscortNoWay { package, end, until: game.time + wait, wait, looks: known.map_or(0, |r| r.looks) + 1 });
-        if known.is_none() {
+        // Asked again at every look: more of the way may have opened, though not all of it.
+        let end = nav.towards(from, to, params);
+        let told = known.and_then(|r| r.told);
+        let news = known.is_none() || end.is_some() && end != told;
+        self.agents.get_mut(&actor).expect("listed").escort_no_way =
+            Some(EscortNoWay { package, end, until: game.time + wait, wait, told: end.or(told), looks: known.map_or(0, |r| r.looks) + 1 });
+        if news {
             let (why, _) = crate::carry::why_unreachable(game, nav, from, to, params, e, &[]);
             self.log(game, actor, AiEvent::EscortNoWay { package, why, end });
         }

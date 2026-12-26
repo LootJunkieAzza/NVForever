@@ -325,6 +325,11 @@ fn nav() -> NavGraph {
 
 /// [`nav`], without the column of squares `gap` (no way from one side to the other).
 fn nav_split(gap: Option<usize>) -> NavGraph {
+    nav_split_at(gap.as_slice())
+}
+
+/// [`nav`], without the columns of squares `gaps`.
+fn nav_split_at(gaps: &[usize]) -> NavGraph {
     let n = 20usize;
     let vid = |i: usize, j: usize| (j * (n + 1) + i) as u16;
     let mut vertices = Vec::new();
@@ -334,7 +339,7 @@ fn nav_split(gap: Option<usize>) -> NavGraph {
         }
     }
     let tri = |i: isize, j: isize, h: usize| -> i16 {
-        if i < 0 || j < 0 || i >= n as isize || j >= n as isize || gap == Some(i as usize) {
+        if i < 0 || j < 0 || i >= n as isize || j >= n as isize || gaps.contains(&(i as usize)) {
             -1
         } else {
             ((j as usize * n + i as usize) * 2 + h) as i16
@@ -354,8 +359,7 @@ fn nav_split(gap: Option<usize>) -> NavGraph {
     // point: such a triangle counts as under every point of its bucket.)
     let away = vertices.len() as u16;
     vertices.extend([[-9000.0, -9000.0, -9000.0], [-8990.0, -9000.0, -9000.0], [-9000.0, -8990.0, -9000.0]]);
-    for j in 0..gap.map_or(0, |_| n) {
-        let t = (j * n + gap.unwrap()) * 2;
+    for t in gaps.iter().flat_map(|&gap| (0..n).map(move |j| (j * n + gap) * 2)) {
         for h in 0..2 {
             triangles[t + h] = Triangle { v: [away, away + 1, away + 2], edges: [-1; 3], flags: 0, cover: 0 };
         }
@@ -487,6 +491,15 @@ fn escorting_the_player(f: &Fixture, at: [f32; 3]) -> Sim<'_> {
     s
 }
 
+/// `seconds` with the one R_LEADER leads beside it.
+fn keep_up(s: &mut Sim<'_>, seconds: usize) {
+    for _ in 0..seconds {
+        let at = s.feet(R_LEADER);
+        s.put(R_GUEST, [at[0] - 60.0, at[1], 0.0]);
+        s.run(1.0);
+    }
+}
+
 /// The place of an escort with no complete way (a gap in the navmesh, as a bridge not
 /// extended): it keeps the package, goes as far as the gap, stands there and looks for the
 /// rest now and then, not at every update; once there is a way it goes on (#10114).
@@ -495,13 +508,6 @@ fn an_escort_without_a_complete_way_goes_as_far_as_there_is_one() {
     let f = fixture();
     let mut s = sim(&f, &[R_LEADER]);
     s.nav = nav_split(Some(10));
-    let keep_up = |s: &mut Sim<'_>, seconds: usize| {
-        for _ in 0..seconds {
-            let at = s.feet(R_LEADER);
-            s.put(R_GUEST, [at[0] - 60.0, at[1], 0.0]);
-            s.run(1.0);
-        }
-    };
     let leader = FormId(R_LEADER);
     keep_up(&mut s, 30);
     let stood = s.feet(R_LEADER);
@@ -524,6 +530,59 @@ fn an_escort_without_a_complete_way_goes_as_far_as_there_is_one() {
     assert!(dist(s.feet(R_LEADER), [1850.0, 150.0, 0.0]) < 40.0, "{:?}", s.feet(R_LEADER));
     assert!(s.goal_met(R_LEADER));
     assert_eq!(s.ai.agents[&leader].escort_no_way, None);
+}
+
+/// The first of two gaps closes up: the escort goes on to the second at a later look, though
+/// there is no complete way yet (#10114).
+#[test]
+fn an_escort_goes_on_to_the_next_gap_when_the_first_closes_up() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LEADER]);
+    s.nav = nav_split_at(&[6, 12]);
+    keep_up(&mut s, 60);
+    let x = s.feet(R_LEADER)[0];
+    assert!((500.0..600.0).contains(&x), "at the first gap: {x}");
+    s.nav = nav_split_at(&[12]);
+    keep_up(&mut s, 40);
+    let x = s.feet(R_LEADER)[0];
+    assert!((1100.0..1200.0).contains(&x), "at the second gap: {x}");
+    let ev = s.events(R_LEADER);
+    assert_eq!(ev.iter().filter(|e| matches!(e, AiEvent::EscortNoWay { .. })).count(), 2, "told at each: {ev:?}");
+    assert!(!s.goal_met(R_LEADER));
+    s.nav = nav();
+    keep_up(&mut s, 40);
+    assert!(s.goal_met(R_LEADER));
+}
+
+/// Closed doors that open in place, then a gap: it stands at a door, and goes on to the
+/// gap when they are open (#10114).
+#[test]
+fn an_escort_at_a_closed_door_goes_on_to_the_gap_behind_it_when_it_opens() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LEADER]);
+    let with_door = |lock: Option<fnv_nav::graph::DoorLock>| {
+        let mut g = nav_split_at(&[12]);
+        // One door in each square of a column, so that no way leads round them.
+        let door = |j: u32| fnv_nav::InPlaceDoor {
+            door: 0xD00 + j,
+            space: C,
+            position: [650.0, j as f32 * 100.0 + 50.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            bounds: ([-4.0, -51.0, 0.0], [4.0, 51.0, 200.0]),
+        };
+        g.set_in_place_doors((0..20).map(door).collect(), |_| lock);
+        g
+    };
+    s.nav = with_door(Some(fnv_nav::graph::DoorLock { level: 255, key: None }));
+    keep_up(&mut s, 60);
+    let x = s.feet(R_LEADER)[0];
+    assert!((450.0..650.0).contains(&x), "at the door: {x} {:?}", s.events(R_LEADER));
+    s.nav = with_door(None);
+    keep_up(&mut s, 40);
+    let x = s.feet(R_LEADER)[0];
+    assert!((1100.0..1200.0).contains(&x), "at the gap: {x}");
+    assert!(!s.events(R_LEADER).iter().any(|e| matches!(e, AiEvent::Unreachable { .. })));
 }
 
 /// The one it leads left behind on the way to the gap is waited for as on any escort, and
