@@ -1634,6 +1634,15 @@ impl MenuModel {
         self.refresh(world)
     }
 
+    /// What the merchant's stock holds that no barter list shows, whatever the merchant
+    /// sells, and why: quest items and keys ([`MenuModel::refresh_trade`]). For the log
+    /// (#10010).
+    pub fn unlisted_stock(&self, world: &mut World<'_>) -> Vec<(FormId, &'static str)> {
+        let Some(l) = self.trade.as_ref().and_then(|t| listing(world, t.stock).ok()) else { return Vec::new() };
+        let key = |r: &Row| r.kind == Some(ItemKind::Key) || world.resolve_item(r.item).is_some_and(|i| i.kind == ItemKind::Key);
+        l.rows.iter().filter_map(|r| if key(r) { Some((r.item, "key")) } else { r.quest.then_some((r.item, "quest item")) }).collect()
+    }
+
     /// Limit the merchant's rows to what it sells, and list the trade again.
     pub fn set_sells(&mut self, world: &mut World<'_>, sells: Sells) -> Result<(), SimError> {
         if let Some(t) = self.trade.as_mut() {
