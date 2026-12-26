@@ -352,6 +352,9 @@ pub enum AiEvent {
     /// Out of sight, with no door joining where it is and where its package sends it: it
     /// is put there (docs/spec-notes/packages.md §11).
     PutThere { package: FormId, from: Place, to: Place },
+    /// Out of sight and not updated before: it is at the place of its first package, the
+    /// walk there skipped (docs/spec-notes/packages.md §8.1).
+    StartedThere { package: FormId, from: Place, to: Place },
     /// Out of sight, put back where it stood before a [`AiEvent::PutThere`]: `package`,
     /// which it has now, leads out of the place no door leads out of.
     PutBack { package: FormId, from: Place, to: Place },
@@ -818,6 +821,9 @@ pub(crate) struct FollowDoors {
 pub struct Agent {
     /// Off-screen handovers share the 18-second interval for their first low update.
     pub(crate) first_low: bool,
+    /// Not updated yet since it was handed over: its first package may still be taken up at
+    /// its place, out of sight ([`Ai::start_at_place`]).
+    pub(crate) unstarted: bool,
     pub walker: Walker,
     pub activity: Activity,
     /// The package the actor was last seen with.
@@ -1895,7 +1901,7 @@ impl Ai {
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
         let was_in_combat = game.awareness.state(actor).in_combat();
-        self.agents.insert(actor, Agent { first_low: false, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, reach_fails: None, was_in_combat, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() });
+        self.agents.insert(actor, Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, reach_fails: None, was_in_combat, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() });
         Ok(())
     }
 
@@ -2379,6 +2385,9 @@ impl Ai {
         let actors: Vec<FormId> = self.agents.keys().copied().filter(|a| self.low.get(a).is_none_or(|owed| quiet && owed.is_some())).collect();
         let mode = if quiet { StepMode::Wait } else { StepMode::Live };
         for actor in actors {
+            if self.start_at_place(game, nav, actor) {
+                continue;
+            }
             self.step_actor(game, nav, actor, dt, open, mode);
         }
     }
@@ -5587,7 +5596,7 @@ mod tests {
             let mut ai = Ai::new(AiConfig::default());
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
-                first_low: false,
+                first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,
                 package: Some(FOLLOW_PKG),
@@ -5654,7 +5663,7 @@ mod tests {
             let mut ai = Ai::new(AiConfig::default());
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
-                first_low: false,
+                first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,
                 package: None,
@@ -5712,7 +5721,7 @@ mod tests {
         let seed = |ai: &mut Ai, game: &mut Game, rooted: bool| {
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
-                first_low: false,
+                first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,
                 package: Some(FOLLOW_PKG),
