@@ -832,6 +832,7 @@ impl crate::game::GameSnapshot {
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         self.coop_checkpoint_lent = now.coop_checkpoint_lent.clone();
+        self.coop_loan_stacks = now.coop_loan_stacks.clone();
         self.coop_checkpoint_handed = now.coop_checkpoint_handed.clone();
         // The player's effects as they are now, numbered after this game's own.
         self.effects.retain(|e| e.target != p);
@@ -1805,6 +1806,7 @@ impl Game<'_> {
         let all = self.coop_held_checkpoints();
         let back = self.coop_recover_checkpoints(all);
         self.coop_checkpoint_lent.clear();
+        self.coop_loan_stacks.clear();
         self.coop_checkpoint_handed.clear();
         back
     }
@@ -1834,6 +1836,7 @@ impl Game<'_> {
             for (item, n) in self.coop_checkpoint_gear.remove(container).unwrap_or_default() {
                 self.coop_take_gear_back(item, n.max(1));
                 self.coop_checkpoint_lent.remove(&item);
+                self.coop_loan_stacks.remove(&item);
                 taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
             }
         }
@@ -2121,7 +2124,12 @@ impl Game<'_> {
         let gear = self.coop_checkpoint_gear.remove(&container).unwrap_or_default();
         for &(item, n) in &gear {
             // Only lent: this player does not share the quest that handed it out.
-            if self.coop_checkpoint_lent.contains(&item) {
+            let borrowed = match self.coop_loan_stacks.get_mut(&item) {
+                Some(stacks) => stacks.iter().position(|&size| size == n).map(|i| stacks.swap_remove(i)).is_some(),
+                // A save predating the stack counts only marked whole forms.
+                None => self.coop_checkpoint_lent.contains(&item),
+            };
+            if borrowed {
                 self.coop_take_gear_back(item, n.max(1));
                 tracing::info!("co-op: the add-on's gear taken back: {} x{}: the checkpoint {container} gives this player's items back", self.data.name(item), n.max(1));
                 continue;
@@ -2137,6 +2145,7 @@ impl Game<'_> {
         }
         for (item, _) in &gear {
             self.coop_checkpoint_lent.remove(item);
+            self.coop_loan_stacks.remove(item);
         }
         self.coop_checkpoint_handed.retain(|(_, quest, _)| quest.0 >> 24 != container.0 >> 24);
         let Some(held) = self.coop_checked.remove(&container) else { return 0 };

@@ -319,6 +319,25 @@ fn gear_counts(g: &mut Game) -> (i32, i32, i32) {
 }
 
 #[test]
+fn a_second_stages_earned_cells_survive_the_return_of_the_loan() {
+    let f = add_on();
+    for load in [false, true] {
+        let mut g = stripped_unsynced(&f);
+        lend(&mut g, &f);
+        g.player.quest_sync.on = Some(true);
+        let stage = STAGE + 1;
+        g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage, line: None });
+        let gift = Gift { batch: 2, item: LENT_CELLS, count: 7, quest: Some(ADD_ON_QUEST), stage: Some(stage) };
+        assert_eq!(take(&mut g, &[gift]), [7]);
+        let mut g = if load { reloaded(&f, &g) } else { g };
+        assert_eq!(count(&mut g, LENT_CELLS), 32);
+        assert_eq!(g.coop_check_out(STRIP), 1);
+        assert_eq!(count(&mut g, LENT_CELLS), 7);
+        assert_eq!(saved(&g).sim.refs[&ME].inventory.as_ref().unwrap().count(LENT_CELLS), 7);
+    }
+}
+
+#[test]
 fn an_unsynced_guest_is_lent_the_checkpoints_gear_and_claims_nothing() {
     let f = add_on();
     let mut g = stripped_unsynced(&f);

@@ -26,7 +26,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - A check or give-back a guest's full stream refuses goes again before any later one to that
   guest; a guest that left or started its game again is checked anew [design].
 - Ordinary single-player scripts are unchanged [design].
-- Weapon checks are optional per host–guest link (feature 5189 revision 1,
+- Weapon checks are optional per host–guest link (feature 5189 revision 3,
   `engine/nvf-coop/features/casino-weapon-check.wire`, [negotiation](../design/coop-net-core.md)).
   Only an agreeing guest joins the party, receives hand-overs and returns (`Effect::Checkpoint`,
   tag 6) or door verdicts (`Effect::DoorCheck`, tag 15), and sends `more_flag::JOINING`.

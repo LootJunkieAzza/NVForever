@@ -171,6 +171,24 @@ fn a_guests_own_strip_is_not_given_back_a_second_time_by_its_save() {
 }
 
 #[test]
+fn a_local_strip_respects_sharing_except_at_the_add_on() {
+    let f = fixture();
+    for on in [Some(false), None, Some(true)] {
+        let mut g = guest(&f);
+        g.strip_containers = Some([STASH, LOCKER].into());
+        g.player.quest_sync.on = on;
+        run(&mut g, "player.RemoveAllItems TestStashRef");
+        assert_eq!(g.coop_checked.contains_key(&STASH), on == Some(true));
+        assert_eq!(count(&mut g, ME, GEAR), if on == Some(true) { 0 } else { 3 });
+        assert_eq!(count(&mut g, STASH, GEAR), 0);
+        g.coop_check_out(STASH);
+        run(&mut g, STRIP);
+        assert_eq!(count(&mut g, ME, GEAR), 0);
+        assert_eq!(g.coop_check_out(LOCKER), 3);
+    }
+}
+
+#[test]
 fn a_guest_on_a_link_without_checkpoints_keeps_its_gear() {
     let f = fixture();
     let mut g = guest(&f);
