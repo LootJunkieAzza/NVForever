@@ -536,7 +536,9 @@ and its dehydration, hunger and sleep deprivation, karma, faction reputations;
 stage and objectives), global variables changed from their default, the 30 nearest
 actors (form ID, base, editor ID, position, AI package and procedure, combat target,
 health, dead/unconscious, current animation), the active script count and the 20 most
-expensive scripts this second, loaded cells, memory (RAM, VRAM, asset cache sizes).
+expensive scripts this second, loaded cells, memory (RAM, VRAM, asset cache sizes; the
+VRAM's use and budget of each minute, up to 120, its peak, and the settings lowered to give
+memory back, `memory_budget.rs`, #9333).
 
 ### 4.4 Anomaly detectors
 

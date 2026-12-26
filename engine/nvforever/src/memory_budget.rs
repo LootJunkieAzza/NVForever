@@ -77,14 +77,28 @@
 //! entered loads. One line says the plan either way. The load is then watched
 //! ([`TravelWatch`]): checks every [`TRAVEL_CHECK_SECS`] until the loading screen is down
 //! and [`TRAVEL_WATCH_SECS`] have passed, a tight travel's press held all along and its
-//! loading screen no bar to a step of [`next_shed`]; at the end one line says the use, the
+//! loading screen no bar to a step of [`next_shed`], which then comes at the first check over
+//! [`SHED_SHARE`] and again after [`TIGHT_SHED_WAIT_SECS`] ([`shed_due`]: the crash logs of
+//! #7877 read "almost full" 1-3 s before the stop, so at the usual pace a load got one step at
+//! most). That next step comes only while the load still climbs or is over the whole budget
+//! ([`Load::Climbing`]); once the use is under the load's peak it waits [`SHED_WAIT_SECS`],
+//! so a step whose memory is coming back is not followed by one too many. A tight travel lets go of the distant land's meshes too
+//! (`lod::LodState::let_go_meshes`): behind an interior nothing else drops them. At the end one line says the use, the
 //! load's peak and what it added, which the next travel's plan takes. With no reading of
 //! this process's use (no extension and no amdgpu fdinfo, an integrated GPU), nothing
 //! changes.
 //!
+//! **Mesh slabs** [design, #7877]: the renderer packs meshes into buffers (slabs) that grow
+//! by half into a new buffer, the old one held until the copy is done, up to 512 MiB: the
+//! last growth needs about 850 MiB at once (341 and 512), and a slab does not shrink. A
+//! slab's growth was among the first failed allocations of #5439. So a slab is at most about
+//! 1/32 of the budget the run before read ([`mesh_slab_max`]): 256 MiB under 16 GiB, 128
+//! under 8, 64 under 4. More, smaller slabs draw the same picture.
+//!
 //! **A byte bound on unused textures** [design]: with a GPU budget known
 //! (read, or the test aid's), the start sets `nvf_assets::release::TextureByteBound` to
-//! [`TEXTURE_IDLE_SHARE`] of it ([`texture_bound_for`]); the release sweep then lets the
+//! [`TEXTURE_IDLE_SHARE`] of it ([`texture_bound_for`]), and each check again from the budget
+//! it read (other programs take from it: 11.5 GB at a start was 7.9 GB later, #5439); the release sweep then lets the
 //! longest unused textures go while the unused ones hold more, none unused for less than a
 //! few seconds. An integrated GPU, whose budget is not read, takes half the machine's RAM
 //! as the budget here ([`shared_memory_mb`], #9620): with its use unknown, only the RAM
@@ -113,7 +127,26 @@
 //! after, and the player is told in a corner message what was lowered. The change is made as the settings page's own rows make it, so the page shows
 //! the lower value; it is kept in `NVForever.ini` only if the player saves the settings
 //! page afterwards [design: on that card the lower value is the one that fits]. Nothing
-//! is raised again in the run.
+//! is raised again in the run. With no step left the log says so once, with what is held
+//! (#5439: with an upscaler and 2048 maps it said nothing).
+//!
+//! **Across a load** [design, #9333]: every load is a new run (handoff.rs), which would start
+//! at the rows' full values, load on top of them and lower them again only once over the
+//! budget. The old run gives the new one the steps still in force (a row the player raised
+//! since is not) and the most a travel's load added ([`carry_args`], [`Carried`],
+//! `--gpu-memory-carry`); the new run lowers the same rows before its first frame draws
+//! ([`apply_carried`]) and says so.
+//!
+//! **By the minute** (#9333: two readings, 92 and 98 %, could be a climb or a plateau): each
+//! minute's use and budget are kept ([`MINUTES_KEPT`]), go into a report's snapshot with the
+//! peak and the steps taken ([`MemoryBudget::report`]), and are logged every
+//! [`MINUTES_A_LINE`] minutes.
+//!
+//! **What is held** ([`say_held`]), when the caches are pressed, memory is almost full or no
+//! step is left: the main world's assets, the texture ledger, and the GPU allocator's own
+//! figures ([`allocator_text`]): what is in use, the blocks it sits in and the largest
+//! holders. Blocks far over the use are room the allocator keeps; use that climbs while the
+//! ledger does not is something else holding on.
 //!
 //! Test aids, since there is no small machine to test on: `NVF_PLAY_TEST_VRAM_MB=<MB>` and
 //! `NVF_PLAY_TEST_RAM_MB=<MB>` take the GPU budget and the RAM as at most that (the RAM's
@@ -169,6 +202,10 @@ pub const SHED_AFTER_CHECKS: u32 = 2;
 /// The least time between two steps, seconds [design: the memory of the step before is
 /// back by then; checked in `gpu-sheds-over-budget`].
 pub const SHED_WAIT_SECS: f64 = 10.0;
+/// [`SHED_WAIT_SECS`] while a tight travel's load is watched, seconds [design, #7877: the
+/// stop came 1-3 s after "almost full"; a step's targets are made again within a few frames,
+/// so the check after it reads the use without them].
+pub const TIGHT_SHED_WAIT_SECS: f64 = 2.0;
 /// The share of the GPU budget a travel's load is expected to peak at ([`TravelPlan`])
 /// over which the travel lets go first: the caches are pressed and drop at once what the
 /// place left no longer uses (module notes, #5439, #7877) [design: the share that presses
@@ -209,6 +246,19 @@ pub enum Shed {
 }
 
 impl Shed {
+    pub const ALL: [Shed; 5] = [Shed::Shadows, Shed::LampsQuality, Shed::LampsPerformance, Shed::Msaa8, Shed::Msaa4];
+
+    /// The step's word in [`CARRY_ARG`] and a report.
+    pub fn word(self) -> &'static str {
+        match self {
+            Shed::Shadows => "shadows",
+            Shed::LampsQuality => "lamps-quality",
+            Shed::LampsPerformance => "lamps-performance",
+            Shed::Msaa8 => "msaa-8x",
+            Shed::Msaa4 => "msaa-4x",
+        }
+    }
+
     /// What the log and the player are told was lowered.
     pub fn what(self) -> &'static str {
         match self {
@@ -244,21 +294,62 @@ pub fn next_shed(shadow_side: usize, lamps: usize, msaa_drawn: Option<bevy::rend
     }
 }
 
+/// How many checks in a row over [`SHED_SHARE`] a step takes: one while a tight travel's
+/// load is watched, else [`SHED_AFTER_CHECKS`].
+fn shed_checks(tight_travel: bool) -> u32 {
+    if tight_travel { 1 } else { SHED_AFTER_CHECKS }
+}
+
+/// The load a step would be taken in ([`shed_due`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// None, or a travel's with room.
+    No,
+    /// A tight travel's, its use at the load's highest or over the whole budget.
+    Climbing,
+    /// A tight travel's, its use under the load's peak and the budget.
+    Easing,
+}
+
+impl Load {
+    /// From a tight travel's peak so far (this check's use in it), MB; `None`: no such load.
+    pub fn of(tight_peak_mb: Option<u64>, used_mb: u64, budget_mb: u64) -> Load {
+        match tight_peak_mb {
+            None => Load::No,
+            Some(peak) if used_mb >= peak || used_mb >= budget_mb => Load::Climbing,
+            Some(_) => Load::Easing,
+        }
+    }
+}
+
+/// Whether a step is due after `over_checks` checks in a row over [`SHED_SHARE`], the last
+/// step taken at `shed_at` (real seconds). [design, #9827: a run lowered ALCS at 96 % 2 s
+/// after the shadow maps, under the load's 105 % peak, where one step had been enough]
+pub fn shed_due(over_checks: u32, shed_at: Option<f64>, now: f64, load: Load) -> bool {
+    let wait = if load == Load::Climbing { TIGHT_SHED_WAIT_SECS } else { SHED_WAIT_SECS };
+    over_checks >= shed_checks(load != Load::No) && shed_at.is_none_or(|t| now - t >= wait)
+}
+
 /// Take the next step of [`next_shed`] in `world`, if there is one, as the settings
 /// page's rows would.
 fn shed_one(world: &mut World) -> Option<Shed> {
     use crate::graphics::{self, ScreenAa};
-    use bevy::render::view::Msaa;
     let side = crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
     let samples_drawn = world.get_resource::<graphics::Graphics>().is_some_and(|g| g.screen_aa == ScreenAa::Off) && !crate::upscaler::temporal_active(world);
     let drawn = world.get_resource::<graphics::MsaaSetting>().map(|m| m.0).filter(|_| samples_drawn);
     let lamps = world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice);
     let step = next_shed(side, lamps, drawn)?;
+    take_step(world, step).then_some(step)
+}
+
+/// Lower the row of `step`; whether it could be.
+fn take_step(world: &mut World, step: Shed) -> bool {
+    use crate::graphics::{self, ScreenAa};
+    use bevy::render::view::Msaa;
     match step {
         Shed::Shadows => graphics::set_shadow_resolution_choice(world, 0),
-        Shed::LampsQuality | Shed::LampsPerformance => {
-            world.insert_resource(crate::light_shadows::LightShadows { choice: lamps - 1 });
-        }
+        Shed::LampsQuality => world.insert_resource(crate::light_shadows::LightShadows { choice: 1 }),
+        Shed::LampsPerformance => world.insert_resource(crate::light_shadows::LightShadows { choice: 0 }),
         // 8x to 4x, then 4x to off: a half-count step lands on 2x, which is not among the
         // sample counts every device guarantees (the WebGPU spec guarantees {1, 4}), so
         // memory_budget's own step must not ask for it — the last multisampling step is off
@@ -266,11 +357,107 @@ fn shed_one(world: &mut World) -> Option<Shed> {
         // still gets it, as its own graphics.rs concern.
         Shed::Msaa8 | Shed::Msaa4 => {
             let to = if step == Shed::Msaa8 { Msaa::Sample4 } else { Msaa::Off };
-            let i = graphics::AA_CHOICES.iter().position(|&(_, a, m)| a == ScreenAa::Off && m == to)?;
+            let Some(i) = graphics::AA_CHOICES.iter().position(|&(_, a, m)| a == ScreenAa::Off && m == to) else { return false };
             graphics::set_aa_choice(world, i);
         }
     }
-    Some(step)
+    true
+}
+
+/// The argument that gives a load's new run what this one learned ([`Carried`]).
+pub const CARRY_ARG: &str = "--gpu-memory-carry";
+
+/// What a load's new run is given (module notes, "Across a load"): the most a travel's load
+/// added, and the steps in force. As an argument: `<MB, 0 for none>[,<step>...]`.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub most_growth_mb: Option<u64>,
+    pub shed: Vec<Shed>,
+}
+
+impl Carried {
+    pub fn parse(text: &str) -> Option<Carried> {
+        let mut parts = text.split(',');
+        let growth = parts.next()?.parse::<u64>().ok()?;
+        let shed = parts.map(|w| Shed::ALL.into_iter().find(|s| s.word() == w)).collect::<Option<Vec<_>>>()?;
+        Some(Carried { most_growth_mb: Some(growth).filter(|&g| g > 0), shed })
+    }
+
+    fn text(&self) -> String {
+        let growth = self.most_growth_mb.unwrap_or(0).to_string();
+        std::iter::once(growth.as_str()).chain(self.shed.iter().map(|s| s.word())).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// The rows the steps lower, as they are now.
+#[derive(Clone, Copy, Debug)]
+struct Rows {
+    shadow_side: usize,
+    lamps: usize,
+    msaa: bevy::render::view::Msaa,
+}
+
+/// Whether the rows are at what `step` lowers them to, or under it.
+fn in_force(step: Shed, rows: Rows) -> bool {
+    match step {
+        Shed::Shadows => rows.shadow_side <= 2048,
+        Shed::LampsQuality => rows.lamps <= 1,
+        Shed::LampsPerformance => rows.lamps == 0,
+        Shed::Msaa8 => rows.msaa.samples() <= 4,
+        Shed::Msaa4 => rows.msaa.samples() <= 1,
+    }
+}
+
+/// What [`carry_args`] reads: the budget, and the rows its steps lower.
+pub type Carrying<'w> = (
+    Option<Res<'w, MemoryBudget>>,
+    Option<Res<'w, bevy::light::DirectionalLightShadowMap>>,
+    Option<Res<'w, crate::light_shadows::LightShadows>>,
+    Option<Res<'w, crate::graphics::MsaaSetting>>,
+);
+
+/// The argument for a load's new run: none with nothing to give.
+pub fn carry_args((budget, map, lamps, msaa): &Carrying) -> Vec<String> {
+    let Some(budget) = budget else { return Vec::new() };
+    let rows = Rows {
+        shadow_side: crate::sky::map_side(map.as_deref()),
+        lamps: lamps.as_ref().map_or(0, |l| l.choice),
+        msaa: msaa.as_ref().map_or(bevy::render::view::Msaa::Off, |m| m.0),
+    };
+    let carried = carried_from(budget, rows);
+    if carried == Carried::default() { Vec::new() } else { vec![format!("{CARRY_ARG}={}", carried.text())] }
+}
+
+fn carried_from(budget: &MemoryBudget, rows: Rows) -> Carried {
+    let shed = budget.shed.iter().copied().filter(|&s| in_force(s, rows)).collect();
+    Carried { most_growth_mb: budget.travel.most_growth_mb.filter(|&g| g > 0), shed }
+}
+
+/// A load's new run, on its first update (after `PostStartup` put the saved rows in): lower
+/// what the run before had lowered, and take the most a travel's load added.
+fn apply_carried(world: &mut World) {
+    use crate::graphics::{self, ScreenAa};
+    let Some(carried) = world.remove_resource::<Carried>() else { return };
+    for &step in &carried.shed {
+        let rows = Rows {
+            shadow_side: crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>()),
+            lamps: world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice),
+            msaa: world.get_resource::<graphics::MsaaSetting>().map_or(bevy::render::view::Msaa::Off, |m| m.0),
+        };
+        // A multisampling step does not pick the anti-aliasing over another kind's row.
+        let other_aa = matches!(step, Shed::Msaa8 | Shed::Msaa4) && world.get_resource::<graphics::Graphics>().is_none_or(|g| g.screen_aa != ScreenAa::Off);
+        if !in_force(step, rows) && !other_aa {
+            take_step(world, step);
+        }
+    }
+    info!(
+        "memory budget: carried over from the run before the load: {}; the most a travel's load added: {}",
+        if carried.shed.is_empty() { "nothing lowered".to_string() } else { carried.shed.iter().map(|s| s.what()).collect::<Vec<_>>().join(", ") },
+        carried.most_growth_mb.map_or("not measured".to_string(), |mb| format!("{mb} MB"))
+    );
+    let mut budget = world.get_resource_or_insert_with(MemoryBudget::default);
+    budget.travel.most_growth_mb = carried.most_growth_mb;
+    budget.shed = carried.shed;
 }
 
 /// Says which blocks to ask for (`large` or `small`), whatever the budget.
@@ -296,6 +483,34 @@ pub fn hints_for(vram_mb: Option<u64>, said: Option<&str>) -> Blocks {
     }
 }
 
+/// The largest a mesh slab may grow for a GPU budget of `vram_mb` (the run before's), bytes
+/// (module notes, "Mesh slabs"): 1/32 of it, rounded down to a power of two, 64 to 512 MiB
+/// (Bevy's default). Not known (a first run): 256 MiB.
+pub fn mesh_slab_max(vram_mb: Option<u64>) -> u64 {
+    let mb = vram_mb.map_or(256, |mb| {
+        let share = (mb / 32).clamp(64, 512);
+        1 << share.ilog2()
+    });
+    mb * MB
+}
+
+/// The mesh allocator's settings for this run, from the budget [`hints_at_start`] goes by.
+/// A mesh of half a slab or more gets a buffer of its own, as with Bevy's defaults.
+pub fn mesh_slabs_at_start() -> bevy::render::mesh::allocator::MeshAllocatorSettings {
+    let (aid, kept) = budget_before();
+    let mut s = bevy::render::mesh::allocator::MeshAllocatorSettings::default();
+    s.slab_allocator_settings.max_slab_size = mesh_slab_max(aid.or(kept));
+    s.slab_allocator_settings.large_threshold = s.slab_allocator_settings.max_slab_size / 2;
+    s
+}
+
+/// The GPU budget known before the device is made, MB: the test aid's, and the run before's.
+fn budget_before() -> (Option<u64>, Option<u64>) {
+    let aid = std::env::var("NVF_PLAY_TEST_VRAM_MB").ok().and_then(|v| parse_remembered(&v));
+    let kept = remembered_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_remembered(&t));
+    (aid, kept)
+}
+
 /// Where the GPU budget is kept from run to run: in NVForever's cache, which on Windows
 /// with the default home is the local data folder, not Documents (`EngineHome::user`), as
 /// the rest of the cache is (#9225: a Documents folder Windows refused writes to kept it
@@ -316,8 +531,7 @@ static BLOCKS_AT_START: std::sync::OnceLock<(Blocks, String)> = std::sync::OnceL
 /// once, before the renderer starts.
 pub fn hints_at_start() -> bevy::render::settings::MemoryHints {
     let said = std::env::var(BLOCKS_ENV).ok();
-    let aid = std::env::var("NVF_PLAY_TEST_VRAM_MB").ok().and_then(|v| parse_remembered(&v));
-    let kept = remembered_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_remembered(&t));
+    let (aid, kept) = budget_before();
     let blocks = hints_for(aid.or(kept), said.as_deref());
     let why = match (said.as_deref().map(str::trim), aid, kept) {
         (Some(s @ ("large" | "small")), _, _) => format!("{BLOCKS_ENV}={s}"),
@@ -377,17 +591,67 @@ pub struct MemoryBudget {
     shed_at: Option<f64>,
     /// The steps taken, in order.
     pub shed: Vec<Shed>,
+    /// No step was left to take, and the log said so (once a run).
+    spent: bool,
+    /// The minutes kept so far, those let go of too.
+    minutes_noted: usize,
     /// The step just taken and the use before it (MB), said with the next check's use.
     shed_before: Option<(Shed, u64)>,
     /// A travel's load watched, and the most one added (#7877).
     pub travel: TravelWatch,
+    /// Each minute's use and budget (module notes, "By the minute"), the oldest first.
+    minutes: std::collections::VecDeque<Minute>,
+}
+
+/// The minutes [`MemoryBudget`] keeps: two hours.
+pub const MINUTES_KEPT: usize = 120;
+/// A log line has this many minutes.
+pub const MINUTES_A_LINE: usize = 5;
+
+/// One minute's reading: real seconds since the start, this process's use and the budget, MB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+struct Minute(u64, u64, u64);
+
+impl MemoryBudget {
+    /// A check at `now` read (use, budget) MB: kept when a minute has passed since the last
+    /// one kept. The log's line when it is due.
+    fn note_minute(&mut self, now: f64, used_mb: u64, budget_mb: u64) -> Option<String> {
+        let t = now as u64;
+        if self.minutes.back().is_some_and(|m| t < m.0 + 60) {
+            return None;
+        }
+        self.minutes.push_back(Minute(t, used_mb, budget_mb));
+        if self.minutes.len() > MINUTES_KEPT {
+            self.minutes.pop_front();
+        }
+        self.minutes_noted += 1;
+        if !self.minutes_noted.is_multiple_of(MINUTES_A_LINE) {
+            return None;
+        }
+        let last = self.minutes.iter().skip(self.minutes.len().saturating_sub(MINUTES_A_LINE));
+        let uses: Vec<String> = last.map(|m| m.1.to_string()).collect();
+        Some(format!("{} of {budget_mb} MB, {:.0} % now", uses.join(", "), used_mb as f64 / budget_mb.max(1) as f64 * 100.0))
+    }
+
+    /// For a report's snapshot: `vram_by_minute` ([seconds, use, budget] MB), the peak and the
+    /// steps taken, and whether the caches are pressed.
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "vram_use_mb": self.vram_use_mb,
+            "ram_share": self.ram_share,
+            "vram_by_minute": self.minutes,
+            "vram_peak_mb": self.vram_peak_mb,
+            "vram_lowered": self.shed.iter().map(|s| s.word()).collect::<Vec<_>>(),
+            "caches_pressed": self.pressed,
+        })
+    }
 }
 
 pub struct MemoryBudgetPlugin;
 
 impl Plugin for MemoryBudgetPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MemoryBudget>().add_systems(Startup, read_budgets).add_systems(Update, watch_use).add_systems(Last, say_peak);
+        app.init_resource::<MemoryBudget>().add_systems(Startup, read_budgets).add_systems(Update, (apply_carried.run_if(resource_exists::<Carried>), watch_use).chain()).add_systems(Last, say_peak);
     }
 }
 
@@ -526,6 +790,11 @@ impl TravelWatch {
         self.at.is_some_and(|w| w.tight)
     }
 
+    /// A tight travel's highest use so far, MB.
+    pub fn tight_peak_mb(&self) -> Option<u64> {
+        self.at.filter(|w| w.tight).map(|w| w.peak_mb)
+    }
+
     /// No check has run since the travel: the next one is due at once.
     pub fn fresh(&self) -> bool {
         self.at.is_some_and(|w| w.since.is_none())
@@ -554,23 +823,24 @@ impl TravelWatch {
 /// ([`travel_plan`]) and, when its peak would pass [`TRAVEL_PEAK_SHARE`] of the GPU budget,
 /// press the caches ([`PRESSED`]) and ask the release sweep for a travel trim, both before
 /// the place entered loads; then watch the load ([`TravelWatch`]). One line says the plan.
-pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets::release::TravelTrim>, limits: Option<&mut KeepLimits>) {
-    let Some(budget) = budget else { return };
+/// Whether the travel is tight.
+pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets::release::TravelTrim>, limits: Option<&mut KeepLimits>) -> bool {
+    let Some(budget) = budget else { return false };
     if !USE_GPU_PRESSURE {
         // Where the GPU figures do not drive pressure (Android's unified heap), they do not
         // press the caches before a travel either.
         debug!("memory budget: a travel: the GPU figures do not drive pressure here: nothing let go first");
-        return;
+        return false;
     }
     let Some(plan) = travel_plan(budget.vram_use_mb, budget.travel.most_growth_mb) else {
         debug!("memory budget: a travel with no reading of this process's GPU use: nothing let go first");
-        return;
+        return false;
     };
     let tight = plan.tight();
     budget.travel.start(plan.used_mb, tight);
     if !tight {
         info!("memory budget: a travel: {}: room enough, nothing let go first", plan.text());
-        return;
+        return false;
     }
     info!(
         "memory budget: a travel: {}: over {:.0} %, so the caches are pressed and trimmed before the place entered loads",
@@ -593,6 +863,7 @@ pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets
             *l = PRESSED;
         }
     }
+    true
 }
 
 /// One memory heap from `VK_EXT_memory_budget`: device-local or not, its budget and this
@@ -1003,7 +1274,7 @@ fn watch_use(
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapterInfo>>,
     mut budget: ResMut<MemoryBudget>,
-    mut limits: ResMut<KeepLimits>,
+    (mut limits, bound): (ResMut<KeepLimits>, Option<ResMut<nvf_assets::release::TextureByteBound>>),
     (mut corner, mut commands, loading): (Option<ResMut<nvf_play::corner_messages::CornerMessages>>, Commands, Option<Res<nvf_play::loading::Loading>>),
     mut last: Local<f64>,
 ) {
@@ -1023,6 +1294,7 @@ fn watch_use(
     let ram = read_ram();
     budget.vram_use_mb = gpu.map(|(b, used)| (used, b));
     let tight_travel = budget.travel.tight();
+    let peak_before = budget.travel.tight_peak_mb();
     if let Some(end) = budget.travel.check(now, gpu.map(|(_, used)| used), loading_now) {
         let b = gpu.map_or(budget.vram_mb.unwrap_or(0), |(b, _)| b);
         let held = gpu.map_or("?".to_string(), |(_, used)| used.to_string());
@@ -1037,8 +1309,15 @@ fn watch_use(
     }
     budget.ram_share = ram.map(|r| ram_share(r, budget.aid_ram));
     let mut shares = Vec::new();
-    if let Some((_, used)) = gpu {
+    if let Some((b, used)) = gpu {
         budget.vram_peak_mb = budget.vram_peak_mb.max(used);
+        if let Some(line) = budget.note_minute(now, used, b) {
+            info!("memory budget: this process's GPU use over the last {MINUTES_A_LINE} minutes: {line}");
+        }
+        // The bound on unused textures follows the budget as other programs take from it.
+        if let Some(mut bound) = bound {
+            bound.set_if_neq(texture_bound_for(Some(b)));
+        }
     }
     if let Some((b, used)) = gpu_for_pressure(gpu, USE_GPU_PRESSURE) {
         let share = used as f64 / b.max(1) as f64;
@@ -1055,11 +1334,19 @@ fn watch_use(
             info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
         }
         budget.over_checks = if share > SHED_SHARE && (!loading_now || tight_travel) { budget.over_checks + 1 } else { 0 };
-        if budget.over_checks >= SHED_AFTER_CHECKS && budget.shed_at.is_none_or(|t| now - t >= SHED_WAIT_SECS) {
+        if shed_due(budget.over_checks, budget.shed_at, now, Load::of(peak_before.map(|p| p.max(used)), used, b)) {
             budget.shed_at = Some(now);
+            // The tight travel's wording is its own; the usual one is what the smoke tests read.
+            let checks = if tight_travel { "at one check during a tight travel's load".to_string() } else { format!("at {SHED_AFTER_CHECKS} checks in a row") };
             commands.queue(move |world: &mut World| {
-                let Some(step) = shed_one(world) else { return };
-                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {SHED_AFTER_CHECKS} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
+                let Some(step) = shed_one(world) else {
+                    if !std::mem::replace(&mut world.resource_mut::<MemoryBudget>().spent, true) {
+                        warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) and no step left that gives memory back (said once)", SHED_SHARE * 100.0);
+                        say_held(world, "no step left");
+                    }
+                    return;
+                };
+                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) {checks}: {} to give memory back", SHED_SHARE * 100.0, step.what());
                 let mut m = world.resource_mut::<MemoryBudget>();
                 m.shed.push(step);
                 m.shed_before = Some((step, used));
@@ -1114,6 +1401,57 @@ fn say_held(world: &mut World, why: &str) {
     if let Some(l) = world.get_resource::<nvf_assets::release::GpuLedger>() {
         info!("memory budget: the engine's own count when {why}: {}", l.text());
     }
+    if let Some(r) = world.get_resource::<RenderDevice>().and_then(|d| d.wgpu_device().generate_allocator_report()) {
+        info!("memory budget: the GPU allocator when {why}: {}", allocator_text(&r));
+    }
+}
+
+/// The largest holders [`allocator_text`] names.
+const HOLDERS_NAMED: usize = 10;
+
+/// An allocation's holder for the log: a texture file's first two folders
+/// (`textures\\architecture`), another label with its numbers as `#`
+/// (`general mesh slab # (vertex buffer)`), so that like ones add up.
+fn holder(label: &str) -> String {
+    if label.is_empty() {
+        return "(no label)".to_string();
+    }
+    let path = label.replace('/', "\\").to_ascii_lowercase();
+    if path.starts_with("textures\\") {
+        let folders: Vec<&str> = path.split('\\').collect();
+        return folders[..(folders.len() - 1).min(2)].join("\\");
+    }
+    let mut out = String::new();
+    for c in label.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
+}
+
+/// The GPU allocator's figures: `<MB> MB in use in <n> allocations, <MB> MB of blocks held
+/// (<n>); most: <holder> <MB> MB in <n>, ...`. Host-visible memory counts too, so the
+/// blocks can come to more than the process's use of the GPU budget.
+fn allocator_text(r: &wgpu::AllocatorReport) -> String {
+    let mut by: std::collections::HashMap<String, (u64, usize)> = std::collections::HashMap::new();
+    for a in &r.allocations {
+        let e = by.entry(holder(&a.name)).or_default();
+        *e = (e.0 + a.size, e.1 + 1);
+    }
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    let most: Vec<String> = by.iter().take(HOLDERS_NAMED).map(|(l, (bytes, n))| format!("{l} {} MB in {n}", bytes / MB)).collect();
+    format!(
+        "{} MB in use in {} allocations, {} MB of blocks held ({}); most: {}",
+        r.total_allocated_bytes / MB,
+        r.allocations.len(),
+        r.total_reserved_bytes / MB,
+        r.blocks.len(),
+        most.join(", ")
+    )
 }
 
 /// At the exit: the most of the GPU budget the run held.
@@ -1327,14 +1665,14 @@ mod tests {
         let mut trim = nvf_assets::release::TravelTrim::default();
         let mut limits = KeepLimits::default();
         let mut room = MemoryBudget { vram_use_mb: Some((3000, 12_000)), ..default() };
-        at_travel(Some(&mut room), Some(&mut trim), Some(&mut limits));
+        assert!(!at_travel(Some(&mut room), Some(&mut trim), Some(&mut limits)));
         assert!(!trim.busy() && !room.pressed && limits == KeepLimits::default(), "room: nothing let go");
         assert!(room.travel.watching() && !room.travel.tight(), "but the load is watched");
         let mut unread = MemoryBudget::default();
-        at_travel(Some(&mut unread), Some(&mut trim), Some(&mut limits));
+        assert!(!at_travel(Some(&mut unread), Some(&mut trim), Some(&mut limits)));
         assert!(!trim.busy() && !unread.travel.watching(), "no reading: nothing");
         let mut tight = MemoryBudget { vram_use_mb: Some((4000, 6000)), ..default() };
-        at_travel(Some(&mut tight), Some(&mut trim), Some(&mut limits));
+        assert!(at_travel(Some(&mut tight), Some(&mut trim), Some(&mut limits)));
         assert!(trim.busy(), "tight: a trim asked");
         assert!(tight.pressed && limits == PRESSED, "and the caches pressed before the load");
         assert!(tight.travel.tight() && tight.travel.fresh(), "the watch's first check is due at once");
@@ -1378,6 +1716,152 @@ mod tests {
         assert!(!w.tight() && w.fresh());
         w.check(401.0, Some(1300), false);
         assert_eq!(w.check(411.0, None, false).map(|e| (e.used_at_travel_mb, e.peak_mb)), Some((1200, 1300)));
+    }
+
+    /// #7877: while a tight travel's load is watched a step comes at the first check over the
+    /// share and, while the load climbs, again 2 s later; otherwise after 10 s, as before.
+    #[test]
+    fn a_tight_travels_load_sheds_at_once_and_faster_while_it_climbs() {
+        use Load::{Climbing, Easing, No};
+        assert!(!shed_due(0, None, 50.0, Climbing), "not over: nothing is lowered");
+        assert!(shed_due(1, None, 50.0, Climbing) && shed_due(1, None, 50.0, Easing));
+        assert!(!shed_due(1, Some(49.0), 50.0, Climbing), "the step before may not be back yet");
+        assert!(shed_due(1, Some(48.0), 50.0, Climbing));
+        assert!(!shed_due(5, Some(48.0), 50.0, Easing) && shed_due(1, Some(40.0), 50.0, Easing), "the memory comes back: the usual wait");
+        assert!(!shed_due(1, None, 50.0, No), "in play one check is a moment's peak");
+        assert!(shed_due(2, None, 50.0, No));
+        assert!(!shed_due(5, Some(41.0), 50.0, No));
+        assert!(shed_due(5, Some(40.0), 50.0, No));
+        assert_eq!(Load::of(None, 2000, 2056), No);
+        assert_eq!(Load::of(Some(2000), 2000, 2056), Climbing, "at its highest");
+        assert_eq!(Load::of(Some(2165), 2080, 2056), Climbing, "under the peak, still over the budget");
+        assert_eq!(Load::of(Some(2165), 1973, 2056), Easing);
+        // The steps taken by checks 0.5 s apart at these uses, of a 2,056 MB budget.
+        let steps = |uses: &[u64]| {
+            let (mut at, mut taken, mut over, mut peak) = (None, 0, 0, 0);
+            for (i, &used) in uses.iter().enumerate() {
+                let now = i as f64 * TRAVEL_CHECK_SECS;
+                peak = peak.max(used);
+                over = if used as f64 / 2056.0 > SHED_SHARE { over + 1 } else { 0 };
+                if shed_due(over, at, now, Load::of(Some(peak), used, 2056)) {
+                    (at, taken) = (Some(now), taken + 1);
+                }
+            }
+            taken
+        };
+        // Made up around the run's peak and the use its second step came at.
+        assert_eq!(steps(&[1960, 2100, 2165, 2010, 1973, 1970, 1900, 1700, 1670]), 1, "one step was enough");
+        assert_eq!(steps(&[1960, 2000, 2050, 2100, 2150, 2200, 2250, 2300, 2350]), 3, "still climbing: three steps in 4 s");
+    }
+
+    /// A tight travel's peak is known to the check that ends the watch, a roomy one's never.
+    #[test]
+    fn a_tight_watch_tells_its_peak() {
+        let mut w = TravelWatch::default();
+        assert_eq!(w.tight_peak_mb(), None);
+        w.start(1000, false);
+        assert_eq!(w.tight_peak_mb(), None);
+        w.start(1000, true);
+        w.check(0.0, Some(1500), true);
+        w.check(1.0, Some(1200), true);
+        assert_eq!(w.tight_peak_mb(), Some(1500));
+    }
+
+    /// #9333: a load's new run is given the steps still in force and the most a travel's load
+    /// added, and reads them back; a row the player raised since is not lowered again.
+    #[test]
+    fn a_load_carries_the_steps_in_force_and_the_measured_load() {
+        use bevy::render::view::Msaa;
+        let mut b = MemoryBudget { shed: vec![Shed::Shadows, Shed::LampsQuality], ..default() };
+        b.travel.most_growth_mb = Some(3100);
+        let low = Rows { shadow_side: 2048, lamps: 1, msaa: Msaa::Off };
+        let c = carried_from(&b, low);
+        assert_eq!(c.text(), "3100,shadows,lamps-quality");
+        assert_eq!(Carried::parse(&c.text()), Some(c));
+        let raised = carried_from(&b, Rows { shadow_side: 4096, ..low });
+        assert_eq!(raised.shed, [Shed::LampsQuality], "the player put the maps back to 4096");
+        assert_eq!(carried_from(&MemoryBudget::default(), low), Carried::default(), "nothing to give");
+        for s in Shed::ALL {
+            let c = Carried { most_growth_mb: None, shed: vec![s] };
+            assert_eq!(Carried::parse(&c.text()), Some(c));
+        }
+        assert_eq!((Carried::parse("shadows"), Carried::parse("1,other"), Carried::parse("")), (None, None, None));
+        assert!(!in_force(Shed::Msaa8, Rows { msaa: Msaa::Sample8, ..low }) && in_force(Shed::Msaa8, Rows { msaa: Msaa::Sample4, ..low }));
+        assert!(!in_force(Shed::Msaa4, Rows { msaa: Msaa::Sample2, ..low }) && in_force(Shed::Msaa4, low));
+    }
+
+    /// #9333: the new run lowers the rows its saved settings put back, once, and only those.
+    #[test]
+    fn a_loads_new_run_lowers_what_the_run_before_had_lowered() {
+        let mut app = App::new();
+        app.init_resource::<MemoryBudget>()
+            .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
+            .insert_resource(crate::light_shadows::LightShadows { choice: 2 })
+            .insert_resource(Carried { most_growth_mb: Some(3100), shed: vec![Shed::Shadows, Shed::LampsQuality] })
+            .add_systems(Update, apply_carried);
+        app.update();
+        let w = app.world();
+        assert_eq!(w.resource::<bevy::light::DirectionalLightShadowMap>().size, 2048);
+        assert_eq!(w.resource::<crate::light_shadows::LightShadows>().choice, 1);
+        assert_eq!(w.resource::<MemoryBudget>().travel.most_growth_mb, Some(3100));
+        assert_eq!(w.resource::<MemoryBudget>().shed, [Shed::Shadows, Shed::LampsQuality], "and gives them on at the next load");
+        // The player raises a row afterwards: it stays.
+        app.insert_resource(crate::light_shadows::LightShadows { choice: 2 });
+        app.update();
+        assert_eq!(app.world().resource::<crate::light_shadows::LightShadows>().choice, 2);
+        // A row already lower than the step's is not raised.
+        app.insert_resource(crate::light_shadows::LightShadows { choice: 0 }).insert_resource(Carried { most_growth_mb: None, shed: vec![Shed::LampsQuality] });
+        app.update();
+        assert_eq!(app.world().resource::<crate::light_shadows::LightShadows>().choice, 0);
+    }
+
+    /// #9333: a reading a minute is kept, the last two hours, with a line each five.
+    #[test]
+    fn the_use_is_kept_by_the_minute() {
+        let mut b = MemoryBudget::default();
+        assert_eq!(b.note_minute(2.0, 1000, 10_000), None);
+        assert_eq!(b.note_minute(4.0, 9000, 10_000), None, "within the minute: not kept");
+        for i in 1..4u64 {
+            assert_eq!(b.note_minute(2.0 + 60.0 * i as f64, 1000 + i, 10_000), None);
+        }
+        assert_eq!(b.note_minute(242.0, 5000, 10_000).as_deref(), Some("1000, 1001, 1002, 1003, 5000 of 10000 MB, 50 % now"));
+        b.shed.push(Shed::Shadows);
+        let r = b.report();
+        assert_eq!(r["vram_by_minute"][4], serde_json::json!([242, 5000, 10_000]));
+        assert_eq!(r["vram_lowered"], serde_json::json!(["shadows"]));
+        for i in 5..400u64 {
+            b.note_minute(2.0 + 60.0 * i as f64, i, 10_000);
+        }
+        assert_eq!((b.minutes.len(), b.minutes.back().map(|m| m.1)), (MINUTES_KEPT, Some(399)));
+    }
+
+    /// #7877: a mesh slab's largest size follows the budget, and stays Bevy's where there
+    /// is plenty.
+    #[test]
+    fn mesh_slabs_are_at_most_a_32nd_of_the_budget() {
+        let mib = |mb| mesh_slab_max(mb) / MB;
+        assert_eq!((mib(Some(1_500)), mib(Some(3_600)), mib(Some(4_096))), (64, 64, 128));
+        assert_eq!((mib(Some(7_400)), mib(Some(8_192)), mib(Some(13_600))), (128, 256, 256));
+        assert_eq!((mib(Some(16_384)), mib(Some(24_000))), (512, 512));
+        assert_eq!(mib(None), 256, "a first run");
+        assert_eq!(bevy::render::slab_allocator::SlabAllocatorSettings::default().max_slab_size / MB, 512, "Bevy's own");
+    }
+
+    /// #7877: the allocator's line adds like allocations up and names the largest first.
+    #[test]
+    fn the_allocators_line_names_the_largest_holders() {
+        assert_eq!(holder("textures\\architecture\\goodsprings\\a.dds"), "textures\\architecture");
+        assert_eq!(holder("Textures/a.dds"), "textures");
+        assert_eq!(holder("general mesh slab 14 (vertex buffer)"), "general mesh slab # (vertex buffer)");
+        assert_eq!(holder(""), "(no label)");
+        let a = |name: &str, mb: u64| wgpu::wgt::AllocationReport { name: name.into(), offset: 0, size: mb * MB };
+        let r = wgpu::AllocatorReport {
+            allocations: vec![a("mesh slab 1", 100), a("textures\\clutter\\x.dds", 150), a("mesh slab 2", 200)],
+            blocks: Vec::new(),
+            total_allocated_bytes: 450 * MB,
+            total_reserved_bytes: 600 * MB,
+        };
+        assert_eq!(allocator_text(&r), "450 MB in use in 3 allocations, 600 MB of blocks held (0); most: mesh slab # 300 MB in 2, textures\\clutter 150 MB in 1");
     }
 
     /// T2.1: the byte bound on unused textures is a quarter of a known GPU budget, and
