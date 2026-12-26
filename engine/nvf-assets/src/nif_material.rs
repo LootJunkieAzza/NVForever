@@ -208,6 +208,30 @@ const TONE_INPUT_SHADER: Handle<Shader> = uuid_handle!("3c8f1e5a-7b2d-4a96-9e04-
 /// nvforever's surface buffer passes.
 const SURFACE_BUFFER_SHADER: Handle<Shader> = uuid_handle!("476baed9-be27-40f6-8b96-74f27c0dccf2");
 
+/// What a named texture that did not load is drawn as where white would shine (#9218): one
+/// texel, black and clear. As a glow map it lets nothing glow; as an effect shape's own
+/// texture it leaves a blended, additive or cut-out shape undrawn and an opaque one black
+/// ([hypothesis: what the original draws is not measured], docs/spec-notes/nif.md §6 "Missing
+/// textures"). Bound rather than baked into the colours, so that a clip, a script or a fade
+/// that writes the material's colours cannot light the shape again.
+pub const BLANK_TEXTURE: Handle<Image> = uuid_handle!("8d2f6b1e-4c7a-4e93-a5d0-92187c3be6f4");
+
+/// The image of [`BLANK_TEXTURE`].
+fn blank_image() -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let size = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+    Image::new_fill(size, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::default())
+}
+
+/// Put [`BLANK_TEXTURE`] in the image store (an app without one draws nothing).
+fn add_blank_texture(images: Option<ResMut<Assets<Image>>>) {
+    if let Some(mut images) = images {
+        if let Err(e) = images.insert(BLANK_TEXTURE.id(), blank_image()) {
+            warn!("the stand-in for missing textures was not made: {e:?}");
+        }
+    }
+}
+
 /// Make a depth-only prepass pipeline of a crossfading mesh dither as the main pass does
 /// (module docs). Call from `MaterialExtension::specialize` of materials whose meshes
 /// can fade; other pipelines are left alone.
@@ -2046,6 +2070,7 @@ impl Plugin for NifMaterialPlugin {
         app.register_required_components::<Camera3d, bevy::pbr::ScreenSpaceTransmission>();
         app.add_plugins(MaterialPlugin::<NifMaterial>::default())
             .init_resource::<BlendedCutouts>()
+            .add_systems(PreStartup, add_blank_texture)
             .add_systems(Startup, spawn_transmission_anchor)
             .add_systems(Update, respecialize_on_hdr_switch)
             .add_systems(PostUpdate, (apply_blended_cutouts.in_set(BlendedCutoutSystems), see_through_casts_no_shadow.in_set(SeeThroughShadowSystems)));
@@ -3791,5 +3816,15 @@ mod tests {
         let sampling = include_str!("terrain_sampling.wesl").replace("\r\n", "\n");
         assert!(sampling.contains("fn terrain_world_uv(world: vec3<f32>, repeat: f32) -> vec2<f32> {\n    return vec2<f32>(world.x, -world.z) / repeat;\n}"), "linear in the position: no offset");
         assert!(gate_holds("!A && (B || (C && !D))", &["B"]) && !gate_holds("!A && (B || (C && !D))", &["A", "B"]) && !gate_holds("(C && !D)", &["C", "D"]));
+    }
+
+    /// #9218: the stand-in is in the store under its fixed handle, black and clear.
+    #[test]
+    fn the_blank_texture_is_in_the_image_store() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>().add_systems(PreStartup, add_blank_texture);
+        app.update();
+        let images = app.world().resource::<Assets<Image>>();
+        assert_eq!(images.get(&BLANK_TEXTURE).and_then(|i| i.data.as_deref()), Some(&[0u8; 4][..]));
     }
 }

@@ -392,9 +392,15 @@ enum TextureProbe {
 
 /// Whether a glowing shape with texture probe `probe` should be kept: an explicit glow mask
 /// on a lit shape (`is_glow_map`) in an undecoded compressed format (BC4/BC5/BC7) is skipped
-/// conservatively rather than assumed full-white over the whole surface.
-fn glow_mask_supported(is_glow_map: bool, probe: TextureProbe) -> bool {
-    !(is_glow_map && matches!(probe, TextureProbe::Unsupported))
+/// conservatively rather than assumed full-white over the whole surface. A texture that is
+/// `named` and missing lights nothing either where the shape is drawn without its glow: a
+/// glow mask, or an `unlit` shape's own texture (#9218, `nif_spawn::blank_when_missing`).
+fn glow_mask_supported(is_glow_map: bool, named: bool, unlit: bool, probe: TextureProbe) -> bool {
+    match probe {
+        TextureProbe::Unsupported => !is_glow_map,
+        TextureProbe::Missing => !named || !(is_glow_map || unlit),
+        TextureProbe::Read(_) => true,
+    }
 }
 
 fn texture_probe(bytes: &[u8]) -> TextureProbe {
@@ -573,12 +579,14 @@ fn read_glow(data: &GameData, path: &str) -> Option<ModelGlow> {
         // undecoded compressed format (BC4/BC5/BC7) is skipped rather than assumed full-white.
         let glow_map = if traits.unlit { None } else { props.glow_part() };
         let is_glow_map = glow_map.is_some();
-        let raw = glow_map.or(props.textures.first().map(String::as_str));
-        let probe = raw.filter(|r| !r.is_empty()).map_or(TextureProbe::Missing, |r| {
-            let p = fnv_vfs::texture_path(r);
+        let raw = glow_map.or(props.textures.first().map(String::as_str)).filter(|r| !r.is_empty());
+        let probe = raw.map_or(TextureProbe::Missing, |r| {
+            // The file the renderer draws (its PC form or `1stperson` twin), so a texture is
+            // missing here only when it is missing there.
+            let p = crate::texture::resolved_path(r, |p| data.vfs.exists(p));
             *textures.entry(p.clone()).or_insert_with(|| data.read(&p).map_or(TextureProbe::Missing, |b| texture_probe(&b)))
         });
-        if !glow_mask_supported(is_glow_map, probe) {
+        if !glow_mask_supported(is_glow_map, raw.is_some(), traits.unlit, probe) {
             continue;
         }
         let look = match probe {
@@ -904,9 +912,18 @@ mod tests {
         assert_eq!(texture_probe(&crate::texture::bc5_tests::dds(b"BC4U", 4, 4, 1, &[0u8; 8])), TextureProbe::Unsupported);
         assert_eq!(texture_probe(&crate::texture::bc5_tests::dds(b"ATI2", 4, 4, 1, &[0u8; 16])), TextureProbe::Unsupported);
         assert_eq!(texture_probe(b"not a dds"), TextureProbe::Missing);
-        assert!(!glow_mask_supported(true, TextureProbe::Unsupported));
-        assert!(glow_mask_supported(false, TextureProbe::Unsupported));
-        assert!(glow_mask_supported(true, TextureProbe::Missing));
+        assert!(!glow_mask_supported(true, true, false, TextureProbe::Unsupported));
+        assert!(glow_mask_supported(false, true, true, TextureProbe::Unsupported));
+    }
+
+    /// #9218: a named texture that is missing makes no light where its shape is drawn without
+    /// its glow; a shape that names none keeps its light, as does a lit one that emits all over.
+    #[test]
+    fn a_missing_glow_texture_lights_nothing() {
+        assert!(!glow_mask_supported(true, true, false, TextureProbe::Missing), "a lit shape's glow map");
+        assert!(!glow_mask_supported(false, true, true, TextureProbe::Missing), "an effect shape's own texture");
+        assert!(glow_mask_supported(false, false, true, TextureProbe::Missing), "an effect shape that names none");
+        assert!(glow_mask_supported(false, true, false, TextureProbe::Missing), "a lit shape without a glow map");
     }
 
     /// Model glow intensity preserves brightness hierarchy from dim porch cards to hot neon.

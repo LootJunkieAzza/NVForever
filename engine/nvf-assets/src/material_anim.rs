@@ -209,7 +209,8 @@ pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glo
     }
 }
 
-/// Pose an actor material and acquire its authored glow map on the first emissive sample.
+/// Pose an actor material and acquire its authored glow map on the first emissive sample; one
+/// that does not load lets nothing glow ([`BLANK_TEXTURE`](crate::nif_material::BLANK_TEXTURE), #9218).
 /// `stored_mult`: the shape's stored glow multiplier ([`StoredLook`], [`pose_material`]).
 pub fn pose_actor_material(
     m: &mut NifMaterial,
@@ -220,7 +221,7 @@ pub fn pose_actor_material(
     load_glow: impl FnOnce(&str) -> Option<Handle<Image>>,
 ) {
     if driven.emissive && m.base.emissive_texture.is_none() {
-        m.base.emissive_texture = m.extension.actor_clip_glow_path.as_deref().and_then(load_glow);
+        m.base.emissive_texture = m.extension.actor_clip_glow_path.as_deref().map(|p| load_glow(p).unwrap_or(crate::nif_material::BLANK_TEXTURE));
         m.extension.actor_clip_glow_image = m.base.emissive_texture.as_ref().map(Handle::id);
     } else if write.emissive && !driven.emissive {
         let owned = m.extension.actor_clip_glow_image.take();
@@ -919,5 +920,21 @@ mod tests {
         let (base, over) = (clip(0.0, 20), clip(1.0, 20));
         assert_eq!(value(&base, 1.0, &over, 1.0), 1.0);
         assert_eq!(value(&over, 1.0, &base, 1.0), 0.0);
+    }
+
+    /// #9218: a clip that lights a shape whose glow map does not load lights nothing, and the
+    /// stand-in goes when the clip lets go.
+    #[test]
+    fn a_missing_actor_glow_map_does_not_glow_in_full() {
+        use crate::nif_material::BLANK_TEXTURE;
+        let mut m = NifMaterial::default();
+        m.extension.actor_clip_glow_path = Some("lamp_g.dds".into());
+        let mut look = Look::stored([0.0; 3], 1.0, 1.0);
+        look.take(MaterialTarget::SelfIllum, [1.0; 3]);
+        let on = Driven::of(MaterialTarget::SelfIllum);
+        pose_actor_material(&mut m, &look, 1.0, on, on, |_| None);
+        assert_eq!(m.base.emissive_texture, Some(BLANK_TEXTURE));
+        pose_actor_material(&mut m, &Look::stored([0.0; 3], 1.0, 1.0), 1.0, on, Driven::default(), |_| panic!("load while restoring"));
+        assert_eq!(m.base.emissive_texture, None);
     }
 }
