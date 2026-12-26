@@ -2448,6 +2448,22 @@ bloatfly and protectron folders also keep stance clips there.
   holds for every Melee Only creature is a [hypothesis]. Other styles are left out:
   Securitrons and holograms (Ranged Only) can never carry rounds for their guns, and do
   fire them.
+- **The combat style's Max Range multiplier** (#7143): a gun's Max Range in this choice is
+  multiplied by its style's Ranged Weapon Max Range Mult, as the reach it fires and closes
+  in by already was (§16) [documented: GECK wiki Combat Style], not for a Range - Fixed
+  weapon. Before, a style that shortens the ranges could choose a launcher where it then
+  held its fire. The Min Range multiplier is left out [design]. A creature without its
+  weapons' stances (`npc_combat::embedded_gun`) chooses by the same rule instead of taking
+  its first gun.
+- **A gun that lobs its rounds gives way to one that shoots straight** (#7143,
+  `body_weapon::Arm::lobs`: gravity bends its projectile, the test of "An NPC's lobbed shot"):
+  it is chosen only for a target no straight-shooting gun suits, put away as soon as one does,
+  and takes no turns with it. So a Securitron Mk I launches grenades from beyond its submachine
+  gun's reach and then keeps to that gun, as the original's did [observed: observer check
+  7143-securitron-mk1-grenade-launcher]; missiles, which fly straight, still take turns with a
+  second gun. That the lobbed flight is what the original goes by is a [hypothesis]. How
+  this stands against the securitrons watched in the original, and the row it misses:
+  spec-notes/creature-weapon-list.md §5.
 - **A gun suits no target within its own blast** [design, #1621]: a gun whose projectile
   explodes counts its explosion radius as one more Min Range (a fresh choice wants the
   target 15 % beyond it, the arm in use keeps to the radius itself), unless the
