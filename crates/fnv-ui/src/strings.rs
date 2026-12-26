@@ -9,6 +9,9 @@
 //!    [observed: 144 of the 145 names of the vanilla menu files have no GMST record in
 //!    FalloutNV.esm or the nine official add-ons, 2026-10-29].
 //!
+//! A label of the second is shown in the language chosen for NVForever's own words
+//! ([`shown`]); a text of the first is never translated [design, #6511].
+//!
 //! A name in neither has no text: the reader puts in nothing, as the original reads an
 //! unknown name as an empty string. Names are compared without case: both spellings the
 //! vanilla files use (`sOK`/`sOk`, `sQuit`/`squit`) read alike in the original
@@ -99,7 +102,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sInventoryDamageResistance", "DR", "setting name + inventory_menu.xml (a 110-wide headline card), item_stats_display.xml"),
     ("sInventoryDamageThreshold", "DT", "setting name + inventory_menu.xml (a 110-wide headline card), item_stats_display.xml"),
     ("sInventoryDrop", "Drop", "setting name + inventory_menu.xml: a button"),
-    ("sInventoryEffects", "Effects", "setting name + item_stats_display.xml: an item figure's card"),
+    ("sInventoryEffects", "EFFECTS", "setting name + item_stats_display.xml: an item figure's card [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50b_cards_8362.064.aid_r0]"),
     ("sInventoryEquip", "Equip", "setting name + inventory_menu.xml: a button"),
     ("sInventoryHotKey", "Hotkey", "setting name + inventory_menu.xml: a button"),
     ("sInventoryItems", "ITEMS", "setting name + barter_menu.xml, container_menu.xml, item_mod_menu.xml, repair_menu.xml: a title, in capitals as NVForever's own hand-built Pip-Boy headings (STATS, ITEMS, DATA)"),
@@ -113,9 +116,9 @@ pub const BUILT_IN: &[Entry] = &[
     ("sLevelUp", "Level Up!", "setting name + hud_main_menu.xml: the HUD's level-up text"),
     ("sLoad", "Load", "setting name + main_menu.xml, pause_menu.xml: a list entry"),
     ("sLoadSavedGame", "Load Game", "setting name + load_menu.xml: the corner title"),
-    ("sLockLevelText", "Lock Difficulty", "setting name + lockpick_menu.xml: an information row's title"),
-    ("sLockpickSkillText", "Your Lockpick Skill", "setting name + lockpick_menu.xml: an information row's title"),
-    ("sMadeAt", "Crafted At", "setting name + recipe_menu.xml: a title beside the workbench's name"),
+    ("sLockLevelText", "Lock Level", "setting name + lockpick_menu.xml: an information row's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
+    ("sLockpickSkillText", "Lockpick Skill", "setting name + lockpick_menu.xml: an information row's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
+    ("sMadeAt", "Made at ...", "setting name + recipe_menu.xml: a title over the workbench's name, which is a line of its own under it [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 recipe_camp_hover]"),
     ("sMakeActiveQuest", "Set Active", "setting name + map_menu.xml: a page's A button title"),
     ("sMedicineSkill", "Medicine", "setting name + surgerymenu.xml: the skill's card"),
     ("sNavigate", "Navigate", "setting name + companion_wheel_menu.xml, trait_select_menu.xml: a key callout"),
@@ -134,7 +137,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sPCMenuHintS", "S)", "setting name + text_box.xml PCShortcutLabel: the key after a button's words, as the original writes it [observed: docs/spec-notes/screen-strings-observed.md, \"Exit E)\", \"Take All A)\", o40]"),
     ("sPCMenuHintW", "W)", "setting name + text_box.xml PCShortcutLabel: the key after a button's words, as the original writes it [observed: docs/spec-notes/screen-strings-observed.md, \"Exit E)\", \"Take All A)\", o40]"),
     ("sPCMenuHintX", "X)", "setting name + text_box.xml PCShortcutLabel: the key after a button's words, as the original writes it [observed: docs/spec-notes/screen-strings-observed.md, \"Exit E)\", \"Take All A)\", o40]"),
-    ("sPicksRemainingText", "Picks Left", "setting name + lockpick_menu.xml: an information row's title"),
+    ("sPicksRemainingText", "Bobby Pins", "setting name + lockpick_menu.xml: an information row's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
     ("sPlaceMarker", "Place Marker", "setting name + map_menu.xml: a page's X button title"),
     ("sPlayAudio", "Play", "setting name + map_menu.xml: a page's A button title"),
     ("sPlayCaravanText", "Play", "setting name + caravan_builddeck_menu.xml: a button"),
@@ -143,12 +146,12 @@ pub const BUILT_IN: &[Entry] = &[
     ("sQuit", "Quit", "setting name + main_menu.xml (sQuit), pause_menu.xml (squit): a list entry"),
     ("sRadsPerSecond", "RAD/SEC", "setting name + MAPMO (Nexus #74365, MAPMOVER=621) rads_counter.xml [hypothesis; HUD wording \"RAD/SEC\" observed in hud.md and radiation.md]"),
     ("sRaiseText", "Raise", "setting name + caravan_bet_menu.xml: a button"),
-    ("sRecipes", "Recipes", "setting name + recipe_menu.xml: the list's title"),
+    ("sRecipes", "RECIPES", "setting name + recipe_menu.xml: the list's title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 recipe_camp_hover]"),
     ("sRedeemCode", "Redeem Code", "setting name + start_menu.xml: a button"),
     ("sRemoveText", "Remove", "setting name + caravan_builddeck_menu.xml: a button"),
     ("sRepairAllItems", "Repair All", "setting name + repair_services_menu.xml: a button"),
     ("sRepairItem", "Repair", "setting name + repair_menu.xml, repair_services_menu.xml: a button"),
-    ("sRepairServicesTitle", "Repairs", "setting name + repair_services_menu.xml: the headline title"),
+    ("sRepairServicesTitle", "Repair Services", "setting name + repair_services_menu.xml: the headline title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 repair_serv_hover]"),
     ("sRepairSkill", "Repair Skill", "setting name + repair_menu.xml: the player's skill headline card"),
     ("sReset", "Reset", "setting name + levelup_menu.xml, trait_menu.xml, char_gen_menu.xml: a button"),
     ("sReturn", "Return", "setting name + vats_menu.xml: a button"),
@@ -157,10 +160,10 @@ pub const BUILT_IN: &[Entry] = &[
     ("sSelect", "Select", "setting name + companion_wheel_menu.xml, trait_select_menu.xml: a key callout"),
     ("sSelectCardText", "Select Card", "setting name + caravan_game_menu.xml: a button"),
     ("sSettings", "Settings", "setting name + main_menu.xml, pause_menu.xml: a list entry"),
-    ("sShowActiveNotes", "Active Notes", "setting name + map_menu.xml: a page's X button title"),
-    ("sShowAllNotes", "All Notes", "setting name + map_menu.xml: a page's X button title"),
+    ("sShowActiveNotes", "Show Active Quest Notes", "setting name + map_menu.xml: a page's X button title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 misc_toggle]"),
+    ("sShowAllNotes", "Show All Notes", "setting name + map_menu.xml: a page's X button title [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 misc_toggle]"),
     ("sShowLocation", "Show Location", "setting name + map_menu.xml: a page's X button title"),
-    ("sSkillRequirement", "Skill Needed", "setting name + recipe_menu.xml: a title beside its value"),
+    ("sSkillRequirement", "Skill Requirement", "setting name + recipe_menu.xml: a title beside its value [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 recipe_camp_hover]"),
     ("sSpace", " ", "setting name + load_menu.xml, save_menu.xml, button_basic.xml: a blank default item text"),
     ("sStatsAP", "AP", "setting name + stats_menu.xml: a headline card"),
     ("sStatsCNDAbbrev", "CND", "setting name + stats_menu.xml: a page tab"),
@@ -175,7 +178,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sStatsNoEffects", "No effects", "setting name + stats_menu.xml: the empty effects list's text"),
     ("sStatsPerks", "Perks", "setting name + stats_menu.xml: a page's tail line"),
     ("sStatsRADAbbrev", "RAD", "setting name + stats_menu.xml (a page tab), hud_main_menu.xml (the radiation word)"),
-    ("sStatsRadResist", "Rad Resist", "setting name + stats_menu.xml: the label beside the level"),
+    ("sStatsRadResist", "RAD RESIST", "setting name + stats_menu.xml: the label beside the level [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 st_rad]"),
     ("sStatsSkills", "Skills", "setting name + stats_menu.xml: a page's tail line"),
     ("sStatsSLPAbbrev", "SLP", "setting name + stats_menu.xml (a page tab), hud_main_menu.xml (the Hardcore word)"),
     ("sStatsSpecial", "S.P.E.C.I.A.L.", "setting name + stats_menu.xml: a page's tail line; the system's name as FalloutNV.esm's own text spells it [observed: PERK IntenseTraining's description, MESG HelpDrugs, MESG CG04VaultExitMessage's button \"Edit S.P.E.C.I.A.L.\"] (LEGAL.md, owner 2026-11-06, #1740)"),
@@ -193,7 +196,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sVatsBodyPart", "Body Part", "setting name + vats_menu.xml: a button"),
     ("sVatsSelect", "Select", "setting name + vats_menu.xml: a button"),
     ("sVatsTarget", "Target", "setting name + vats_menu.xml: a button"),
-    ("sVDSGManual", "Survival Guide", "setting name + tutorial_menu.xml: the words after the symbol at the foot of the box"),
+    ("sVDSGManual", "VDSG MANUAL", "setting name + tutorial_menu.xml: the words after the symbol at the foot of the box [observed: docs/spec-notes/screen-strings-observed.md, \"The Pip-Boy's pages and the item menus\", o50j_menu_labels_8362 lock]"),
     ("sVDSGPlate", "Plate", "setting name + loading_menu.xml: the label before the plate's number"),
     ("sWinLossText", "Win / Loss", "setting name + caravan_game_menu.xml: a title beside its value"),
     ("sXPProgressMarker", "|", "setting name + loading_menu.xml: a one-character marker over the level bar"),
@@ -204,11 +207,23 @@ pub fn built_in(name: &str) -> Option<&'static str> {
     built_in_in(BUILT_IN, name)
 }
 
+/// Labels whose English word is another word's line in the language files, so its
+/// translation would be wrong here: "Effects" there is the sound volume's, "Play" a
+/// recording's. They stay English until they have a line of their own [design, #6511].
+pub const OTHER_MEANING: [&str; 2] = ["sInventoryEffects", "sPlayCaravanText"];
+
+/// [`built_in`]'s label in the language NVForever's own words are shown in (`lang/`,
+/// `fnv_util::words`), English where the language has no line for it [design, #6511].
+pub fn shown(name: &str) -> Option<&'static str> {
+    built_in(name).map(|label| in_language(name, label))
+}
+
 /// Labels for settings that mods' scripts read and no menu file names, so [`BUILT_IN`]
 /// has none [design: NVForever's own words from the setting's name, LEGAL.md; observed:
-/// no GMST record for them in the Nuclear Sunset load order, 2026-12-05]. The day names
-/// are the plain English ones the wait menu writes (docs/spec-notes/wait-menu.md §3), for
-/// MAPMO's clock, which asks for the `sDay…` setting of GetDayOfWeek's day.
+/// no GMST record for them in the Forever-Sunset author's Nuclear Sunset load order,
+/// 2026-12-05]. The day names are the plain English ones the wait menu writes
+/// (docs/spec-notes/wait-menu.md §3), for MAPMO's clock, which asks for the `sDay…`
+/// setting of GetDayOfWeek's day.
 const SCRIPT_ONLY: &[(&str, &str)] = &[
     ("sDaySunday", "Sunday"),
     ("sDayMonday", "Monday"),
@@ -217,18 +232,22 @@ const SCRIPT_ONLY: &[(&str, &str)] = &[
     ("sDayThursday", "Thursday"),
     ("sDayFriday", "Friday"),
     ("sDaySaturday", "Saturday"),
-    ("sName", "Name"),
-    ("sNo", "No"),
-    ("sNone", "None"),
-    ("sRandom", "Random"),
-    ("sRSMRandomize", "Randomize"),
-    ("sYes", "Yes"),
 ];
 
-/// What a script reads for a string setting the load order leaves undefined.
+/// What a script reads for a string setting the load order leaves undefined: the
+/// script-only labels, else [`shown`] in the chosen language (#6511).
 pub fn script_label(name: &str) -> Option<&'static str> {
-    SCRIPT_ONLY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, label)| label).or_else(|| built_in(name))
+    SCRIPT_ONLY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, label)| label).or_else(|| shown(name))
 }
+
+fn in_language(name: &str, label: &'static str) -> &'static str {
+    if OTHER_MEANING.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        label
+    } else {
+        fnv_util::words::tr(label)
+    }
+}
+
 fn built_in_in(table: &'static [Entry], name: &str) -> Option<&'static str> {
     table.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).map(|&(_, label, _)| label)
 }
@@ -266,8 +285,8 @@ impl GameStrings {
         GameStrings { settings, built_in }
     }
 
-    /// The text of `&-name;` and where it came from, or `None` when neither the load
-    /// order nor the built-in table has the name.
+    /// The text of `&-name;` and where it came from, a built-in label in English, or `None`
+    /// when neither the load order nor the built-in table has the name.
     pub fn lookup(&self, name: &str) -> Option<(&str, Origin)> {
         if let Some(v) = self.settings.get(&name.to_ascii_lowercase()) {
             return Some((v, Origin::LoadOrder));
@@ -275,9 +294,13 @@ impl GameStrings {
         built_in_in(self.built_in, name).map(|v| (v, Origin::BuiltIn))
     }
 
-    /// The text of `&-name;`, if any.
+    /// The text of `&-name;` as it is shown, if any: the load order's setting as it stands, a
+    /// built-in label in the language chosen ([`shown`]).
     pub fn get(&self, name: &str) -> Option<String> {
-        self.lookup(name).map(|(v, _)| v.to_owned())
+        if let Some(v) = self.settings.get(&name.to_ascii_lowercase()) {
+            return Some(v.clone());
+        }
+        built_in_in(self.built_in, name).map(|v| in_language(name, v).to_owned())
     }
 }
 
@@ -355,6 +378,29 @@ mod tests {
         assert_eq!(s.lookup("sInventoryItems"), Some(("plugin items", Origin::LoadOrder)));
         assert_eq!(s.lookup("sdata"), Some(("plugin data", Origin::LoadOrder)));
         assert_eq!(GameStrings::from_settings(Vec::<(&str, &str)>::new()).lookup("sData"), Some(("DATA", Origin::BuiltIn)));
+    }
+
+    #[test]
+    fn the_words_seen_on_the_originals_screen() {
+        // [observed: docs/spec-notes/screen-strings-observed.md, o50, #8362]
+        for (name, word) in [
+            ("sInventoryEffects", "EFFECTS"),
+            ("sLockLevelText", "Lock Level"),
+            ("sLockpickSkillText", "Lockpick Skill"),
+            ("sMadeAt", "Made at ..."),
+            ("sPicksRemainingText", "Bobby Pins"),
+            ("sRecipes", "RECIPES"),
+            ("sRepairServicesTitle", "Repair Services"),
+            ("sShowActiveNotes", "Show Active Quest Notes"),
+            ("sShowAllNotes", "Show All Notes"),
+            ("sSkillRequirement", "Skill Requirement"),
+            ("sStatsRadResist", "RAD RESIST"),
+            ("sVDSGManual", "VDSG MANUAL"),
+        ] {
+            assert_eq!(built_in(name), Some(word), "{name}");
+            let s = GameStrings::from_settings([(name, "plugin text")]);
+            assert_eq!(s.lookup(name), Some(("plugin text", Origin::LoadOrder)), "{name}: the load order wins");
+        }
     }
 
     #[test]

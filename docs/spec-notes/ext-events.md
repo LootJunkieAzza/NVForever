@@ -93,8 +93,20 @@ the saves folder (`Save 3.nvfsave`, extension kept), and each the name's length 
 characters as the second argument [design: the docs say "full" and "relative" file name
 and "its length" without the exact forms; observer check
 `docs/handoff/observer-checks/9155-delete-game-names.md`]. The `.bak` a quick or auto slot
-keeps is removed with the save and fires nothing of its own [design]. RenameGame /
-RenameGameName follow once saves can be renamed (#9049, PR #9152).
+keeps is removed with the save and fires nothing of its own [design].
+
+**RenameGame / RenameGameName and RenameNewGame / RenameNewGameName in NVForever**
+(#9155). A rename has two names: RenameGame and RenameGameName carry the old one,
+RenameNewGame and RenameNewGameName the new one, full and relative, each with its length
+[documented: NVSE Event Handling; the Events table below]. They fire when the pause menu's load
+page renames a save (#9049, save-load.md §6.1.2), once the file has its new name, in the
+order RenameGame, RenameGameName, RenameNewGame, RenameNewGameName, so the old path no
+longer exists when the handlers run [design: the docs give neither the order nor the
+moment; observer check 9155-delete-game-names]. The name forms and the length are
+DeleteGame's above [design]. A refused rename, a cancelled one and the same name entered
+again rename nothing and fire nothing; a change of case only is a rename; the `.bak` moves
+with the save and fires nothing of its own [design]. A save renamed in the launcher fires
+nothing: no scripts run there.
 
 RuntimeScriptError in NVForever (`fnv_game::xnvse_runtime_error`, #9156): every script
 error the engine raises is traced as a `ScriptError` through `Game::emit`, and that is
@@ -143,6 +155,19 @@ type-check filters on them [documented: User-Defined Event].
   `w6d1_03_set_event_handler_dups_and_bounds`:
   `PROBE|w6d1_03_set_event_handler_dups_and_bounds|std=1,0,n=1|alt=1,0,n=1|prio=0,1,1,0,0|arr=1,n=1`;
   no binary, DLL, PDB, or third-party source consulted].
+- **A handler that can never run** (#9501) is refused and the function returns `0`:
+  a record that is no script, a null, a script with no compiled unit or no `Function`
+  block, and text left from a name that resolved to nothing [hypothesis: no page says
+  what the extenders do with one; ours does not register it]. The same check covers JIP's
+  `SetOn…EventHandler`, and the handler setters of JohnnyGuitar, ShowOff, SUP and the
+  other extender functions. It is reported once per handler kind, registering script and
+  cause, at registration [design]:
+  `script error in JIP hit handler registered by <script>: cannot register: <function> has no Function block`.
+  Kept instead, because it can still become callable [design]: a name while code mods
+  are installed (one switched on during the game may have it; reported once at
+  registration), and a CompileScript or lambda handle not given out yet. Removing a
+  handler is not checked. SetGameMainLoopCallback has its own refusal
+  (`Game::main_loop_callable`).
 
 ## 4. SetEventHandlerAlt (xNVSE 6.2.8)
 
