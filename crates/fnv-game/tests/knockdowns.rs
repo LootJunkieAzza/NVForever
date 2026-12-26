@@ -143,6 +143,10 @@ fn throws_are_kept_for_the_other_players_only_while_there_are_any() {
     g.knock_down(HERO_REF, None, [0.0; 3]);
     assert!(g.take_throws(true).is_empty(), "it throws nobody");
     assert_eq!(g.take_shove(THUG_REF), Some([1.0, 2.0, 3.0]), "the host's own body has its throw still");
+    push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
+    assert!(g.push_actor_away(None, THUG_REF, 0.0));
+    assert_eq!(g.take_shove(THUG_REF), Some([0.0; 3]));
+    assert!(g.take_throws(true).is_empty(), "the final push replaced the launch here too");
     // The last guest left.
     g.take_throws(false);
     push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
