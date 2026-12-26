@@ -2372,6 +2372,10 @@ impl Session {
                         self.sock_send(&Msg::Kicked { banned: true }, from);
                         return;
                     }
+                    Admit::Kicked => {
+                        self.sock_send(&Msg::Kicked { banned: false }, from);
+                        return;
+                    }
                 }
                 let agreed = match self.offer.select(&offer) {
                     Ok(agreed) => agreed,
@@ -2677,6 +2681,9 @@ impl Session {
             for _ in 0..BYE_COPIES {
                 self.sock_send(&Msg::Kicked { banned }, a);
             }
+            if !ban {
+                self.admission.kicked(a);
+            }
         }
         self.drop_peer(id);
         self.last_names = None;
@@ -2750,7 +2757,7 @@ impl Session {
                 Msg::Welcome { .. }
                     | Msg::Full { .. }
                     | Msg::Incompatible { .. }
-                    | Msg::Kicked { banned: true }
+                    | Msg::Kicked { .. }
                     | Msg::JoinDiag(DiagPacket::HostBuild { .. })
             ) =>
             {
