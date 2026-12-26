@@ -1378,3 +1378,61 @@ fn mirror_dirty_gate_evicts_hierarchical_cache_on_flat_path_and_rebuilds_on_reen
     app.update();
     assert_eq!(counts(&app), (2, 0));
 }
+
+#[test]
+fn an_idle_reference_is_told_its_pose_now_and_then_but_new_nodes_at_once() {
+    const R: u32 = 0x0012_5560;
+    let mut app = App::new();
+    let forms = Box::leak(Box::<fnv_sim::FormStore>::default());
+    let refs = Box::leak(Box::<fnv_sim::RefTable>::default());
+    let mut game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+    game.scene.watch(FormId(R));
+    let root = app.world_mut().spawn((RefVisual(R), Name::new("Root"), Transform::IDENTITY, GlobalTransform::IDENTITY)).id();
+    let bone = app.world_mut().spawn((Name::new("Bone"), Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(root))).id();
+    app.insert_resource(CacheTestGame(game)).insert_resource(CacheTestMemory::default()).add_systems(Update, produce_with_cache);
+
+    let mut x = 0.0;
+    let mut step = |app: &mut App| {
+        x += 1.0;
+        app.world_mut().get_mut::<Transform>(bone).unwrap().translation.x = x;
+        app.update();
+        x
+    };
+    // The test's own reads are taken back, so they are no script's question.
+    let told = |app: &mut App, node: &str| {
+        let scene = &mut app.world_mut().resource_mut::<CacheTestGame>().into_inner().0.scene;
+        let x = scene.node_for_model(FormId(R), ModelView::Reference, node).map(|n| n.translation[0]);
+        scene.take_asked();
+        x
+    };
+
+    // Newly watched: every frame.
+    for _ in 0..IDLE_AFTER {
+        let x = step(&mut app);
+        assert_eq!(told(&mut app, "Bone"), Some(x));
+    }
+    // Idle: one frame in IDLE_REFRESH, and then the pose of that frame.
+    let mut fresh = 0;
+    for _ in 0..IDLE_REFRESH * 2 {
+        let x = step(&mut app);
+        fresh += u64::from(told(&mut app, "Bone") == Some(x));
+    }
+    assert_eq!(fresh, 2);
+    // A new node is told at once, whichever frame it comes on.
+    for i in 0..IDLE_REFRESH {
+        let name = format!("New{i}");
+        app.world_mut().spawn((Name::new(name.clone()), Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(root)));
+        step(&mut app);
+        assert!(told(&mut app, &name).is_some(), "{name}");
+    }
+    // A question: every frame again, a pose that stopped moving while idle included.
+    step(&mut app);
+    let last = step(&mut app);
+    assert!(app.world_mut().resource_mut::<CacheTestGame>().0.scene.node_now(FormId(R), "Bone").is_some());
+    app.update();
+    assert_eq!(told(&mut app, "Bone"), Some(last));
+    for _ in 0..IDLE_REFRESH {
+        let x = step(&mut app);
+        assert_eq!(told(&mut app, "Bone"), Some(x));
+    }
+}

@@ -56,7 +56,10 @@ are known by name only; no memory layout of the original is used (extender-compa
   transforms over it. Each frame the queued changes are applied; a set
   translation, rotation or scale is held over the animation, frame after frame [observed:
   set-then-read stays exact on an animated bone]; the trees of the watched references are
-  told back, depth first, a repeated name shown as `name:0`, `name:1` … [observed:
+  told back (one no script asked about for 120 frames has its pose told every 15th frame
+  until the next question, which reads the last told pose; added, removed and replaced
+  nodes are told at once, and the player and created references every frame [design]),
+  depth first, a repeated name shown as `name:0`, `name:1` … [observed:
   `Object`, `Object:0`].
 - **ModelHasBlock:** the base form's model file is read through the host's reader
   (`fnv_game::mod_files::read_data`) and its header string table searched for the exact
