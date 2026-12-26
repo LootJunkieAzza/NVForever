@@ -306,6 +306,10 @@ one of each [observed]:
   everyone. **One charge a day, and none while one is held, is the original's own rule** [observed:
   SCPT `0x000E282C`, single player too]: the day of a strike is each player's own.
 
+Known limits of the strike [observed: two games on one build]: it has no attacker, as any explosion a
+script places, so it hurts the host's player whatever Friendly fire is set to; and it does not hurt the
+guest who called it, who stands in its range in single player at their own risk.
+
 Both parts' messages are the required wire feature 10012
 (`engine/nvf-coop/features/guest-quest-tools.wire`). Not covered: weapons whose OnFire block itself
 changes the world or a quest (the detonators, SCPT `0x0014F50C` and `0x00130042`).
