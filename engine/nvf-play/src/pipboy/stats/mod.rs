@@ -28,7 +28,9 @@
 //!   whole body; X cycles through the limbs and body; the pointer on a limb's bar
 //!   chooses it while there), Page Up/Down
 //!   scroll the description, the wheel
-//!   scrolls the list or, over it, the description; R switches General's lists. The
+//!   scrolls the list or, over it, the description (on EFF the list of effects); on a
+//!   controller the right stick scrolls the description, or on EFF the list (#9475);
+//!   R switches General's lists. The
 //!   pointer selects the row it moves onto (as the list boxes do), clicks the buttons and
 //!   the scroll arrows.
 //!
@@ -43,8 +45,9 @@ pub mod read;
 #[cfg(test)]
 mod input_tests;
 
+use fnv_extender::traits::*;
 use super::frame::{self, Align, Card, Ctx, Kit, DIMMED, FADE, FILL, LINE, THICK};
-use super::labels::{built_in_label, label};
+use super::labels::{built_in_label, label, word};
 use super::{Page, PageBody, PipBoy, PipBoyScreen};
 use crate::interface::{pipboy_amber as amber, at};
 use bevy::ecs::system::SystemParam;
@@ -52,6 +55,7 @@ use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use fnv_util::words::tr;
 use model::{Row, Snapshot};
 use nvf_assets::GameData;
 
@@ -172,6 +176,12 @@ const SEPARATOR: (f32, f32) = (22.0, 319.0);
 const DESC_Y: f32 = 333.0;
 const DESC_HEIGHT: f32 = 175.0;
 pub(crate) const DESC_STEP: f32 = 20.0;
+/// The controller's right stick scrolls a list tab's description and the EFF list this fast at
+/// a full push, canvas units a second [design: as the DATA page's right pane
+/// (`super::data`'s `PANE_STICK_SPEED`, one note window of 385 a second); that the original
+/// scrolls such text panes with the right stick is observed on DATA (#1667), on STATS a
+/// player's report (#9475)].
+const STICK_SPEED: f32 = 385.0;
 const DESC_TOP: f32 = 5.0;
 const DESC_BAR: (f32, f32) = (35.0, 130.0);
 /// Lines of a paragraph are 35 apart [observed: message-menu.md §3, font 2].
@@ -307,6 +317,18 @@ impl StatsView {
         self.top[tab] = self.top[tab].min(self.list_most(tab));
     }
 
+    /// Scroll the EFF list by `by` rows: Status's list (`top[0]`, as long as the effects,
+    /// [`StatsView::set_effects`]) within the rows the view that draws it shows (#9475).
+    pub fn scroll_effects(&mut self, by: i32) {
+        self.scroll(0, by);
+    }
+
+    /// How many EFF lines there are, for [`StatsView::scroll_effects`].
+    pub fn set_effects(&mut self, len: usize) {
+        self.lens[0] = len;
+        self.top[0] = self.top[0].min(self.list_most(0));
+    }
+
     pub fn scroll_desc(&mut self, by: i32) {
         self.desc = (self.desc as i32 + by).clamp(0, self.desc_max as i32) as usize;
     }
@@ -408,6 +430,8 @@ pub struct Input<'w, 's> {
     asks: MessageWriter<'w, UseHint>,
     tiles: Option<Res<'w, crate::tiles::stats_menu::StatsTiles>>,
     taken: Option<Res<'w, super::KeysTaken>>,
+    pads: crate::pad::ActionPads<'w, 's>,
+    bindings: Option<Res<'w, crate::bindings::Bindings>>,
 }
 
 /// Keep a cached [`read::Forms`] aligned with the active [`crate::PlayWorld`]'s load
@@ -429,6 +453,9 @@ pub struct StateMemory {
     forms: Option<read::Forms>,
     last: Option<Snapshot>,
     wheel: f32,
+    /// The right stick's scroll short of a whole step, and whether it scrolled last frame.
+    stick: f32,
+    sticking: bool,
     aid: Option<Vec<(f32, AidStep)>>,
     logged: String,
     /// The tab and frame the page last showed, while it shows.
@@ -493,6 +520,7 @@ pub fn prepare(
             v.highlight = false;
             v.hover = None;
             v.limb = None;
+            v.top[0] = 0;
         });
     }
     // Test aid and keys.
@@ -554,8 +582,25 @@ pub fn prepare(
                 change(&mut view, |v| v.scroll_desc(-whole as i32));
             } else if tab > 0 {
                 change(&mut view, |v| v.scroll(tab, -whole as i32));
+            } else if view.status == 2 {
+                change(&mut view, |v| v.scroll_effects(-whole as i32));
             }
         }
+        // On a controller the right stick's up and down scrolls the EFF list on Status and the
+        // description on S.P.E.C.I.A.L., Skills and Perks while held (#9475; [`STICK_SPEED`]).
+        let controller = input.bindings.as_ref().is_some_and(|b| b.device == crate::bindings::InputDevice::Controller);
+        let eff = tab == 0 && view.status == 2;
+        let push = if controller && (eff || (1..=3).contains(&tab)) { crate::pad::stick(&input.pads, false).y } else { 0.0 };
+        let step = if eff { EFF_ROW } else { DESC_STEP };
+        let by = stick_steps(&mut mem.stick, push, input.time.delta_secs_f64() as f32, step);
+        if by != 0 {
+            change(&mut view, |v| if eff { v.scroll_effects(by) } else { v.scroll_desc(by) });
+        }
+        if mem.sticking && push == 0.0 {
+            let (what, at, most) = if eff { ("EFF list", view.top[0], view.list_most(0)) } else { ("description", view.desc, view.desc_bound()) };
+            info!("pipboy stats: {what} scrolled by the right stick to {at} of {most}");
+        }
+        mem.sticking = push != 0.0;
     } else {
         input.wheel.clear();
     }
@@ -598,10 +643,10 @@ pub fn prepare(
                 .collect();
             let mods_text = model::changes_text(&changes);
             let cat = match eff.category {
-                fnv_codemod::phase2c1::EffectCategory::Buff => "Buff",
-                fnv_codemod::phase2c1::EffectCategory::Debuff => "Debuff",
-                fnv_codemod::phase2c1::EffectCategory::Chem => "Chem",
-                fnv_codemod::phase2c1::EffectCategory::Disease => "Disease",
+                fnv_codemod::phase2c1::EffectCategory::Buff => tr("Buff"),
+                fnv_codemod::phase2c1::EffectCategory::Debuff => tr("Debuff"),
+                fnv_codemod::phase2c1::EffectCategory::Chem => tr("Chem"),
+                fnv_codemod::phase2c1::EffectCategory::Disease => tr("Disease"),
             };
             let secs = eff.remaining_secs.max(0.0);
             let name = eff.name.clone();
@@ -619,7 +664,10 @@ pub fn prepare(
         }
     }
     // Keep the selection within the lists.
-    let lens = [0, snap.special.len(), snap.skills.len(), snap.perks.len(), snap.rows(4, view.reputation).len()];
+    if view.lens[0] != snap.effects.len() {
+        change(&mut view, |v| v.set_effects(snap.effects.len()));
+    }
+    let lens = [snap.effects.len(), snap.special.len(), snap.skills.len(), snap.perks.len(), snap.rows(4, view.reputation).len()];
     if view.lens != lens {
         change(&mut view, |v| {
             v.lens = lens;
@@ -720,7 +768,7 @@ pub(crate) const STATUS_PAGES: [&str; 6] = ["CND", "RAD", "EFF", "H2O", "FOD", "
 
 /// One line for the log: what the tab shows selected.
 fn describe(view: &StatsView, snap: &Snapshot, tab: usize) -> String {
-    let name = Page::Stats.tabs()[tab];
+    let name = Page::Stats.log_tab(tab);
     match tab {
         0 => {
             let limb = view.limb.filter(|_| view.status == 0).map_or(String::new(), |i| format!(" ({} chosen)", model::LIMB_NAMES[i]));
@@ -943,7 +991,7 @@ fn status(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &mut StatsView, s: &Snap
     match v.status {
         0 => condition(p, c, v, s, &mut spots),
         1 => radiation(p, c, s),
-        _ => effects(p, c, s),
+        _ => effects(p, c, v, s),
     }
     for (r, sp) in spots {
         spot(p, r, sp);
@@ -1003,7 +1051,7 @@ fn condition(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &StatsView, s: &Snaps
         if crippled(i) {
             // The bracket gives way to the word [documented: the text shows when the bar
             // does not; hypothesis: the word, `sStatsCrippled` is not in the masters].
-            c.text(p, 2, "Crippled", b.x + text_x, b.y + if text_down { BAR_Y } else { 0.0 }, Align::Left, c.bright());
+            c.text(p, 2, built_in_label("sStatsCrippled"), b.x + text_x, b.y + if text_down { BAR_Y } else { 0.0 }, Align::Left, c.bright());
             continue;
         }
         c.image_cut(p, &path, b.x, b.y, w, METER_HEIGHT, 1.0, c.bright());
@@ -1032,7 +1080,7 @@ fn radiation(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Snapshot) {
     let top = o.y + RAD_Y;
     p.spawn((Node { overflow: Overflow::clip(), ..at(o.x, top, width, bracket.y) }, Pickable::IGNORE)).with_children(|q| {
         c.image_cut(q, RAD_BRACKET, width - bracket.x, 0.0, bracket.x, bracket.y, z, c.bright());
-        c.text(q, 2, "RAD RESIST", 0.0, NAME_Y, Align::Left, c.bright());
+        c.text(q, 2, word("sStatsRadResist", "RAD RESIST"), 0.0, NAME_Y, Align::Left, c.bright());
         let level = s.rad_resist.map_or("--".to_string(), |r| format!("{}%", model::whole(r)));
         c.text(q, 2, &level, width - 20.0, NAME_Y, Align::Right, c.bright());
     });
@@ -1040,7 +1088,7 @@ fn radiation(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Snapshot) {
     let meter = c.picture_size(RAD_METER).unwrap_or(Vec2::new(512.0, 128.0)) * z;
     let mx = o.x + bracket_x;
     c.image_cut(p, RAD_METER, mx, top, meter.x, meter.y, z, c.bright());
-    c.text(p, 2, "RADS", mx + left_edge, top + NAME_Y, Align::Left, c.bright());
+    c.text(p, 2, tr("RADS"), mx + left_edge, top + NAME_Y, Align::Left, c.bright());
     let (zero, full) = (RAD_ZERO * z, RAD_FULL * z);
     // [observed: no "0" at the zero mark on the owner's screenshot, nor a number at the
     // arrow at 0 rads; hypothesis: a 0 is not written.]
@@ -1078,23 +1126,45 @@ fn fit_text_width(c: &Ctx, font: usize, s: &str, max_w: f32) -> String {
     }
 }
 
-/// EFF: one line per source of changes, the list in the middle of the status area.
-fn effects(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Snapshot) {
+/// The steps of `step` canvas units the right stick's push `y` (up positive, dead zone taken
+/// off) scrolls in `dt` seconds at [`STICK_SPEED`], what is short of a whole step carried in
+/// `carry`: up scrolls back toward the top, as on DATA. A stick let go drops the carry.
+fn stick_steps(carry: &mut f32, y: f32, dt: f32, step: f32) -> i32 {
+    if y == 0.0 {
+        *carry = 0.0;
+        return 0;
+    }
+    *carry -= y * STICK_SPEED * dt / step;
+    let whole = carry.trunc();
+    *carry -= whole;
+    whole as i32
+}
+
+/// How many EFF lines the hand-built status area shows at once.
+fn effects_shown() -> usize {
+    ((STATUS.height() / EFF_ROW).floor() as usize).max(1)
+}
+
+/// EFF: one line per source of changes, the list in the middle of the status area, from the
+/// first line scrolled to (`top[0]`, #9475).
+fn effects(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &mut StatsView, s: &Snapshot) {
+    v.set_rows_shown(0, effects_shown());
+    let first = v.top[0].min(s.effects.len());
     let th = c.line_height(2);
     if s.effects.is_empty() {
         // [hypothesis: the words; `sStatsNoEffects` is not in the masters.]
-        c.text(p, 2, "No Effects", STATUS.min.x + STATUS.width() / 2.0, STATUS.min.y + (STATUS.height() - th) / 2.0, Align::Centre, c.bright());
+        c.text(p, 2, word("sStatsNoEffects", "No Effects"), STATUS.min.x + STATUS.width() / 2.0, STATUS.min.y + (STATUS.height() - th) / 2.0, Align::Centre, c.bright());
         return;
     }
     // The list is as high as its lines [hypothesis: fitted to the owner's screenshot,
     // where the one line stands at the middle].
     let x = STATUS.min.x + STATUS.width() - EFF_WIDTH + SCROLLBAR / 2.0 + EFF_ROW_X;
-    let height = EFF_ROW * s.effects.len() as f32;
+    let height = EFF_ROW * (s.effects.len() - first) as f32;
     let mut y = STATUS.min.y + ((STATUS.height() - height) / 2.0).max(0.0);
     let line_w = EFF_WIDTH - SCROLLBAR - ITEM_OFFSET / 2.0 - HIGHLIGHT_END - EFF_ROW_X;
     let gap = 24.0;
     let max_name_w = (line_w * 0.55).max(EFF_CHANGES_X - gap);
-    for (i, e) in s.effects.iter().enumerate() {
+    for (i, e) in s.effects.iter().enumerate().skip(first) {
         if y + EFF_ROW > STATUS.max.y {
             break;
         }
@@ -1289,7 +1359,7 @@ fn general(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &mut StatsView, s: &Sna
     }
     if !s.hide_reputation {
         // The switch: the other list's name [hypothesis], its key after it.
-        let name = if v.reputation { built_in_label("sStatsGeneral") } else { "Reputation" };
+        let name = if v.reputation { built_in_label("sStatsGeneral") } else { tr("Reputation") };
         let size = text_box(c, name, HINT_HORBUF, HINT_VERBUF);
         let right = GENERAL.x + GENERAL_SWITCH.x;
         let top = GENERAL.y + GENERAL_SWITCH.y;
@@ -1306,7 +1376,7 @@ fn general(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &mut StatsView, s: &Sna
     }
     if rows.is_empty() && v.reputation {
         // [hypothesis: the words.]
-        c.text(p, 2, "No reputations yet", r.min.x + r.width() / 2.0, r.min.y + (r.height() - th) / 2.0, Align::Centre, amber(DIMMED));
+        c.text(p, 2, tr("No reputations yet"), r.min.x + r.width() / 2.0, r.min.y + (r.height() - th) / 2.0, Align::Centre, amber(DIMMED));
     }
     list(p, c, v, 4, &rows, r, &mut spots);
     for (r, sp) in spots {

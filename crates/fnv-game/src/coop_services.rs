@@ -82,6 +82,9 @@ pub const DOCTOR_RUN: f32 = 30.0;
 /// activation: the animation of its handle ends, then the panel activates its door
 /// [design: room for a panel's handle animation, a few seconds in the original game].
 pub const PANEL_RUN: f32 = 10.0;
+/// Seconds a guest's game runs the script of a campfire or a workbench it used, counted while
+/// no box or menu is open: the guest's pick comes after the box, the menu stays its own [design].
+pub const MENU_RUN: f32 = 60.0;
 
 /// The masters' (and any mod's) doctors, found once from the data.
 #[derive(Debug, Default)]
@@ -111,6 +114,10 @@ pub struct Services {
     /// sends a trespass alarm: a casino's security once the player is checked (VTopsSecurity
     /// 0x001292AC, SCPT 0x00129292). Starting one moves no story.
     pub watches: BTreeSet<FormId>,
+    /// The variables (quest, index) by which the lines ask whether the player is addicted: the
+    /// stage of one of [`Services::quests`] that removes spells sets them to 0 (`addicted` of
+    /// the quest Generic 0x000038B2, cleared by VDoctors' stage 20 [observed: FalloutNV.esm]).
+    pub addicted: BTreeSet<(FormId, u16)>,
     /// The lines a guest may buy a doctor's service with, or be checked at a casino's door with.
     pub lines: BTreeSet<FormId>,
 }
@@ -125,6 +132,22 @@ fn quests_written(data: &GameData, u: UnitId) -> Vec<FormId> {
                 if data.is_quest(FormId(f)) {
                     out.push(FormId(f));
                 }
+            }
+        }
+    });
+    out
+}
+
+/// The quest variables a unit sets to the number 0.
+fn cleared(data: &GameData, u: UnitId) -> Vec<(FormId, u16)> {
+    let c = data.unit(u);
+    let mut out = Vec::new();
+    c.program.walk(&mut |st| {
+        let Stmt::Set { target: VarRef { on: Some(on), var: VarSlot::Local { index, .. } }, expr } = st else { return };
+        let zero = matches!(expr.0.as_slice(), [Token::Num { value, .. }] if *value == 0.0);
+        if let (true, Some(RefSlot::Form(f))) = (zero, c.unit.slot(*on)) {
+            if data.is_quest(FormId(f)) {
+                out.push((FormId(f), *index));
             }
         }
     });
@@ -344,6 +367,12 @@ pub fn services(data: &GameData, ref_script: &dyn Fn(FormId) -> Option<FormId>) 
         })
         .map(|(q, _)| *q)
         .collect();
+    let addicted: BTreeSet<(FormId, u16)> = quests
+        .iter()
+        .flat_map(|q| data.quests[q].stages.values().flatten().filter_map(|e| e.unit))
+        .filter(|&u| calls(data, u).contains_key(&REMOVE_SPELL))
+        .flat_map(|u| cleared(data, u))
+        .collect();
     let scripts: BTreeSet<FormId> = data
         .scripts
         .iter()
@@ -461,7 +490,7 @@ pub fn services(data: &GameData, ref_script: &dyn Fn(FormId) -> Option<FormId>) 
         })
         .map(|(i, _)| *i)
         .collect();
-    Services { quests, scripts, doctors, procedures, talk_state, checkpoints, watches, lines }
+    Services { quests, scripts, doctors, procedures, talk_state, checkpoints, watches, addicted, lines }
 }
 
 /// The actor a line belongs to (`crate::coverage::line_actor`): its fixed speaker, else
@@ -525,11 +554,13 @@ impl Game<'_> {
             return;
         }
         let Some(script) = self.ref_script(target) else { return };
-        if !self.data.script(script).is_some_and(|u| u.game_mode_activates_link_with_player()) {
+        let menu = self.party_own_menu_script(script);
+        if !menu && !self.data.script(script).is_some_and(|u| u.game_mode_activates_link_with_player()) {
             return;
         }
-        tracing::info!("co-op: this guest set {}'s panel script going: it runs here for {PANEL_RUN} s", self.data.name(target));
-        self.guest_own_refs.insert(target, PANEL_RUN);
+        let run = if menu { MENU_RUN } else { PANEL_RUN };
+        tracing::info!("co-op: this guest set {}'s script going: it runs here for {run} s", self.data.name(target));
+        self.guest_own_refs.insert(target, run);
     }
 
     /// A guest's: the references of [`Game::guest_own_refs`] whose scripts run this frame,
@@ -545,8 +576,13 @@ impl Game<'_> {
         for r in dead {
             self.guest_own_refs.remove(&r);
         }
+        // The time does not run while the guest has a box or a menu open: it reads the box's
+        // button, or browses a station's menu, for as long as it likes.
+        let waiting = self.message_box.is_some() || !self.boxes.is_empty() || self.menu.is_some();
         self.guest_own_refs.retain(|_, left| {
-            *left -= dt as f32;
+            if !waiting {
+                *left -= dt as f32;
+            }
             *left > 0.0
         });
         self.guest_own_refs.keys().copied().filter(|&r| self.present(r)).collect()
