@@ -20,7 +20,8 @@ Then open the console and type `Rounds_Start`.
   off one by one, then climb in and fan out round you. Stand at a window and **hold E**
   to nail boards back. Each board pays 10 points, up to 100 a round. You cannot climb
   out, boards or not.
-- **Points.** 500 to start, 10 per hit and 60 per kill. Zombies drop nothing.
+- **Points.** 500 to start, 10 per hit and 60 per kill. Zombies drop nothing. Only
+  the run's own zombies count: the mod leaves anyone else alone.
 - **Two weapons.** You carry two. Press **1** or **2** for a slot, **X** to swap; the
   swap puts the weapon in hand away first. Buying a third replaces the one in hand.
   During a run the Pip-Boy and the game's hotkeys are shut.
@@ -42,6 +43,12 @@ Then open the console and type `Rounds_Start`.
   rounds. They shamble at first and get faster each round, at full speed from round 10.
   Glowing ones and reavers join later. The blow that would kill you ends the game
   instead: the zombies go, your health comes back, and `Rounds_Start` goes again.
+- **Your own things.** What a run gives you goes again when the run ends: the weapons it
+  added and the ammo left over from it. A weapon you brought is yours: it can take a slot
+  of the loadout, and it stays with you when another replaces it. Your own rounds are
+  used when the run's are gone. Better not to save in the bunker: the place is there only
+  while the mod runs. A game saved during a run gives the run's things back when it is
+  loaded with the mod on; without the mod they stay in it.
 - **Co-op.** Only the host can start a run. The zombies are the host's, so guests see
   them, but they go only for the host, and points and weapons are the host's alone.
 
@@ -74,10 +81,11 @@ stand.
     player with `ai.order_attack`, each order's handle given back before the next.
     `ai.set_approach` spreads them round the player instead of a single file. Boards are
     planks the mod releases one by one. Each window also has a wall only the player is
-    stopped by (`player_barrier.set_wall`). A dead zombie's inventory is emptied
+    stopped by (`player_barrier.set_wall`), which stands in the bunker alone. A dead zombie's inventory is emptied
     (`inventory.items`, `inventory.remove`).
   - The loadout swaps with `player_weapons.swap_to` (the hotkeys' own holster and draw).
     `input.set_control_blocked` holds Menu Mode and the hotkeys shut while a run is on.
+  - What a run adds is noted in the mod's `storage`, and only that is taken back.
   - Health regeneration watches the player's Health and restores it (`actors.restore_av`).
   - A power-up drops where the zombie fell (`refs.position`), a static with a coloured
     light. One-Hit Kills is a `combat.on_pre_damage` hook.
@@ -100,7 +108,7 @@ Engine fixes made for it:
 - created statics no longer fall (#8470)
 - released references take their collision with them (#8647)
 
-API added for it (0.3.1):
+API added for it (0.3.1; NVForever 0.10.1 and older do not have it):
 
 - `game-controls.state` (Luau `input.control_state`): a game control through the
   player's bindings (#8650)

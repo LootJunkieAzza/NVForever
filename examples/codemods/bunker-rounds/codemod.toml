@@ -22,6 +22,7 @@ permissions = [
     "vfx.draw",
     "script.functions",
     "net.sync",
+    "save",
 ]
 script-permissions = [
     "events",
@@ -38,5 +39,6 @@ script-permissions = [
     "vfx.draw",
     "script.functions",
     "net.sync",
+    "save",
 ]
 function-prefix = "Rounds_"

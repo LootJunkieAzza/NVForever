@@ -5,10 +5,11 @@
 -- a baked navmesh per room (`world_builder.bake_navmesh_region`). Then rounds of feral
 -- ghouls come through the windows. Points come from hits, kills and nailing boards back;
 -- they buy doors, wall weapons and a spin of the mystery crate. Everything is used by
--- standing next to it and pressing (or holding) F; the HUD says what F does there.
+-- standing next to it and pressing (or holding) Activate (E unless rebound); the HUD
+-- says what it does there.
 --
 -- Console: Rounds_Start, Rounds_Stop, Rounds_Status, and for tests Rounds_Points <n>,
--- Rounds_Use <key> (use a door, wall weapon, window or the crate by its key, as if F was
+-- Rounds_Use <key> (use a door, wall weapon, window or the crate by its key, as if E was
 -- pressed next to it) and Rounds_Warp <key> (stand next to it).
 
 local P = 0x14
@@ -92,7 +93,8 @@ local S = {
     rng_seed = 0,
     slots = {}, -- the loadout: weapon keys, at most Layout.LOADOUT
     hand = 1, -- the slot in hand
-    drops = {}, -- weapons replaced in the loadout, taken away once put away: { form, clock }
+    drops = {}, -- weapons replaced in the loadout, taken away once put away: { key, form, clock }
+    given = { weapons = {}, ammo = {} }, -- what the run added to the player (see "what a run gives")
     blocked = false, -- the game's hotkeys and Pip-Boy held shut
     powerups = {}, -- on the floor: { kind, handle, light, at, clock }
     powerup_bag = {}, -- the shuffled cycle still to come
@@ -563,6 +565,19 @@ local function zombie_step(z, dt)
     end
 end
 
+-- Whether `ref`, as an event names it, is one of the run's own zombies. An event has the
+-- live reference and `spawn_world_ref` gave the mod an id of its own for it, so the two
+-- are told to be one by standing in the very same spot.
+local function own_zombie(ref)
+    for _, z in S.zombies do
+        local ok, d = pcall(refs.distance, z.ref, ref)
+        if ok and d == 0 then
+            return true
+        end
+    end
+    return false
+end
+
 -- Zombies are worth points only: whatever one carried (its own items, anything the
 -- game hands a body at death) goes before the player can search it.
 local function strip_loot(ref)
@@ -642,6 +657,83 @@ local function weapon_form(wkey)
     return form(Layout.weapons[wkey].weap)
 end
 
+-- What a run gives: every weapon and round it adds is noted, so that the end of the run
+-- takes back that and nothing of the player's own. `given.weapons[key]` is set for a
+-- weapon the player did not carry before; `given.ammo[form]` has the count carried
+-- before the run's first gift of it and how many were added. The note is in the save
+-- too (`storage`), for a game saved in the middle of a run.
+local function save_given()
+    local lines = {}
+    for wkey in S.given.weapons do
+        table.insert(lines, "w " .. wkey)
+    end
+    for _, a in S.given.ammo do
+        table.insert(lines, string.format("a %s %d %d", a.key, a.before, a.added))
+    end
+    if #lines == 0 then
+        storage.remove("given")
+    else
+        storage.set("given", table.concat(lines, "\n"))
+    end
+end
+
+local function load_given()
+    S.given = { weapons = {}, ammo = {} }
+    for line in string.gmatch(storage.get("given") or "", "[^\n]+") do
+        local wkey = string.match(line, "^w (%w+)$")
+        local akey, before, added = string.match(line, "^a (%w+) (%d+) (%d+)$")
+        if wkey and Layout.weapons[wkey] then
+            S.given.weapons[wkey] = true
+        elseif akey and Layout.weapons[akey] then
+            S.given.ammo[form(Layout.weapons[akey].ammo)] = { key = akey, before = tonumber(before), added = tonumber(added) }
+        end
+    end
+end
+
+local function give_ammo(wkey)
+    local w = Layout.weapons[wkey]
+    local id = form(w.ammo)
+    local a = S.given.ammo[id]
+    if not a then
+        a = { key = wkey, before = inventory.count(P, id), added = 0 }
+        S.given.ammo[id] = a
+    end
+    a.added += w.rounds
+    inventory.add(P, id, w.rounds, true)
+    save_given()
+end
+
+-- The one copy of the weapon the run added goes; a weapon the player brought stays.
+local function take_back_weapon(wkey)
+    if not S.given.weapons[wkey] then
+        return
+    end
+    S.given.weapons[wkey] = nil
+    if has(weapon_form(wkey)) then
+        pcall(inventory.remove, P, weapon_form(wkey), 1, true)
+    end
+end
+
+local function take_back()
+    local keys = {}
+    for wkey in S.given.weapons do
+        table.insert(keys, wkey)
+    end
+    for _, wkey in keys do
+        take_back_weapon(wkey)
+    end
+    for id, a in S.given.ammo do
+        -- What is left of the run's rounds: those the player had before are theirs.
+        local left = math.min(inventory.count(P, id) - a.before, a.added)
+        if left > 0 then
+            pcall(inventory.remove, P, id, left, true)
+        end
+    end
+    S.given = { weapons = {}, ammo = {} }
+    S.slots, S.hand, S.drops = {}, 1, {}
+    save_given()
+end
+
 -- The slot `i` of the loadout into the player's hands, as a hotkey swaps: the weapon in
 -- hand put away first (`player_weapons.swap_to`).
 local function select_slot(i)
@@ -656,13 +748,17 @@ local function select_slot(i)
     end
 end
 
+local function in_loadout(wkey)
+    return table.find(S.slots, wkey) ~= nil
+end
+
 -- A weapon into the loadout, with ammo. One already carried gets the ammo only; with
 -- both slots full, the new weapon takes the place of the one in hand, which goes once
 -- it has been put away.
 local function give_weapon(wkey, equip)
     local w = Layout.weapons[wkey]
-    local weap, ammo = form(w.weap), form(w.ammo)
-    inventory.add(P, ammo, math.max(w.clip * 6, 30), true)
+    local weap = form(w.weap)
+    give_ammo(wkey)
     for i, k in S.slots do
         if k == wkey then
             if equip and i ~= S.hand then
@@ -674,26 +770,24 @@ local function give_weapon(wkey, equip)
     local i = #S.slots + 1
     if i > Layout.LOADOUT then
         i = S.hand
-        local old = weapon_form(S.slots[i])
-        table.insert(S.drops, { form = old, clock = 0 })
+        table.insert(S.drops, { key = S.slots[i], form = weapon_form(S.slots[i]), clock = 0 })
         log.info("bunker-rounds: " .. w.name .. " replaces the " .. Layout.weapons[S.slots[i]].name)
     end
     S.slots[i] = wkey
     if not has(weap) then
         inventory.add(P, weap, 1, true)
+        S.given.weapons[wkey] = true
+        save_given()
     end
     select_slot(i)
 end
 
--- Replaced weapons leave once they are out of the player's hands (or after 3 s).
+-- Replaced weapons leave once they are out of the player's hands (or after 3 s); one the
+-- player brought into the bunker only leaves the loadout.
 local function drops_step(dt)
     local keep = {}
     for _, d in S.drops do
         d.clock += dt
-        local in_loadout = false
-        for _, k in S.slots do
-            in_loadout = in_loadout or weapon_form(k) == d.form
-        end
         local ok, worn = pcall(actors.equipped, P)
         local held = false
         if ok then
@@ -701,12 +795,13 @@ local function drops_step(dt)
                 held = held or f == d.form
             end
         end
-        if in_loadout then
+        if in_loadout(d.key) then
             -- Bought back before it went: it stays.
         elseif held and d.clock < 3 then
             table.insert(keep, d)
         else
-            pcall(inventory.remove, P, d.form, math.max(inventory.count(P, d.form), 1), true)
+            take_back_weapon(d.key)
+            save_given()
         end
     end
     S.drops = keep
@@ -754,7 +849,7 @@ local function spend(cost)
     return true
 end
 
--- What F does where the player stands: { label, key, run(held, dt) }.
+-- What Activate (E) does where the player stands: { label, key, run(held, dt) }.
 local function nearest_use()
     local px, py = S.player.x, S.player.y
     local best, bestd = nil, 150 * 150
@@ -795,10 +890,9 @@ local function nearest_use()
             consider(dist2(px, py, c.at[1], c.at[2]), { key = "crate", kind = "crate", label = label })
         end
     end
-    -- Only the nearest wall weapon asks the inventory whether the player has it.
     if best and best.wallbuy then
         local wb = best.wallbuy
-        best.label = has(form(wb.weapon.weap))
+        best.label = in_loadout(wb.def.weapon)
             and string.format("Press E for %s ammo [%d]", wb.weapon.name, math.floor(wb.def.price / 2))
             or string.format("Press E to buy the %s [%d]", wb.weapon.name, wb.def.price)
     end
@@ -833,7 +927,7 @@ local function use(kind, key, held_dt)
         end
     elseif kind == "wallbuy" then
         local wb = S.wallbuys[key]
-        local owned = has(form(wb.weapon.weap))
+        local owned = in_loadout(wb.def.weapon)
         local cost = owned and math.floor(wb.def.price / 2) or wb.def.price
         if spend(cost) then
             give_weapon(wb.def.weapon, not owned)
@@ -1041,8 +1135,7 @@ local function take_powerup(kind)
     notice(def.name .. "!")
     if kind == "ammo" then
         for _, wkey in S.slots do
-            local w = Layout.weapons[wkey]
-            inventory.add(P, form(w.ammo), math.max(w.clip * 8, 40), true)
+            give_ammo(wkey)
         end
     elseif kind == "insta" then
         S.insta_until = S.clock + def.secs
@@ -1164,6 +1257,7 @@ local function stop_run(why)
         remove_powerup(pu)
     end
     S.powerups, S.insta_until, S.double_until, S.cleanse_until = {}, 0, 0, 0
+    take_back()
     S.crate = nil
     S.builder = nil
     S.active = false
@@ -1185,7 +1279,7 @@ local function start_run()
         notice("In co-op the host starts the rounds")
         return 0
     end
-    if S.active then
+    if S.phase ~= "idle" then
         stop_run("restarted")
     end
     local room = find_room_start()
@@ -1348,7 +1442,7 @@ local function tick(dt)
     end
     S.timer += dt
     S.clock += dt
-    if S.phase ~= "arriving" then
+    if S.phase == "playing" or S.phase == "between" then
         regen_step(dt)
     end
     if S.notice_clock > 0 then
@@ -1425,6 +1519,7 @@ local function tick(dt)
             notice(string.format("Game over: you survived %d rounds, %d kills", math.max(S.round - 1, 0), S.total_kills))
             log.info(string.format("bunker-rounds: game over at round %d", S.round))
             block_controls(false)
+            take_back()
             S.active = false
             return
         end
@@ -1433,7 +1528,10 @@ local function tick(dt)
     if S.fallen and S.phase ~= "over" then
         -- The blow that would have killed the player ends the run instead: the zombies
         -- go, health comes back, and Rounds_Start goes again from here.
+        -- From here on the player can be hurt again as anywhere else.
         S.phase = "over"
+        S.fallen = false
+        S.insta_until, S.double_until = 0, 0
         for _, z in S.zombies do
             if z.order then
                 mod_scope.release_handle(z.order)
@@ -1443,6 +1541,7 @@ local function tick(dt)
         S.zombies = {}
         pcall(actors.restore_av, P, "Health", 100000)
         block_controls(false)
+        take_back()
         notice(string.format("Game over: you survived %d rounds, %d kills. Rounds_Start to go again",
             math.max(S.round - 1, 0), S.total_kills))
         log.info(string.format("bunker-rounds: game over at round %d", S.round))
@@ -1491,14 +1590,18 @@ function on_init()
     events.subscribe("tick")
     events.subscribe("hit")
     events.subscribe("death")
+    events.subscribe("game-loaded")
     events_v02.subscribe("movement-tick")
     input.register_action("rounds_bash", "KeyC")
-    -- One-Hit Kills: the player's hits on anyone but the player kill.
+    -- One-Hit Kills: the player's hits on the run's own zombies kill.
     combat.on_pre_damage(function(ev)
         if not S.active then
             return nil
         end
-        if ev.target == P and (S.phase == "playing" or S.phase == "between" or S.phase == "over") then
+        if S.phase ~= "playing" and S.phase ~= "between" then
+            return nil
+        end
+        if ev.target == P then
             -- A blow that would kill the player is the game over, not a death.
             if S.fallen then
                 return { cancel = true }
@@ -1508,7 +1611,7 @@ function on_init()
                 S.fallen = true
                 return { cancel = true }
             end
-        elseif S.clock < S.insta_until and ev.attacker == P then
+        elseif S.clock < S.insta_until and ev.attacker == P and own_zombie(ev.target) then
             return { flat_delta = 100000 }
         end
         return nil
@@ -1578,20 +1681,30 @@ end
 function on_event(kind, data)
     if kind == "tick" then
         tick(data.dt or 0)
+    elseif kind == "game-loaded" then
+        -- The loaded game's own note says what a run it was saved in had given.
+        load_given()
+        if S.phase ~= "idle" then
+            stop_run("a game was loaded")
+        else
+            take_back()
+        end
     elseif not S.active then
         return
     elseif kind == "hit" then
-        if data.attacker == P and data.target ~= P then
+        if data.attacker == P and own_zombie(data.target) then
             add_points(Layout.POINTS_HIT)
         end
     elseif kind == "death" then
-        if data.killer == P and data.actor ~= P and S.clock >= S.cleanse_until then
+        -- Anyone else who dies, a companion say, is no business of the run's.
+        if not own_zombie(data.actor) then
+            return
+        end
+        if data.killer == P and S.clock >= S.cleanse_until then
             add_points(Layout.POINTS_KILL)
             maybe_drop(data.actor)
         end
-        if data.actor ~= P then
-            strip_loot(data.actor)
-        end
+        strip_loot(data.actor)
     end
 end
 

@@ -971,6 +971,35 @@ fn bunker_rounds_example_loads_and_answers_its_functions() {
     assert_eq!(call(&mut game, "Rounds_KillAll", vec![]), XVal::Num(0.0));
 }
 
+/// The round-based example played over stand-ins for the game (tests/fixtures/bunker-rounds):
+/// a run takes back what it gave and nothing the player brought, loots and pays for its own
+/// zombies only, and the player can be hurt again once it is over.
+#[test]
+fn bunker_rounds_leaves_the_players_own_things_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = root.join("../../examples/codemods/bunker-rounds");
+    let fixture = root.join("tests/fixtures/bunker-rounds");
+    let dir = tempfile::tempdir().unwrap();
+    // One script: only within one does Luau see that a global (`inventory`, …) was replaced.
+    let play = [(&fixture, "stubs.luau"), (&example, "layout.luau"), (&example, "main.luau"), (&fixture, "drive.luau")]
+        .map(|(from, name)| fs::read_to_string(from.join(name)).unwrap());
+    fs::write(dir.path().join("play.luau"), play.join("\n")).unwrap();
+    let manifest = fs::read_to_string(example.join("codemod.toml")).unwrap();
+    let scripts = r#"["layout.luau", "main.luau"]"#;
+    assert!(manifest.contains(scripts));
+    fs::write(
+        dir.path().join("codemod.toml"),
+        manifest.replace(scripts, r#"["play.luau"]"#),
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert_eq!(h.snapshot()["bunker-rounds"].storage.get("result").map(Vec::as_slice), Some(&b"ok"[..]));
+}
+
 #[test]
 fn luau_v031_script_call_reaches_get_pos() {
     // #8471: `api = "0.3.1"` is newer than 0.2, so the `script.call` binding

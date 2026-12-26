@@ -72,32 +72,33 @@ Layout.windows = {
 Layout.BOARDS = 5
 
 -- Weapons: the weapon, its first ammo, and the first-person model static that shows it
--- on a wall or above the crate (the weapon record's WNAM). `clip` from its DATA.
+-- on a wall or above the crate (the weapon record's WNAM). `rounds` is this mod's own
+-- choice: the ammo that comes with the weapon, with each ammo purchase and with Full Ammo.
 Layout.weapons = {
-    pistol9 = { name = "9mm Pistol", weap = { "WeapNV9mmPistol", 0xE3778 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xE7653, clip = 13, hand = "one" },
-    varmint = { name = "Varmint Rifle", weap = { "WeapNVVarmintRifle", 0x7EA24 }, ammo = { "Ammo556mm", 0x4240 }, show = 0xDA122, clip = 5 },
-    caravan = { name = "Caravan Shotgun", weap = { "WeapNVCaravanShotgun", 0xCD53A }, ammo = { nil, 0xE86F2 }, show = 0xE490B, clip = 2 },
-    smg9 = { name = "9mm Submachine Gun", weap = { "WeapNV9mmSubmachineGun", 0x8F217 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xEA620, clip = 30 },
-    service = { name = "Service Rifle", weap = { "WeapNVServiceRifle", 0xE9C3B }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD0B, clip = 20 },
-    trail = { name = "Trail Carbine", weap = { "WeapNVTrailCarbine", 0xCD539 }, ammo = { nil, 0x2937E }, show = 0xD7754, clip = 8 },
-    hunting = { name = "Hunting Shotgun", weap = { "WeapNVHuntingShotgun", 0x8ED0B }, ammo = { nil, 0x8ECF5 }, show = 0xE712D, clip = 5 },
-    carbine = { name = "Assault Carbine", weap = { "WeapNVAssaultCarbine", 0x8F21E }, ammo = { "Ammo5mm", 0x6B53D }, show = 0x10FD0D, clip = 24 },
-    marksman = { name = "Marksman Carbine", weap = { "WeapNVMarksmanCarbine", 0x106FEA }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD10, clip = 20 },
-    riot = { name = "Riot Shotgun", weap = { "WeapNVRiotShotgun", 0x8ED0A }, ammo = { nil, 0x8ECF5 }, show = 0x147619, clip = 12 },
-    lmg = { name = "Light Machine Gun", weap = { "WeapNVLightMachineGun", 0x906DF }, ammo = { "Ammo556mm", 0x4240 }, show = 0x14443D, clip = 90 },
-    minigun = { name = "Minigun", weap = { "WeapMinigun", 0x433F }, ammo = { "Ammo5mm", 0x6B53D }, show = 0xA1ABE, clip = 240 },
-    plasma = { name = "Plasma Rifle", weap = { "WeapPlasmaRifle", 0x4344 }, ammo = { nil, 0x4485 }, show = 0x58C00, clip = 24 },
-    rcw = { name = "Laser RCW", weap = { "WeapNVLaserRCW", 0x9073B }, ammo = { "AmmoElectronChargePack", 0x6B53E }, show = 0x140522, clip = 60 },
-    gauss = { name = "Gauss Rifle", weap = { "WeapNVGaussRifle", 0x15837B }, ammo = { nil, 0x4485 }, show = 0x15837A, clip = 5 },
-    amr = { name = "Anti-Materiel Rifle", weap = { "WeapNVAntiMaterielRifle", 0x8F21C }, ammo = { "Ammo50MG", 0x8ECFF }, show = 0x129A40, clip = 8 },
-    smg127 = { name = "12.7mm Submachine Gun", weap = { "WeapNV127mmSubmachineGun", 0x1429D1 }, ammo = { nil, 0x1429CF }, show = 0x14761B, clip = 21 },
-    laser = { name = "Laser Rifle", weap = { "WeapLaserRifle", 0x4336 }, ammo = { nil, 0x4485 }, show = 0x26051, clip = 24 },
-    caster = { name = "Plasma Caster", weap = { "WeapNVPlasmaCaster", 0x906CF }, ammo = { nil, 0x4485 }, show = 0x14E18B, clip = 10, hand = "one" },
-    multiplas = { name = "Multiplas Rifle", weap = { "WeapNVMultiplasRifle", 0x121168 }, ammo = { nil, 0x4485 }, show = 0x15EC36, clip = 30 },
-    flamer = { name = "Flamer", weap = { "WeapFlamer", 0x432D }, ammo = { nil, 0x29371 }, show = 0x6184F, clip = 60 },
-    missile = { name = "Missile Launcher", weap = { "WeapMissileLauncher", 0x4340 }, ammo = { nil, 0x29383 }, show = 0xA250D, clip = 1 },
-    grenade = { name = "Grenade Launcher", weap = { "WeapNVGrenadeLauncher", 0x7EA25 }, ammo = { nil, 0x7EA26 }, show = 0x136F96, clip = 4 },
-    repeater = { name = "Cowboy Repeater", weap = { "WeapNVCowboyRepeater", 0x8F21A }, ammo = { "Ammo357Magnum", 0x8ED02 }, show = 0xA473A, clip = 7 },
+    pistol9 = { name = "9mm Pistol", weap = { "WeapNV9mmPistol", 0xE3778 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xE7653, rounds = 80, hand = "one" },
+    varmint = { name = "Varmint Rifle", weap = { "WeapNVVarmintRifle", 0x7EA24 }, ammo = { "Ammo556mm", 0x4240 }, show = 0xDA122, rounds = 40 },
+    caravan = { name = "Caravan Shotgun", weap = { "WeapNVCaravanShotgun", 0xCD53A }, ammo = { nil, 0xE86F2 }, show = 0xE490B, rounds = 40 },
+    smg9 = { name = "9mm Submachine Gun", weap = { "WeapNV9mmSubmachineGun", 0x8F217 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xEA620, rounds = 180 },
+    service = { name = "Service Rifle", weap = { "WeapNVServiceRifle", 0xE9C3B }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD0B, rounds = 120 },
+    trail = { name = "Trail Carbine", weap = { "WeapNVTrailCarbine", 0xCD539 }, ammo = { nil, 0x2937E }, show = 0xD7754, rounds = 60 },
+    hunting = { name = "Hunting Shotgun", weap = { "WeapNVHuntingShotgun", 0x8ED0B }, ammo = { nil, 0x8ECF5 }, show = 0xE712D, rounds = 40 },
+    carbine = { name = "Assault Carbine", weap = { "WeapNVAssaultCarbine", 0x8F21E }, ammo = { "Ammo5mm", 0x6B53D }, show = 0x10FD0D, rounds = 160 },
+    marksman = { name = "Marksman Carbine", weap = { "WeapNVMarksmanCarbine", 0x106FEA }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD10, rounds = 100 },
+    riot = { name = "Riot Shotgun", weap = { "WeapNVRiotShotgun", 0x8ED0A }, ammo = { nil, 0x8ECF5 }, show = 0x147619, rounds = 60 },
+    lmg = { name = "Light Machine Gun", weap = { "WeapNVLightMachineGun", 0x906DF }, ammo = { "Ammo556mm", 0x4240 }, show = 0x14443D, rounds = 300 },
+    minigun = { name = "Minigun", weap = { "WeapMinigun", 0x433F }, ammo = { "Ammo5mm", 0x6B53D }, show = 0xA1ABE, rounds = 500 },
+    plasma = { name = "Plasma Rifle", weap = { "WeapPlasmaRifle", 0x4344 }, ammo = { nil, 0x4485 }, show = 0x58C00, rounds = 100 },
+    rcw = { name = "Laser RCW", weap = { "WeapNVLaserRCW", 0x9073B }, ammo = { "AmmoElectronChargePack", 0x6B53E }, show = 0x140522, rounds = 240 },
+    gauss = { name = "Gauss Rifle", weap = { "WeapNVGaussRifle", 0x15837B }, ammo = { nil, 0x4485 }, show = 0x15837A, rounds = 40 },
+    amr = { name = "Anti-Materiel Rifle", weap = { "WeapNVAntiMaterielRifle", 0x8F21C }, ammo = { "Ammo50MG", 0x8ECFF }, show = 0x129A40, rounds = 40 },
+    smg127 = { name = "12.7mm Submachine Gun", weap = { "WeapNV127mmSubmachineGun", 0x1429D1 }, ammo = { nil, 0x1429CF }, show = 0x14761B, rounds = 120 },
+    laser = { name = "Laser Rifle", weap = { "WeapLaserRifle", 0x4336 }, ammo = { nil, 0x4485 }, show = 0x26051, rounds = 120 },
+    caster = { name = "Plasma Caster", weap = { "WeapNVPlasmaCaster", 0x906CF }, ammo = { nil, 0x4485 }, show = 0x14E18B, rounds = 60, hand = "one" },
+    multiplas = { name = "Multiplas Rifle", weap = { "WeapNVMultiplasRifle", 0x121168 }, ammo = { nil, 0x4485 }, show = 0x15EC36, rounds = 120 },
+    flamer = { name = "Flamer", weap = { "WeapFlamer", 0x432D }, ammo = { nil, 0x29371 }, show = 0x6184F, rounds = 300 },
+    missile = { name = "Missile Launcher", weap = { "WeapMissileLauncher", 0x4340 }, ammo = { nil, 0x29383 }, show = 0xA250D, rounds = 12 },
+    grenade = { name = "Grenade Launcher", weap = { "WeapNVGrenadeLauncher", 0x7EA25 }, ammo = { nil, 0x7EA26 }, show = 0x136F96, rounds = 24 },
+    repeater = { name = "Cowboy Repeater", weap = { "WeapNVCowboyRepeater", 0x8F21A }, ammo = { "Ammo357Magnum", 0x8ED02 }, show = 0xA473A, rounds = 60 },
 }
 
 Layout.START_WEAPON = "pistol9"
