@@ -197,6 +197,8 @@ outside ASCII, are read as Qt writes them [hypothesis: only `\\` seen, #1996]),
 not the INI's, and does not store it. Without the hook, or without MO2's header, nothing changes. Player guide:
 docs/mod-organizer-2.md.
 
+When discovering plugins for an MO2 profile, `fnv_install::plugins::PluginRoots` lists each mod root folder once rather than scanning per plugin [design: speed-up with the same result as `plugin_path_in`].
+
 On the first start of the new home, the settings and saves of the earlier home
 (`%LOCALAPPDATA%\NVForever`, builds before 2026-10-16) are **copied** over once (the old
 folder is left alone; saves already in the new home are not replaced). `nvforever.json`
