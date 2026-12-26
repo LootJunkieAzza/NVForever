@@ -681,7 +681,11 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     // (`Game::another_player_in`, #6200): it runs for the first one in.
     let mut held = before.clone();
     for &(t, a) in &ch.entered {
-        let again = g.is_coop_player(a) && g.another_player_in(t, a, &held);
+        // A departed stand-in still occupied the volume at the start of this frame.
+        let again = g.is_coop_player(a)
+            && (g.another_player_in(t, a, &held)
+                || (before.iter().any(|&(x, old)| x == t && old != a && rt.triggers.stand_ins.contains(&old))
+                    && g.coop_shared_triggers().contains(&t)));
         held.insert((t, a));
         if again {
             bevy::log::info!("script: {} entered trigger {} where another player is: not run again", who(g, a), g.data.name(t));
@@ -1511,6 +1515,22 @@ mod tests {
             assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0));
             sim.world.get(TRIG_REF).unwrap().pos = [TRIG_AT[0], TRIG_AT[1] - 5000.0, TRIG_AT[2]];
             assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 1));
+        }
+
+        #[test]
+        fn a_departure_and_replacement_in_one_frame_keep_the_volume_occupied() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            let old = stand_in(rt, &mut sim, TRIG_AT);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0));
+            sim.world.set_deleted(old, true).unwrap();
+            rt.game.coop_actors.remove(&old);
+            let next = stand_in(rt, &mut sim, TRIG_AT);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+            sim.world.get(next).unwrap().pos = [-9000.0, 0.0, 0.0];
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 1));
+            sim.world.get(next).unwrap().pos = TRIG_AT;
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0));
         }
 
         /// A guest whose game ends while it stands in the trigger leaves it as a player.
