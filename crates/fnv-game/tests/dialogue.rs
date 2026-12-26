@@ -3965,6 +3965,42 @@ fn a_say_to_line_between_actors_holds_the_two() {
     assert!(g.is_talking(a) && !g.in_say_to_between_actors(a));
 }
 
+/// The hold leaves out the one whose package has it run with its weapon out, speaker or
+/// listener, and only that one (`Game::package_charges`, #9214).
+#[test]
+fn a_say_to_line_does_not_hold_one_that_charges() {
+    const FIRST: u32 = 0xD70;
+    use fnv_game::package::flags;
+    let cases = [
+        (flags::ALWAYS_RUN | flags::WEAPON_DRAWN, true),
+        (flags::ALWAYS_RUN | flags::WEAPON_DRAWN | flags::CONTINUE_DURING_COMBAT | flags::MUST_COMPLETE, true),
+        (flags::PRETEND_IN_COMBAT, true),
+        (flags::ALWAYS_RUN, false),
+        (flags::WEAPON_DRAWN, false),
+        (flags::CONTINUE_DURING_COMBAT | flags::MUST_COMPLETE, false),
+    ];
+    // Travel packages (type 6), made up.
+    let packs: Vec<u8> = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (bits, _))| record(b"PACK", 0, FIRST + i as u32, &[sub(b"EDID", z(&format!("TestTravel{i}"))), sub(b"PKDT", [&bits.to_le_bytes()[..], &[6, 0], &[0; 6]].concat())]))
+        .collect();
+    let f = fixture_bytes(&[plugin_bytes(), top(b"PACK", &packs)].concat());
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    for (i, (_, charges)) in cases.into_iter().enumerate() {
+        for (who, other) in [(a, b), (b, a)] {
+            let mut g = game(&f);
+            set_global(&mut g, G_GATE, 5.0);
+            g.set_package(who, Some(FormId(FIRST + i as u32)));
+            call(&mut g, 0x1034, NPC1_REF, &[r(NPC2_REF), r(GREETING)]);
+            assert!(g.is_talking(a));
+            assert_eq!(g.in_say_to_between_actors(who), !charges, "case {i}, {who}");
+            assert!(g.in_say_to_between_actors(other), "case {i}: the other one stands");
+        }
+    }
+}
+
 #[test]
 fn a_conversation_survives_a_snapshot() {
     let f = fixture();
