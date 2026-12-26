@@ -436,6 +436,16 @@ impl Game<'_> {
         let unearned = self.coop_story.hand_outs.iter().filter(|h| self.coop_gear_held(h) && !hand_out_earned(&self.player.claims, h)).map(|h| h.item);
         self.coop_checkpoint_lent.iter().copied().chain(unearned).collect()
     }
+
+    pub(crate) fn coop_loan_stacks_in_save(&self) -> BTreeMap<FormId, Vec<i32>> {
+        let mut stacks = self.coop_loan_stacks.clone();
+        for h in &self.coop_story.hand_outs {
+            if self.coop_gear_held(h) && !hand_out_earned(&self.player.claims, h) {
+                stacks.entry(h.item).or_default().push(h.count);
+            }
+        }
+        stacks
+    }
 }
 
 /// Whether `ledger` claimed the stage that gave `h` (waiting or replayed): a hand-out of a

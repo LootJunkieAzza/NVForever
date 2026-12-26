@@ -528,6 +528,13 @@ fn a_dead_money_claim_cannot_keep_a_hidden_valley_strip() {
     assert!(g.coop_checked.is_empty());
     assert_eq!(g.coop_check_out_except_dead_money(), 0);
 
+    // Even a second strip in the same plugin has no way out at the bunker.
+    let other = FormId(DM_CHECKPOINT.0 + 1);
+    g.strip_containers.as_mut().unwrap().insert(other);
+    g.coop_check_in(other, -1, None);
+    assert_eq!(g.coop_check_out_on_leave(), (1, false));
+    assert_eq!(held(&mut g, pistol), 1);
+
     // With both holds present, only the bunker can keep anything for the solo exit.
     g.coop_check_in(DM_CHECKPOINT, -1, None);
     g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();

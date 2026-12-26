@@ -121,7 +121,9 @@ fn add_on() -> Fixture {
         ),
     ]
     .concat();
-    build(&[Plugin::parse(&base, "Base.esm".into()).unwrap(), Plugin::parse(&bytes, "AddOn.esm".into()).unwrap()])
+    let mut f = build(&[Plugin::parse(&base, "Base.esm".into()).unwrap(), Plugin::parse(&bytes, "AddOn.esm".into()).unwrap()]);
+    f.data.edids.insert("nvdlc01playerequipmentcontainerref".into(), STRIP);
+    f
 }
 
 /// A guest that shares no quest progress, its own suit handed over at the add-on's strip.
@@ -313,6 +315,25 @@ fn hears_done(g: &mut Game, done: &[(FormId, i32)]) {
 /// What the guest carries of the suit, the collar and the cells.
 fn gear_counts(g: &mut Game) -> (i32, i32, i32) {
     (count(g, LENT_SUIT), count(g, LENT_COLLAR), count(g, LENT_CELLS))
+}
+
+#[test]
+fn a_second_stages_earned_cells_survive_the_return_of_the_loan() {
+    let f = add_on();
+    for load in [false, true] {
+        let mut g = stripped_unsynced(&f);
+        lend(&mut g, &f);
+        g.player.quest_sync.on = Some(true);
+        let stage = STAGE + 1;
+        g.player.claims.stages.entry(ADD_ON_QUEST).or_default().push(ClaimedStage { stage, line: None });
+        let gift = Gift { batch: 2, item: LENT_CELLS, count: 7, quest: Some(ADD_ON_QUEST), stage: Some(stage) };
+        assert_eq!(take(&mut g, &[gift]), [7]);
+        let mut g = if load { reloaded(&f, &g) } else { g };
+        assert_eq!(count(&mut g, LENT_CELLS), 32);
+        assert_eq!(g.coop_check_out(STRIP), 1);
+        assert_eq!(count(&mut g, LENT_CELLS), 7);
+        assert_eq!(saved(&g).sim.refs[&ME].inventory.as_ref().unwrap().count(LENT_CELLS), 7);
+    }
 }
 
 #[test]

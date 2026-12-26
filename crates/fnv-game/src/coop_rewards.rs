@@ -791,7 +791,11 @@ impl Game<'_> {
         let n = if matches!(kind, Some(ItemKind::Weapon | ItemKind::Armor)) { 1 } else { count.max(1) };
         let added = self.world.add_item(FormId::PLAYER_REF, item, n).map_err(|e| e.to_string())?;
         for (item, count) in added {
-            record(&mut self.coop_story, item, count, crate::coop_story::HandOutKind::Item);
+            // A loan has its own record. Counting it again as an unearned gift
+            // would charge twice after a save.
+            if !lent {
+                record(&mut self.coop_story, item, count, crate::coop_story::HandOutKind::Item);
+            }
             self.emit(crate::trace::EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, silent: false });
         }
         if let Some(c) = held_in {
@@ -801,6 +805,7 @@ impl Game<'_> {
             self.coop_checkpoint_handed.extend(handed);
             if lent {
                 self.coop_checkpoint_lent.insert(item);
+                self.coop_loan_stacks.entry(item).or_default().push(n);
             }
         }
         // The host's script may have put it on too: the host's word says so.

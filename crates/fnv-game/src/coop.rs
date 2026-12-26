@@ -832,6 +832,7 @@ impl crate::game::GameSnapshot {
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         self.coop_checkpoint_lent = now.coop_checkpoint_lent.clone();
+        self.coop_loan_stacks = now.coop_loan_stacks.clone();
         self.coop_checkpoint_handed = now.coop_checkpoint_handed.clone();
         // The player's effects as they are now, numbered after this game's own.
         self.effects.retain(|e| e.target != p);
@@ -1809,6 +1810,7 @@ impl Game<'_> {
         // stays) [design].
         let mut taken_off: Vec<String> = Vec::new();
         self.coop_checkpoint_lent.clear();
+        self.coop_loan_stacks.clear();
         self.coop_checkpoint_handed.clear();
         for (_, gear) in std::mem::take(&mut self.coop_checkpoint_gear) {
             for (item, n) in gear {
@@ -1877,14 +1879,7 @@ impl Game<'_> {
     /// Only Dead Money's own strip has a way out in the replayed bunker quest.
     /// A Hidden Valley hold must neither follow it to the Villa nor send the player there.
     pub fn coop_dead_money_hold(&mut self) -> Option<FormId> {
-        if self.coop_checked.is_empty() {
-            return None;
-        }
-        let bunker = self.data.by_edid("NVDLC01MQ01")?;
-        match self.coop_checkpoint_of(bunker) {
-            CheckpointGear::In(c) => Some(c),
-            _ => None,
-        }
+        self.coop_dead_money_strip().filter(|c| self.coop_checked.contains_key(c))
     }
 
     /// Return every other checkpoint on leave or solo load with the bunker stage shared.
@@ -2024,7 +2019,12 @@ impl Game<'_> {
         let gear = self.coop_checkpoint_gear.remove(&container).unwrap_or_default();
         for &(item, n) in &gear {
             // Only lent: this player does not share the quest that handed it out.
-            if self.coop_checkpoint_lent.contains(&item) {
+            let borrowed = match self.coop_loan_stacks.get_mut(&item) {
+                Some(stacks) => stacks.iter().position(|&size| size == n).map(|i| stacks.swap_remove(i)).is_some(),
+                // A save predating the stack counts only marked whole forms.
+                None => self.coop_checkpoint_lent.contains(&item),
+            };
+            if borrowed {
                 self.coop_take_gear_back(item, n.max(1));
                 tracing::info!("co-op: the add-on's gear taken back: {} x{}: the checkpoint {container} gives this player's items back", self.data.name(item), n.max(1));
                 continue;
@@ -2040,6 +2040,7 @@ impl Game<'_> {
         }
         for (item, _) in &gear {
             self.coop_checkpoint_lent.remove(item);
+            self.coop_loan_stacks.remove(item);
         }
         self.coop_checkpoint_handed.retain(|(_, quest, _)| quest.0 >> 24 != container.0 >> 24);
         let Some(held) = self.coop_checked.remove(&container) else { return 0 };

@@ -217,6 +217,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_strip_requires_the_same_return_rules_on_both_ends() {
+        let current = Offer::default();
+        assert!(current.select(&current).unwrap().has(WEAPON_CHECK));
+        for revision in 1..2 {
+            let mut older = current.clone();
+            older.features.iter_mut().find(|f| f.id == WEAPON_CHECK).unwrap().revision = revision;
+            assert!(!current.select(&older).unwrap().has(WEAPON_CHECK));
+            assert!(!older.select(&current).unwrap().has(WEAPON_CHECK));
+        }
+    }
+
+    #[test]
     fn every_local_feature_has_a_name() {
         for feature in LOCAL {
             assert!(feature_name(feature.id).is_some_and(|name| !name.trim().is_empty()), "unnamed feature {}", feature.id);
