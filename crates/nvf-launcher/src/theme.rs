@@ -750,8 +750,8 @@ pub fn style_for(base: &egui::Style, p: &Palette) -> egui::Style {
         (TextStyle::Monospace, FontId::monospace(13.0)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
     // Text is not selectable: a drag over a list (the Mods page) painted rows of gold
     // selection. Text boxes keep their own selection.
     style.interaction.selectable_labels = false;

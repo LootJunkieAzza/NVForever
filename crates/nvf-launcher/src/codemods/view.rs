@@ -88,10 +88,12 @@ struct DeveloperPopup {
     refused_f8: bool,
 }
 
+/// Room the heading's row keeps beside the search box for "Refresh", the spinner and "Checking…".
+const REFRESH_ROOM: f32 = 200.0;
 /// The filter row's fixed widths, so it stays one row in the smallest window.
-const SOURCE_WIDTH: f32 = 130.0;
+const SOURCE_WIDTH: f32 = 116.0;
 const STATUS_WIDTH: f32 = 140.0;
-const SORT_WIDTH: f32 = 116.0;
+const SORT_WIDTH: f32 = 106.0;
 
 /// A combo box exactly `width` wide, its selected text cut with an ellipsis.
 fn filter_combo(
@@ -428,12 +430,33 @@ impl Browser {
             // Beside the tabs, so the filters fit one row in the smallest window.
             if self.selected.is_none() {
                 ui.add_space(12.0);
-                let width = ui.available_width().min(280.0);
+                let width = (ui.available_width() - REFRESH_ROOM).min(280.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search code mods")
                         .desired_width(width),
                 );
+            }
+            if let Some(home) = home {
+                if ui
+                    .add_enabled(
+                        self.refresh.is_none() && self.operation.is_none(),
+                    theme::button(theme::Kind::Regular, "Refresh"),
+                    )
+                    .clicked()
+                {
+                    self.open();
+                    self.reload(home, ui.ctx());
+                }
+            }
+            // In room of its own: the filters and the cards stay where they are when it comes.
+            if self.refresh.is_some() || self.operation.is_some() {
+                ui.spinner();
+                ui.label(if self.operation.is_some() {
+                    "Applying…"
+                } else {
+                    "Checking…"
+                });
             }
         });
         let Some(home) = home else {
@@ -492,34 +515,22 @@ impl Browser {
             ui.colored_label(theme::p().gold, words);
         }
 
-        ui.horizontal_wrapped(|ui| {
+        crate::app::control_row(ui, |ui| {
             // Whole controls move to the next row, never the words inside one.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            // Close together: all of it on one line in a window of the usual size.
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().button_padding.x = 7.0;
+            if self.selected.is_none() {
+                self.filters(ui);
+            }
             if ui
                 .add_enabled(self.operation.is_none(), theme::button(theme::Kind::Regular, "Manage sources…"))
                 .clicked()
             {
                 self.panel.get_or_insert_with(Panel::default);
             }
-            if ui
-                .add_enabled(
-                    self.refresh.is_none() && self.operation.is_none(),
-                    theme::button(theme::Kind::Regular, "Refresh"),
-                )
-                .clicked()
-            {
-                self.open();
-                self.reload(home, ui.ctx());
-            }
             self.developer_row(ui, home);
-            if self.refresh.is_some() || self.operation.is_some() {
-                ui.spinner();
-                ui.label(if self.operation.is_some() {
-                    "Applying…"
-                } else {
-                    "Checking…"
-                });
-            }
         });
         if let Some((note, error)) = &self.note {
             ui.colored_label(if *error { theme::p().bad } else { theme::p().good }, note);
@@ -538,7 +549,6 @@ impl Browser {
             self.details(ui)
         } else {
             self.source_note(ui);
-            self.filters(ui);
             // The third-party line takes the separator's place, to keep the first card row in.
             if !self.copies_row(ui) {
                 ui.separator();
@@ -696,53 +706,51 @@ impl Browser {
         self.permission_filter = None;
     }
 
+    /// The filters, in the row the caller has open.
     fn filters(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let source = self.source_filter.as_ref().map(|r| r.0.clone());
-            let shown = source.clone().unwrap_or_else(|| "All sources".to_owned());
-            let response = filter_combo(ui, "codemod-source", SOURCE_WIDTH, shown, |ui| {
-                theme::selectable_value(ui, &mut self.source_filter, None, "All sources");
-                for repo in &self.sources {
-                    theme::selectable_value(ui, &mut self.source_filter, Some(repo.clone()), &repo.0);
-                }
-            });
-            if let Some(source) = source {
-                response.on_hover_text(source);
-            }
-            let choices = [
-                (StatusFilter::All, "All statuses"),
-                (StatusFilter::Compatible, "Compatible"),
-                (StatusFilter::Incompatible, "Incompatible"),
-                (StatusFilter::Installed, "Installed"),
-                (StatusFilter::UpdateAvailable, "Update available"),
-            ];
-            let name = choices
-                .iter()
-                .find(|(s, _)| *s == self.state_filter)
-                .map_or("", |(_, name)| *name);
-            filter_combo(ui, "codemod-status", STATUS_WIDTH, name.to_owned(), |ui| {
-                for (status, name) in choices {
-                    theme::selectable_value(ui, &mut self.state_filter, status, name);
-                }
-            })
-            .on_hover_text(name);
-            let sorts = [
-                (SortBy::Name, "By name"),
-                (SortBy::Source, "By source"),
-            ];
-            let shown = sorts[usize::from(self.sort == SortBy::Source)].1;
-            filter_combo(ui, "codemod-sort", SORT_WIDTH, shown.to_owned(), |ui| {
-                for (sort, name) in sorts {
-                    theme::selectable_value(ui, &mut self.sort, sort, name);
-                }
-            })
-            .on_hover_text(shown);
-            self.more_filters_button(ui);
-            if self.filtered() && ui.add(theme::button(theme::Kind::Regular, "Clear filters")).clicked() {
-                self.clear_filters();
+        let source = self.source_filter.as_ref().map(|r| r.0.clone());
+        let shown = source.clone().unwrap_or_else(|| "All sources".to_owned());
+        let response = filter_combo(ui, "codemod-source", SOURCE_WIDTH, shown, |ui| {
+            theme::selectable_value(ui, &mut self.source_filter, None, "All sources");
+            for repo in &self.sources {
+                theme::selectable_value(ui, &mut self.source_filter, Some(repo.clone()), &repo.0);
             }
         });
+        if let Some(source) = source {
+            response.on_hover_text(source);
+        }
+        let choices = [
+            (StatusFilter::All, "All statuses"),
+            (StatusFilter::Compatible, "Compatible"),
+            (StatusFilter::Incompatible, "Incompatible"),
+            (StatusFilter::Installed, "Installed"),
+            (StatusFilter::UpdateAvailable, "Update available"),
+        ];
+        let name = choices
+            .iter()
+            .find(|(s, _)| *s == self.state_filter)
+            .map_or("", |(_, name)| *name);
+        filter_combo(ui, "codemod-status", STATUS_WIDTH, name.to_owned(), |ui| {
+            for (status, name) in choices {
+                theme::selectable_value(ui, &mut self.state_filter, status, name);
+            }
+        })
+        .on_hover_text(name);
+        let sorts = [
+            (SortBy::Name, "By name"),
+            (SortBy::Source, "By source"),
+        ];
+        let shown = sorts[usize::from(self.sort == SortBy::Source)].1;
+        filter_combo(ui, "codemod-sort", SORT_WIDTH, shown.to_owned(), |ui| {
+            for (sort, name) in sorts {
+                theme::selectable_value(ui, &mut self.sort, sort, name);
+            }
+        })
+        .on_hover_text(shown);
+        self.more_filters_button(ui);
+        if self.filtered() && ui.add(theme::button(theme::Kind::Regular, "Clear filters")).clicked() {
+            self.clear_filters();
+        }
     }
 
     /// The tier and permission filters, in a pop-up so they take no room from the cards.

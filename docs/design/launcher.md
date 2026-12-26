@@ -362,6 +362,18 @@ Graphics, the launcher on High performance [design].
   every second; the watch asks for a repaint when the game ends (#6520 [hypothesis]: a
   window drawing through OpenGL while the driver is reset for the game may stop answering).
 
+## Spacing
+
+[design] The launcher keeps little empty space, so that more of a page shows at once and all ten
+entries of the side bar fit in the smallest window (900x560).
+
+- Rows are 6 points apart; a card has 12 points at its sides and 10 above and below.
+- The top bar is one row, the side bar is 180 points wide and the page's margin is 12 by 8.
+- Controls that belong together share one row, which wraps when the window is too narrow
+  (`app::control_row`).
+- The Code Mods page has "Refresh" beside its search box and keeps room there for "Checking…", so that
+  nothing below moves while it shows.
+
 ## Fonts
 
 The system's own interface font, read from its font folder at start and never shipped (Windows:
@@ -372,7 +384,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
 
 ## Themes
 
-Three looks, picked from a small dropdown under the top bar's "NVForever" title and switched
+Three looks, picked from a small dropdown beside the top bar's "NVForever" title and switched
 live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
 **Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
 [design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
