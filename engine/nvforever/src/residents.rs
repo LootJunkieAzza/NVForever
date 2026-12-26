@@ -1650,6 +1650,8 @@ struct Core {
     leaf_rounds: leaf_round::LeafRounds,
     /// Followers brought along through a door, to be given room for their bodies.
     brought: BroughtAlong,
+    /// Game time of the last look for teammates cut off ([`bring_back_cut_off`]).
+    cut_off_looked: f64,
     /// Updates in which an actor was moved by physics; times physics gave up; the most
     /// actors moved by physics in one frame; stuck actors moved on along their paths.
     physics: [usize; 4],
@@ -2293,6 +2295,7 @@ impl Residents {
             skip_refusals: SkipRefusals::default(),
             leaf_rounds: Default::default(),
             brought: BroughtAlong::default(),
+            cut_off_looked: 0.0,
             physics: [0; 4],
             jumps: [0; 3],
             seats: [0; 2],
@@ -2588,6 +2591,37 @@ impl Beside {
     }
 }
 
+/// Seconds of game time between two looks for teammates cut off from the navmesh
+/// ([`bring_back_cut_off`]) [design].
+const CUT_OFF_LOOK: f64 = 1.0;
+
+/// Whether an actor at `at` has no way of its own to a player on the navmesh: no navmesh is
+/// near enough for a path to start on ([`fnv_nav::path::SNAP_RADIUS`]; from nearer it
+/// walks onto it by itself).
+fn cut_off(nav: &NavGraph, player: fnv_nav::Place, at: [f32; 3]) -> bool {
+    nav.locate(player.space, player.pos, 64.0).is_some() && nav.nearest(player.space, at, fnv_nav::path::SNAP_RADIUS).is_none()
+}
+
+/// A teammate following the player that is [`cut_off`] is put beside the player again, once
+/// the player is on the navmesh [design, #10013: the followers outside Vault 11 stood more
+/// than 512 units from the navmesh and tried for a way in vain wherever the player went].
+/// Looked for from what the game holds, so those a save has there are freed too.
+fn bring_back_cut_off(game: &mut Game, nav: &NavGraph) {
+    let Some(player) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF) else { return };
+    for id in game.teammates() {
+        if !game.present(id) || game.coop_led(id) {
+            continue;
+        }
+        let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player.space).map(|p| p.pos) else { continue };
+        if !cut_off(nav, player, at) || game.told_to_wait(id) || !game.follows_player(id) {
+            continue;
+        }
+        let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
+        info!("followers: {name} {id} at ({:.0}, {:.0}, {:.0}) is cut off, no navmesh near enough to walk from: put beside the player again", at[0], at[1], at[2]);
+        game.summon_teammates(&[id]);
+    }
+}
+
 /// An actor brought along through a door whose body is still to be tried where it was put:
 /// the game moves the player and its followers before the physics has loaded the place
 /// ([`BroughtAlong::give_room`]).
@@ -2697,7 +2731,8 @@ impl BroughtAlong {
     /// [observed: player report R-RB2MGN7Z; that the rock stood there: hypothesis, #9224].
     /// With the player off the navmesh, a place on the player's own floor its body could walk
     /// to comes before one on the navmesh it could not (another floor, behind a wall)
-    /// [design, #10013]. With room nowhere it is put on the navmesh where it was. One that has gone, or has
+    /// [design, #10013], and with none of those it is put on the player's own spot. With the
+    /// player on the navmesh and room nowhere it is put on the navmesh where it was. One that has gone, or has
     /// walked on, is left alone.
     fn give_room(&mut self, game: &mut Game, nav: &NavGraph, player: fnv_nav::Place, heading: f32, phys: &mut PhysState) {
         if self.0.is_empty() {
@@ -2730,8 +2765,10 @@ impl BroughtAlong {
                     let near: Vec<[f32; 3]> =
                         brought_around(heading).map(|d| [ground[0] + d[0], ground[1] + d[1], ground[2]]).filter(|q| !taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).collect();
                     let beside_player = phys.npc_reach(b.id.0, ground, &near);
-                    on_nav = beside_player.is_none();
-                    beside_player.or_else(|| phys.npc_beside(b.id.0, ground, &places))
+                    on_nav = false;
+                    // With no room there either, on the player's own spot: a place the
+                    // player can leave, which another floor need not be.
+                    beside_player.or(Some((0, ground)))
                 })
             } else {
                 phys.npc_beside(b.id.0, player.pos, &places)
@@ -3127,6 +3164,10 @@ impl Core {
     /// that is or will be: Sunny Smiles to the gas station). [Until 2026-10-11 the AI
     /// kept such an actor where it had stood: owner playtest.]
     fn take_moved(&mut self, game: &mut Game, all: bool, nav: &NavGraph, mut phys: Option<&mut PhysState>) {
+        if (game.time - self.cut_off_looked).abs() >= CUT_OFF_LOOK {
+            self.cut_off_looked = game.time;
+            bring_back_cut_off(game, nav);
+        }
         self.brought.brought_onto_navmesh(game, nav, phys.as_deref_mut());
         let refs = game.world.placed;
         for (id, ours) in self.ai.moved_by_scripts(game) {

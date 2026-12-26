@@ -87,7 +87,11 @@ are not built.
   way out) [design; the distances observed: `fnvtool nav near`; #10058, #10013]. A place
   there counts only when the body could walk to it from the ground the player stands on;
   otherwise (another floor, a wall between) one beside the player on the player's own floor
-  is taken. With no navmesh that near they are left where they were put. A fighter that followed the
+  is taken, or with no room there the player's own spot. With no navmesh that near they
+  are left where they were put. A teammate following the player that stands further from the
+  navmesh than a path can start (512 units, `fnv_nav::path::SNAP_RADIUS`; from nearer it
+  walks back by itself) is put beside the player again once the player is on it
+  (`bring_back_cut_off`, looked for once a second) [design, #10013]. A fighter that followed the
   player through the door keeps the door's place (combat-door-pursuit.md). Code:
   nvforever `residents.rs`, `BroughtAlong`. Log: `followers: … brought along to (…), <why>:
   put at (…) instead`.

@@ -250,6 +250,28 @@ fn a_follower_is_not_put_on_a_navmesh_behind_a_wall() {
     assert!(at[1] < 246.0, "on the player's side: {at:?}");
 }
 
+/// No room beside the player either: the player's own spot, not the floor below.
+#[test]
+fn a_follower_with_no_room_on_the_players_floor_goes_to_the_players_spot() {
+    let mut s = scene([LEFT[0], LEFT[1], 200.0]);
+    s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL)), [0.0, 0.0, 200.0], 0.0).unwrap();
+    // A pillar's top.
+    let mut p = phys(&[GROUND, ([0.0, 0.0, 100.0], [20.0, 20.0, 100.0])]);
+    let at = s.take(&mut p);
+    assert!([at[0], at[1]] == [0.0, 0.0] && (at[2] - 200.0).abs() < 6.0, "{at:?}");
+}
+
+/// #10013: one further off the navmesh than a path can start is cut off, once the player
+/// is on it; one nearer walks back by itself.
+#[test]
+fn an_actor_far_off_the_navmesh_is_cut_off_from_a_player_on_it() {
+    let nav = nav();
+    let player = |x: f32| fnv_nav::Place { space: Space::Interior(CELL), pos: [x, 0.0, 0.0] };
+    assert!(super::cut_off(&nav, player(0.0), [-1200.0, 0.0, 0.0]));
+    assert!(!super::cut_off(&nav, player(0.0), [-1000.0, 0.0, 0.0]), "near enough to walk");
+    assert!(!super::cut_off(&nav, player(1200.0), [-1200.0, 0.0, 0.0]), "the player is off it too");
+}
+
 /// With no navmesh anywhere near, a follower is left where the game put it.
 #[test]
 fn a_follower_with_no_navmesh_near_is_left_beside_the_player() {
