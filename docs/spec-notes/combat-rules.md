@@ -120,7 +120,9 @@ For one projectile (or one swing) that hits [documented unless marked]:
    - The body part's multiplier comes last, on what armour let through.
    - DR, DT, the floor and the part in this order are the original's without JIP LN's
      patches [observed 2026-12-29: damage-armour.md §2, the player with DR 20 to 70 as the target;
-     the floor and the part also 2026-11-21, §1 and §2]. Explosions take DT first [design].
+     the floor and the part also 2026-11-21, §1 and §2]. Explosions take DR, DT and the floor in
+     this order too [observed 2026-12-31: a frag grenade's and a frag mine's blast at DR 50, the same §2;
+     hypothesis: other explosions].
    - A teammate's DT and DR are × (1 + Companion Nerve) before the ammo effects and
      perks [hypothesis: as step 3; that it raises both, and the order] (`Target::nerve`). Its energy and fire resistances are not changed.
 8. **Child flag.** A target whose race has the Child flag takes nothing.
@@ -2815,7 +2817,7 @@ npc-behaviour-compare.md §9.
     Flamer, not the Incinerator the original's drew (both are in his inventory), and
     lost 0.005 a shot from firing (49 shots) but went from 80 % to 61 % condition from
     the troopers' shots on its hit volume.
-- **Explosions** do the EXPL's damage with its falloff, then DT and DR (§11), with no
+- **Explosions** do the EXPL's damage with its falloff, then DR and DT (§11), with no
   skill or condition. They are their cause's hits (§11). The Incinerator does damage
   only this way: its WEAP damage is 1, its glob's NVIncineratorFireBurst does 20 in 212
   units, and its enchantment burns. The original's burn from it drained NPCs 1–2
