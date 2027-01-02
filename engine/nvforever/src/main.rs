@@ -2429,7 +2429,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Test aid NVF_PLAY_TEST_TERRAIN_PARALLAX_AB: the terrain parallax's readback (#3322).
         terrain_parallax_ab::install(&mut app);
         // The terminal's monitor (terminal_view.rs).
-        app.add_plugins((terminal_view::TerminalViewPlugin, terminal_view::DialogueTerminalPlugin, terminal_view::world::WorldScreenPlugin));
+        app.add_plugins((terminal_view::TerminalViewPlugin, terminal_view::DialogueTerminalPlugin));
         dialogue_pipboy::install(&mut app);
         // A weapon's scope: its picture, night vision and sway (scope_view.rs).
         app.add_plugins(scope_view::ScopeViewPlugin);
