@@ -6,6 +6,7 @@
 
 pub mod codemod_audio_live;
 pub mod codemod_barrier;
+pub mod codemod_foliage;
 pub mod codemod_p2a;
 pub mod codemod_p2b;
 pub mod codemod_p2b1;

@@ -4,6 +4,7 @@ mod cache;
 pub mod capabilities;
 mod config;
 mod files;
+pub mod foliage;
 mod hook_payload;
 mod manifest;
 pub mod modifiers;

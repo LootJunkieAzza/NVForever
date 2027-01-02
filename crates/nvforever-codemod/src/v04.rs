@@ -102,7 +102,7 @@ pub use bindings::nvforever::api0_4_0::{
     events_v04, external_bridge, forms_v04, lang_v04, motion_debug, motion_kernels, motion_types,
     movement_control, physical_rig, pose_control, procedural_gfx, radio_audio, screen_v04,
     second_action_v04, split_premades_v04, vehicle_motion, vehicle_shot_boxes, vfx_render_v04,
-    water, world_builder_v04, world_destruct, world_read_v04,
+    water, world_builder_v04, world_destruct, world_foliage, world_read_v04,
 };
 pub use vehicle_shot_boxes::ShotBox;
 pub use split_premades_v04::PremadeDef;
@@ -138,6 +138,12 @@ pub use world_builder_v04::{
     StaticChunkSpec, WorldspaceSpec,
 };
 pub use world_destruct::{DebrisSpec, DestructTarget, DestructibleSpec, FractureStage};
+pub use world_foliage::{
+    FloraReplacement, FoliageClimateState, FoliageKind, FoliageRecord, FoliageTarget,
+    FoliageTuning, GrassReplacement, ImpostorMode, ImpostorSettings, PaintedInstanceSpec,
+    ScatterZoneSpec, ShaderEffect, ShaderPreset, SiteProfile, TreeLodReplacement, TreeReplacement,
+    VariationProfile, WindProfile, ZoneShape,
+};
 pub use motion_debug::Rgba;
 pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{

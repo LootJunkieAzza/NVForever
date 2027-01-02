@@ -130,6 +130,9 @@ impl MaterialExtension for BarkWind {
     fn prepass_vertex_shader() -> ShaderRef {
         SHADER.into()
     }
+    fn fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -222,7 +225,7 @@ fn wind(
     mut last: Local<(Vec4, usize)>,
 ) {
     let dir = wind_vector(&sky);
-    let built = cache.0.len();
+    let built = cache.base.len() + cache.area.len();
     if *last == (dir, built) {
         return;
     }
@@ -232,22 +235,24 @@ fn wind(
         w.change_frame.x = frame.0.wrapping_add(1);
         w.wind = dir;
     };
-    for v in cache.0.values().flatten() {
-        for p in &v.parts {
-            match &p.material {
-                PartMaterial::Bark(h) => {
-                    // Read first: taking the asset mutably marks it changed.
-                    if bark.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
-                        if let Some(mut m) = bark.get_mut(h) {
-                            set(&mut m.extension.wind);
+    for variants in cache.base.values().chain(cache.area.values()).flatten() {
+        for v in variants.iter() {
+            for p in &v.parts {
+                match &p.material {
+                    PartMaterial::Bark(h) => {
+                        // Read first: taking the asset mutably marks it changed.
+                        if bark.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
+                            if let Some(mut m) = bark.get_mut(h) {
+                                set(&mut m.extension.wind);
+                            }
                         }
                     }
-                }
-                PartMaterial::Leaves(h) => {
-                    // Read first: taking the asset mutably marks it changed.
-                    if leaves.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
-                        if let Some(mut m) = leaves.get_mut(h) {
-                            set(&mut m.extension.wind);
+                    PartMaterial::Leaves(h) => {
+                        // Read first: taking the asset mutably marks it changed.
+                        if leaves.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
+                            if let Some(mut m) = leaves.get_mut(h) {
+                                set(&mut m.extension.wind);
+                            }
                         }
                     }
                 }
@@ -270,6 +275,10 @@ pub struct TreePart {
     pub aabb: Aabb,
     /// Leaf cards: the same cards in each draw order ([`LeafOrder`]); `mesh` is the first.
     pub leaf_orders: Option<Arc<[Handle<Mesh>; LEAF_ORDERS]>>,
+    /// Optional discrete LOD 1 mesh and camera switch distance (codemod foliage LOD chain).
+    pub bark_lod1: Option<(Handle<Mesh>, f32)>,
+    /// Optional discrete LOD 2 mesh and camera switch distance (codemod foliage LOD chain).
+    pub bark_lod2: Option<(Handle<Mesh>, f32)>,
 }
 
 /// Headings around the trunk that leaf cards have a draw order for.
@@ -340,17 +349,40 @@ fn leaf_indices(cards: &[(u32, Vec3)], k: usize) -> Vec<u32> {
 pub struct TreeVisual {
     pub parts: Vec<TreePart>,
     pub scale: f32,
+    pub variation: Option<nvf_codemods::codemod_p2a::fnv_codemod::foliage::VariationProfileSpec>,
+    pub site: Option<nvf_codemods::codemod_p2a::fnv_codemod::foliage::SiteProfileSpec>,
+    /// True when a codemod explicitly suppressed this tree species (empty replacement variants).
+    pub suppressed: bool,
 }
 
-/// Generated trees per TREE FormID; `None` remembers a failure (the caller falls back
+/// Generated trees per TREE FormID (one or more variants) and per `(TREE FormID, area rule)`
+/// for spatial-area replacement overrides; `None` remembers a failure (the caller falls back
 /// to the billboard).
 #[derive(Resource, Default)]
-pub struct TreeCache(HashMap<u32, Option<Arc<TreeVisual>>>);
+pub struct TreeCache {
+    base: HashMap<u32, Option<Arc<Vec<Arc<TreeVisual>>>>>,
+    area: HashMap<(u32, u64), Option<Arc<Vec<Arc<TreeVisual>>>>>,
+}
 
 impl TreeCache {
     /// Trees generated (the stress census).
     pub fn len(&self) -> usize {
-        self.0.values().flatten().count()
+        self.base.values().flatten().count() + self.area.values().flatten().count()
+    }
+
+    pub fn clear(&mut self) {
+        self.base.clear();
+        self.area.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_visual(&mut self, base: u32, visual: Arc<TreeVisual>) {
+        self.base.insert(base, Some(Arc::new(vec![visual])));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_missing(&mut self, base: u32) {
+        self.base.insert(base, None);
     }
 }
 
@@ -359,25 +391,153 @@ pub struct TreeCtx<'w> {
     cache: ResMut<'w, TreeCache>,
     leaf_materials: ResMut<'w, Assets<LeafMaterial>>,
     bark_materials: ResMut<'w, Assets<BarkMaterial>>,
+    foliage: Option<Res<'w, nvf_codemods::codemod_foliage::FoliageBridge>>,
+    bridge2a: Option<Res<'w, nvf_codemods::codemod_p2a::Phase2aBridge>>,
+    flora_cache: Option<ResMut<'w, crate::codemod_foliage::FloraOverrideCache>>,
+    foliage_registry: Option<ResMut<'w, crate::codemod_foliage::FoliageLiveMaterialRegistry>>,
 }
 
 impl TreeCtx<'_> {
-    /// Whether TREE `tree`'s geometry was built (or found missing) already, so
-    /// [`Self::visual`] reads nothing.
-    pub fn built(&self, tree: u32) -> bool {
-        self.cache.0.contains_key(&tree)
+    pub fn foliage_bridge(&self) -> Option<&nvf_codemods::codemod_foliage::FoliageBridge> {
+        self.foliage.as_deref()
     }
 
-    pub fn visual(&mut self, world: &WorldData, tree: u32, models: &mut ModelCtx) -> Option<Arc<TreeVisual>> {
-        if let Some(v) = self.cache.0.get(&tree) {
-            return v.clone();
+    /// Whether TREE `tree`'s geometry was built (or found missing) already, so
+    /// [`Self::visual_for_ref`] reads nothing.
+    pub fn built(&self, tree: u32) -> bool {
+        self.cache.base.contains_key(&tree)
+    }
+
+    pub fn visual_for_ref(&mut self, world: &WorldData, tree: u32, ref_id: u32, models: &mut ModelCtx) -> Option<Arc<TreeVisual>> {
+        if let Some(v) = self.cache.base.get(&tree) {
+            return v.as_ref().and_then(|list| {
+                (!list.is_empty()).then(|| list[crate::codemod_foliage::variant_index(ref_id, list.len())].clone())
+            });
         }
-        let made = build(world, tree, models, &mut self.leaf_materials, &mut self.bark_materials).map(Arc::new);
+        let made = crate::codemod_foliage::build_tree_override(
+            world,
+            tree,
+            self.foliage.as_deref(),
+            self.bridge2a.as_deref(),
+            models,
+            &mut self.bark_materials,
+            self.foliage_registry.as_deref_mut(),
+        )
+        .or_else(|| {
+            build(world, tree, models, &mut self.leaf_materials, &mut self.bark_materials)
+                .map(|v| vec![Arc::new(v)])
+        })
+        .map(Arc::new);
         if made.is_none() {
             warn!("TREE {tree:08X}: no generated geometry, drawing its billboard");
         }
-        self.cache.0.insert(tree, made.clone());
-        made
+        self.cache.base.insert(tree, made.clone());
+        made.and_then(|list| {
+            (!list.is_empty()).then(|| list[crate::codemod_foliage::variant_index(ref_id, list.len())].clone())
+        })
+    }
+
+    /// Resolve per-instance spatial-area replacement rules at `world_pos` (cached by
+    /// `(base, rule_handle)`), falling back to global rules and vanilla SpeedTree geometry.
+    pub fn visual_for_ref_at(
+        &mut self,
+        world: &WorldData,
+        tree: u32,
+        ref_id: u32,
+        world_pos: [f32; 3],
+        models: &mut ModelCtx,
+    ) -> Option<Arc<TreeVisual>> {
+        if let Some(foliage) = self.foliage.as_deref().filter(|f| f.has_area_rules()) {
+            if let Some((rule_handle, ov)) =
+                crate::codemod_foliage::resolve_tree_override_at(world, tree, world_pos, foliage)
+            {
+                let key = (tree, rule_handle);
+                let list_opt = if let Some(cached) = self.cache.area.get(&key) {
+                    cached.clone()
+                } else {
+                    let built = crate::codemod_foliage::build_tree_override_from_resolved(
+                        world,
+                        tree,
+                        &ov.mod_id,
+                        &ov.spec,
+                        foliage,
+                        self.bridge2a.as_deref(),
+                        models,
+                        &mut self.bark_materials,
+                        self.foliage_registry.as_deref_mut(),
+                    )
+                    .map(Arc::new);
+                    self.cache.area.insert(key, built.clone());
+                    built
+                };
+                if let Some(list) = list_opt.filter(|l| !l.is_empty()) {
+                    return Some(
+                        list[crate::codemod_foliage::variant_index(ref_id, list.len())].clone(),
+                    );
+                }
+            }
+        }
+        self.visual_for_ref(world, tree, ref_id, models)
+    }
+
+    /// Build a custom `TreeVisual` for a single-instance override replacement spec.
+    pub fn build_instance_replacement(
+        &mut self,
+        world: &WorldData,
+        base_id: u32,
+        ref_id: u32,
+        mod_id: &str,
+        spec: &nvf_codemods::codemod_p2a::fnv_codemod::foliage::TreeReplacementSpec,
+        models: &mut ModelCtx,
+    ) -> Option<Arc<TreeVisual>> {
+        let foliage = self.foliage.as_deref()?;
+        let list = crate::codemod_foliage::build_tree_override_from_resolved(
+            world,
+            base_id,
+            mod_id,
+            spec,
+            foliage,
+            self.bridge2a.as_deref(),
+            models,
+            &mut self.bark_materials,
+            self.foliage_registry.as_deref_mut(),
+        )?;
+        (!list.is_empty())
+            .then(|| list[crate::codemod_foliage::variant_index(ref_id, list.len())].clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_spawn_flora_override_at(
+        &mut self,
+        commands: &mut Commands,
+        world: &WorldData,
+        parent: Entity,
+        ref_id: u32,
+        base: &fnv_world::placed::BaseObject,
+        world_pos: [f32; 3],
+        rt: Mat4,
+        extra: impl Bundle + Clone,
+        models: &mut ModelCtx,
+    ) -> bool {
+        let Some(flora_cache) = self.flora_cache.as_deref_mut() else {
+            return false;
+        };
+        crate::codemod_foliage::try_spawn_flora_override_at(
+            commands,
+            world,
+            parent,
+            ref_id,
+            base,
+            world_pos,
+            rt,
+            extra,
+            self.foliage.as_deref(),
+            self.bridge2a.as_deref(),
+            flora_cache,
+            models,
+            &mut self.bark_materials,
+            self.foliage_registry.as_deref_mut(),
+        )
     }
 }
 
@@ -437,7 +597,14 @@ fn build(
             },
             extension: BarkWind { wind },
         });
-        parts.push(TreePart { mesh: models.meshes.add(mesh), material: PartMaterial::Bark(mat), aabb, leaf_orders: None });
+        parts.push(TreePart {
+            mesh: models.meshes.add(mesh),
+            material: PartMaterial::Bark(mat),
+            aabb,
+            leaf_orders: None,
+            bark_lod1: None,
+            bark_lod2: None,
+        });
     }
 
     if !g.leaves.is_empty() {
@@ -548,9 +715,22 @@ fn build(
             },
             extension: LeafCards { wind: WindParams { crown, ..wind } },
         });
-        parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, leaf_orders: Some(Arc::new(orders)) });
+        parts.push(TreePart {
+            mesh: orders[0].clone(),
+            material: PartMaterial::Leaves(mat),
+            aabb,
+            leaf_orders: Some(Arc::new(orders)),
+            bark_lod1: None,
+            bark_lod2: None,
+        });
     }
-    (!parts.is_empty()).then_some(TreeVisual { parts, scale })
+    (!parts.is_empty()).then_some(TreeVisual {
+        parts,
+        scale,
+        variation: None,
+        site: None,
+        suppressed: false,
+    })
 }
 
 /// The sphere (centre, radius; the mesh's own units) holding every leaf card as the shadow
@@ -630,12 +810,66 @@ fn bounds(points: impl Iterator<Item = [f32; 3]>, pad: f32) -> Aabb {
 /// Spawn a tree's parts under `parent` with the reference transform `rt` (game space,
 /// relative to the parent). Returns the number of parts.
 pub fn spawn(commands: &mut Commands, parent: Entity, v: &TreeVisual, rt: Mat4, extra: impl Bundle + Clone) -> usize {
-    let t = Transform::from_matrix(rt * Mat4::from_scale(Vec3::splat(v.scale)));
+    let seed_pos = Transform::from_matrix(rt * Mat4::from_scale(Vec3::splat(v.scale))).translation;
+    spawn_with_seed(commands, parent, v, rt, seed_pos, extra)
+}
+
+/// Spawn a tree's parts under `parent` using an explicit `seed_pos` for deterministic
+/// per-instance variation (so trees parented under a per-reference root with `rt = IDENTITY`
+/// still receive unique variation per world placement).
+pub fn spawn_with_seed(
+    commands: &mut Commands,
+    parent: Entity,
+    v: &TreeVisual,
+    rt: Mat4,
+    seed_pos: Vec3,
+    extra: impl Bundle + Clone,
+) -> usize {
+    if v.suppressed {
+        return 0;
+    }
+    let mut t = Transform::from_matrix(rt * Mat4::from_scale(Vec3::splat(v.scale)));
+    // Apply optional deterministic per-instance variation & root-depth sink for codemod trees.
+    if v.variation.is_some() || v.site.is_some() {
+        let h = crate::codemod_foliage::pos_hash(seed_pos);
+        if let Some(var) = v.variation {
+            let u0 = ((h & 0xFFFF) as f32) / 65535.0;
+            let u1 = (((h >> 16) & 0xFFFF) as f32) / 65535.0;
+            let u2 = (((h >> 32) & 0xFFFF) as f32) / 65535.0;
+            let sm = var.scale_min + (var.scale_max - var.scale_min) * u0;
+            t.scale *= sm;
+            if var.tilt_max_deg > 0.05 {
+                let tilt = (u1 * 2.0 - 1.0) * var.tilt_max_deg.to_radians();
+                let roll = (u2 * 2.0 - 1.0) * var.tilt_max_deg.to_radians();
+                t.rotation = t.rotation * Quat::from_euler(EulerRot::XYZ, tilt, roll, 0.0);
+            }
+            if var.random_yaw {
+                let yaw = (((h >> 48) as f32) / 65535.0) * std::f32::consts::TAU;
+                t.rotation = Quat::from_rotation_z(yaw) * t.rotation;
+            }
+        }
+        if let Some(site) = v.site {
+            t.translation.z -= site.root_depth_sink;
+        }
+    }
     for p in &v.parts {
         let common = (Mesh3d(p.mesh.clone()), t, p.aabb, NoAutoAabb, extra.clone(), crate::shadow_rate::TreePart);
         match &p.material {
             PartMaterial::Bark(m) => {
-                commands.entity(parent).with_child((common, MeshMaterial3d(m.clone())));
+                if p.bark_lod1.is_some() || p.bark_lod2.is_some() {
+                    commands.entity(parent).with_child((
+                        common,
+                        MeshMaterial3d(m.clone()),
+                        crate::codemod_foliage::FoliageLodChain {
+                            lod0: p.mesh.clone(),
+                            lod1: p.bark_lod1.clone(),
+                            lod2: p.bark_lod2.clone(),
+                            current_lod: 0,
+                        },
+                    ));
+                } else {
+                    commands.entity(parent).with_child((common, MeshMaterial3d(m.clone())));
+                }
             }
             // Leaf cards cast shadows (onto the ground and other objects) but receive
             // none: in the shadow pass they face the light, in the main pass the camera,

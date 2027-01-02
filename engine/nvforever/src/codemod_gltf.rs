@@ -3133,7 +3133,7 @@ pub(crate) fn decode_bounded_ktx2_rgba(
     })
 }
 
-fn decode_bounded_png_rgba(bytes: &[u8], max_texture_dim: u32) -> Result<DecodedRawRgba, String> {
+pub(crate) fn decode_bounded_png_rgba(bytes: &[u8], max_texture_dim: u32) -> Result<DecodedRawRgba, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder

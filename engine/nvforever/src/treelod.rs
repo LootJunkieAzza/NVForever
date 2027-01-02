@@ -40,7 +40,7 @@ use bevy::tasks::{futures::check_ready, Task};
 use fnv_world::placed::{base_object, tree_billboard};
 use fnv_world::{cell_of, CELL_SIZE};
 use nvf_assets::model::ModelCtx;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 type Grid = (i32, i32);
@@ -48,9 +48,10 @@ type Grid = (i32, i32);
 /// Cells whose billboards are built per frame at most (nearest first).
 const CELLS_PER_FRAME: usize = 24;
 
-/// One TREE reference for its billboard: base, foot position (game space), scale.
+/// One TREE reference for its billboard: reference ID, base, foot position (game space), scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
+    pub ref_id: u32,
     pub base: u32,
     pub pos: [f32; 3],
     pub scale: f32,
@@ -79,24 +80,51 @@ pub struct DistantTrees {
 }
 
 struct DrawnCell {
+    /// Ordinary billboard entities (crossfade against loaded cell or ring cell level).
     entities: Vec<Entity>,
+    /// Fallback billboard entities for a mixed full-detail ring cell's genuinely failed
+    /// trees (crossfade only against loaded cell level, staying visible across ring fades).
+    fallback_entities: Vec<Entity>,
     trees: usize,
-    /// The fade step given (complement of the cell's).
+    /// The fade step given to `entities` (complement of the ordinary tree level).
     step: u8,
+    /// The fade step given to `fallback_entities` (complement of the fallback `tree_level`).
+    fallback_step: u8,
+    /// When `Some(refs)`, this cell's billboard meshes are partitioned into ordinary
+    /// (ring-faded) and genuinely failed fallback batches for `refs`.
+    ring_fallback_only: Option<BTreeSet<u32>>,
+}
+
+impl DrawnCell {
+    fn despawn(&self, commands: &mut Commands) {
+        for &e in self.entities.iter().chain(self.fallback_entities.iter()) {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 impl DistantTrees {
     /// Remove every billboard (LOD off, interiors, another worldspace).
     pub fn clear(&mut self, commands: &mut Commands) {
         for (_, d) in self.drawn.drain() {
-            for e in d.entities {
-                commands.entity(e).despawn();
-            }
+            d.despawn(commands);
         }
         self.centre = None;
         self.want.clear();
         self.reading.clear();
         self.count = 0;
+    }
+
+    /// Drop cached billboard materials and rebuild visible distant billboards after a
+    /// codemod foliage override change.
+    pub fn invalidate_overrides(&mut self, commands: &mut Commands) {
+        self.bases.clear();
+        self.clear(commands);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_cell_placements(&mut self, g: Grid, list: Vec<Placed>) {
+        self.cells.insert(g, Arc::new(list));
     }
 
     /// Take the reach now wanted: when it differs from the one the cells were chosen for,
@@ -195,7 +223,7 @@ fn cell_refs(world: &WorldData, g: Grid) -> Vec<u32> {
 /// records only, so it runs on a read thread ([`update_distant_trees`]): it took up to
 /// 5 ms of a frame for a step's cells on the main thread [observed 2026-11-20,
 /// `profile hitch`: `treelod::update_distant_trees`].
-fn trees_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &fnv_world::WorldIndex, refs: &[u32]) -> Vec<Placed> {
+pub(crate) fn trees_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &fnv_world::WorldIndex, refs: &[u32]) -> Vec<Placed> {
     let mut out = Vec::new();
     let mut bases: HashMap<u32, Option<fnv_world::placed::BaseObject>> = HashMap::new();
     for &r in refs {
@@ -203,10 +231,43 @@ fn trees_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &fnv_world
         let Some(base) = p.base else { continue };
         let b = bases.entry(base).or_insert_with(|| base_object(lo, schema, base).filter(|b| distant_tree(b, true)));
         if b.as_ref().is_some_and(|b| distant_tree_ref(&p, b, crate::world::enabled(lo, schema, &p, 0))) {
-            out.push(Placed { base, pos: p.position, scale: p.scale });
+            out.push(Placed { ref_id: r, base, pos: p.position, scale: p.scale });
         }
     }
     out
+}
+
+/// Filter and partition a cell's distant tree placements for billboard card generation:
+/// - Always excludes references hidden by a single-instance override or suppressed by a
+///   position-matched area/global rule (`is_tree_suppressed_at`).
+/// - When `ring_failed_only` is `Some(failed)` (a mixed full-detail ring cell where only
+///   those references genuinely failed to build), partitions eligible placements into
+///   `(ordinary, fallback)`:
+///   - `ordinary`: successfully drawn ring trees that crossfade smoothly against the ring
+///     cell's fade level (`0% -> 50% -> 100%` and back on exit).
+///   - `fallback`: genuinely failed references that stay visible independently of ring
+///     fade level (crossfading only against a loaded cell).
+pub(crate) fn partition_distant_placements(
+    placed: &[Placed],
+    world: &WorldData,
+    foliage: Option<&nvf_codemods::codemod_foliage::FoliageBridge>,
+    ring_failed_only: Option<&BTreeSet<u32>>,
+) -> (Vec<Placed>, Vec<Placed>) {
+    let mut ordinary = Vec::new();
+    let mut fallback = Vec::new();
+    for &t in placed {
+        if let Some(f) = foliage {
+            if crate::codemod_foliage::is_tree_suppressed_at(world, t.ref_id, t.base, t.pos, f) {
+                continue;
+            }
+        }
+        if ring_failed_only.is_some_and(|failed| failed.contains(&t.ref_id)) {
+            fallback.push(t);
+        } else {
+            ordinary.push(t);
+        }
+    }
+    (ordinary, fallback)
 }
 
 /// One mesh of upright cards (tree.wesl `TREE_BILLBOARD`) for `trees`, positions relative
@@ -244,8 +305,34 @@ pub fn cards(trees: &[Placed], origin: Vec3, [w, h]: [f32; 2]) -> (Mesh, Aabb) {
     (mesh, Aabb::from_min_max(lo, hi))
 }
 
-fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut Assets<BillboardMaterial>) -> Board {
-    let (size, tex) = tree_billboard(world.lo, world.schema, base)?;
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn board(
+    world: &WorldData,
+    base: u32,
+    foliage: Option<&nvf_codemods::codemod_foliage::FoliageBridge>,
+    bridge2a: Option<&nvf_codemods::codemod_p2a::Phase2aBridge>,
+    models: &mut ModelCtx,
+    materials: &mut Assets<BillboardMaterial>,
+    registry: Option<&mut crate::codemod_foliage::FoliageLiveMaterialRegistry>,
+) -> Board {
+    if foliage.is_some_and(|f| crate::codemod_foliage::is_tree_globally_suppressed(world, base, f)) {
+        return None;
+    }
+    let vanilla_bb = tree_billboard(world.lo, world.schema, base);
+    let vanilla_size = vanilla_bb.as_ref().map(|(sz, _)| *sz).unwrap_or([360.0, 680.0]);
+    if let Some(ov) = crate::codemod_foliage::build_billboard_override(
+        world,
+        base,
+        vanilla_size,
+        foliage,
+        bridge2a,
+        &mut models.images,
+        materials,
+        registry,
+    ) {
+        return Some(ov);
+    }
+    let (size, tex) = vanilla_bb?;
     let a = &mut *models;
     let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
     let mat = materials.add(BillboardMaterial {
@@ -272,6 +359,9 @@ pub fn update_distant_trees(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     mut materials: ResMut<Assets<BillboardMaterial>>,
+    foliage: Option<Res<nvf_codemods::codemod_foliage::FoliageBridge>>,
+    bridge2a: Option<Res<nvf_codemods::codemod_p2a::Phase2aBridge>>,
+    mut foliage_registry: Option<ResMut<crate::codemod_foliage::FoliageLiveMaterialRegistry>>,
     pace: Res<crate::stream_pace::StreamPace>,
     distances: Option<Res<DrawDistances>>,
 ) {
@@ -299,9 +389,7 @@ pub fn update_distant_trees(
         for g in gone {
             if let Some(d) = trees.drawn.remove(&g) {
                 trees.count -= d.trees;
-                for e in d.entities {
-                    commands.entity(e).despawn();
-                }
+                d.despawn(&mut commands);
             }
         }
         // Keep the reference lists of cells a little beyond the range.
@@ -309,13 +397,48 @@ pub fn update_distant_trees(
         trees.cells.retain(|g, _| (g.0 - c.0).abs() <= r && (g.1 - c.1).abs() <= r);
         trees.reading.retain(|g, _| (g.0 - c.0).abs() <= r && (g.1 - c.1).abs() <= r);
     }
+    // Rebuild any drawn cell whose mixed-ring failed-tree fallback set changed (e.g. a
+    // ring cell finished with one genuinely missing tree alongside drawn/suppressed trees,
+    // or that ring cell retired). Queue these immediately into `missing` so they rebuild
+    // on the same frame without blinking behind newly-streamed distant cells.
+    let stale_fallback: Vec<Grid> = trees
+        .drawn
+        .iter()
+        .filter(|(g, d)| d.ring_fallback_only.as_ref() != drawn.ring_failed_trees(**g))
+        .map(|(g, _)| *g)
+        .collect();
+    let mut missing: Vec<Grid> = Vec::new();
+    for g in stale_fallback {
+        if let Some(d) = trees.drawn.remove(&g) {
+            trees.count -= d.trees;
+            d.despawn(&mut commands);
+        }
+        if trees.cells.contains_key(&g) {
+            missing.push(g);
+        }
+    }
     // Fade steps of the drawn cells follow their cells (culled when fully drawn).
+    // Mixed ring cells crossfade ordinary billboards against `ring_ordinary_tree_level`
+    // while keeping genuinely failed fallback cards pinned to `tree_level`.
     for (g, d) in trees.drawn.iter_mut() {
-        let k = fade::step(drawn.tree_level(*g));
+        let k = fade::step(if d.ring_fallback_only.is_some() {
+            drawn.ring_ordinary_tree_level(*g)
+        } else {
+            drawn.tree_level(*g)
+        });
         if k != d.step {
             d.step = k;
             for &e in &d.entities {
                 commands.entity(e).insert(fade::complement(k));
+            }
+        }
+        if !d.fallback_entities.is_empty() {
+            let fk = fade::step(drawn.tree_level(*g));
+            if fk != d.fallback_step {
+                d.fallback_step = fk;
+                for &e in &d.fallback_entities {
+                    commands.entity(e).insert(fade::complement(fk));
+                }
             }
         }
     }
@@ -334,9 +457,11 @@ pub fn update_distant_trees(
     }
     // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
     let per_frame = pace.count(CELLS_PER_FRAME);
-    let mut missing: Vec<Grid> = Vec::new();
     let on_read_threads = crate::stream_pace::on_read_threads();
-    for &g in trees.want.iter().filter(|g| !trees.drawn.contains_key(g)) {
+    for &g in &trees.want {
+        if trees.drawn.contains_key(&g) || missing.contains(&g) {
+            continue;
+        }
         if !on_read_threads && missing.len() < per_frame {
             // As before: read here, within the frame's count.
             trees.cells.entry(g).or_insert_with(|| Arc::new(trees_of(world.lo, world.schema, world.index, &cell_refs(&world, g))));
@@ -358,36 +483,86 @@ pub fn update_distant_trees(
     let _spending = (!missing.is_empty()).then(|| pace.spending());
     for g in missing {
         let Some(placed) = trees.cells.get(&g).cloned() else { continue };
-        let mut by_base: HashMap<u32, Vec<Placed>> = HashMap::new();
-        for t in placed.iter() {
-            by_base.entry(t.base).or_default().push(*t);
-        }
-        let mut bases: Vec<u32> = by_base.keys().copied().collect();
-        bases.sort_unstable();
+        let ring_failed_only = drawn.ring_failed_trees(g).cloned();
+        let (ordinary, fallback) = partition_distant_placements(
+            &placed,
+            &world,
+            foliage.as_deref(),
+            ring_failed_only.as_ref(),
+        );
         let origin = Vec3::new(g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE, 0.0);
-        let step = fade::step(drawn.tree_level(g));
-        let mut d = DrawnCell { entities: Vec::new(), trees: 0, step };
-        for b in bases {
-            let board = trees.bases.entry(b).or_insert_with(|| board(&world, b, &mut models, &mut materials)).clone();
-            let Some((mat, size)) = board else { continue };
-            let list = &by_base[&b];
-            let (mesh, aabb) = cards(list, origin, size);
-            let e = commands
-                .spawn((
-                    Name::new(format!("Distant trees {},{}", g.0, g.1)),
-                    Mesh3d(models.meshes.add(mesh)),
-                    MeshMaterial3d(mat),
-                    Transform::from_translation(origin),
-                    aabb,
-                    NoAutoAabb,
-                    NotShadowCaster,
-                    NotShadowReceiver,
-                    fade::complement(step),
-                ))
-                .id();
-            commands.entity(root).add_child(e);
-            d.entities.push(e);
-            d.trees += list.len();
+        let step = fade::step(if ring_failed_only.is_some() {
+            drawn.ring_ordinary_tree_level(g)
+        } else {
+            drawn.tree_level(g)
+        });
+        let fallback_step = fade::step(drawn.tree_level(g));
+        let mut d = DrawnCell {
+            entities: Vec::new(),
+            fallback_entities: Vec::new(),
+            trees: 0,
+            step,
+            fallback_step,
+            ring_fallback_only: ring_failed_only,
+        };
+        for (is_fallback, batch_list, batch_step) in [
+            (false, ordinary, step),
+            (true, fallback, fallback_step),
+        ] {
+            if batch_list.is_empty() {
+                continue;
+            }
+            let mut by_base: HashMap<u32, Vec<Placed>> = HashMap::new();
+            for t in batch_list {
+                by_base.entry(t.base).or_default().push(t);
+            }
+            let mut bases: Vec<u32> = by_base.keys().copied().collect();
+            bases.sort_unstable();
+            let label = if is_fallback {
+                format!("Distant trees fallback {},{}", g.0, g.1)
+            } else {
+                format!("Distant trees {},{}", g.0, g.1)
+            };
+            for b in bases {
+                let board = trees
+                    .bases
+                    .entry(b)
+                    .or_insert_with(|| {
+                        board(
+                            &world,
+                            b,
+                            foliage.as_deref(),
+                            bridge2a.as_deref(),
+                            &mut models,
+                            &mut materials,
+                            foliage_registry.as_deref_mut(),
+                        )
+                    })
+                    .clone();
+                let Some((mat, size)) = board else { continue };
+                let list = &by_base[&b];
+                let (mesh, aabb) = cards(list, origin, size);
+                let e = commands
+                    .spawn((
+                        Name::new(label.clone()),
+                        Mesh3d(models.meshes.add(mesh)),
+                        MeshMaterial3d(mat),
+                        Transform::from_translation(origin),
+                        aabb,
+                        NoAutoAabb,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        fade::complement(batch_step),
+                    ))
+                    .id();
+                commands.entity(root).add_child(e);
+                if is_fallback {
+                    d.fallback_entities.push(e);
+                } else {
+                    d.entities.push(e);
+                }
+                d.trees += list.len();
+            }
         }
         trees.count += d.trees;
         trees.drawn.insert(g, d);
@@ -454,7 +629,7 @@ mod tests {
 
     #[test]
     fn card_layout() {
-        let trees = [Placed { base: 1, pos: [4196.0, 50.0, 300.0], scale: 2.0 }, Placed { base: 1, pos: [5000.0, 900.0, 310.0], scale: 1.0 }];
+        let trees = [Placed { ref_id: 1, base: 1, pos: [4196.0, 50.0, 300.0], scale: 2.0 }, Placed { ref_id: 2, base: 1, pos: [5000.0, 900.0, 310.0], scale: 1.0 }];
         let (m, aabb) = cards(&trees, Vec3::new(4096.0, 0.0, 0.0), [100.0, 175.0]);
         assert_eq!(m.count_vertices(), 8);
         let Some(VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };

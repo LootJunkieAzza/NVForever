@@ -66,6 +66,11 @@ mod codemod_anim_ik;
 mod codemod_motion;
 mod codemod_motion_debug;
 mod codemod_destruct;
+mod codemod_foliage;
+mod codemod_terrain;
+mod foliage_live_link;
+mod foliage_live_stream;
+mod foliage_studio;
 mod codemod_procedural;
 mod codemod_rig;
 mod codemod_ui_menus;
@@ -3330,6 +3335,25 @@ fn install_code_mods(
         launch.set_phase4b_bridge(bridge4b.clone());
         app.insert_resource(bridge4b);
         app.add_plugins(codemod_destruct::CodemodDestructPlugin);
+        let bridge_foliage = nvf_codemods::codemod_foliage::FoliageBridge::new();
+        if dev.dev_mode || launch.uses_foliage() {
+            if let Some(world) = app.world().get_resource::<WorldData>() {
+                codemod_foliage::populate_catalog(world.lo, world.schema, &bridge_foliage);
+            }
+        }
+        launch.set_foliage_bridge(bridge_foliage.clone());
+        app.insert_resource(bridge_foliage);
+        app.add_plugins(codemod_foliage::CodemodFoliagePlugin);
+        app.add_plugins(codemod_terrain::CodemodTerrainPlugin {
+            enabled: dev.dev_mode,
+        });
+        app.add_plugins(foliage_studio::FoliageStudioPlugin);
+        app.add_plugins(foliage_live_link::FoliageLiveLinkPlugin {
+            enabled: dev.dev_mode,
+        });
+        app.add_plugins(foliage_live_stream::FoliageLiveStreamPlugin {
+            enabled: dev.dev_mode,
+        });
         let bridge4c_proc = nvf_codemods::codemod_p4c_procedural::Phase4cProceduralBridge::new();
         launch.set_phase4c_procedural_bridge(bridge4c_proc.clone());
         app.insert_resource(bridge4c_proc);

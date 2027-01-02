@@ -480,6 +480,19 @@ pub struct WindParams {
     /// the sun's shadow on the cards is taken (tree.wesl `NVF_CROWN_SHADOW`); zero on
     /// bark and billboards.
     pub crown: Vec4,
+    /// Codemod foliage shader FX 0: `(saturation, contrast, brightness, subsurface_backlight)`.
+    /// All zero = vanilla shader path (zero behavior change for unmodified assets).
+    pub foliage_fx_0: Vec4,
+    /// Codemod foliage shader FX 1: `(reserved_snow, wetness, bark_moss, rim_light)`.
+    pub foliage_fx_1: Vec4,
+    /// Codemod foliage shader FX 2: `(cel_bands, reserved_frost, canopy_ao, reserved_hue)`.
+    pub foliage_fx_2: Vec4,
+    /// Codemod foliage impostor & gust params:
+    /// `(impostor_grid, impostor_mode, impostor_parallax, gust_strength)`.
+    /// `impostor_mode`: 0=billboard, 1=ring, 2=octahedral_hemi, 3=octahedral_sphere.
+    pub foliage_fx_3: Vec4,
+    /// Codemod foliage emissive & unlit: `(emissive_r, emissive_g, emissive_b, unlit_flag)`.
+    pub foliage_emissive: Vec4,
 }
 
 /// medium_air_grid.wesl `AirLightVolume` (binding 8), field for field.

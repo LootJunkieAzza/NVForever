@@ -127,6 +127,7 @@ impl GizmoFlags {
 enum DevToolsTab {
     #[default]
     Profiler,
+    Foliage,
     Registries,
     Repl,
     Gizmos,
@@ -415,8 +416,17 @@ impl Plugin for CodemodDevToolsPlugin {
     fn build(&self, app: &mut App) {
         let mut gizmos = self.config.initial_gizmos;
         gizmos.mod_drawings |= self.config.dev_mode;
+        let default_tab = if std::env::var("NVF_FOLIAGE_STUDIO_OPEN")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        {
+            DevToolsTab::Foliage
+        } else {
+            DevToolsTab::Profiler
+        };
         let initial_state = CodemodDevToolsState {
             gizmos,
+            tab: default_tab,
             ..Default::default()
         };
         app.insert_resource(self.config.clone())
@@ -853,6 +863,7 @@ fn refresh_devtools_snapshot_system(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_devtools_window_system(
     mut contexts: EguiContexts,
     panel: Res<crate::tool_panel::ToolPanel>,
@@ -860,6 +871,10 @@ fn draw_devtools_window_system(
     mut state: ResMut<CodemodDevToolsState>,
     phase3g: Option<Res<Phase3gBridge>>,
     launch: Option<Res<Launch>>,
+    mut foliage_studio: Option<ResMut<crate::foliage_studio::FoliageStudioState>>,
+    foliage: Option<Res<nvf_codemods::codemod_foliage::FoliageBridge>>,
+    bridge2a: Option<Res<nvf_codemods::codemod_p2a::Phase2aBridge>>,
+    world: Option<Res<crate::world::WorldData>>,
 ) -> Result {
     let watching = launch.as_deref().is_none_or(Launch::file_reload);
     if !panel.is_ready() || !panel.is_devtools_open() {
@@ -907,9 +922,10 @@ fn draw_devtools_window_system(
 
             ui.separator();
 
-            // 5-Tab Bar
+            // 6-Tab Bar
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut state.tab, DevToolsTab::Profiler, "Profiler");
+                ui.selectable_value(&mut state.tab, DevToolsTab::Foliage, "Foliage Studio");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Registries, "Registries");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Repl, "REPL");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Gizmos, "Gizmos");
@@ -920,6 +936,19 @@ fn draw_devtools_window_system(
 
             match state.tab {
                 DevToolsTab::Profiler => draw_profiler_tab(ui, &mut state),
+                DevToolsTab::Foliage => {
+                    if let Some(studio) = foliage_studio.as_deref_mut() {
+                        crate::foliage_studio::draw_foliage_studio_tab(
+                            ui,
+                            studio,
+                            foliage.as_deref(),
+                            bridge2a.as_deref(),
+                            world.as_deref(),
+                        );
+                    } else {
+                        ui.label("Foliage Studio plugin not installed in this session.");
+                    }
+                }
                 DevToolsTab::Registries => draw_registries_tab(ui, &state),
                 DevToolsTab::Repl => draw_repl_tab(ui, &config, &mut state),
                 DevToolsTab::Gizmos => draw_gizmos_tab(ui, &mut state),

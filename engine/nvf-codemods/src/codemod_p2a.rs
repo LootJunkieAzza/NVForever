@@ -68,6 +68,16 @@ impl Phase2aBridge {
             .insert(mod_id.into(), root);
     }
 
+    /// Snapshot of all registered `(mod_id, package_root)` entries for live asset browsers.
+    pub fn package_roots(&self) -> Vec<(String, PathBuf)> {
+        self.package_roots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// Mount the game VFS `game:/...` reads come from (#8192).
     pub fn set_game_vfs(&self, vfs: Arc<fnv_vfs::Vfs>) {
         *self.game_vfs.write().unwrap_or_else(PoisonError::into_inner) = Some(vfs);

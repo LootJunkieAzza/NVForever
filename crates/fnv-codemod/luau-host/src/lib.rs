@@ -137,6 +137,7 @@ mod bindings {
             "nvforever:api/screen-v04@0.4.0": nvforever_codemod::v04::screen_v04,
             "nvforever:api/water@0.4.0": nvforever_codemod::v04::water,
             "nvforever:api/coop-players@0.4.0": nvforever_codemod::v04::coop_players,
+            "nvforever:api/world-foliage@0.4.0": nvforever_codemod::v04::world_foliage,
             "nvforever:api/events-v04@0.4.0": nvforever_codemod::v04::events_v04,
         },
     });

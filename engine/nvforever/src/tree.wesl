@@ -33,6 +33,7 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing};
+@if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::lights;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // NVForever surface buffer, the general writer's encoding (#8634).
@@ -51,6 +52,22 @@ struct TreeWind {
     // Leaf cards: the crown sphere (local units: centre xyz, radius w) for the sun's
     // shadow (NVF_CROWN_SHADOW); zero elsewhere.
     crown: vec4<f32>,
+    // [design] Codemod foliage shader FX uniforms (all zero on vanilla SpeedTree defaults,
+    // yielding an exact whole-shader no-op):
+    // - `foliage_fx_0`: (saturation, contrast, brightness, subsurface_backlight).
+    //   `brightness > 0.001` activates fragment color grading & stylized shader-preset FX.
+    foliage_fx_0: vec4<f32>,
+    // [design] Codemod foliage shader FX 1: (reserved, wetness, bark_moss, rim_light).
+    foliage_fx_1: vec4<f32>,
+    // [design] Codemod foliage shader FX 2: (cel_bands, reserved, canopy_ao, reserved).
+    foliage_fx_2: vec4<f32>,
+    // [design] Codemod foliage impostor & gust: (impostor_grid, impostor_mode, parallax, gust_strength).
+    // Vertex traveling gusts (`gust_strength > 0.001`) and billboard impostor atlas tiling
+    // (`impostor_grid > 1.5`) activate independently of fragment grading (`foliage_fx_0.z`) so
+    // live wind/gust tuning can drive vanilla SpeedTrees without enabling fragment grading.
+    foliage_fx_3: vec4<f32>,
+    // [design] Codemod foliage emissive & unlit: (emissive_r, emissive_g, emissive_b, unlit_flag).
+    foliage_emissive: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> tree_wind: TreeWind;
@@ -74,8 +91,14 @@ fn rock(world_from_local: mat4x4<f32>, local: vec3<f32>, wind: vec4<f32>, time: 
     let phase = dot(origin.xz, vec2<f32>(0.0131, 0.0173));
     // Seconds since start-up (wraps after an hour: one jump in the motion per hour).
     let t = time * tree_wind.motion.y;
-    // Leaning with the wind, plus two unrelated swings.
-    let swing = 0.5 + 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
+    // Leaning with the wind, plus two unrelated swings and optional codemod traveling gust wave.
+    var swing = 0.5 + 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
+    let gust_amp = tree_wind.foliage_fx_3.w;
+    if gust_amp > 0.001 {
+        let wave = dot(origin.xz, wind.xz) * 0.0045 - time * (0.45 + 0.35 * wind.w);
+        let gust = 0.5 + 0.5 * sin(wave + 0.4 * sin(wave * 0.37));
+        swing += gust * gust * gust_amp * 0.65;
+    }
     return wind.xyz * (wind.w * ROCK * h * h * height * scale * swing);
 }
 
@@ -115,6 +138,39 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.world_position = vec4<f32>(world, 1.0);
     out.position = position_world_to_clip(world);
     @if(VERTEX_UVS_A) out.uv = vertex.uv;
+    // [design] Multi-angle ring & octahedral impostor atlas tile selection on distant tree billboards.
+    @if(TREE_BILLBOARD && VERTEX_UVS_A) {
+        let grid = floor(tree_wind.foliage_fx_3.x + 0.5);
+        if grid > 1.5 {
+            let mode = floor(tree_wind.foliage_fx_3.y + 0.5);
+            let dir = normalize(view.world_position.xyz - base + vec3<f32>(1e-5, 0.0, 0.0));
+            var col = 0.0;
+            var row = 0.0;
+            if mode >= 1.5 {
+                let abs_d = abs(dir);
+                let l1 = max(abs_d.x + abs_d.y + abs_d.z, 1e-5);
+                var oct = dir.xz / l1;
+                if mode < 2.5 {
+                    let dy = max(dir.y, 0.0);
+                    let denom = max(abs(dir.x) + dy + abs(dir.z), 1e-5);
+                    oct = vec2<f32>(dir.x + dir.z, dir.z - dir.x) / denom;
+                } else if dir.y < 0.0 {
+                    oct = (vec2<f32>(1.0) - abs(oct.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), oct >= vec2<f32>(0.0));
+                }
+                let uv_oct = clamp(oct * 0.5 + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(0.999));
+                col = floor(uv_oct.x * grid);
+                row = floor(uv_oct.y * grid);
+            } else {
+                let az = atan2(dir.x, dir.z);
+                let az_u = fract(az / 6.28318530718 + 1.0);
+                let elev = asin(clamp(dir.y, 0.0, 0.999)) / 1.57079632679;
+                col = floor(az_u * grid) % grid;
+                row = clamp(floor(elev * grid), 0.0, grid - 1.0);
+            }
+            let inv_grid = 1.0 / grid;
+            out.uv = vec2<f32>((col + vertex.uv.x) * inv_grid, (row + vertex.uv.y) * inv_grid);
+        }
+    }
     @if(TREE_BARK && VERTEX_UVS_B) out.uv_b = vertex.uv_b;
 
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) out.unclipped_depth = out.position.z;
@@ -202,12 +258,103 @@ fn fragment(
             + rock(world_from_local, crown, tree_wind.wind, globals.time);
         pbr_input.nvf_crown = vec4<f32>(centre, tree_wind.crown.w * length(world_from_local[0].xyz));
     }
+    // [design] Real surface-weather wetness integration (#8632/#8633): when a weather
+    // codemod drives globals.surface_weather, darken exposed foliage/bark and lower
+    // roughness cleanly without flat chalk/color-tint overrides. Exact no-op when 0.
+    @if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) if globals.surface_weather != 0u {
+        let sw = unpack2x16unorm(globals.surface_weather);
+        let sw_wet = saturate(max(sw.x, sw.y));
+        if sw_wet > 0.001 {
+            let exposed = smoothstep(-0.25, 0.75, pbr_input.N.y);
+            let film = sw_wet * (0.35 + 0.65 * exposed);
+            pbr_input.material.base_color = vec4<f32>(
+                pbr_input.material.base_color.rgb * (1.0 - 0.18 * film),
+                pbr_input.material.base_color.a,
+            );
+            pbr_input.material.perceptual_roughness =
+                mix(pbr_input.material.perceptual_roughness, 0.28, saturate(film * 0.72));
+        }
+    }
+
+    // [design] Codemod foliage fragment shader FX (active only when `foliage_fx_0.z > 0.001`,
+    // keeping fragment shading bit-identical on vanilla SpeedTree materials where all FX
+    // uniforms are zero; vertex gusts & billboard impostor tiling gate independently on
+    // `foliage_fx_3.w` and `foliage_fx_3.x`).
+    let fx_active = tree_wind.foliage_fx_0.z > 0.001;
+    if fx_active {
+        var c = pbr_input.material.base_color.rgb;
+        // Saturation, contrast, brightness grading.
+        let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+        c = mix(vec3<f32>(luma), c, tree_wind.foliage_fx_0.x);
+        c = max((c - vec3<f32>(0.5)) * tree_wind.foliage_fx_0.y + vec3<f32>(0.5), vec3<f32>(0.0));
+        c *= tree_wind.foliage_fx_0.z;
+        let n_up = saturate(pbr_input.N.y);
+        // Upward-facing moss tint.
+        let moss = tree_wind.foliage_fx_1.z;
+        if moss > 0.001 {
+            let moss_mask = smoothstep(0.15, 0.75, n_up) * moss;
+            c = mix(c, c * vec3<f32>(0.58, 0.88, 0.48), saturate(moss_mask * 0.65));
+        }
+        // Surface wetness darkening & sheen.
+        let wet = tree_wind.foliage_fx_1.y;
+        if wet > 0.001 {
+            c *= mix(1.0, 0.72, saturate(wet));
+            pbr_input.material.perceptual_roughness =
+                mix(pbr_input.material.perceptual_roughness, 0.24, saturate(wet * 0.85));
+        }
+        // Canopy interior AO.
+        let cao = tree_wind.foliage_fx_2.z;
+        if cao > 0.001 {
+            c *= mix(1.0, 0.62 + 0.38 * n_up, saturate(cao));
+        }
+        pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
+    }
+
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
+    if fx_active && tree_wind.foliage_emissive.w > 0.5 {
+        // Stylized unlit shader graph path (Anime / Sakura / Ember presets).
+        var lit_rgb = pbr_input.material.base_color.rgb * max(view.exposure, 0.15);
+        let cel = tree_wind.foliage_fx_2.x;
+        if lights.n_directional_lights > 0u {
+            let sun = lights.directional_lights[0];
+            let ndl = saturate(dot(pbr_input.N, sun.direction_to_light) * 0.5 + 0.5);
+            let shade = select(0.55 + 0.55 * ndl, 0.45 + 0.65 * floor(ndl * cel + 0.5) / max(cel, 1.0), cel >= 2.0);
+            lit_rgb *= shade;
+        }
+        lit_rgb += tree_wind.foliage_emissive.rgb;
+        out.color = vec4<f32>(lit_rgb, pbr_input.material.base_color.a);
+    } else {
+        out.color = apply_pbr_lighting(pbr_input);
+        if fx_active {
+            // Optional stylized cel quantization on lit PBR.
+            let cel = tree_wind.foliage_fx_2.x;
+            if cel >= 2.0 {
+                let lum = max(dot(out.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+                let q = floor(lum * cel + 0.5) / cel;
+                out.color = vec4<f32>(out.color.rgb * (q / lum), out.color.a);
+            }
+            // Rim light & emissive glow.
+            let rim_k = tree_wind.foliage_fx_1.w;
+            if rim_k > 0.001 {
+                let v_dir = normalize(view.world_position.xyz - in.world_position.xyz);
+                let fresnel = pow(1.0 - saturate(abs(dot(pbr_input.N, v_dir))), 3.0);
+                out.color = vec4<f32>(out.color.rgb + pbr_input.material.base_color.rgb * (fresnel * rim_k * 0.35), out.color.a);
+            }
+            // Subsurface backlight through sunlit foliage.
+            if tree_wind.foliage_fx_0.w > 0.001 && lights.n_directional_lights > 0u {
+                let sun = lights.directional_lights[0];
+                let l_dir = sun.direction_to_light;
+                let v_dir = normalize(view.world_position.xyz - in.world_position.xyz);
+                let back = pow(saturate(dot(-l_dir, v_dir)), 2.6);
+                let trans = (sun.color.rgb / 3.14159265) * view.exposure * (tree_wind.foliage_fx_0.w * 0.24 * back);
+                out.color = vec4<f32>(out.color.rgb + pbr_input.material.base_color.rgb * min(trans, vec3<f32>(0.34)), out.color.a);
+            }
+            out.color = vec4<f32>(out.color.rgb + tree_wind.foliage_emissive.rgb, out.color.a);
+        }
+    }
     // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
     // surface_buffer.wesl): the normal and perceptual roughness the call above lit with, mark 0, W
-    // 0; foliage (this fragment serves leaf cards and billboards alone; the bark is drawn by
-    // Bevy's own material).
+    // 0; foliage.
     @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) {
         out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);
         out.nvf_surface_1 = nvf_surface_1(vec3(0.0), KIND_FOLIAGE);

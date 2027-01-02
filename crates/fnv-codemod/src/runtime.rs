@@ -985,6 +985,19 @@ impl Host {
         Ok(())
     }
 
+    /// Attach the engine's 0.4 generic foliage replacement bridge (`world.foliage`).
+    pub fn set_foliage_host(
+        &mut self,
+        adapter: Arc<dyn crate::foliage::FoliageHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "foliage host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_foliage(adapter);
+        Ok(())
+    }
+
     pub fn set_phase3h_host(
         &mut self,
         adapter: Arc<dyn crate::phase3h::Phase3hHost>,

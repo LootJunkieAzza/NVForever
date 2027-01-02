@@ -31,7 +31,7 @@
 
 use crate::fade::CellFade;
 use crate::world::{bevy_to_game, WorldData};
-use bevy::asset::{embedded_asset, RenderAssetUsages};
+use bevy::asset::{embedded_asset, AssetId, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::ecs::lifecycle::HookContext;
@@ -494,6 +494,13 @@ impl GrassCache {
         self.models.values().flatten().count()
     }
 
+    /// Drop cached grass model meshes & instanced pools so subsequent cell loads rebuild
+    /// cleanly from active codemod overrides and grass mow/exclusion zones.
+    pub fn clear_model_overrides(&mut self) {
+        self.models.clear();
+        self.instanced.clear();
+    }
+
     pub fn describe(&self) -> String {
         let mut s = format!("grass {} plants ({} in range, {} types)", self.plants, self.plants_in_range, self.models.values().flatten().count());
         if !self.instanced.is_empty() {
@@ -512,6 +519,7 @@ impl GrassCache {
 struct Block {
     kind: usize,
     shape: usize,
+    instances: AssetId<ShaderBuffer>,
     offset: u32,
     bucket: usize,
     plants: u32,
@@ -547,7 +555,9 @@ fn release_block(mut world: DeferredWorld, ctx: HookContext) {
     let Some(block) = world.get::<GrassChunk>(ctx.entity).and_then(|c| c.block) else { return };
     if let Some(mut cache) = world.get_resource_mut::<GrassCache>() {
         if let Some(gpu) = cache.instanced.get_mut(&(block.kind, block.shape)) {
-            gpu.pool.release(block.bucket, block.offset, block.plants);
+            if gpu.instances.id() == block.instances {
+                gpu.pool.release(block.bucket, block.offset, block.plants);
+            }
         }
     }
 }
@@ -573,6 +583,8 @@ pub struct GrassCtx<'w> {
     path: Res<'w, GrassPath>,
     burn: Res<'w, GrassBurn>,
     fires: Option<ResMut<'w, GrassFires>>,
+    foliage: Option<Res<'w, nvf_codemods::codemod_foliage::FoliageBridge>>,
+    bridge2a: Option<Res<'w, nvf_codemods::codemod_p2a::Phase2aBridge>>,
 }
 
 pub struct GrassPlugin(pub GrassConfig);
@@ -810,10 +822,19 @@ impl GrassCtx<'_> {
             params,
             burn: &self.burn.0,
         };
-        let made = match g.model.as_deref().map(model_path) {
-            None => Err("no model".to_string()),
-            // A panic reading a broken file counts as an error: that grass is not drawn.
-            Some(path) => nvf_assets::guard::guarded(|| load_model(&path, models, &mut sink)).map_err(|e| format!("{path}: {e}")),
+        let made = if let Some(ov_shapes) = crate::codemod_foliage::build_grass_override(
+            g,
+            self.foliage.as_deref(),
+            self.bridge2a.as_deref(),
+            models,
+        ) {
+            build_override_model(ov_shapes, &mut sink)
+        } else {
+            match g.model.as_deref().map(model_path) {
+                None => Err("no model".to_string()),
+                // A panic reading a broken file counts as an error: that grass is not drawn.
+                Some(path) => nvf_assets::guard::guarded(|| load_model(&path, models, &mut sink)).map_err(|e| format!("{path}: {e}")),
+            }
         };
         let made = match made {
             Ok(m) => Some(Arc::new(m)),
@@ -867,7 +888,12 @@ impl GrassCtx<'_> {
             return None;
         }
         let grass_models: HashMap<usize, Arc<GrassModel>> = kinds.into_iter().filter_map(|k| Some((k, self.model(k, models)?))).collect();
-        Some(GrassSeed { types: self.cache.types.clone(), texture_types, models: grass_models, settings: self.config.generate, patches: self.fires.is_some() })
+        let foliage = self
+            .foliage
+            .as_deref()
+            .filter(|f| f.has_grass_exclusions())
+            .cloned();
+        Some(GrassSeed { types: self.cache.types.clone(), texture_types, models: grass_models, settings: self.config.generate, patches: self.fires.is_some(), foliage })
     }
 
     /// Put a cell's grown grass under `cell`: its meshes (on the instanced path, the plants'
@@ -886,10 +912,17 @@ impl GrassCtx<'_> {
                     let Some(s) = model.shapes.get(shape) else { continue };
                     let ShapeDraw::Instanced(inst) = &s.draw else { continue };
                     let Some(bucket) = bucket_for(records.len()) else { continue };
-                    let gpu = self.cache.instanced.entry((kind, shape)).or_insert_with(|| ShapeGpu::new(inst.instances.clone(), s.positions.len()));
+                    let gpu = match self.cache.instanced.entry((kind, shape)) {
+                        std::collections::hash_map::Entry::Occupied(e) if e.get().instances == inst.instances => e.into_mut(),
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            e.insert(ShapeGpu::new(inst.instances.clone(), s.positions.len()));
+                            e.into_mut()
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(ShapeGpu::new(inst.instances.clone(), s.positions.len())),
+                    };
                     let mesh = gpu.bucket(bucket, s, &mut models.meshes);
                     let offset = gpu.pool.allocate(bucket, &records);
-                    chunk.block = Some(Block { kind, shape, offset, bucket, plants: records.len() as u32 });
+                    chunk.block = Some(Block { kind, shape, instances: inst.instances.id(), offset, bucket, plants: records.len() as u32 });
                     commands
                         .spawn((
                             Mesh3d(mesh),
@@ -955,6 +988,8 @@ struct GrassSeed {
     settings: GrassSettings,
     /// The grass fires want the patches the plants stand on.
     patches: bool,
+    /// Present only when active grass mow/exclusion zones exist (zero overhead in vanilla).
+    foliage: Option<nvf_codemods::codemod_foliage::FoliageBridge>,
 }
 
 /// One grass mesh of a cell, grown: merged, or (instanced) its plants' records, for the
@@ -995,12 +1030,17 @@ impl GrassSeed {
     /// Place the plants on `land` (drawn on `surface`, grid square `grid`) and make their
     /// meshes or records. Reads nothing but its arguments.
     fn grow(&self, land: &Land, surface: &Surface, grid: (i32, i32), water: Option<f32>) -> Grown {
-        let plants = place_on(land, surface, grid, water, &self.types, &self.texture_types, &self.settings);
+        let mut plants = place_on(land, surface, grid, water, &self.types, &self.texture_types, &self.settings);
+        let origin = Vec3::new(grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE, 0.0);
+        if let Some(foliage) = self.foliage.as_ref().filter(|f| f.has_grass_exclusions()) {
+            if foliage.has_grass_exclusions_in_cell(grid.0, grid.1, CELL_SIZE) {
+                plants.retain(|p| !foliage.is_grass_excluded_at([origin.x + p.position[0], origin.y + p.position[1]]));
+            }
+        }
         let mut grown = Grown { plants: plants.len(), patches: HashMap::new(), chunks: Vec::new() };
         if plants.is_empty() {
             return grown;
         }
-        let origin = Vec3::new(grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE, 0.0);
         if self.patches {
             for p in &plants {
                 let at = origin + Vec3::from_array(p.position);
@@ -1364,6 +1404,73 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
     }
     if shapes.is_empty() {
         return Err("no shapes".into());
+    }
+    Ok(GrassModel { shapes })
+}
+
+/// Build a GPU-instanced (or merged fallback) [`GrassModel`] from codemod-decoded shapes.
+fn build_override_model(
+    ov_shapes: Vec<crate::codemod_foliage::GrassOverrideShape>,
+    sink: &mut ShapeSink,
+) -> Result<GrassModel, String> {
+    let mut shapes = Vec::with_capacity(ov_shapes.len());
+    for s in ov_shapes {
+        let n = s.positions.len();
+        if n == 0 || s.indices.is_empty() {
+            continue;
+        }
+        let max_height = s.positions.iter().fold(0.0f32, |m, p| m.max(p.z)).max(6.0);
+        let (foot_radius, low, high) = extent(&s.positions);
+        let mut shape_params = sink.params;
+        shape_params.motion.w = max_height;
+        shape_params.shape.x = foot_radius.max(4.0);
+        let base = grass_base(s.image, s.cutoff);
+        let draw = match sink.instanced.as_mut().filter(|_| n <= MAX_INSTANCED_VERTICES) {
+            Some((materials, buffers)) => {
+                let proto = buffers.add(records_buffer(
+                    &proto_records(&s.positions, &s.uvs, &s.colors),
+                    PROTO_LABEL,
+                ));
+                let instances = buffers.add(records_buffer(
+                    &[[0.0; RECORD_FLOATS]; MIN_RECORDS],
+                    INSTANCES_LABEL,
+                ));
+                let material = materials.add(GrassInstancedMaterial {
+                    base,
+                    extension: GrassInstanced {
+                        params: shape_params,
+                        burn: sink.burn.clone(),
+                        proto,
+                        instances: instances.clone(),
+                    },
+                });
+                ShapeDraw::Instanced(InstancedShape {
+                    material,
+                    instances,
+                })
+            }
+            None => ShapeDraw::Merged(sink.merged.add(GrassMaterial {
+                base,
+                extension: GrassSway {
+                    params: shape_params,
+                    burn: sink.burn.clone(),
+                },
+            })),
+        };
+        shapes.push(GrassShape {
+            positions: s.positions,
+            max_height,
+            foot_radius,
+            low,
+            high,
+            uvs: s.uvs,
+            colors: s.colors,
+            indices: s.indices,
+            draw,
+        });
+    }
+    if shapes.is_empty() {
+        return Err("no override grass shapes".into());
     }
     Ok(GrassModel { shapes })
 }

@@ -147,7 +147,8 @@
               "vfx.procedural",
               "net.localhost",
               "net.http",
-              "dialogue.scene"
+              "dialogue.scene",
+              "world.foliage"
             ]
           }
         },
@@ -223,7 +224,8 @@
               "vfx.procedural",
               "net.localhost",
               "net.http",
-              "dialogue.scene"
+              "dialogue.scene",
+              "world.foliage"
             ]
           },
           "uniqueItems": true

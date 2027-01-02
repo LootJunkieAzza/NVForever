@@ -1387,6 +1387,267 @@ interface crosshair {
     discard-prompt: func();
 }
 
+// Gated by `world.foliage` (api = "0.4"). Gameplay tier.
+// Generic cross-game foliage replacement for trees (SpeedTree / TREE), distant
+// tree LOD billboards, GPU-instanced grass (GRAS), and placed flora/shrubs
+// (FLOR / STAT). All asset paths resolve inside the calling mod's `assets/`
+// directory.
+interface world-foliage {
+    use nvforever:api/types@0.1.0.{error};
+
+    enum foliage-kind { tree, grass, flora, static-foliage }
+
+    enum impostor-mode {
+        billboard,
+        ring,
+        octahedral-hemi,
+        octahedral-sphere,
+    }
+
+    enum shader-preset {
+        standard,
+        realism,
+        anime,
+        sakura,
+        woodcut,
+        aurora,
+        ember,
+        copper,
+        porcelain,
+        gale,
+    }
+
+    record wind-profile {
+        sway: f32,
+        rock-speed: f32,
+        rustle-speed: f32,
+        gust-strength: f32,
+        bend-stiffness: f32,
+    }
+
+    record variation-profile {
+        scale-min: f32,
+        scale-max: f32,
+        tilt-max-deg: f32,
+        random-yaw: bool,
+        hue-jitter: f32,
+        value-jitter: f32,
+    }
+
+    record shader-effect {
+        preset: shader-preset,
+        saturation: f32,
+        contrast: f32,
+        brightness: f32,
+        subsurface-backlight: f32,
+        rim-light: f32,
+        canopy-ao: f32,
+        bark-moss: f32,
+        snow-cover: f32,
+        frost-amount: f32,
+        wetness: f32,
+        roughness-bias: f32,
+        cel-bands: f32,
+        unlit: bool,
+        emissive: tuple<f32, f32, f32>,
+    }
+
+    record impostor-settings {
+        mode: impostor-mode,
+        grid: u32,
+        parallax: f32,
+        cutoff: f32,
+        softness: f32,
+        backlight: f32,
+        brightness: f32,
+        saturation: f32,
+    }
+
+    record site-profile {
+        root-depth-sink: f32,
+        slope-align: f32,
+        collider-radius-scale: f32,
+    }
+
+    record foliage-record {
+        form-id: u32,
+        kind: foliage-kind,
+        editor-id: string,
+        model-path: string,
+        is-speedtree: bool,
+        billboard-width: f32,
+        billboard-height: f32,
+    }
+
+    variant foliage-target {
+        form-id(u32),
+        editor-id(string),
+        editor-id-prefix(string),
+        model-path-contains(string),
+        all,
+    }
+
+    record tree-replacement {
+        variants: list<string>,
+        lod1-variants: list<string>,
+        lod1-distance: f32,
+        lod2-variants: list<string>,
+        lod2-distance: f32,
+        scale: f32,
+        z-offset: f32,
+        fit-to-vanilla-height: bool,
+        wind-sway: f32,
+        wind: option<wind-profile>,
+        variation: option<variation-profile>,
+        shader: option<shader-effect>,
+        site: option<site-profile>,
+        alpha-cutoff: f32,
+        billboard-texture: option<string>,
+        billboard-size: option<tuple<f32, f32>>,
+        impostor: option<impostor-settings>,
+        priority: s32,
+    }
+
+    record tree-lod-replacement {
+        billboard-texture: string,
+        billboard-size: option<tuple<f32, f32>>,
+        impostor: option<impostor-settings>,
+        shader: option<shader-effect>,
+        alpha-cutoff: f32,
+        priority: s32,
+    }
+
+    record grass-replacement {
+        mesh-asset: string,
+        scale: f32,
+        z-offset: f32,
+        fit-to-vanilla-height: bool,
+        sway-scale: f32,
+        alpha-cutoff: f32,
+        density-mult: f32,
+        priority: s32,
+    }
+
+    record flora-replacement {
+        variants: list<string>,
+        scale: f32,
+        z-offset: f32,
+        fit-to-vanilla-height: bool,
+        wind-sway: f32,
+        wind: option<wind-profile>,
+        variation: option<variation-profile>,
+        shader: option<shader-effect>,
+        site: option<site-profile>,
+        alpha-cutoff: f32,
+        priority: s32,
+    }
+
+    variant zone-shape {
+        world-wide,
+        circle(tuple<f32, f32, f32>),
+        rect(tuple<f32, f32, f32, f32>),
+    }
+
+    record scatter-zone-spec {
+        name: string,
+        kind: foliage-kind,
+        worldspace: option<string>,
+        shape: zone-shape,
+        exclude: bool,
+        elevation-min: f32,
+        elevation-max: f32,
+        slope-min-deg: f32,
+        slope-max-deg: f32,
+        density-per-cell: u32,
+        min-spacing: f32,
+        seed: u32,
+        variants: list<string>,
+        lod1-variants: list<string>,
+        lod1-distance: f32,
+        lod2-variants: list<string>,
+        lod2-distance: f32,
+        base-height: f32,
+        scale: f32,
+        z-offset: f32,
+        wind: option<wind-profile>,
+        variation: option<variation-profile>,
+        shader: option<shader-effect>,
+        site: option<site-profile>,
+        alpha-cutoff: f32,
+        priority: s32,
+    }
+
+    record painted-instance-spec {
+        asset-path: string,
+        lod1-asset: option<string>,
+        lod2-asset: option<string>,
+        kind: foliage-kind,
+        worldspace: option<string>,
+        position: tuple<f32, f32, f32>,
+        yaw-rad: f32,
+        pitch-rad: f32,
+        roll-rad: f32,
+        scale: f32,
+        base-height: f32,
+        wind: option<wind-profile>,
+        shader: option<shader-effect>,
+        alpha-cutoff: f32,
+    }
+
+    record foliage-tuning {
+        wind-strength-mult: f32,
+        wind-speed-mult: f32,
+        gust-mult: f32,
+        lod-distance-mult: f32,
+        grass-height-mult: f32,
+        snow-override: f32,
+        frost-override: f32,
+        wetness-override: f32,
+        autumn-shift: f32,
+        shader-override: option<shader-effect>,
+    }
+
+    record foliage-climate-state {
+        worldspace-id: u32,
+        worldspace-name: string,
+        region-id: option<u32>,
+        region-name: string,
+        weather-id: option<u32>,
+        weather-name: string,
+        wind-direction: tuple<f32, f32>,
+        wind-speed: f32,
+        precipitation: f32,
+        is-snowing: bool,
+        is-raining: bool,
+        player-pos: tuple<f32, f32, f32>,
+        game-hour: f32,
+        game-day: u32,
+        game-month: u32,
+        game-year: u32,
+        day-of-year: f32,
+    }
+
+    list-trees: func() -> list<foliage-record>;
+    list-grass: func() -> list<foliage-record>;
+    list-flora: func() -> list<foliage-record>;
+
+    replace-tree: func(target: foliage-target, spec: tree-replacement) -> result<u64, error>;
+    replace-tree-lod: func(target: foliage-target, spec: tree-lod-replacement) -> result<u64, error>;
+    replace-grass: func(target: foliage-target, spec: grass-replacement) -> result<u64, error>;
+    replace-flora: func(target: foliage-target, spec: flora-replacement) -> result<u64, error>;
+
+    add-scatter-zone: func(spec: scatter-zone-spec) -> result<u64, error>;
+    remove-scatter-zone: func(handle: u64) -> result<bool, error>;
+    paint-instance: func(spec: painted-instance-spec) -> result<u64, error>;
+    erase-painted-in-radius: func(x: f32, y: f32, z: f32, radius: f32) -> result<u32, error>;
+
+    set-global-tuning: func(tuning: foliage-tuning) -> result<_, error>;
+    get-climate-state: func() -> foliage-climate-state;
+
+    release-replacement: func(handle: u64) -> result<bool, error>;
+    clear-replacements: func() -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v031@0.3.1;
@@ -1423,6 +1684,7 @@ world code-mod-host-v04 {
     import screen-v04;
     import water;
     import coop-players;
+    import world-foliage;
     import events-v04;
 }
 
@@ -1461,6 +1723,7 @@ world code-mod-v04 {
     import screen-v04;
     import water;
     import coop-players;
+    import world-foliage;
     import events-v04;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     use events-v04.{event-v04};

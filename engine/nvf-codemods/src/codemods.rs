@@ -190,6 +190,7 @@ pub struct Launch {
     phase4c_procedural: Option<crate::codemod_p4c_procedural::Phase4cProceduralBridge>,
     phase4c_bridge: Option<crate::codemod_p4c_bridge::Phase4cBridge>,
     phase4c_world: Option<crate::codemod_p4c_world::Phase4cWorldBridge>,
+    foliage: Option<crate::codemod_foliage::FoliageBridge>,
     /// Set by developer mode's first refresh: a mod switched on keeps running whatever
     /// permissions it asks for now, without a new approval (#8186).
     keep_approvals: bool,
@@ -375,6 +376,7 @@ impl Launch {
             phase4c_procedural: None,
             phase4c_bridge: None,
             phase4c_world: None,
+            foliage: None,
             keep_approvals: false,
             refresh_key: None,
             bad_refresh_key: None,
@@ -389,6 +391,15 @@ impl Launch {
     /// Only prewarm offscreen world pipelines for a selected RTT guest.
     pub fn uses_render_cameras(&self) -> bool {
         self.plan.order.iter().any(|id| self.discovery.packages[id].manifest.permissions.contains("render.rtt"))
+    }
+
+    /// Whether any planned code mod requests `world.foliage` (so unrelated codemods skip
+    /// startup ESM foliage catalog population when `dev_mode` is off).
+    pub fn uses_foliage(&self) -> bool {
+        self.plan
+            .order
+            .iter()
+            .any(|id| self.discovery.packages[id].manifest.permissions.contains("world.foliage"))
     }
 
     /// Load order and frame budget when the plan includes a visual guest.
@@ -536,6 +547,9 @@ impl Launch {
         }
         if let Some(bridge) = self.phase4b.clone() {
             self.set_phase4b_bridge(bridge);
+        }
+        if let Some(bridge) = self.foliage.clone() {
+            self.set_foliage_bridge(bridge);
         }
         self.sync_phase4c_bridge_policies();
         Ok(())
@@ -762,6 +776,14 @@ impl Launch {
         &self,
     ) -> Option<&crate::codemod_p4c_world::Phase4cWorldBridge> {
         self.phase4c_world.as_ref()
+    }
+
+    pub fn set_foliage_bridge(&mut self, bridge: crate::codemod_foliage::FoliageBridge) {
+        self.foliage = Some(bridge);
+    }
+
+    pub fn foliage_bridge(&self) -> Option<&crate::codemod_foliage::FoliageBridge> {
+        self.foliage.as_ref()
     }
 
     /// Synchronize every discovered mod's persisted opt-in network approval into `Phase4cBridge`.
@@ -1311,6 +1333,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase4c_world {
                             host.set_phase4c_world_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.foliage {
+                            host.set_foliage_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

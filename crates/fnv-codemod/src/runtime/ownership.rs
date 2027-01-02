@@ -35,6 +35,7 @@ use crate::phase4b::{Phase4bCommand, Phase4bHost};
 use crate::phase4c_bridge::Phase4cBridgeHost;
 use crate::phase4c_procedural::{Phase4cProceduralCommand, Phase4cProceduralHost};
 use crate::phase4c_world::{Phase4cWorldCommand, Phase4cWorldHost};
+use crate::foliage::{FoliageCommand, FoliageHost};
 use crate::phase3h::{
     ActiveReverbInfo, Phase3hAction, Phase3hCommand, Phase3hHost, ReverbPresetParams,
     SimAgentEvent, SimAgentSnapshot, SimAgentState, MAX_GLOBAL_REVERB_ZONES,
@@ -297,6 +298,7 @@ pub struct ScopeState {
     phase4c_procedural: Option<Arc<dyn Phase4cProceduralHost>>,
     phase4c_bridge: Option<Arc<dyn Phase4cBridgeHost>>,
     phase4c_world: Option<Arc<dyn Phase4cWorldHost>>,
+    foliage: Option<Arc<dyn FoliageHost>>,
     // Only the current definition's handle can retire a donor-backed key.
     committed_face_forms: BTreeMap<OwnerScope, BTreeMap<u32, HandleToken>>,
     committed_sim_agent_keys: BTreeMap<OwnerScope, BTreeMap<HandleToken, String>>,
@@ -342,6 +344,7 @@ impl ScopeState {
             phase4c_procedural: None,
             phase4c_bridge: None,
             phase4c_world: None,
+            foliage: None,
             committed_face_forms: BTreeMap::new(),
             committed_sim_agent_keys: BTreeMap::new(),
             committed_reverb_layers: BTreeMap::new(),
@@ -487,6 +490,14 @@ impl ScopeState {
 
     pub(super) fn phase4c_world(&self) -> Option<Arc<dyn Phase4cWorldHost>> {
         self.phase4c_world.clone()
+    }
+
+    pub(super) fn set_foliage(&mut self, host: Arc<dyn FoliageHost>) {
+        self.foliage = Some(host);
+    }
+
+    pub(super) fn foliage(&self) -> Option<Arc<dyn FoliageHost>> {
+        self.foliage.clone()
     }
 
     pub(super) fn set_phase4c_bridge(&mut self, host: Arc<dyn Phase4cBridgeHost>) {
@@ -1745,6 +1756,7 @@ impl ScopeState {
             &self.phase4c_world,
             &event,
         );
+        forward_foliage_release(&self.foliage, &event);
                         if let Some(phase3h) = &self.phase3h {
                             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                         }
@@ -1969,6 +1981,7 @@ impl ScopeState {
             &self.phase4c_world,
             &event,
         );
+        forward_foliage_release(&self.foliage, &event);
                 if let Some(phase3h) = &self.phase3h {
                     phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                 }
@@ -2919,6 +2932,7 @@ impl ScopeState {
             &self.phase4c_world,
             &event,
         );
+        forward_foliage_release(&self.foliage, &event);
         if let Some(phase3h) = &self.phase3h {
             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
         }
@@ -3384,6 +3398,35 @@ fn forward_phase4c_release(
                 owner: owner.clone(),
             });
         }
+    }
+}
+
+fn forward_foliage_release(foliage: &Option<Arc<dyn FoliageHost>>, event: &ScopeEvent) {
+    let Some(host) = foliage else {
+        return;
+    };
+    let (owner, released, is_owner_retire) = match event {
+        ScopeEvent::HandlesReleased { owner, released } => (owner, released, false),
+        ScopeEvent::OwnerRetired {
+            owner, released, ..
+        } => (owner, released, true),
+        ScopeEvent::LayersCleared { .. } => return,
+    };
+    let filtered: Vec<_> = released
+        .iter()
+        .filter(|(_, res)| res.kind == HandleKind::FoliageOverride)
+        .cloned()
+        .collect();
+    if !filtered.is_empty() {
+        let _ = host.execute(FoliageCommand::ReleaseHandles {
+            owner: owner.clone(),
+            released: filtered,
+        });
+    }
+    if is_owner_retire {
+        let _ = host.execute(FoliageCommand::RetireOwner {
+            owner: owner.clone(),
+        });
     }
 }
 
