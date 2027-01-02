@@ -2079,6 +2079,57 @@ mod tests {
             assert_eq!(instances(&mut app), 1);
         }
 
+        /// A shape a script switches on with a fade in takes its source's colour, during the
+        /// fade and after it, whether the fade's see-through copy or the colour comes first.
+        #[test]
+        fn a_shape_that_fades_in_keeps_its_sources_colour() {
+            use nvf_assets::NifMaterial;
+            use nvf_play::fade::{apply_factor, follow_rig_materials, FadeChannel, Fades, Fading};
+            for fade_first in [None, Some(true), Some(false)] {
+                let (mut app, _files) = session_app();
+                app.init_resource::<Fades>();
+                let own = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nvf_assets::nif_material::nif_material(StandardMaterial {
+                    unlit: true,
+                    ..default()
+                }));
+                let shape = app.world_mut().spawn((MeshMaterial3d(own.clone()), nvf_play::script_draw::WantsEmittance(SPOT))).id();
+                let drawn = |app: &App| {
+                    let m = &app.world().get::<MeshMaterial3d<NifMaterial>>(shape).unwrap().0;
+                    app.world().resource::<Assets<NifMaterial>>().get(m).unwrap().base.base_color.to_linear()
+                };
+                let colour = |app: &mut App| {
+                    app.world_mut().run_system_once(crate::emittance::script_drawn_emittance).unwrap();
+                };
+                match fade_first {
+                    None => colour(&mut app),
+                    Some(true) => {
+                        apply_factor(app.world_mut(), shape, FadeChannel::Presence, Some(0.0));
+                        colour(&mut app);
+                    }
+                    Some(false) => {
+                        colour(&mut app);
+                        apply_factor(app.world_mut(), shape, FadeChannel::Presence, Some(0.0));
+                    }
+                }
+                app.update();
+                app.world_mut().run_system_once(follow_rig_materials).unwrap();
+                if fade_first == Some(true) {
+                    apply_factor(app.world_mut(), shape, FadeChannel::Presence, Some(0.5));
+                    let c = drawn(&app);
+                    assert!((c.alpha - 0.5).abs() < 1e-6, "{c:?}");
+                    assert!(c.red > c.green && c.green > c.blue, "coloured while it fades in: {c:?}");
+                }
+                apply_factor(app.world_mut(), shape, FadeChannel::Presence, None);
+                app.update();
+                assert!(app.world().get::<Fading>(shape).is_none());
+                let c = drawn(&app);
+                assert_eq!(c.alpha, 1.0);
+                assert!(c.red > c.green && c.green > c.blue, "coloured after it, fade first {fade_first:?}: {c:?}");
+                let shared = app.world().resource::<Assets<NifMaterial>>().get(&own).unwrap().base.base_color;
+                assert_eq!(shared.to_linear(), LinearRgba::WHITE, "the shared material keeps its own colour");
+            }
+        }
+
         #[test]
         fn light_backed_emittance_updates_at_fixed_hour_without_compounding() {
             let (mut app, _files) = session_app();

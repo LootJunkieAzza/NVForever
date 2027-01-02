@@ -2620,6 +2620,23 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   same driven material (2026-10-23): the Strip's 32 street lamp beams
   (`StripLightBeamAct`, enable parents 0x0013BAE1-3, switched on at night) name the light
   `stripStreetLight` (0x0012762B, colour (150, 198, 102), fade 4) and had drawn white.
+  Once Enable faded its reference in they were white again [observed in NVForever: the gate at
+  the Strip's north end, `TheStripWorldNew`, 22:00, eye at (-250, 8600, 1268), heading 185]:
+  the shape took its colour while it wore the fade's see-through copy, and the fade gave back
+  the uncoloured material at its end, two seconds on. Since 2026-12-31 the driven material goes
+  beneath the fade (`nvf_play::fade::queue_followed`): the see-through copy is made from it
+  while it fades in, and the mesh is given it at the end. That the original colours such a
+  shape during the fade too is [hypothesis]. `dormant_emittance_survey` counts the references
+  this can reach.
+  In the original, switched off and on again by their enable parents, the beams come back in
+  the light's yellow-green [observed, 2027-01-01, unmodified game, two beams]: by the Tops
+  (0x0013BA1B) one adds (43, 43, 25) to the night sky, at the gate (0x0015DB0B) another
+  (20, 20, 12). NVForever added (68, 57, 54) and (27, 23, 20), whitish. With the driven
+  material beneath the fade it adds (80, 80, 48) and (31, 32, 16): the right hue, too strong.
+  With the light's fade left out as well (#11161) it is (44, 44, 26) and (18, 18, 9), and the
+  beam by the Tops has the original's width (tools/capture/script_beams, `measure.py`). The
+  lamp heads are bright yellow in the original and duller in NVForever in every case; why was
+  not looked into.
   The Prospector Saloon's window models `indfxlightrays01`, `indfxlightraysleft01` and
   `indfxlightraysnleftsm01` contain unlit additive shapes with bit 29 set. Their flat cards
   share a sweep direction. Vertex alpha rises from zero near the window, peaks around

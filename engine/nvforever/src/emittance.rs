@@ -39,7 +39,7 @@ pub struct EmittancePlugin;
 impl Plugin for EmittancePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EmittanceState>()
-            .add_systems(Update, (script_drawn_emittance, update_emittance.after(crate::sky::update_sky).after(crate::lights::sync_script_lights)).chain())
+            .add_systems(Update, (script_drawn_emittance.after(nvf_play::fade::FadeStep), update_emittance.after(crate::sky::update_sky).after(crate::lights::sync_script_lights)).chain())
             .add_systems(Last, release_copies);
     }
 }
@@ -252,19 +252,23 @@ fn release_copies(time: Res<Time<Real>>, mut state: ResMut<EmittanceState>, trim
 }
 
 /// Shapes drawn by scripts (`nvf_play::script_draw`) whose colour an emittance source
-/// drives get their driven material copy, as streamed references do (world.rs).
-fn script_drawn_emittance(
+/// drives get their driven material copy, as streamed references do (world.rs). One that is
+/// fading in already wears the fade's see-through copy: the driven copy is made from its own
+/// material and goes beneath the fade, or the fade would give back the uncoloured one at its
+/// end (the Strip's street lamp beams stayed white [observed, world.md §8]).
+pub(crate) fn script_drawn_emittance(
     mut commands: Commands,
     world: Option<Res<WorldData>>,
     mut state: ResMut<EmittanceState>,
     mut materials: ResMut<Assets<NifMaterial>>,
-    mut shapes: Query<(Entity, &mut MeshMaterial3d<NifMaterial>, &nvf_play::script_draw::WantsEmittance)>,
+    shapes: Query<(Entity, &MeshMaterial3d<NifMaterial>, Option<&nvf_play::fade::Fading>, &nvf_play::script_draw::WantsEmittance)>,
     mut logged: Local<std::collections::HashSet<u32>>,
 ) {
     let Some(world) = world else { return };
-    for (e, mut m, w) in &mut shapes {
-        if let Some(copy) = state.material(&world, &mut materials, &m.0, w.0) {
-            m.0 = copy;
+    for (e, m, fading, w) in &shapes {
+        let own = nvf_play::fade::persistent_material(&m.0, None, fading, None, None);
+        if let Some(copy) = state.material(&world, &mut materials, own, w.0) {
+            nvf_play::fade::queue_followed(&mut commands, e, copy);
             if logged.insert(w.0) {
                 info!("emittance: shapes drawn by scripts take source {:#010x}", w.0);
             }
