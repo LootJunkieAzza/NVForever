@@ -2106,8 +2106,9 @@ mod tests {
             let spot_expected = display_color([(64.0 / 255.0) * (64.0 / 255.0 * 0.5), (128.0 / 255.0) * (128.0 / 255.0 * 0.5), 0.5]);
             assert_eq!(app.world().get::<SpotLight>(spot).unwrap().color, spot_expected);
             let emitted = app.world().resource::<Assets<nvf_assets::NifMaterial>>().get(&material).unwrap().base.emissive;
-            assert!((emitted.blue - 0.5).abs() < 1e-6);
-            assert!(emitted.red > 0.02 && emitted.red < 0.03 && emitted.green > 0.1 && emitted.green < 0.12);
+            // A surface takes the light's edited colour and not its edited fade of 0.5 (emittance.rs `light_source`).
+            assert!((emitted.blue - 1.0).abs() < 1e-6);
+            assert!(emitted.red > 0.05 && emitted.red < 0.053 && emitted.green > 0.21 && emitted.green < 0.22);
             for _ in 0..8 {
                 source(&mut app, "SetLightTraitNumeric (BuildRef 0 257) 6 0.5");
                 app.update();
