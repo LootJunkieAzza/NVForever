@@ -770,17 +770,20 @@ pub fn drive_vfx(
     bridge: Option<Res<Phase2aBridge>>,
     mut state: ResMut<CodemodVfxState>,
     time: Res<Time>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    nif_ctx: crate::codemod_content::CodemodNifCtx,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut decal_mats: ResMut<Assets<ForwardDecalMaterial<StandardMaterial>>>,
-    mut images: ResMut<Assets<Image>>,
-    (mut pbr_materials, mut asset_cache, mut inverse_bindposes): crate::codemod_gltf_pbr::CodemodGltfCacheParams,
+    (mut pbr_materials, mut asset_cache): (
+        Option<ResMut<Assets<crate::codemod_gltf_pbr::CodemodPbrMaterial>>>,
+        Option<ResMut<crate::codemod_gltf_pbr::CodemodAssetCache>>,
+    ),
     cam: Query<&GlobalTransform, With<crate::FlyCam>>,
     world_root: Query<Entity, With<WorldRoot>>,
     mut point_lights: Query<&mut PointLight>,
     mut spot_lights: Query<&mut SpotLight>,
     mut transforms: Query<(&mut Transform, &mut Visibility)>,
 ) {
+    let mut assets = nif_ctx.into_assets();
     // Expire previous frame's one-shot `draw-beam` meshes.
     for e in state.frame_beams.drain(..) {
         commands.entity(e).try_despawn();
@@ -812,7 +815,7 @@ pub fn drive_vfx(
                             if !start_b.is_finite() || !end_b.is_finite() {
                                 continue;
                             }
-                            let mesh = meshes.add(build_beam_mesh(
+                            let mesh = assets.meshes_mut().add(build_beam_mesh(
                                 start_b,
                                 end_b,
                                 spec.width,
@@ -850,7 +853,7 @@ pub fn drive_vfx(
                             if !start.is_finite() || !end.is_finite() {
                                 continue;
                             }
-                            let mesh = meshes.add(build_beam_mesh(
+                            let mesh = assets.meshes_mut().add(build_beam_mesh(
                                 start,
                                 end,
                                 spec.width,
@@ -1009,11 +1012,12 @@ pub fn drive_vfx(
                                 ^ (state.particles_emitted as u64).wrapping_mul(0x9E37_79B9);
                             let count = spec.burst_count.min(256);
                             for _ in 0..count {
+                                let (meshes, images, _) = assets.split_for_gltf();
                                 spawn_one_particle(
                                     &mut commands,
                                     &mut state,
-                                    &mut meshes,
-                                    &mut images,
+                                    meshes,
+                                    images,
                                     &mut materials,
                                     cam_rot,
                                     origin,
@@ -1062,7 +1066,7 @@ pub fn drive_vfx(
                             bridge,
                             &owner.mod_id,
                             &spec.texture,
-                            &mut images,
+                            assets.images_mut(),
                         );
                         let mat = decal_mats.add(ForwardDecalMaterial {
                             base: StandardMaterial {
@@ -1179,16 +1183,41 @@ pub fn drive_vfx(
                             });
                             commands
                                 .spawn((
-                                    Mesh3d(meshes.add(mesh)),
+                                    Mesh3d(assets.meshes_mut().add(mesh)),
                                     MeshMaterial3d(mat),
                                     tf,
                                     vis,
                                     crate::place_layers::InCurrentPlace,
                                 ))
                                 .id()
+                        } else if crate::codemod_content::is_nif_asset_path(&spec.asset) {
+                            match crate::codemod_content::spawn_game_nif(
+                                &mut commands,
+                                &mut assets,
+                                &spec.asset,
+                                tf,
+                                vis,
+                                None,
+                            ) {
+                                Ok((root, _)) => {
+                                    commands
+                                        .entity(root)
+                                        .insert(crate::place_layers::InCurrentPlace);
+                                    root
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "codemod[{}]: spawn-mesh-instance NIF {:?} failed: {err}",
+                                        owner.mod_id, spec.asset
+                                    );
+                                    bridge.report_finished_handle(owner, token);
+                                    continue;
+                                }
+                            }
                         } else {
                             let lower = spec.asset.to_ascii_lowercase();
                             if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+                                let (meshes, images, inverse_bindposes) = assets.split_for_gltf();
                                 match crate::codemod_gltf::load_and_spawn_gltf(
                                     &mut commands,
                                     bridge,
@@ -1198,11 +1227,11 @@ pub fn drive_vfx(
                                     tf,
                                     vis,
                                     asset_cache.as_deref_mut(),
-                                    &mut meshes,
+                                    meshes,
                                     &mut materials,
                                     pbr_materials.as_deref_mut(),
-                                    &mut images,
-                                    inverse_bindposes.as_deref_mut(),
+                                    images,
+                                    inverse_bindposes,
                                 ) {
                                     Ok((root, _)) => root,
                                     Err(err) => {
@@ -1375,11 +1404,12 @@ pub fn drive_vfx(
         }
     }
     for (origin, spec, mut seed) in to_spawn {
+        let (meshes, images, _) = assets.split_for_gltf();
         spawn_one_particle(
             &mut commands,
             &mut state,
-            &mut meshes,
-            &mut images,
+            meshes,
+            images,
             &mut materials,
             cam_rot,
             origin,
@@ -2335,5 +2365,55 @@ mod tests {
                 tf.translation
             );
         }
+    }
+
+    #[test]
+    fn spawn_mesh_instance_missing_nif_reports_finished_and_spawns_no_cuboid() {
+        use fnv_codemod::modifiers::{InstanceGeneration, SessionEpoch, TierKind};
+        use fnv_codemod::phase2a::MeshInstanceSpec;
+
+        let owner = OwnerScope::new(
+            SessionEpoch(1),
+            "vfx-nif-missing",
+            InstanceGeneration(1),
+            TierKind::Gameplay,
+        );
+        let tok = HandleToken::new(77).unwrap();
+        let bridge = Phase2aBridge::default();
+        bridge.apply_action(Phase2aAction::Command(Phase2aCommand::SpawnMeshInstance {
+            owner: owner.clone(),
+            token: tok,
+            spec: MeshInstanceSpec {
+                asset: "game:/meshes/missing_dlc_test.nif".into(),
+                transform: MeshTransform {
+                    translation: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                },
+                tint: None,
+                visible: true,
+            },
+        }));
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bridge.clone())
+            .init_resource::<CodemodVfxState>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<ForwardDecalMaterial<StandardMaterial>>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, drive_vfx);
+        app.update();
+
+        let state = app.world().resource::<CodemodVfxState>();
+        assert_eq!(state.meshes_spawned, 0);
+        assert!(state.mesh_root_by_token(tok).is_none());
+        let mesh_count = app
+            .world_mut()
+            .query::<&Mesh3d>()
+            .iter(app.world())
+            .count();
+        assert_eq!(mesh_count, 0, "missing NIF must never spawn a placeholder mesh");
     }
 }
