@@ -3004,6 +3004,31 @@ fn a_walk_to_someone_goes_where_they_have_gone() {
     }
 }
 
+/// With a radius of its own, the one walked to moves a little way out of it and stands: it is
+/// gone up to again, once, and the distance the next package asks for is met (Sheriff Simms
+/// stood two units too far from Burke, who had sat down, and never confronted him, #5333).
+#[test]
+fn a_walk_to_someone_goes_up_again_when_they_stand_just_out_of_its_radius() {
+    let mut f = fixture();
+    f.data.package_defs.get_mut(&FormId(P_HUNT)).unwrap().location.as_mut().unwrap().radius = 100;
+    let mut s = sim(&f, &[R_HUNTER]);
+    let at = |s: &mut Sim, x: f32| {
+        let p = s.game.world.get(FormId::PLAYER_REF).unwrap();
+        (p.cell, p.pos) = (Some(FormId(CELL_A)), [x, 150.0, 0.0]);
+    };
+    at(&mut s, 300.0);
+    s.run(10.0);
+    let x = s.feet(R_HUNTER)[0];
+    assert!((200.0..=201.0).contains(&x), "at the edge of the radius: {x}");
+    let trips = |s: &Sim| s.events(R_HUNTER).iter().filter(|e| matches!(e, AiEvent::Trip { .. })).count();
+    let before = trips(&s);
+    at(&mut s, 303.0);
+    s.run(10.0);
+    assert!(dist(s.feet(R_HUNTER), [303.0, 150.0, 0.0]) <= 100.0, "{:?}", s.feet(R_HUNTER));
+    assert_eq!(trips(&s), before + 1, "{:?}", s.events(R_HUNTER));
+    assert_eq!(s.ai.agents[&FormId(R_HUNTER)].activity, Activity::There);
+}
+
 /// On the way to someone, and at them already, it waits while there is no way to them, and
 /// goes on once there is one: its package is not set aside for a game hour (review of
 /// #11307).
