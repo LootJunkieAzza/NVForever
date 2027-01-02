@@ -1082,16 +1082,32 @@ pub fn validate_vfs_sound_path(raw: &str) -> Result<String, String> {
     if normalized.starts_with('\\') {
         return Err("vfs-path must be a relative game VFS path".into());
     }
-    for segment in normalized.split('\\') {
+    let is_folder = normalized.ends_with('\\');
+    let body = if is_folder {
+        &normalized[..normalized.len() - 1]
+    } else {
+        normalized.as_str()
+    };
+    if body.is_empty() {
+        return Err("vfs-path must not be empty".into());
+    }
+    for segment in body.split('\\') {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err("vfs-path must not contain empty, '.', or '..' segments".into());
         }
     }
-    let lower = normalized.to_ascii_lowercase();
-    if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
-        return Err("vfs-path must end with .wav or .ogg".into());
+    let mut lower = normalized.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("data\\") {
+        if rest.is_empty() {
+            return Err("vfs-path must not be empty after stripping data\\ prefix".into());
+        }
+        lower = rest.to_owned();
     }
-    Ok(lower)
+    if is_folder || lower.ends_with(".wav") || lower.ends_with(".ogg") {
+        Ok(lower)
+    } else {
+        Err("vfs-path must end with .wav, .ogg, or a trailing separator for a sound folder".into())
+    }
 }
 
 pub fn validate_sound_source(source: &SoundSource) -> Result<(), String> {
@@ -1462,5 +1478,68 @@ mod tests {
                 "expected rejection for {bad_mesh:?}"
             );
         }
+    }
+
+    #[test]
+    fn vfs_sound_path_supports_data_prefix_and_folder_banks() {
+        assert_eq!(
+            validate_vfs_sound_path("sound/fx/engine.WAV").unwrap(),
+            "sound\\fx\\engine.wav"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("fx/impact.ogg").unwrap(),
+            "fx\\impact.ogg"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("Data\\Sound\\FX\\Idle.WAV").unwrap(),
+            "sound\\fx\\idle.wav"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("data/fx/horn.ogg").unwrap(),
+            "fx\\horn.ogg"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("sound/fx/bank/").unwrap(),
+            "sound\\fx\\bank\\"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("Data\\Sound\\FX\\Bank\\").unwrap(),
+            "sound\\fx\\bank\\"
+        );
+        assert_eq!(
+            validate_vfs_sound_path("fx\\bank\\").unwrap(),
+            "fx\\bank\\"
+        );
+
+        for bad in [
+            "",
+            "/",
+            "\\",
+            "data\\",
+            "Data/",
+            "\\sound\\a.wav",
+            "/sound/a.wav",
+            "C:\\sound\\a.wav",
+            "sound:a.wav",
+            "sound\\..\\a.wav",
+            "../a.wav",
+            "sound\\..\\bank\\",
+            "sound\\.\\a.wav",
+            "sound\\\\a.wav",
+            "sound//a.wav",
+            "sound\\bank\\\\",
+            "sound\\a.wav\0",
+            "sound\\a\nb.wav",
+            "sound\\a.exe",
+            "sound\\a.txt",
+            "sound\\bare_name",
+        ] {
+            assert!(
+                validate_vfs_sound_path(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        let too_long = format!("sound\\{}.wav", "a".repeat(MAX_ASSET_PATH_BYTES));
+        assert!(validate_vfs_sound_path(&too_long).is_err());
     }
 }

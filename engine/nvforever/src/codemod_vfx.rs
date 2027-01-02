@@ -681,13 +681,17 @@ fn spawn_one_particle(
     state.particles_emitted += 1;
 }
 
+fn codemod_light_lumens(intensity: f32) -> f32 {
+    (intensity * 80.0).clamp(0.0, 5_000_000.0)
+}
+
 fn spawn_light_entity(commands: &mut Commands, spec: &LightSpec, casts_shadows: bool) -> Entity {
     let (pos, vis) = match &spec.anchor {
         VfxAnchor::World(p) => (nvf_play::space::to_bevy(*p), Visibility::Inherited),
         VfxAnchor::Bone { .. } => (Vec3::ZERO, Visibility::Hidden),
     };
     let color = Color::LinearRgba(LinearRgba::rgb(spec.color.r, spec.color.g, spec.color.b));
-    let lumens = (spec.intensity * 80.0).clamp(0.0, 5_000_000.0);
+    let lumens = codemod_light_lumens(spec.intensity);
     match spec.kind {
         LightKind::Point => commands
             .spawn((
@@ -714,6 +718,7 @@ fn spawn_light_entity(commands: &mut Commands, spec: &LightSpec, casts_shadows: 
                         color,
                         intensity: lumens,
                         range: spec.radius.max(1.0),
+                        radius: 4.0,
                         inner_angle: spec.inner_angle,
                         outer_angle: spec.outer_angle.max(spec.inner_angle + 0.01),
                         shadow_maps_enabled: casts_shadows,
@@ -917,7 +922,7 @@ pub fn drive_vfx(
                                 spec.color.g,
                                 spec.color.b,
                             ));
-                            let lumens = (spec.intensity * 80.0).clamp(0.0, 5_000_000.0);
+                            let lumens = codemod_light_lumens(spec.intensity);
                             if let Ok((mut tf, mut vis)) = transforms.get_mut(entry.entity) {
                                 if let Some(pos) = world_pos {
                                     *vis = Visibility::Inherited;
@@ -1635,6 +1640,37 @@ mod tests {
         light("c", 1, 1, true);
         light("d", 1, 1, false);
         light("a", 1, 2, true);
+    }
+
+    #[test]
+    fn codemod_lights_keep_legacy_lumen_scale_and_spot_emitter_radius() {
+        let spec = LightSpec {
+            kind: LightKind::Spot,
+            anchor: VfxAnchor::World([0.0; 3]),
+            direction: Some([0.0, 1.0, 0.0]),
+            color: Rgb::new(1.0, 0.95, 0.85),
+            intensity: 2.0,
+            radius: 1200.0,
+            inner_angle: 0.2,
+            outer_angle: 0.5,
+            casts_shadows: false,
+            flicker_amplitude: 0.0,
+            flicker_hz: 0.0,
+        };
+        let expected = (spec.intensity * 80.0).clamp(0.0, 5_000_000.0);
+        assert!((codemod_light_lumens(spec.intensity) - expected).abs() < 1e-3);
+        assert_eq!(codemod_light_lumens(-5.0), 0.0);
+        assert_eq!(codemod_light_lumens(100_000.0), 5_000_000.0);
+
+        let mut world = World::new();
+        let entity = {
+            let mut commands = world.commands();
+            spawn_light_entity(&mut commands, &spec, false)
+        };
+        world.flush();
+        let spot = world.get::<SpotLight>(entity).expect("SpotLight spawned");
+        assert!((spot.intensity - expected).abs() < 1e-3);
+        assert_eq!(spot.radius, 4.0);
     }
 
     #[test]
