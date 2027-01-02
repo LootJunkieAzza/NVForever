@@ -868,7 +868,7 @@ impl Game<'_> {
     pub(crate) fn party_swap<R>(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, conv: Option<Conversation>, f: impl FnOnce(&mut Self) -> R) -> (R, Option<Conversation>, Vec<(FormId, i32)>) {
         let host_talk = std::mem::replace(&mut self.dialogue, conv);
         // Whose line the host's own talk shows is the host's screen too.
-        let host_line_speaker = self.line_speaker.take();
+        let host_line_speaker = (self.line_speaker.take(), self.line_to.take());
         let hook = self.ui_dialogue_hook.take();
         // The host's Pip-Boy is the host's screen, not the guest's: it is set aside for the
         // run, so the guest's lines are said through ([`Game::skip_response`] stops under
@@ -999,7 +999,7 @@ impl Game<'_> {
                 )
         });
         let conv = std::mem::replace(&mut self.dialogue, host_talk);
-        self.line_speaker = host_line_speaker;
+        (self.line_speaker, self.line_to) = host_line_speaker;
         self.ui_dialogue_hook = hook;
         self.party_restore_host_menu(host_menu);
         for loan in std::mem::take(&mut self.party.back) {

@@ -1868,7 +1868,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "grenade-indicator-destructibles", "Mark Objects About to Explode", "Burning objects that will explode, such as cars on fire, get a grenade mark too. (Stewie's Tweaks bExplodingDestructibleIndicator)", grenade_indicator_destructibles);
         // ---- batch 17: menus ----
         switch!(app, "keep-acting-notes", "Keep Acting Notes", "Spoken lines keep their {acting notes} in the subtitles. (Stewie's Tweaks bDialogueKeepVoiceActingNotes)", game.keep_acting_notes);
-        switch!(app, "show-line-speaker", "Show Who Is Speaking", "A line that belongs to someone else in the room, such as the Think Tank's, shows their name and turns the view to them.", game.show_line_speaker);
+        switch!(app, "show-line-speaker", "Show Who Is Speaking", "A line that belongs to someone else in the room, such as the Think Tank's, shows their name and turns the view to them. They face whom they talk to.", game.show_line_speaker);
         switch!(app, "hide-completed-quests", "Hide Finished Quests", "The Pip-Boy lists only quests under way. (Stewie's Tweaks bHideCompletedQuests)", game.hide_completed_quests);
         switch!(app, "hide-marker-reputation", "No Reputation on Map Markers", "Map markers show no reputation line. (Stewie's Tweaks bHideMapMarkerFactionReputation)", game.hide_marker_reputation);
         switch!(app, "no-show-quest-location", "No Show Location", "The quests page has no Show Location button. (Stewie's Tweaks bDisableShowQuestLocation)", game.no_show_quest_location);

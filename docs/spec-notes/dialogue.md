@@ -881,8 +881,46 @@ looked at, hypothesis that it does the same there]. NVForever does the same by d
   to turn in the middle of a line. Nothing is saved.
 - *The choices* stay with whoever spoke last: they answer that one.
 - *Not covered*: a co-op player who listens in still sees the actor; through a talking
-  activator the activator stays; the talk gestures between lines and the turn of the body are
-  the actor's and the renderer's as before.
+  activator the activator stays; the talk gestures between lines are the actor's as before.
+
+**The group turns to whom a line is said** while the tweak is on (`Game::talk_faces`, a
+player's idea). Everything here is [design]; how the original's members stand during the talk
+was not measured.
+
+- *The records name no listener.* The lines are all alike in the two fields that could tell
+  (next speaker, listener idle) [observed: `fnvtool dialogue lines --all`, retail
+  FalloutNV.esm and Old World Blues, read on 2026-12-31].
+- *So a short rule names one* (`Game::line_addressee`), the first of these that holds: the
+  member the line's own text calls by name; whoever the same speaker's line before was said to;
+  the player, when the line says "you" and the one who spoke before was not speaking to this
+  speaker; whoever spoke the line before, since the player last chose; the player. A name
+  counts as a call when the last word of the record's name stands alone between punctuation,
+  so a translation works as far as its texts use the records' names. "You" is looked for in
+  English only; in another language that step never holds and the others decide. The rule is a
+  guess: a member who speaks to the player without "you" faces the one before instead, and one
+  who says "you" to a member who had not spoken to them faces the player.
+- *Who turns:* the speaker and the member spoken to, to each other. One who speaks to the
+  player, or spoke last when the choices appear, faces the player. The conversation's actor
+  faces the player unless it is one of the two. Nobody else moves.
+- *How far:* both at most 20 degrees from the player (`TALK_TURN_MAX`). Like actors on a
+  stage they stay open to the one who watches and only angle towards each other. Larger
+  limits for the speaker, tried in the Think Tank's talk of the smoke scenario
+  `line-speaker-faces`, hid faces [observed: NVForever a70ba8b1d and bb42db02c, for 40, 30 and
+  20 with only the limit changed, FalloutNV.esm and its add-ons, no mods, 2027-01-01]: turned
+  all the way, Dala and 8 showed the backs of their screens and Klein's were edge-on; at 60
+  degrees Klein's were still slivers, because he stands close; at 40 two of 8's three showed
+  their backs for about a second, in a gesture that turns them aside by itself; at 30 those
+  two were almost edge-on; at 20 every screen can be seen.
+- *How:* bodies only, where they stand, at the speed an actor turns to the player at
+  (`Ai::update_held`); at once where the picture is frozen. Not one on furniture, rooted or dead.
+- *After the talk* each goes back to the heading it had (`Ai::turn_back`), the conversation's
+  actor to the player, as after any talk. One that walks off, sits down or fights is left to
+  that. Nothing is saved.
+- *What it reaches:* only an actor who says another's lines in the line's quest: Dr. Klein, and
+  the bartender and food supplier of the Ultra-Luxe.
+- *Not covered:* co-op (a guest sees no turning); a person's head still looks at the player
+  while the body turns to another (the Ultra-Luxe pair; the Think Tank's members have no head
+  tracking).
 
 ## 5. Conversations (`crate::dialogue`)
 

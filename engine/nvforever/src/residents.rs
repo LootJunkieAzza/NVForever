@@ -1794,8 +1794,8 @@ struct Core {
     standing_by: [usize; 6],
     /// The game was held this frame (menu, conversation, loading screen): nobody walks.
     held_now: bool,
-    /// Speaker whose walker turned instantly in this frame's frozen dialogue update.
-    instant_speaker: Option<FormId>,
+    /// Those whose walkers turned instantly in this frame's frozen dialogue update.
+    instant_speakers: Vec<FormId>,
     /// Actors playing a hit reaction (the stagger of a crippled limb, `deaths.rs`) this
     /// frame: they stand until it ends (owner's playtest list 4 item 21) [design].
     staggering: HashSet<u32>,
@@ -2566,7 +2566,7 @@ impl Residents {
             walk_frames: [0; 3],
             standing_by: [0; 6],
             held_now: false,
-            instant_speaker: None,
+            instant_speakers: Vec::new(),
             staggering: HashSet::new(),
             posed: HashSet::new(),
             scripted: HashMap::new(),
@@ -4566,7 +4566,7 @@ impl Core {
             }
             // Who started the conversation with its Dialogue package goes on turning
             // to the player.
-            self.instant_speaker = update_held_dialogue(&mut self.ai, game, dt, picture);
+            self.instant_speakers = update_held_dialogue(&mut self.ai, game, dt, picture);
             // Enabled or disabled by a script the held game ran (a terminal's result, a
             // dialogue result): drawn or taken away now, not when the game goes on.
             self.note_presence(game);
@@ -5078,6 +5078,8 @@ impl Core {
                         | AiEvent::LookFaced { .. }
                         | AiEvent::LookHeld { .. }
                         | AiEvent::LookOver { .. }
+                        | AiEvent::TalkTurn { .. }
+                        | AiEvent::TalkTurnOver { .. }
                         | AiEvent::Search { .. }
                         | AiEvent::Hold { .. }
                         | AiEvent::ToDoor { .. }
@@ -5499,6 +5501,8 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) }
         ),
         AiEvent::LookOver { heading } => format!("is let go by a script's Look; the body keeps heading {:.0}°", heading.to_degrees()),
+        AiEvent::TalkTurn { to } => format!("turns to {} in the talk", if *to == FormId::PLAYER_REF { "the player".to_string() } else { n(to) }),
+        AiEvent::TalkTurnOver { heading } => format!("is back at heading {:.0}° after the talk", heading.to_degrees()),
         AiEvent::ChatBack { package, away } => format!("has talked: back to the place of {}, {away:.0} units off", n(package)),
         AiEvent::Search { about, to, away, length } => format!(
             "searches for {} at ({:.0}, {:.0}, {:.0}): {away:.0} units away, {length:.0} units to go",
@@ -5803,12 +5807,12 @@ fn update_held_dialogue(
     game: &mut Game,
     dt: f32,
     (clock, mode, look): (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings),
-) -> Option<FormId> {
+) -> Vec<FormId> {
     if mode == nvf_play::pause::MenuPause::Original && clock.is_paused() {
-        return if look.enabled { ai.update_held_instant(game) } else { None };
+        return if look.enabled { ai.update_held_instant(game) } else { Vec::new() };
     }
     ai.update_held(game, dt);
-    None
+    Vec::new()
 }
 
 type ResidentStreaming<'w> = (
@@ -5976,7 +5980,7 @@ pub fn drive(
     }
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.
-    res.core.instant_speaker = None;
+    res.core.instant_speakers.clear();
     let mut script = script;
     let start_bodies = match (res.own.as_deref_mut(), script.as_deref_mut(), sim.as_deref_mut()) {
         (Some(game), _, _) => {
@@ -6297,7 +6301,7 @@ pub fn drive(
             aim_at: core.aims.get(&r.actor).copied(),
             on,
             carried_off: core.carried_off.contains(&r.actor.0),
-            instant: core.instant_speaker == Some(r.actor),
+            instant: core.instant_speakers.contains(&r.actor),
         }, dt);
         let heading = if let Some((_, lay, left)) = rise {
             rise_heading(&mut r.rise_turn, lay, heading, left)
@@ -7133,12 +7137,12 @@ pub(crate) mod tests {
         let mut clock = Time::<Virtual>::default();
         let before = ai.agents[&actor].walker.heading;
         let look = nvf_play::dialogue_look::LookSettings::default();
-        assert_eq!(update_held_dialogue(&mut ai, &mut game, 0.0, (&clock, MenuPause::Original, look)), None);
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, 0.0, (&clock, MenuPause::Original, look)), []);
         assert_eq!(ai.agents[&actor].walker.heading, before);
         clock.pause();
-        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Living, look)), None);
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Living, look)), []);
         assert_eq!(ai.agents[&actor].walker.heading, before);
-        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look)), Some(actor));
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look)), [actor]);
         let want = heading_of([0.0, -100.0]);
         assert!(heading_delta(before, want).abs() > 1.0);
         assert_eq!(ai.agents[&actor].walker.heading, want);
@@ -7182,9 +7186,9 @@ pub(crate) mod tests {
         let mut clock = Time::<Virtual>::default();
         clock.pause();
         assert_eq!(clock.delta_secs(), 0.0);
-        let speaker = update_held_dialogue(&mut residents.core.ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look));
+        let speakers = update_held_dialogue(&mut residents.core.ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look));
         let agent = &residents.core.ai.agents[&actor];
-        let heading = resident.drawn_heading(agent, feet, BodyTurn { instant: speaker == Some(actor), ..Default::default() }, clock.delta_secs());
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { instant: speakers.contains(&actor), ..Default::default() }, clock.delta_secs());
         assert_eq!(bodies::frame_at(&mut app, root, state, false, actor.0, (feet, heading), clock.delta_secs()), state);
         let drawn = crate::nav::tr_heading(app.world().get::<Transform>(entity).unwrap());
         let want = if no_look { before } else { heading_of([0.0, -100.0]) };

@@ -821,7 +821,7 @@
 {"group":"Menus","heading":"Messages and Conversations","rows":[
 {"key":"tweak-need-icons","label":"Custom Popup Icons","note":"The dehydration and sleep messages carry a picture: the game's water, and its Healing Rate for sleep. (Stewie's Tweaks bCustomPopupIcons)","kind":{"type":"switch"},"default":"0"},
 {"key":"tweak-keep-acting-notes","label":"Keep Acting Notes","note":"Spoken lines keep their {acting notes} in the subtitles. (Stewie's Tweaks bDialogueKeepVoiceActingNotes)","kind":{"type":"switch"},"default":"0"},
-{"key":"tweak-show-line-speaker","label":"Show Who Is Speaking","note":"A line that belongs to someone else in the room, such as the Think Tank's, shows their name and turns the view to them.","kind":{"type":"switch"},"default":"0"},
+{"key":"tweak-show-line-speaker","label":"Show Who Is Speaking","note":"A line that belongs to someone else in the room, such as the Think Tank's, shows their name and turns the view to them. They face whom they talk to.","kind":{"type":"switch"},"default":"0"},
 {"key":"tweak-no-pointer-dialogue","label":"No Pointer in Conversations","note":"The mouse pointer is hidden over a conversation's choices; choose with keys, the wheel or the controller. (Stewie's Tweaks bHideCursorInDialog)","kind":{"type":"switch"},"default":"0"},
 {"key":"tweak-no-pointer-message-box","label":"No Pointer Over Message Boxes","note":"The mouse pointer is hidden while a message box is up; choose with the keys or the controller. (Stewie's Tweaks bHideCursorInMessageMenu)","kind":{"type":"switch"},"default":"0"}
 ]},

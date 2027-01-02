@@ -286,7 +286,7 @@ saves load, and the frame's sync sets them from the settings again.
 | Row | INI key | Where |
 |---|---|---|
 | Keep Acting Notes | `bDialogueKeepVoiceActingNotes` | `dialogue` spoken line text |
-| Show Who Is Speaking (NVForever's own) | none | `Game::shown_speaker` (`fnv-game/src/line_speaker.rs`): a conversation's line said for somebody else in the room shows that one's name, view, voice and mouth; off by default (docs/spec-notes/dialogue.md §4.1) |
+| Show Who Is Speaking (NVForever's own) | none | `Game::shown_speaker` (`fnv-game/src/line_speaker.rs`): a conversation's line said for somebody else in the room shows that one's name, view, voice and mouth, and turns speaker and addressee to each other (`Game::talk_faces`); off by default (docs/spec-notes/dialogue.md §4.1) |
 | Hide Finished Quests | `bHideCompletedQuests` | `pipboy::data::lists` |
 | No Reputation on Map Markers | `bHideMapMarkerFactionReputation` | `pipboy::data::world_map` |
 | No Show Location | `bDisableShowQuestLocation` | `pipboy::data::build` |

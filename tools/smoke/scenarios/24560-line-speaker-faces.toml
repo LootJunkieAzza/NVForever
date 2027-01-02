@@ -1,0 +1,22 @@
+[[scenario]]
+name = "line-speaker-faces"
+source = "[design] docs/spec-notes/dialogue.md §4.1: with Show Who Is Speaking on, the member who speaks and the one spoken to face each other, whoever speaks to the player faces the player, and all go back afterwards"
+note = "The talk of line-speaker-shown, left at its choices. O calls 8 by name; the others answer the one before. The view and how the turning looks are checked by eye"
+areas = ["dialogue", "settings"]
+paths = ["crates/fnv-game/src/line_speaker.rs", "crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/social.rs"]
+env = { NVF_PLAY_TEST_TILE_MENUS = "DialogMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLAY_TEST_SETTINGS = "4:tweak-show-line-speaker=On", NVF_PLAY_TEST_CONSOLE = "7:NVDLC03DoctorKleinREF.StartConversation player NVDLC03DialogueKleinNVDLC03DoctorDalaLVLTopic015;7.3:close", NVF_PLAY_TEST_TALK = "6:*=leave" }
+args = ["--cell", "NVDLC03ThinkTank", "--play", "--no-messages", "--size", "1280x720"]
+run_seconds = 125
+order = [[
+  { re = 'NVDLC03DoctorDalaREF.* turns to the player in the talk', label = "Dala speaks to the player" },
+  { re = 'NVDLC03DoctorBorousREF.* turns to .*NVDLC03DoctorDalaREF.* in the talk', label = "Borous answers her" },
+  { re = 'NVDLC03DoctorDalaREF.* turns to .*NVDLC03DoctorBorousREF.* in the talk', label = "and she faces him" },
+  { re = 'NVDLC03Doctor8REF.* turns to .*NVDLC03DoctorBorousREF.* in the talk', label = "8 answers Borous" },
+  { re = 'NVDLC03DoctorOREF.* turns to .*NVDLC03Doctor8REF.* in the talk', label = "O calls 8 by name" },
+  { re = 'NVDLC03Doctor8REF.* turns to .*NVDLC03DoctorOREF.* in the talk', label = "and 8 faces O" },
+  { re = 'NVDLC03DoctorBorousREF.* turns to .*NVDLC03DoctorOREF.* in the talk', label = "Borous helps O out" },
+  { re = 'NVDLC03DoctorDalaREF.* turns to the player in the talk', label = "Dala speaks of the player's brain, to the player" },
+  { re = 'NVDLC03DoctorKleinREF.* turns to .*NVDLC03DoctorDalaREF.* in the talk', label = "Klein answers Dala" },
+  { re = 'NVDLC03DoctorBorousREF.* turns to .*NVDLC03DoctorKleinREF.* in the talk', label = "Borous answers Klein" },
+  { re = 'NVDLC03DoctorBorousREF.* turns to the player in the talk', label = "he waits for the player's choice" },
+]]

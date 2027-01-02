@@ -1668,6 +1668,85 @@ fn an_instant_held_turn_still_respects_dialogue_turn_guards() {
     }
 }
 
+/// A group that talks among itself (`Game::talk_faces`, the tweak Show Who Is Speaking):
+/// the one who speaks and the one spoken to face each other while the game is held; after
+/// the conversation the other goes back to the heading it had, and the conversation's actor
+/// faces the player, as after any conversation.
+#[test]
+fn a_group_turns_to_each_other_in_a_held_talk_and_goes_back_after() {
+    let (actor, other) = (FormId(R_GREET), FormId(R_STAND));
+    const SPOT: [f32; 3] = [1100.0, 1100.0, 0.0];
+    let near = |a: f32, b: f32| fnv_nav::follow::heading_delta(a, b).abs() < 0.05;
+    for instant in [false, true] {
+        let f = fixture();
+        let mut s = sim(&f, R_GREET, SPOT);
+        s.ai.add(&s.game, other).unwrap();
+        s.run(0.5);
+        let at = |s: &Sim, a: FormId| s.ai.agents[&a].walker.feet;
+        let (here, there) = (at(&s, actor), at(&s, other));
+        let way = |a: [f32; 3], b: [f32; 3]| fnv_nav::follow::heading_of([b[0] - a[0], b[1] - a[1]]);
+        let hold = |s: &mut Sim| {
+            for _ in 0..20 {
+                if instant {
+                    s.ai.update_held_instant(&mut s.game);
+                } else {
+                    s.ai.update_held(&mut s.game, 0.25);
+                }
+            }
+        };
+        // Away from the actor, so that it has to turn.
+        let before = way(there, here) + 2.0;
+        s.ai.agents.get_mut(&other).unwrap().walker.heading = before;
+        s.game.start_dialogue(actor, None).unwrap();
+
+        // The other speaks to the actor, with the tweak off: only the actor turns, to the player.
+        (s.game.line_speaker, s.game.line_to) = (Some(other), Some(actor));
+        hold(&mut s);
+        assert!(near(s.ai.agents[&actor].walker.heading, way(here, SPOT)));
+        assert_eq!(s.ai.agents[&other].walker.heading, before);
+
+        s.game.tweaks.show_line_speaker = true;
+        hold(&mut s);
+        // Neither turns more than 20 degrees from the player.
+        let open = |from: [f32; 3], to: [f32; 3]| {
+            let (seen, most) = (way(from, SPOT), std::f32::consts::PI / 9.0);
+            seen + fnv_nav::follow::heading_delta(seen, way(from, to)).clamp(-most, most)
+        };
+        assert!(near(s.ai.agents[&actor].walker.heading, open(here, there)), "the actor turns to the one who speaks to it");
+        assert!(near(s.ai.agents[&other].walker.heading, open(there, here)), "and is turned to");
+        assert!(near(s.game.world.peek(other).unwrap().rot[2], open(there, here)), "the game knows");
+
+        // The other way round.
+        (s.game.line_speaker, s.game.line_to) = (Some(actor), Some(other));
+        hold(&mut s);
+        assert!(near(s.ai.agents[&actor].walker.heading, open(here, there)));
+        assert!(near(s.ai.agents[&other].walker.heading, open(there, here)), "who is spoken to stays open too");
+        (s.game.line_speaker, s.game.line_to) = (Some(other), Some(actor));
+        hold(&mut s);
+
+        // Said to the player.
+        s.game.line_to = None;
+        hold(&mut s);
+        assert!(near(s.ai.agents[&other].walker.heading, way(there, SPOT)));
+        assert!(near(s.ai.agents[&actor].walker.heading, way(here, SPOT)));
+
+        // Over in the middle of an exchange.
+        s.game.line_to = Some(actor);
+        hold(&mut s);
+        assert!(s.game.end_dialogue());
+        s.run_social(0.25);
+        assert!(!near(s.ai.agents[&other].walker.heading, before), "it turns back over time");
+        s.run_social(5.0);
+        assert!(near(s.ai.agents[&other].walker.heading, before), "back to the heading it had");
+        assert!(near(s.ai.agents[&actor].walker.heading, way(here, SPOT)), "the actor faces the player");
+        assert_eq!((at(&s, actor), at(&s, other)), (here, there), "nobody walked");
+        let turns: Vec<FormId> = s.events().into_iter().filter_map(|e| if let AiEvent::TalkTurn { to } = e { Some(*to) } else { None }).collect();
+        let player = FormId(PLAYER);
+        assert_eq!(turns, [actor, other, player, player, actor, other], "each turn is told once");
+        assert_eq!(s.events().into_iter().filter(|e| matches!(e, AiEvent::TalkTurnOver { .. })).count(), 2);
+    }
+}
+
 /// A rooted actor (an Immobile creature such as Mr. House's screen, `Ai::root`) talked
 /// to does not turn: its heading stays as placed for the whole conversation (issue
 /// #1543).

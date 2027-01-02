@@ -386,6 +386,7 @@ impl Ai {
         self.face_listeners(game, dt);
         // A script's Look turning the body wins over facing a listener: last.
         self.face_looks(game, dt);
+        self.turn_back(game, dt);
         let now = game.time;
         let mut free: Vec<Free> = Vec::new();
         let player = goal::place_of_ref(game, FormId::PLAYER_REF);

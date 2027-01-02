@@ -3912,6 +3912,9 @@ pub struct Game<'a> {
     /// Whose line the player's conversation is saying, or said last, when its actor says it
     /// for somebody else ([`Game::shown_speaker`]). Not saved.
     pub line_speaker: Option<FormId>,
+    /// Whom that line is said to, with Show Who Is Speaking on: one of the group, or the
+    /// player (`None`) ([`Game::talk_faces`]). Not saved.
+    pub line_to: Option<FormId>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// Co-op "Listen to Conversation": the highest skill and attribute values among the
@@ -5763,6 +5766,7 @@ impl<'a> Game<'a> {
             cut_talks: BTreeMap::new(),
             greeted_in: None,
             line_speaker: None,
+            line_to: None,
             coop_talk_kill: true,
             coop_listen_boost: BTreeMap::new(),
             listen_boost_on: false,

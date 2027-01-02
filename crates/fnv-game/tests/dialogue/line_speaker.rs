@@ -173,3 +173,82 @@ fn only_a_line_his_own_condition_lets_him_say_for_her_counts() {
     assert_eq!(of(SHARED, NPC1), None, "a line both are named for");
     assert_eq!(of(GROUP, NPC1), None, "a line of a group");
 }
+
+const PLAYER: FormId = FormId::PLAYER_REF;
+
+#[test]
+fn the_one_who_speaks_and_the_one_who_spoke_before_face_each_other() {
+    let f = room();
+    let mut g = talking(&f, true);
+    assert_eq!(g.talk_faces(), vec![], "his first line is said to the player, as ever");
+    until(&mut g, HERS);
+    assert_eq!(g.talk_faces(), vec![(her(), him()), (him(), her())], "she answers him");
+    listen(&mut g);
+    assert_eq!(g.talk_faces(), vec![(her(), PLAYER)], "she waits for the player's choice");
+    pick(&mut g, T_REPLY);
+    assert_eq!(g.talk_faces(), vec![], "a line after a choice is said to the player");
+    g.end_dialogue();
+    assert_eq!(g.talk_faces(), vec![]);
+}
+
+#[test]
+fn nobody_turns_to_another_with_the_tweak_off() {
+    let f = room();
+    let mut g = talking(&f, false);
+    until(&mut g, HERS);
+    assert_eq!((g.line_to, g.talk_faces()), (None, vec![]));
+}
+
+#[test]
+fn a_line_that_calls_one_of_the_group_by_name_is_said_to_that_one() {
+    let mut f = room();
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().responses[0].text = "Tell it, Her.".into();
+    let mut g = talking(&f, true);
+    assert_eq!(g.talk_faces(), vec![(him(), her()), (her(), him())], "called in the first line");
+
+    // Going on, the same one still speaks to whom it spoke to.
+    let mut f = room();
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().responses[0].text = "Tell it, Her.".into();
+    f.data.infos.get_mut(&FormId(HERS)).unwrap().follow_ups.clear();
+    f.data.infos.get_mut(&FormId(HERS)).unwrap().choices.clear();
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().follow_ups = vec![FormId(HIS_AGAIN)];
+    let mut g2 = talking(&f, true);
+    until(&mut g2, HIS_AGAIN);
+    assert_eq!(g2.line_to, Some(her()));
+
+    // One who has gone is not turned to.
+    g.world.set_enabled(her(), false).unwrap();
+    assert_eq!(g.talk_faces(), vec![]);
+}
+
+#[test]
+fn a_line_that_says_you_is_said_to_the_player_unless_it_answers_one_of_the_group() {
+    // He spoke to the player: her "you" is the player too.
+    let mut f = room();
+    f.data.infos.get_mut(&FormId(HERS)).unwrap().responses[0].text = "Is that your hat?".into();
+    let mut g = talking(&f, true);
+    until(&mut g, HERS);
+    assert_eq!((g.line_to, g.talk_faces()), (None, vec![(her(), PLAYER)]));
+
+    // He spoke to her: her "you" is him.
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().responses[0].text = "Tell it, Her.".into();
+    let mut g = talking(&f, true);
+    until(&mut g, HERS);
+    assert_eq!(g.line_to, Some(him()));
+
+    // A name goes before it.
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().responses[0].text = "Anything.".into();
+    f.data.infos.get_mut(&FormId(HERS)).unwrap().responses[0].text = "Him, is that your hat?".into();
+    let mut g = talking(&f, true);
+    until(&mut g, HERS);
+    assert_eq!(g.line_to, Some(him()));
+}
+
+#[test]
+fn an_actor_who_speaks_for_nobody_turns_to_nobody_else() {
+    let mut f = room();
+    f.data.infos.get_mut(&FormId(HERS)).unwrap().speaker = None;
+    f.data.infos.get_mut(&FormId(HIS)).unwrap().responses[0].text = "Tell it, Her.".into();
+    let g = talking(&f, true);
+    assert_eq!((g.line_to, g.talk_faces()), (None, vec![]));
+}
