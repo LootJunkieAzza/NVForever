@@ -5299,6 +5299,48 @@ fn a_creature_keeps_its_length_off_a_target_that_backs_away_and_stops() {
     }
 }
 
+/// #9452: a creature walks up to a target a little out of its reach, and runs to one
+/// farther off, then all the way.
+#[test]
+fn a_creature_walks_up_to_a_near_target_and_runs_to_a_far_one() {
+    use fnv_ai::alert::{creature_pace, CREATURE_RUN_BEYOND};
+    let edge = 80.0 + CREATURE_RUN_BEYOND;
+    assert_eq!(creature_pace(43.0, 339.0, 85.0, 80.0, false, false), 43.0);
+    assert_eq!(creature_pace(43.0, 339.0, edge, 80.0, false, false), 43.0);
+    assert_eq!(creature_pace(43.0, 339.0, edge + 1.0, 80.0, false, false), 339.0);
+    assert_eq!(creature_pace(43.0, 339.0, 85.0, 80.0, true, false), 339.0, "once running it runs on");
+    assert_eq!(creature_pace(0.0, 339.0, 85.0, 80.0, false, false), 339.0, "one with no walk");
+    assert_eq!(creature_pace(43.0, 20.0, 85.0, 80.0, false, false), 20.0, "slowed below its walk");
+    assert_eq!(creature_pace(43.0, 339.0, 85.0, 80.0, false, true), 339.0, "a target that keeps leaving is run after");
+}
+
+/// #9452: a player who keeps walking away is leaving; one a blow pushes back, for about a
+/// second, is not, nor one who comes closer or walks round the creature.
+#[test]
+fn a_target_that_keeps_moving_away_is_leaving_and_a_pushed_one_is_not() {
+    use fnv_ai::alert::Leaving;
+    // The target's speed (x away from the creature, y across) at each time, for 6 s.
+    let longest = |walk: f32, speed: &dyn Fn(f64) -> [f32; 2]| {
+        let (mut l, mut at, mut left) = (None, [80.0f32, 0.0, 0.0], 0);
+        for i in 0..360 {
+            let now = f64::from(i) / 60.0;
+            let v = speed(now);
+            at = [at[0] + v[0] / 60.0, at[1] + v[1] / 60.0, 0.0];
+            let m = Leaving::on(l, FormId(0x14), [0.0; 3], at, walk, now);
+            left += i32::from(m.keeps_on(now));
+            l = Some(m);
+        }
+        left
+    };
+    assert!(longest(43.0, &|_| [69.0, 0.0]) > 240, "walking backwards");
+    assert!(longest(43.0, &|_| [40.0, 0.0]) > 240, "sneaking backwards, a little slower than the creature walks");
+    // A push a blow every 2 s: 170 units/s falling to none over a second.
+    assert_eq!(longest(43.0, &|t| [170.0 * (1.0 - t % 2.0).max(0.0) as f32, 0.0]), 0, "pushed");
+    assert_eq!(longest(43.0, &|_| [0.0, 0.0]), 0, "standing");
+    assert_eq!(longest(43.0, &|_| [-5.0, 0.0]), 0, "coming closer");
+    assert_eq!(longest(43.0, &|t| [0.0, if t % 2.0 < 1.0 { 60.0 } else { -60.0 }]), 0, "to and fro across");
+}
+
 #[test]
 fn within_its_distance_a_creature_goes_no_faster_than_its_target() {
     use fnv_ai::alert::chase_speed;

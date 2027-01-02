@@ -927,6 +927,8 @@ pub struct Agent {
     /// What it does in a combat state (`crate::alert`): its package's own doings wait
     /// meanwhile.
     pub search: Option<crate::alert::Search>,
+    /// Whether the target it fights keeps moving away from it (creatures, `alert.rs`).
+    pub(crate) leaving: Option<crate::alert::Leaving>,
     /// A target a combat chase or door pursuit found no way to (`Ai::close_in`,
     /// `Ai::door_pursuit_step`), when it may look for one again and how long it waited this
     /// time: until then it holds its ground without a new search (#3785). Cleared when
@@ -2053,7 +2055,7 @@ impl Ai {
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
         let was_in_combat = game.awareness.state(actor).in_combat();
-        self.agents.insert(actor, Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, ride: None, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() });
+        self.agents.insert(actor, Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, leaving: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, ride: None, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() });
         Ok(())
     }
 
@@ -6959,6 +6961,7 @@ mod tests {
                 pushed_at: None,
                 chat: None,
                 search: Some(crate::alert::Search::Holding { target: ENEMY }),
+                leaving: None,
                 no_way_to: Some((ENEMY, 12.0, crate::alert::NO_WAY_RETRY_SECONDS)),
                 follow_no_way: Some(FollowNoWay { package: FOLLOW_PKG, target: LEADER, until: 20.0, wait: 8.0, since: 2.0, short: false }),
                 escort_no_way: None,
@@ -7029,6 +7032,7 @@ mod tests {
                 pushed_at: None,
                 chat: None,
                 search: None,
+                leaving: None,
                 no_way_to: Some((ENEMY, 25.0, crate::alert::NO_WAY_RETRY_SECONDS)),
                 follow_no_way: None,
                 escort_no_way: None,
@@ -7090,6 +7094,7 @@ mod tests {
                 pushed_at: None,
                 chat: None,
                 search: None,
+                leaving: None,
                 no_way_to: Some((ENEMY, 12.0, crate::alert::NO_WAY_RETRY_SECONDS)),
                 follow_no_way: Some(follow),
                 escort_no_way: None,
